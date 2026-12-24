@@ -1,7 +1,7 @@
 use super::*;
 use crate::shared::{button::ActionButton, language::text, ui};
 use gentle_core::workflows::{complete, field, list, literal, valid_topics};
-use gpui_kit::component::{h_flex, input::Textarea, v_flex};
+use gpui_kit::component::{Selectable as _, h_flex, input::Textarea, v_flex};
 use std::collections::BTreeMap;
 
 // The workspace drops the overlay on close. Keep only pending answer text in memory,
@@ -14,8 +14,6 @@ impl Global for Answers {}
 pub(super) struct Planning {
     key: (String, u64, String),
     pub fields: Vec<(Entity<TextareaState>, bool)>,
-    pub earlier: bool,
-    pub history: bool,
     pub section: usize,
     pub saved: Option<bool>,
 }
@@ -130,6 +128,20 @@ impl Planning {
         let mut card = v_flex().gap_2().min_w_0();
         if topics {
             card = card.child(text(cx, "workflows.models"));
+            if let Some(gate) = s.current() {
+                for (level, key) in [
+                    ("simple", "workflows.simple"),
+                    ("complex", "workflows.complex"),
+                ] {
+                    if let Some(model) = s.run.template.topic_model(gate, level) {
+                        card = card.child(div().text_xs().text_color(ui::muted()).child(format!(
+                            "{}: {}",
+                            text(cx, key),
+                            literal(model)
+                        )));
+                    }
+                }
+            }
         }
         for (i, (state, complex)) in self.fields.iter().enumerate() {
             let (selector, label) = if topics {
@@ -142,36 +154,44 @@ impl Planning {
             } else {
                 ("workflow-note", text(cx, "workflows.note"))
             };
-            card = card.child(label.clone()).child(
-                div()
-                    .id((selector, i))
-                    .debug_selector(move || selector.into())
-                    .aria_label(label)
-                    .child(Textarea::new(state).w_full()),
-            );
+            let entry = div()
+                .id((selector, i))
+                .debug_selector(move || selector.into())
+                .aria_label(label.clone())
+                .min_w_0()
+                .child(Textarea::new(state).w_full());
             if topics {
-                let level = text(
-                    cx,
-                    if *complex {
-                        "workflows.complex"
-                    } else {
-                        "workflows.simple"
-                    },
-                );
+                let mut choice = h_flex().gap_1();
+                for (value, key) in [(false, "workflows.simple"), (true, "workflows.complex")] {
+                    choice = choice.child(
+                        ActionButton::new((key, i))
+                            .debug_selector(move || {
+                                if value {
+                                    "workflow-complex"
+                                } else {
+                                    "workflow-simple"
+                                }
+                                .into()
+                            })
+                            .small()
+                            .label(text(cx, key))
+                            .selected(*complex == value)
+                            .aria_label(format!("{label}: {}", text(cx, key)))
+                            .on_click(cx.listener(move |v, _, _, cx| {
+                                if let Some((_, complex)) = v.planning.fields.get_mut(i) {
+                                    *complex = value;
+                                }
+                                cx.notify();
+                            })),
+                    );
+                }
                 card = card.child(
                     h_flex()
+                        .flex_wrap()
                         .gap_2()
-                        .child(
-                            ActionButton::new(("complexity", i))
-                                .small()
-                                .label(level)
-                                .on_click(cx.listener(move |v, _, _, cx| {
-                                    if let Some((_, complex)) = v.planning.fields.get_mut(i) {
-                                        *complex = !*complex;
-                                    }
-                                    cx.notify();
-                                })),
-                        )
+                        .w_full()
+                        .child(entry.flex_1().min_w(rems(10.)))
+                        .child(choice)
                         .child(
                             ActionButton::new(("remove-topic", i))
                                 .small()
@@ -185,6 +205,8 @@ impl Planning {
                                 })),
                         ),
                 );
+            } else {
+                card = card.child(label).child(entry);
             }
         }
         if topics {

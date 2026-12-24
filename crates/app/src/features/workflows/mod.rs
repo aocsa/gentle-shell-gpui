@@ -88,6 +88,10 @@ pub struct WorkflowsView {
     forms: std::collections::BTreeMap<(String, u64), form::Form>,
     body_scroll: ScrollHandle,
     reveal_detail: bool,
+    reveal_space: Pixels,
+    last_run: Option<(String, String, String)>,
+    launcher_open: bool,
+    details_open: bool,
     review: Option<Ticket>,
     pending: Option<Ticket>,
     creating: bool,
@@ -129,6 +133,10 @@ impl WorkflowsView {
             forms: Default::default(),
             body_scroll: ScrollHandle::new(),
             reveal_detail: false,
+            reveal_space: px(0.),
+            last_run: None,
+            launcher_open: false,
+            details_open: false,
             review: None,
             pending: None,
             creating: false,
@@ -260,6 +268,9 @@ impl WorkflowsView {
                     self.goal.update(cx, |s, cx| s.set_value("", window, cx));
                 }
                 self.reveal_detail = request.method == "runs.create";
+                if self.reveal_detail {
+                    self.launcher_open = false;
+                }
                 self.selected = Some(snapshot.id.clone());
                 if let Some(page) = &mut self.page
                     && page

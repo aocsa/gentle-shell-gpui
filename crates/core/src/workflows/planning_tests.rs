@@ -1,6 +1,75 @@
 use super::*;
 use serde_json::json;
 
+#[test]
+fn joined_steps_done_until_proposal_is_revised() {
+    let mut s = run();
+    let path = [
+        "clarify",
+        "topics-confirm",
+        "research",
+        "architect",
+        "design",
+        "diagram-second-pass",
+        "proposal",
+        "accept",
+    ];
+    s.run.template.entry = "clarify".into();
+    s.run.node = "accept".into();
+    s.run.template.nodes = path
+        .windows(2)
+        .map(|pair| {
+            let kind = match pair[0] {
+                "research" | "design" => "fanout",
+                "topics-confirm" => "items",
+                _ => "agent",
+            };
+            let route = if kind == "items" {
+                "confirmed"
+            } else {
+                "success"
+            };
+            serde_json::from_value(json!({"id":pair[0],"type":kind,"next":{(route):pair[1]}}))
+                .unwrap()
+        })
+        .collect();
+    s.run.template.nodes.push(
+        serde_json::from_value(
+            json!({"id":"accept","type":"approval","next":{"rework":"proposal"}}),
+        )
+        .unwrap(),
+    );
+    let kinds = "created continue-run questions answered continue-run success confirmed continue-run item-start item-start item-end item-end joined started success started item-start item-start item-end item-end joined started success started success rework";
+    let events: Vec<_> = kinds
+        .split_whitespace()
+        .enumerate()
+        .map(|(i, k)| Event {
+            seq: i as u64 + 1,
+            kind: k.into(),
+        })
+        .collect();
+    s.seq = 25;
+    assert_eq!(s.done(&events), path[..7].iter().copied().collect());
+    s.seq += 1;
+    s.run.node = "proposal".into();
+    assert!(!s.done(&events).contains("proposal"));
+    assert!(s.done(&events).contains("accept"));
+
+    // A degraded design skips the second diagram pass.
+    s.run.template.nodes[4]
+        .next
+        .insert("degraded".into(), "proposal".into());
+    s.fanouts.insert(
+        "design".into(),
+        json!({"items":[{"status":"done"},{"status":"failed"}]}),
+    );
+    s.run.node = "accept".into();
+    s.seq = 23;
+    let done = s.done(&events);
+    assert!(done.contains("proposal"));
+    assert!(!done.contains("diagram-second-pass"));
+}
+
 fn run() -> Snapshot {
     serde_json::from_value(json!({
         "id":"x","seq":2,"attempts":{},"artifacts":{},"nextTurns":2,

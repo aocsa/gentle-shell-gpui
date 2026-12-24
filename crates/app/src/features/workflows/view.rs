@@ -1,6 +1,7 @@
 use super::*;
 mod proposal;
 mod publication;
+mod run;
 use crate::shared::{button::ActionButton, language::text, ui, ui::ScrollArea as _};
 use gentle_core::workflows::literal;
 use gpui_kit::assets::IconName;
@@ -24,10 +25,19 @@ pub(super) fn message(error: &Error, cx: &App) -> String {
     }
 }
 
-fn status(value: &str, cx: &App) -> Div {
+fn status(value: &str, snapshot: Option<&Snapshot>, node: Option<&str>, cx: &App) -> Div {
+    if value == "waiting_approval" {
+        let label = snapshot.map(Snapshot::waiting_label).unwrap_or(match node {
+            Some("topics-confirm") => "workflows.waitTopics",
+            Some("accept") => "workflows.waitDecision",
+            Some("open-pr") => "workflows.waitPublish",
+            Some("clarify" | "architect") => "workflows.waitAnswers",
+            _ => "workflows.waiting",
+        });
+        return ui::chip(text(cx, label), ui::warning());
+    }
     let (key, color) = match value {
         "running" => ("workflows.running", ui::info()),
-        "waiting_approval" => ("workflows.waiting", ui::warning()),
         "paused" => ("workflows.paused", ui::warning()),
         "completed" => ("workflows.completed", ui::success()),
         "cancelled" => ("workflows.cancelled", ui::muted()),
@@ -151,14 +161,15 @@ impl WorkflowsView {
     }
 
     fn controls(&self, s: &Snapshot, cx: &Context<Self>) -> Div {
-        let badge = if s.attempt.is_some() && s.current().is_some_and(|n| n.r#type == "publish") {
-            ui::chip(text(cx, "workflows.publishing"), ui::info())
-        } else {
-            status(&s.run.status, cx)
-        };
-        let mut row = h_flex().flex_wrap().gap_2().child(badge);
+        let mut row = h_flex().flex_wrap().gap_2();
+        let mut safety = h_flex().justify_between().gap_2().flex_wrap().w_full();
+        let mut has_main = false;
+        let mut has_safety = false;
         let confirm = self.confirm.as_ref().filter(|(seq, _)| *seq == s.seq);
-        for action in s.actions() {
+        let mut actions = s.actions();
+        let can_pause = actions.contains(&"runs.pause");
+        actions.sort_by_key(|a| matches!(*a, "cancel" | "runs.cancel"));
+        for action in actions {
             let confirming = confirm.is_some_and(|(_, name)| name == action);
             let ticket = s.ticket();
             let publishing = action == "publish" && self.pending.is_some();
@@ -198,8 +209,15 @@ impl WorkflowsView {
             if matches!(action.as_str(), "runs.step" | "runs.retry")
                 && let Some(turns) = s.next_turns
             {
-                caption.push_str(&format!(" · {turns} {}", text(cx, "workflows.turns")));
+                let unit = if turns == 1 {
+                    "workflows.turn"
+                } else {
+                    "workflows.turns"
+                };
+                caption.push_str(&format!(" · {turns} {}", text(cx, unit)));
             }
+            let safety_action = matches!(action.as_str(), "runs.pause" | "runs.cancel" | "cancel");
+            let auto = action == "runs.continue";
             let button = ActionButton::new(SharedString::from(action.clone()))
                 .small()
                 .debug_selector(move || selector)
@@ -240,9 +258,36 @@ impl WorkflowsView {
                         view.send(Some(Request::new(&action, params.clone())), window, cx);
                     }
                 }));
-            row = row.child(button);
+            if safety_action {
+                if !has_safety && !can_pause {
+                    safety = safety.child(div());
+                }
+                has_safety = true;
+                safety = safety.child(button);
+            } else {
+                has_main = true;
+                row = row.child(button);
+                if auto && let Some((turns, parallel)) = s.estimate() {
+                    let key = if turns == 1 {
+                        "workflows.estimateOne"
+                    } else {
+                        "workflows.estimate"
+                    };
+                    let estimate = text(cx, key)
+                        .replace("{n}", &turns.to_string())
+                        .replace("{m}", &parallel.to_string());
+                    row = row.child(
+                        div()
+                            .debug_selector(|| "workflow-estimate".into())
+                            .text_xs()
+                            .text_color(ui::muted())
+                            .child(estimate),
+                    );
+                }
+            }
         }
-        row.when(confirm.is_some() || self.pending.is_some(), |row| {
+        let keep = confirm.is_some() || self.pending.is_some();
+        let row = row.when(keep, |row| {
             row.child(
                 ActionButton::new("keep")
                     .small()
@@ -253,10 +298,14 @@ impl WorkflowsView {
                         cx.notify();
                     })),
             )
-        })
+        });
+        v_flex()
+            .gap_2()
+            .when(has_main || keep, |bar| bar.child(row))
+            .when(has_safety, |bar| bar.child(safety))
     }
 
-    // One-shot anchors: only an explicit selection, creation or review sets one.
+    // One-shot anchors for selection, creation, review and new input requests.
     // Arm the final action only after a frame has placed the gate in view.
     fn reveal(&self, ticket: Option<Ticket>, cx: &Context<Self>) -> impl IntoElement {
         let scroll = self.body_scroll.clone();
@@ -283,6 +332,11 @@ impl WorkflowsView {
                             view.pending = view.review.take();
                         }
                     } else {
+                        // Short requests need enough trailing scroll range to
+                        // reach the top, even when Details is folded.
+                        if !view.reveal_detail {
+                            view.reveal_space = (-offset.y - scroll.max_offset().y).max(px(0.));
+                        }
                         view.reveal_detail = false;
                     }
                 });
@@ -318,112 +372,7 @@ impl WorkflowsView {
                     )),
             );
         }
-        if s.actions().contains(&"runs.continue")
-            && let Some((turns, parallel)) = s.estimate()
-        {
-            bar = bar.child(
-                text(cx, "workflows.estimate")
-                    .replace("{n}", &turns.to_string())
-                    .replace("{m}", &parallel.to_string()),
-            );
-        }
         bar.child(self.controls(s, cx))
-    }
-
-    fn detail(&self, s: &Snapshot, events: &[Event], cx: &Context<Self>) -> Div {
-        let done = s.done(events);
-        let mut card = ui::card()
-            .debug_selector(|| "workflow-detail".into())
-            .p_3()
-            .gap_2()
-            .flex_none()
-            .min_w_0()
-            .relative()
-            .when(self.reveal_detail, |card| card.child(self.reveal(None, cx)))
-            .when(s.attempt.is_some(), |card| {
-                card.child(
-                    h_flex()
-                        .debug_selector(|| "workflow-working".into())
-                        .gap_2()
-                        .child(ui::spinner(gpui_kit::component::Size::Small, ui::info()))
-                        .child(if s.current().is_some_and(|n| n.r#type == "publish") {
-                            text(cx, "workflows.publishing")
-                        } else {
-                            format!(
-                                "{} · {}",
-                                text(cx, "workflows.working"),
-                                literal(s.current().map_or(s.run.node.as_str(), |n| n.name()))
-                            )
-                        }),
-                )
-            })
-            .child(literal(&s.run.goal))
-            .children(s.reason.as_deref().map(literal))
-            .children(s.retry_reason.as_deref().map(literal));
-        for node in s.run.template.phases() {
-            let state = if s.current_phase(node) {
-                "workflows.current"
-            } else if done.contains(node.id.as_str()) {
-                "workflows.done"
-            } else {
-                "workflows.pending"
-            };
-            let count = s.attempts.get(&node.id).copied().unwrap_or(0);
-            let mut phase = format!("{} · {}", node.name(), text(cx, state));
-            if let Some(round) = s.run.rounds.get(&node.id) {
-                let limit = node.max_rounds.unwrap_or(1).max(1);
-                let total = round.div_ceil(limit).saturating_mul(limit);
-                phase.push_str(&format!(
-                    " · {} {round} {} {total}",
-                    text(cx, "workflows.round"),
-                    text(cx, "workflows.of")
-                ));
-            }
-            if count > 0 {
-                phase.push_str(&format!(" · {}: {count}", text(cx, "workflows.attempts")));
-            }
-            card = card.child(literal(&phase));
-        }
-        let input = s.current().and_then(|node| node.input.as_ref());
-        if s.run.status == "waiting_approval" {
-            card = card.child(ui::section_label(text(cx, "workflows.review")));
-        }
-        card = self.publication(card, s, cx);
-        if s.run.status == "waiting_approval" && s.current().is_some_and(|n| n.r#type == "loop") {
-            card = card.child(text(cx, "workflows.exhausted"));
-        }
-        card = self.planning_card(card, s, cx);
-        let mut artifacts = self
-            .artifacts
-            .iter()
-            .filter(|(k, _)| {
-                !k.starts_with(':') && (!s.run.template.planning || self.planning.earlier)
-            })
-            .collect::<Vec<_>>();
-        artifacts.sort_by_key(|(name, _)| Some(*name) != input);
-        for (name, _) in artifacts {
-            card = card.child(ui::section_label(literal(name))).child(
-                div()
-                    .debug_selector(|| "workflow-artifact".into())
-                    .w_full()
-                    .min_w_0()
-                    .max_h(rems(18.))
-                    .child(
-                        Textarea::new(&self.artifacts[name])
-                            .readonly(true)
-                            .appearance(false)
-                            .w_full()
-                            .min_w_0(),
-                    ),
-            );
-        }
-        let history = events
-            .iter()
-            .map(|e| format!("{} {}", e.seq, e.kind))
-            .collect::<Vec<_>>()
-            .join(" · ");
-        card.child(ui::section_label(text(cx, "workflows.events")))
-            .child(literal(&history))
     }
 }
 
@@ -505,8 +454,36 @@ impl Render for WorkflowsView {
             self.forms
                 .entry(page.form_key())
                 .or_insert_with(|| form::Form::new(&page.template, &self.workspace, window, cx));
+            let active = !page.runs.is_empty()
+                && page.detail.as_ref().is_some_and(|(s, _)| {
+                    matches!(
+                        s.run.status.as_str(),
+                        "running" | "paused" | "waiting_approval"
+                    )
+                });
+            if active {
+                body = body.child(
+                    h_flex().child(
+                        ActionButton::new("workflow-new")
+                            .small()
+                            .debug_selector(|| "workflow-new".into())
+                            .label(text(cx, "workflows.new"))
+                            .icon(Icon::new(if self.launcher_open {
+                                IconName::ChevronDown
+                            } else {
+                                IconName::ChevronRight
+                            }))
+                            .on_click(cx.listener(|v, _, _, cx| {
+                                v.launcher_open = !v.launcher_open;
+                                cx.notify();
+                            })),
+                    ),
+                );
+            }
             body = body
-                .child(self.launcher(page, cx).min_w_0())
+                .when(!active || self.launcher_open, |body| {
+                    body.child(self.launcher(page, cx).min_w_0())
+                })
                 .child(ui::section_label(text(cx, "workflows.runs")));
             let mut runs = v_flex()
                 .id("workflow-runs")
@@ -525,11 +502,20 @@ impl Render for WorkflowsView {
                             .truncate()
                             .child(literal(&run.goal)),
                     )
-                    .child(status(&run.status, cx))
+                    .child(status(
+                        &run.status,
+                        page.detail
+                            .as_ref()
+                            .map(|(s, _)| s)
+                            .filter(|s| s.id == run.id && s.run.status == run.status),
+                        run.node.as_deref(),
+                        cx,
+                    ))
                     .on_click(cx.listener(move |view, _, _, cx| {
                         view.pending = None;
                         view.review = None;
                         view.reveal_detail = true;
+                        view.launcher_open = false;
                         view.selected = Some(id.clone());
                         view.generation += 1;
                         view.confirm = None;
@@ -547,6 +533,30 @@ impl Render for WorkflowsView {
                 && self.selected.as_ref() == Some(&snapshot.id)
             {
                 // Keep selection and scroll across polls, even when the sequence advances.
+                let run = &snapshot.run;
+                let changed = self.last_run.as_ref().is_some_and(|(id, status, node)| {
+                    id == &snapshot.id && (status != &run.status || node != &run.node)
+                });
+                if changed || self.reveal_detail {
+                    self.reveal_space = px(0.);
+                }
+                self.last_run = Some((snapshot.id.clone(), run.status.clone(), run.node.clone()));
+                let form = &self.forms[&page.form_key()];
+                let typing = self.goal.read(cx).focus_handle(cx).is_focused(window)
+                    || form
+                        .repository
+                        .iter()
+                        .chain(&form.fields)
+                        .any(|f| f.read(cx).focus_handle(cx).is_focused(window))
+                    || self
+                        .planning
+                        .fields
+                        .iter()
+                        .any(|(f, _)| f.read(cx).focus_handle(cx).is_focused(window));
+                let reveal_now = changed
+                    && !typing
+                    && !self.reveal_detail
+                    && matches!(run.status.as_str(), "waiting_approval" | "paused");
                 self.planning.prepare(snapshot, window, cx);
                 let drafts = publication::drafts(snapshot, cx);
                 self.artifacts.retain(|name, state| {
@@ -571,7 +581,7 @@ impl Render for WorkflowsView {
                         .pb_4()
                         .text_sm()
                         .text_color(ui::fg())
-                        .child(self.detail(snapshot, events, cx)),
+                        .child(self.detail(snapshot, events, reveal_now, cx)),
                 );
                 footer = Some(self.footer(snapshot, cx));
             }
@@ -590,7 +600,8 @@ impl Render for WorkflowsView {
                     .overflow_y_scroll()
                     .track_scroll(&self.body_scroll)
                     .child(body)
-                    .children(detail),
+                    .children(detail)
+                    .child(div().flex_none().h(self.reveal_space)),
             )
             .vertical_scrollbar(&self.body_scroll);
         let panel = panel.child(content).children(footer);
@@ -1223,6 +1234,156 @@ mod tests {
                 v.artifacts[":section0"].read(cx).text(),
                 "![literal](https://example.org)�"
             );
+        });
+    }
+
+    #[gpui_kit::test]
+    fn decision_order_and_failed_research(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (_, cx) = cx.add_window_view(|w,cx| {
+            let mut v = fixture(w,cx);
+            planning(&mut v,json!({"fanouts":{"research":{"items":[{"status":"done"},{"name":"Tests","status":"failed"}]}},
+                "structured":{"proposal":{"sections":[{"title":"Plan","body":"Draft"}]}}}));
+            let s = &mut v.page.as_mut().unwrap().detail.as_mut().unwrap().0;
+            s.run.template.nodes[0] = serde_json::from_value(json!({"type":"approval","id":"gate","next":{"approved":"end","rework":"rev","cancel":"end"}})).unwrap();
+            v
+        });
+        cx.simulate_resize(gpui_kit::size(gpui_kit::px(640.), gpui_kit::px(1800.)));
+        cx.run_until_parked();
+        cx.update(|w, cx| {
+            _ = w.draw(cx);
+        });
+        let mut y = |id| {
+            cx.debug_bounds(id)
+                .unwrap_or_else(|| panic!("missing {id}"))
+                .top()
+        };
+        assert!(y("workflow-progress") < y("workflow-failures"));
+        assert!(y("workflow-failures") < y("workflow-note"));
+        assert!(y("workflow-note") < y("workflow-section-body"));
+        assert!(y("workflow-section-body") < y("workflow-details"));
+        assert!(cx.debug_bounds("workflow-events").is_none());
+        let pos = cx.debug_bounds("workflow-details").unwrap().center();
+        cx.simulate_click(pos, Modifiers::none());
+        cx.run_until_parked();
+        cx.update(|w, cx| {
+            _ = w.draw(cx);
+        });
+        assert!(cx.debug_bounds("workflow-events").is_some());
+        assert!(cx.debug_bounds("workflow-job").is_some());
+    }
+
+    #[gpui_kit::test]
+    fn collapsed_launcher_retains_goal_and_controls_stay_apart(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (view, cx) = cx.add_window_view(|w, cx| {
+            let mut v = fixture(w, cx);
+            planning(
+                &mut v,
+                json!({"nextTurns":1,"estimate":{"turns":1,"parallel":1}}),
+            );
+            let page = v.page.as_mut().unwrap();
+            page.runs.push(
+                serde_json::from_value(json!({"id":"a","status":"running","goal":"Plan"})).unwrap(),
+            );
+            page.detail.as_mut().unwrap().0.run.status = "running".into();
+            v.goal.update(cx, |s, cx| s.set_value("Keep", w, cx));
+            v
+        });
+        cx.simulate_resize(gpui_kit::size(gpui_kit::px(640.), gpui_kit::px(820.)));
+        cx.run_until_parked();
+        cx.update(|w, cx| {
+            _ = w.draw(cx);
+        });
+        assert!(cx.debug_bounds("start-ready").is_none());
+        let pos = cx.debug_bounds("workflow-new").unwrap().center();
+        cx.simulate_click(pos, Modifiers::none());
+        cx.run_until_parked();
+        cx.update(|w, cx| {
+            _ = w.draw(cx);
+        });
+        assert!(cx.debug_bounds("start-ready").is_some());
+        let estimate = cx.debug_bounds("workflow-estimate").unwrap();
+        let main = cx.debug_bounds("runs.continue").unwrap();
+        assert!(estimate.size.width > gpui_kit::px(0.) && estimate.left() >= main.right());
+        assert!(estimate.right() <= gpui_kit::px(640.));
+        let cancel = cx.debug_bounds("runs.cancel").unwrap();
+        assert!(cx.debug_bounds("runs.pause").unwrap().right() < cancel.left());
+        assert!(main.bottom() <= cancel.top());
+        view.update(cx, |v, cx| {
+            v.page
+                .as_mut()
+                .unwrap()
+                .detail
+                .as_mut()
+                .unwrap()
+                .0
+                .automatic = true;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.update(|w, cx| {
+            _ = w.draw(cx);
+        });
+        assert_eq!(cx.debug_bounds("runs.cancel").unwrap(), cancel);
+    }
+
+    #[gpui_kit::test]
+    fn requests_reveal_once_and_status_matches_gate(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (view, cx) = cx.add_window_view(|w, cx| {
+            let mut v = fixture(w, cx);
+            v.page
+                .as_mut()
+                .unwrap()
+                .detail
+                .as_mut()
+                .unwrap()
+                .0
+                .run
+                .status = "running".into();
+            v
+        });
+        cx.simulate_resize(gpui_kit::size(gpui_kit::px(640.), gpui_kit::px(800.)));
+        cx.run_until_parked();
+        cx.update(|w, cx| {
+            _ = w.draw(cx);
+        });
+        view.update(cx, |v, cx| {
+            planning(v, json!({"questions":["Why?"]}));
+            let s = &v.page.as_ref().unwrap().detail.as_ref().unwrap().0;
+            assert_eq!(
+                super::text(cx, s.waiting_label()),
+                "Waiting for your answers"
+            );
+            cx.notify();
+        });
+        for _ in 0..3 {
+            cx.run_until_parked();
+            cx.update(|w, cx| {
+                _ = w.draw(cx);
+            });
+        }
+        assert_eq!(
+            cx.debug_bounds("workflow-now").unwrap().top(),
+            cx.debug_bounds("workflows-body").unwrap().top()
+        );
+        view.update(cx, |v, cx| {
+            let s = &mut v.page.as_mut().unwrap().detail.as_mut().unwrap().0;
+            s.questions.clear();
+            s.run.template.nodes[0].r#type = "items".into();
+            assert_eq!(
+                super::text(cx, s.waiting_label()),
+                "Waiting for you to confirm topics"
+            );
+            s.run.template.nodes[0].r#type = "approval".into();
+            assert_eq!(
+                super::text(cx, s.waiting_label()),
+                "Waiting for your decision"
+            );
+            publication(v, "open-pr", "waiting_approval");
+            let s = &v.page.as_ref().unwrap().detail.as_ref().unwrap().0;
+            assert_eq!(super::text(cx, s.waiting_label()), "Ready to publish");
         });
     }
 

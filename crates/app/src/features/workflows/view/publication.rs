@@ -67,27 +67,7 @@ pub(super) fn drafts(s: &Snapshot, cx: &App) -> BTreeMap<String, String> {
 }
 
 impl WorkflowsView {
-    pub(super) fn publication(&self, mut card: Div, s: &Snapshot, cx: &Context<Self>) -> Div {
-        if let Some(repo) = &s.run.repository {
-            card = card.child(literal(&repo.root));
-            let mut summary = format!("{} · {:.12}", repo.branch, repo.head);
-            if s.run.template.repository == "read" {
-                card = card.child(text(cx, "workflows.readOnly"));
-            } else {
-                summary.push_str(&format!(
-                    " → {}",
-                    repo.base_ref.as_ref().unwrap_or(&repo.base)
-                ));
-            }
-            card = card.child(literal(&summary));
-            if let Some(dir) = repo.other_common_dir() {
-                card = card.child(format!(
-                    "{}: {}",
-                    text(cx, "workflows.common"),
-                    literal(dir)
-                ));
-            }
-        }
+    pub(super) fn publication(&self, card: Div, s: &Snapshot, cx: &Context<Self>) -> Div {
         let Some(p) = &s.publication else {
             return card;
         };

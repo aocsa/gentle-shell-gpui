@@ -9,9 +9,23 @@ fn progress(calls: &Value, cx: &App) -> Option<Div> {
         "repo_search" => text(cx, "workflows.searching"),
         _ => literal(name),
     };
-    let counts = text(cx, "workflows.counts")
-        .replace("{n}", &reads.to_string())
-        .replace("{m}", &searches.to_string());
+    let files = text(
+        cx,
+        if reads == 1 {
+            "workflows.file"
+        } else {
+            "workflows.files"
+        },
+    );
+    let queries = text(
+        cx,
+        if searches == 1 {
+            "workflows.search"
+        } else {
+            "workflows.searches"
+        },
+    );
+    let counts = format!("{reads} {files} · {searches} {queries}");
     Some(
         div()
             .debug_selector(|| "workflow-activity".into())
@@ -21,7 +35,7 @@ fn progress(calls: &Value, cx: &App) -> Option<Div> {
 }
 
 impl WorkflowsView {
-    pub(super) fn planning_card(&self, mut card: Div, s: &Snapshot, cx: &Context<Self>) -> Div {
+    pub(super) fn activity_card(&self, mut card: Div, s: &Snapshot, cx: &Context<Self>) -> Div {
         if s.automatic || s.pausing {
             card = card.child(text(
                 cx,
@@ -40,35 +54,29 @@ impl WorkflowsView {
                 .child(text(cx, "workflows.revising"))
                 .child(literal(note));
         }
-        if !s.history.is_empty() || !s.notes.is_empty() {
-            card = card.child(
-                h_flex().child(
-                    ActionButton::new("workflow-history")
-                        .small()
-                        .selected(self.planning.history)
-                        .label(text(cx, "workflows.history"))
-                        .on_click(cx.listener(|v, _, _, cx| {
-                            v.planning.history = !v.planning.history;
-                            cx.notify();
-                        })),
-                ),
-            );
-            if self.planning.history {
-                for pair in &s.history {
-                    card = card
-                        .child(literal(field(pair, "question")))
-                        .child(literal(field(pair, "answer")));
-                }
-                for note in &s.notes {
-                    card = card.child(literal(field(note, "note")));
-                }
-            }
-        }
-        if let Some(calls) = s.activity.get(&s.run.node) {
+        if s.attempt.is_some()
+            && let Some(calls) = s.activity.get(&s.run.node)
+        {
             card = card.children(progress(calls, cx));
         }
-        for group in s.fanouts.values() {
+        self.jobs(card, s, false, cx)
+    }
+
+    pub(super) fn jobs(
+        &self,
+        mut card: Div,
+        s: &Snapshot,
+        details: bool,
+        cx: &Context<Self>,
+    ) -> Div {
+        for (node, group) in &s.fanouts {
             for job in list(&group["items"]) {
+                let live = (node == &s.run.node
+                    && matches!(field(job, "status"), "running" | "pending"))
+                    || (s.run.status == "paused" && job["status"] == "failed");
+                if !details && !live {
+                    continue;
+                }
                 let state = match field(job, "status") {
                     "pending" => text(cx, "workflows.queued"),
                     "running" => text(cx, "workflows.working"),
@@ -77,12 +85,14 @@ impl WorkflowsView {
                     other => literal(other),
                 };
                 let reason = job["reason"].as_str().or(job["retryReason"].as_str());
-                let title = format!(
-                    "{} · {state} · {}: {}",
-                    literal(field(job, "name")),
-                    text(cx, "workflows.attempts"),
-                    job["attempts"]
-                );
+                let mut title = format!("{} · {state}", literal(field(job, "name")));
+                if details {
+                    title.push_str(&format!(
+                        " · {}: {}",
+                        text(cx, "workflows.attempts"),
+                        job["attempts"]
+                    ));
+                }
                 card = card.child(
                     v_flex()
                         .min_w_0()
@@ -93,6 +103,10 @@ impl WorkflowsView {
                 );
             }
         }
+        card
+    }
+
+    pub(super) fn proposal(&self, mut card: Div, s: &Snapshot, cx: &Context<Self>) -> Div {
         if !s.run.template.planning {
             return card;
         }
@@ -204,20 +218,6 @@ impl WorkflowsView {
                     },
                 ));
             }
-        }
-        if self.artifacts.keys().any(|k| !k.starts_with(':')) {
-            card = card.child(
-                h_flex().child(
-                    ActionButton::new("workflow-earlier")
-                        .small()
-                        .selected(self.planning.earlier)
-                        .label(text(cx, "workflows.earlier"))
-                        .on_click(cx.listener(|v, _, _, cx| {
-                            v.planning.earlier = !v.planning.earlier;
-                            cx.notify();
-                        })),
-                ),
-            );
         }
         card
     }

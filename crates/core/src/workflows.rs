@@ -41,6 +41,7 @@ pub fn parse_draft(text: &str) -> Result<Value, (usize, usize)> {
 
 #[derive(Deserialize)]
 pub struct Summary {
+    pub node: Option<String>,
     pub id: String,
     pub goal: String,
     pub status: String,
@@ -57,6 +58,8 @@ pub struct Param {
 
 #[derive(Deserialize)]
 pub struct Template {
+    #[serde(default)]
+    pub roles: Value,
     pub params: Option<Vec<Param>>,
     #[serde(default)]
     pub repository: Value,
@@ -75,6 +78,8 @@ pub struct Limits {
 
 #[derive(Deserialize)]
 pub struct Node {
+    #[serde(default)]
+    pub roles: Value,
     pub id: String,
     #[serde(default, deserialize_with = "optional_text")]
     pub input: Option<String>,
@@ -216,6 +221,13 @@ pub struct Event {
 }
 
 impl Template {
+    pub fn topic_model(&self, gate: &Node, level: &str) -> Option<&str> {
+        let next = gate.next.get("confirmed")?;
+        let research = self.nodes.iter().find(|n| n.id == *next)?;
+        let role = research.roles[level].as_str()?;
+        self.roles[role]["model"].as_str()
+    }
+
     pub fn needs_repository(&self) -> bool {
         self.repository == true || self.repository == "read"
     }
@@ -288,6 +300,15 @@ impl Snapshot {
         let n = result["number"].as_u64()?;
         let url = format!("https://github.com/{}/pull/{n}", p.repo);
         (n > 0 && result["url"] == url).then_some((n, url))
+    }
+
+    pub fn waiting_label(&self) -> &'static str {
+        match self.current().map(|n| n.r#type.as_str()) {
+            _ if !self.questions.is_empty() => "workflows.waitAnswers",
+            Some("items") => "workflows.waitTopics",
+            _ if self.ticket().is_some() => "workflows.waitPublish",
+            _ => "workflows.waitDecision",
+        }
     }
 
     pub fn requires_note(&self) -> bool {
@@ -409,6 +430,14 @@ impl Snapshot {
                         done.insert(body.as_str());
                         return Some(next);
                     }
+                    if event.kind == "joined" && n.r#type == "fanout" {
+                        let failed = self.fanouts.get(&n.id).is_some_and(|group| {
+                            list(&group["items"])
+                                .iter()
+                                .any(|item| item["status"] == "failed")
+                        });
+                        return n.next.get(if failed { "degraded" } else { "success" });
+                    }
                     n.next.get(if event.kind == "pr-created" {
                         "success"
                     } else {
@@ -418,6 +447,13 @@ impl Snapshot {
             {
                 done.insert(at.as_str());
                 at = next;
+            }
+        }
+        // Command receipts precede event replay. An attempted step that the
+        // run has already left is complete, even during this gap.
+        for step in self.run.template.phases() {
+            if self.attempts.get(&step.id).is_some_and(|&n| n > 0) {
+                done.insert(step.id.as_str());
             }
         }
         done.remove(self.run.node.as_str());
