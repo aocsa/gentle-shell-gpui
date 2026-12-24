@@ -2,6 +2,7 @@ use super::*;
 mod publication;
 use crate::shared::{button::ActionButton, language::text, ui, ui::ScrollArea as _};
 use gpui_kit::assets::IconName;
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{Icon, Selectable as _, Sizable as _, h_flex, input::Textarea, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 
@@ -146,15 +147,20 @@ impl WorkflowsView {
     }
 
     fn controls(&self, s: &Snapshot, cx: &Context<Self>) -> Div {
-        let mut row = h_flex().flex_wrap().gap_2();
+        let badge = if s.attempt.is_some() && s.current().is_some_and(|n| n.r#type == "publish") {
+            ui::chip(text(cx, "workflows.publishing"), ui::info())
+        } else {
+            status(&s.run.status, cx)
+        };
+        let mut row = h_flex().flex_wrap().gap_2().child(badge);
         let confirm = self.confirm.as_ref().filter(|(seq, _)| *seq == s.seq);
         for action in s.actions() {
             let confirming = confirm.is_some_and(|(_, name)| name == action);
             let ticket = s.ticket();
             let publishing = action == "publish" && self.pending.is_some();
             let label = match action {
-                "publish" if publishing => "workflows.confirmPush",
-                "publish" => "workflows.github",
+                "publish" if publishing => "workflows.github",
+                "publish" => "workflows.reviewPublication",
                 "runs.publish" => "workflows.reconcile",
                 "continue" => "workflows.continue",
                 "skip" => "workflows.skip",
@@ -197,11 +203,12 @@ impl WorkflowsView {
                             == Some(shown)
                         {
                             view.confirm = None;
-                            view.pending = ticket.clone();
+                            view.review = ticket.clone();
                             cx.notify();
                         }
                         return;
                     }
+                    view.review = None;
                     view.pending = None;
                     if matches!(action.as_str(), "runs.cancel" | "cancel") && !confirming {
                         view.confirm = Some((seq, action.clone()));
@@ -230,6 +237,71 @@ impl WorkflowsView {
         })
     }
 
+    // One-shot anchors: only an explicit selection, creation or review sets one.
+    // Arm the final action only after a frame has placed the gate in view.
+    fn reveal(&self, ticket: Option<Ticket>, cx: &Context<Self>) -> impl IntoElement {
+        let scroll = self.body_scroll.clone();
+        let weak = cx.entity().downgrade();
+        canvas(
+            move |bounds, window, cx| {
+                let viewport = scroll.bounds();
+                let mut offset = scroll.offset();
+                if viewport.size.height < window.rem_size() {
+                    return;
+                }
+                // The canvas sits inside the card's edge. Leave space above the gate.
+                let inset = if ticket.is_some() {
+                    rems(0.5).to_pixels(window.rem_size())
+                } else {
+                    px(0.)
+                };
+                offset.y += viewport.top() - bounds.top() + inset;
+                scroll.set_offset(offset);
+                let visible = bounds.top() >= viewport.top() && bounds.top() < viewport.bottom();
+                _ = weak.update(cx, |view, _| {
+                    if let Some(ticket) = ticket {
+                        if visible && view.review.as_ref() == Some(&ticket) {
+                            view.pending = view.review.take();
+                        }
+                    } else {
+                        view.reveal_detail = false;
+                    }
+                });
+                window.on_next_frame(|window, _| window.refresh());
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .inset_0()
+    }
+
+    fn footer(&self, s: &Snapshot, cx: &Context<Self>) -> Div {
+        let mut bar = v_flex()
+            .flex_none()
+            .min_w_0()
+            .px_4()
+            .py_2()
+            .gap_2()
+            .text_sm()
+            .text_color(ui::fg())
+            .debug_selector(|| "workflow-actions".into());
+        if self.pending.is_some()
+            && let Some(p) = &s.publication
+        {
+            bar = bar.child(
+                div()
+                    .debug_selector(|| "workflow-destination".into())
+                    .child(format!(
+                        "{}: {} · {}?",
+                        text(cx, "workflows.confirmPush"),
+                        p.repo,
+                        p.branch
+                    )),
+            );
+        }
+        bar.child(self.controls(s, cx))
+    }
+
     fn detail(&self, s: &Snapshot, events: &[Event], cx: &Context<Self>) -> Div {
         let done = s.done(events);
         let mut card = ui::card()
@@ -238,7 +310,8 @@ impl WorkflowsView {
             .gap_2()
             .flex_none()
             .min_w_0()
-            .child(h_flex().child(status(&s.run.status, cx)))
+            .relative()
+            .when(self.reveal_detail, |card| card.child(self.reveal(None, cx)))
             .when(s.attempt.is_some(), |card| {
                 card.child(
                     h_flex()
@@ -259,7 +332,7 @@ impl WorkflowsView {
             .child(s.run.goal.clone())
             .children(s.reason.clone());
         for node in s.run.template.phases() {
-            let state = if s.run.node == node.id {
+            let state = if s.current_phase(node) {
                 "workflows.current"
             } else if done.contains(node.id.as_str()) {
                 "workflows.done"
@@ -269,7 +342,13 @@ impl WorkflowsView {
             let count = s.attempts.get(&node.id).copied().unwrap_or(0);
             let mut phase = format!("{} · {}", node.name(), text(cx, state));
             if let Some(round) = s.run.rounds.get(&node.id) {
-                phase.push_str(&format!(" · {}: {round}", text(cx, "workflows.round")));
+                let limit = node.max_rounds.unwrap_or(1).max(1);
+                let total = round.div_ceil(limit).saturating_mul(limit);
+                phase.push_str(&format!(
+                    " · {} {round} {} {total}",
+                    text(cx, "workflows.round"),
+                    text(cx, "workflows.of")
+                ));
             }
             if count > 0 {
                 phase.push_str(&format!(" · {}: {count}", text(cx, "workflows.attempts")));
@@ -284,7 +363,6 @@ impl WorkflowsView {
         if s.run.status == "waiting_approval" && s.current().is_some_and(|n| n.r#type == "loop") {
             card = card.child(text(cx, "workflows.exhausted"));
         }
-        card = card.child(self.controls(s, cx));
         let mut artifacts = self
             .artifacts
             .iter()
@@ -349,7 +427,14 @@ impl Render for WorkflowsView {
                 panel.child(self.editor_body(editor, cx)),
             ));
         }
-        let mut body = v_flex().gap_3().p_4().text_sm().text_color(ui::fg());
+        let mut detail = None;
+        let mut footer = None;
+        let mut body = v_flex()
+            .flex_none()
+            .gap_3()
+            .p_4()
+            .text_sm()
+            .text_color(ui::fg());
         if let Some(error) = self
             .failure
             .as_ref()
@@ -405,6 +490,8 @@ impl Render for WorkflowsView {
                     .child(status(&run.status, cx))
                     .on_click(cx.listener(move |view, _, _, cx| {
                         view.pending = None;
+                        view.review = None;
+                        view.reveal_detail = true;
                         view.selected = Some(id.clone());
                         view.generation += 1;
                         view.confirm = None;
@@ -437,18 +524,37 @@ impl Render for WorkflowsView {
                         })
                     });
                 }
-                body = body.child(self.detail(snapshot, events, cx));
+                detail = Some(
+                    div()
+                        .flex_none()
+                        .min_h(relative(1.))
+                        .px_4()
+                        .pb_4()
+                        .text_sm()
+                        .text_color(ui::fg())
+                        .child(self.detail(snapshot, events, cx)),
+                );
+                footer = Some(self.footer(snapshot, cx));
             }
         } else if self.poll_error.is_none() {
             body = body.child(text(cx, "workflows.loading"));
         }
         let content = div()
-            .id("workflows-body")
+            .relative()
             .flex_1()
             .min_h_0()
-            .scroll_y()
-            .child(body);
-        let panel = panel.child(content);
+            .child(
+                v_flex()
+                    .id("workflows-body")
+                    .debug_selector(|| "workflows-body".into())
+                    .size_full()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.body_scroll)
+                    .child(body)
+                    .children(detail),
+            )
+            .vertical_scrollbar(&self.body_scroll);
+        let panel = panel.child(content).children(footer);
         backdrop
             .occlude()
             .child(ui::pop_in("workflows-screen", panel))
@@ -816,7 +922,9 @@ mod tests {
         cx.update(|window, cx| {
             _ = window.draw(cx);
         });
-        assert!(cx.debug_bounds("workflow-repository").is_some());
+        let repo = cx.debug_bounds("workflow-repository").unwrap();
+        let toggle = cx.debug_bounds("workflow-toggle").unwrap();
+        assert!(toggle.size.width < repo.size.width / 2. && toggle.left() == repo.left());
         cx.update(|window, cx| {
             view.update(cx, |v, cx| {
                 let page = v.page.as_ref().unwrap();
@@ -861,16 +969,32 @@ mod tests {
         let (view, cx) = cx.add_window_view(|window, cx| {
             let mut v = fixture(window, cx);
             publication(&mut v, "open-pr", "waiting_approval");
+            v.page.as_mut().unwrap().detail.as_mut().unwrap().0.run.goal = "Long goal\n".repeat(40);
             v
         });
-        cx.simulate_resize(gpui_kit::size(gpui_kit::px(640.), gpui_kit::px(1900.)));
+        cx.simulate_resize(gpui_kit::size(gpui_kit::px(640.), gpui_kit::px(580.)));
         cx.run_until_parked();
         cx.update(|w, cx| {
             _ = w.draw(cx);
         });
         let pos = cx.debug_bounds("publish").unwrap().center();
+        let footer = cx.debug_bounds("workflow-actions").unwrap();
+        assert!(footer.contains(&pos));
+        assert!(cx.debug_bounds("workflow-destination").is_none());
         cx.simulate_click(pos, Modifiers::none());
-        cx.run_until_parked();
+        for _ in 0..3 {
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                _ = window.draw(cx);
+            });
+        }
+        let body = cx.debug_bounds("workflows-body").unwrap();
+        let gate = cx.debug_bounds("workflow-publication").unwrap();
+        assert!(
+            gate.top() >= body.top() && gate.top() < body.bottom(),
+            "{gate:?} {body:?}"
+        );
+        assert!(cx.debug_bounds("workflow-destination").unwrap().top() >= body.bottom());
         view.update(cx, |v, _| {
             assert!(!v.sending);
             let ticket = v.pending.clone().unwrap();
@@ -885,6 +1009,48 @@ mod tests {
             v.accept_page(page);
             assert!(v.pending.is_none());
             assert!(v.confirm_publication(&ticket).is_none());
+        });
+    }
+
+    #[gpui_kit::test]
+    fn start_reveals_detail_once_and_actions_stay_in_footer(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (view, cx) = cx.add_window_view(fixture);
+        cx.simulate_resize(gpui_kit::size(gpui_kit::px(640.), gpui_kit::px(760.)));
+        cx.update(|window, cx| {
+            view.update(cx, |v, cx| {
+                let snapshot = v.page.as_mut().unwrap().detail.take().unwrap().0;
+                v.finish(create(), Ok(snapshot), window, cx);
+                cx.notify();
+            })
+        });
+        for _ in 0..3 {
+            cx.run_until_parked();
+            cx.update(|w, cx| {
+                _ = w.draw(cx);
+            });
+        }
+        let body = cx.debug_bounds("workflows-body").unwrap();
+        let detail = cx.debug_bounds("workflow-detail").unwrap();
+        assert_eq!(body.top(), detail.top());
+        let button = cx.debug_bounds("approved").unwrap();
+        assert!(button.top() >= body.bottom() && button.bottom() <= gpui_kit::px(760.));
+        view.update(cx, |v, cx| {
+            v.body_scroll
+                .set_offset(gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(-50.)));
+            let mut page = v.page.take().unwrap();
+            page.detail.as_mut().unwrap().0.seq += 1;
+            v.accept_page(page);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.update(|w, cx| {
+            _ = w.draw(cx);
+        });
+        assert_eq!(cx.debug_bounds("approved").unwrap(), button);
+        assert!(cx.debug_bounds("workflow-detail").unwrap().top() > body.top());
+        view.read_with(cx, |v, _| {
+            assert_eq!(v.body_scroll.offset().y, gpui_kit::px(-50.))
         });
     }
 

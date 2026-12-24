@@ -84,6 +84,9 @@ impl Request {
 pub struct WorkflowsView {
     workspace: String,
     forms: std::collections::BTreeMap<(String, u64), form::Form>,
+    body_scroll: ScrollHandle,
+    reveal_detail: bool,
+    review: Option<Ticket>,
     pending: Option<Ticket>,
     creating: bool,
     editor: Option<editor::TemplateEditor>,
@@ -121,6 +124,9 @@ impl WorkflowsView {
         Self {
             workspace,
             forms: Default::default(),
+            body_scroll: ScrollHandle::new(),
+            reveal_detail: false,
+            review: None,
             pending: None,
             creating: false,
             editor: None,
@@ -178,7 +184,11 @@ impl WorkflowsView {
             }
             self.selected = Some(next.id.clone());
         }
-        if page.detail.as_ref().and_then(|(s, _)| s.ticket()) != self.pending {
+        let ticket = page.detail.as_ref().and_then(|(s, _)| s.ticket());
+        if ticket != self.review {
+            self.review = None;
+        }
+        if ticket != self.pending {
             self.pending = None;
         }
         self.choice = Some(page.revision.clone());
@@ -221,6 +231,7 @@ impl WorkflowsView {
             }
         }
         self.generation += 1;
+        self.review = None;
         self.creating = request.method == "runs.create";
         self.pending = None;
         self.sending = true;
@@ -245,6 +256,7 @@ impl WorkflowsView {
                 {
                     self.goal.update(cx, |s, cx| s.set_value("", window, cx));
                 }
+                self.reveal_detail = request.method == "runs.create";
                 self.selected = Some(snapshot.id.clone());
                 if let Some(page) = &mut self.page
                     && page

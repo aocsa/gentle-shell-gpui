@@ -146,15 +146,19 @@ impl Form {
                     },
                 );
                 column = column.child(
-                    ActionButton::new(("workflow-toggle", i))
-                        .small()
-                        .selected(enabled)
-                        .aria_label(format!("{}: {value}", p.label))
-                        .label(value)
-                        .on_click(cx.listener(move |_, _, window, cx| {
-                            field
-                                .update(cx, |s, cx| s.set_value((!enabled).to_string(), window, cx))
-                        })),
+                    h_flex().child(
+                        ActionButton::new(("workflow-toggle", i))
+                            .debug_selector(|| "workflow-toggle".into())
+                            .small()
+                            .selected(enabled)
+                            .aria_label(format!("{}: {value}", p.label))
+                            .label(value)
+                            .on_click(cx.listener(move |_, _, window, cx| {
+                                field.update(cx, |s, cx| {
+                                    s.set_value((!enabled).to_string(), window, cx)
+                                })
+                            })),
+                    ),
                 );
             } else {
                 column = column.child(

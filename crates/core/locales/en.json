@@ -3427,6 +3427,8 @@
   "workflows.continue": "Run more rounds",
   "workflows.skip": "Accept with issues",
   "workflows.publishing": "Publishing…",
+  "workflows.reviewPublication": "Review publication",
+  "workflows.of": "of",
   "workflows.round": "Round",
   "workflows.exhausted": "More rounds use more model turns. Skipping accepts the current drafts despite unresolved review findings.",
   "workflows.fix": "Suggested fix",

@@ -57,9 +57,7 @@ impl WorkflowsView {
                 repo.head,
                 repo.base_ref.as_ref().unwrap_or(&repo.base)
             ));
-            if let Some(dir) = &repo.common_dir
-                && dir != &repo.root
-            {
+            if let Some(dir) = repo.other_common_dir() {
                 card = card.child(format!("{}: {dir}", text(cx, "workflows.common")));
             }
         }
@@ -87,6 +85,13 @@ impl WorkflowsView {
             .p_3()
             .gap_2()
             .min_w_0()
+            .when(!s.actions().is_empty(), |gate| {
+                gate.child(
+                    div()
+                        .text_color(ui::warning())
+                        .child(text(cx, "workflows.warning")),
+                )
+            })
             .child(format!("{}/{} · {}", p.host, p.repo, p.remote))
             .child(format!(
                 "{} → {} · {}: {}",
@@ -95,7 +100,12 @@ impl WorkflowsView {
                 text(cx, "workflows.commits"),
                 p.commits
             ))
-            .child(p.head.clone())
+            .child(
+                div()
+                    .id("workflow-head")
+                    .aria_label(p.head.clone())
+                    .child(format!("{:.12}", p.head)),
+            )
             .child(format!("{mode} · {review}"))
             .child(ui::section_label(text(cx, "workflows.prTitle")))
             .child(p.title.clone());
@@ -117,13 +127,23 @@ impl WorkflowsView {
                         ),
                 );
         }
-        gate = gate.child(div().text_color(ui::muted()).text_xs().child(format!(
-            "{}: {}\n{}: {}",
-            text(cx, "workflows.bodyHash"),
-            p.body_sha256,
-            text(cx, "workflows.hash"),
-            s.publication_hash.as_deref().unwrap_or_default()
-        )));
+        let hash = s.publication_hash.as_deref().unwrap_or_default();
+        let body_label = text(cx, "workflows.bodyHash");
+        let label = text(cx, "workflows.hash");
+        gate = gate.child(
+            div()
+                .id("workflow-hashes")
+                .text_color(ui::muted())
+                .text_xs()
+                .aria_label(format!("{body_label}: {} · {label}: {hash}", p.body_sha256))
+                .child(format!(
+                    "{body_label}: {:.12} · {label}: {hash:.12}",
+                    p.body_sha256
+                )),
+        );
+        if let Some(ticket) = &self.review {
+            gate = gate.relative().child(self.reveal(Some(ticket.clone()), cx));
+        }
         if s.pushed {
             gate = gate.child(text(cx, "workflows.pushed"));
         }
@@ -134,21 +154,6 @@ impl WorkflowsView {
                     .label(format!("{} #{number}", text(cx, "workflows.openPr")))
                     .on_click(move |_, _, cx| cx.open_url(&url)),
             );
-        }
-        if !s.actions().is_empty() {
-            gate = gate.child(
-                div()
-                    .text_color(ui::warning())
-                    .child(text(cx, "workflows.warning")),
-            );
-            if self.pending.is_some() {
-                gate = gate.child(format!(
-                    "{}: {} · {}?",
-                    text(cx, "workflows.confirmPush"),
-                    p.repo,
-                    p.branch
-                ));
-            }
         }
         card.child(gate)
     }

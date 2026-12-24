@@ -3427,6 +3427,8 @@
   "workflows.continue": "Hacer más rondas",
   "workflows.skip": "Aceptar con problemas",
   "workflows.publishing": "Publicando…",
+  "workflows.reviewPublication": "Revisar publicación",
+  "workflows.of": "de",
   "workflows.round": "Ronda",
   "workflows.exhausted": "Más rondas consumen más turnos del modelo. Si omites la revisión, aceptas los borradores con problemas pendientes.",
   "workflows.fix": "Corrección sugerida",

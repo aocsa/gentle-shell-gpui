@@ -766,8 +766,9 @@ For **Push & open PR**, select the repository's absolute worktree root and
 check the base branch and draft setting. Start pins committed changes; check
 the resolved Git directory before requesting a turn. If review runs out of
 rounds, request more model turns or explicitly accept the outstanding issues.
-Inspect the repository, branch, commits, title and body before **Publish to
-GitHub**, then confirm the destination. All commits in the range become visible
+Select **Review publication** in the fixed action bar to show the publication
+card. Inspect the repository, branch, commits, title and body. Confirm the
+destination with **Publish to GitHub**. A changed snapshot requires a new review. All commits in the range become visible
 to repository readers. Neither cancellation nor this tool can undo a push.
 If publication pauses, **Check GitHub and continue** checks existing effects
 and can finish the push and pull request. A confirmed push alone is not a PR.

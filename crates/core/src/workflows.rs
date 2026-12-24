@@ -116,6 +116,14 @@ pub struct Repository {
     pub common_dir: Option<String>,
 }
 
+impl Repository {
+    pub fn other_common_dir(&self) -> Option<&str> {
+        self.common_dir.as_deref().filter(|dir| {
+            std::path::Path::new(dir) != std::path::Path::new(&self.root).join(".git")
+        })
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Publication {
@@ -295,6 +303,30 @@ impl Snapshot {
         actions
     }
 
+    pub fn current_phase(&self, node: &Node) -> bool {
+        if self.run.node == node.id {
+            return true;
+        }
+        if node.r#type != "loop" || !self.run.rounds.contains_key(&node.id) {
+            return false;
+        }
+        // Match the service's loop region: do not cross the header or exit.
+        let mut todo: Vec<_> = node.body.iter().collect();
+        let mut seen = BTreeSet::new();
+        while let Some(id) = todo.pop() {
+            if id == &node.id || Some(id) == node.next.get("skip") || !seen.insert(id) {
+                continue;
+            }
+            if id == &self.run.node {
+                return true;
+            }
+            if let Some(step) = self.run.template.nodes.iter().find(|n| n.id == *id) {
+                todo.extend(step.next.values().chain(&step.body));
+            }
+        }
+        false
+    }
+
     pub fn current(&self) -> Option<&Node> {
         self.run
             .template
@@ -387,6 +419,12 @@ mod tests {
             {"id":"open-pr","next":{"publish":"publish","rejected":"end"}},
             {"id":"publish","type":"publish","next":{"success":"end"}}
         ])).unwrap();
+        s.run.node = "review".into();
+        s.run.rounds.insert("draft".into(), 1);
+        let header = &s.run.template.nodes[0];
+        assert!(s.current_phase(header));
+        s.run.node = "open-pr".into();
+        assert!(!s.current_phase(header));
         s.run.node = "draft".into();
         assert_eq!(
             s.run.template.main_path(),
@@ -441,6 +479,14 @@ mod tests {
                 url == "https://github.com/a/b/pull/9"
             );
         }
+    }
+
+    #[test]
+    fn only_show_nonstandard_common_directory() {
+        let mut repo:Repository=serde_json::from_value(json!({"root":"/work","head":"a","branch":"topic","base":"main","commonDir":"/work/.git"})).unwrap();
+        assert_eq!(repo.other_common_dir(), None);
+        repo.common_dir = Some("/primary/.git".into());
+        assert_eq!(repo.other_common_dir(), Some("/primary/.git"));
     }
 
     fn snapshot() -> Snapshot {
