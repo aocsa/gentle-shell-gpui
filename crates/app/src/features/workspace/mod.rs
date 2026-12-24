@@ -196,6 +196,7 @@ enum Overlay {
     Docs(Entity<DocsView>),
     Settings(Entity<SettingsView>),
     Profiles(Entity<ProfilesView>),
+    Workflows(Entity<crate::features::workflows::WorkflowsView>),
     Review(Entity<ReviewView>),
     Onboarding(Entity<OnboardingView>),
     Welcome(Entity<WelcomeView>),

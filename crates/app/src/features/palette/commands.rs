@@ -48,6 +48,12 @@ pub(super) fn screen_rows(tab_layout: TabLayout, cx: &App) -> Vec<Row> {
             PaletteAction::Profiles,
         ),
         row(
+            IconName::Workflow,
+            t("workflows.title"),
+            t("workflows.about"),
+            PaletteAction::Workflows,
+        ),
+        row(
             IconName::RotateCcwClock,
             t("palette.commands.sessions"),
             keyed(t("palette.commands.sessions_why"), &ws::OpenSessions, None),

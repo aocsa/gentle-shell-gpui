@@ -11,6 +11,15 @@ struct KeymapToast;
 impl Workspace {
     // ── Screens ─────────────────────────────────────────────────────────────
 
+    pub(super) fn open_workflows(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::features::workflows::WorkflowsView;
+        let view = cx.new(|cx| WorkflowsView::new(window, cx));
+        let subscription = cx.subscribe_in(&view, window, |this, _, _, window, cx| {
+            this.close_overlay(window, cx);
+        });
+        self.show_overlay(Overlay::Workflows(view), subscription, window, cx);
+    }
+
     /// Show `overlay` and take the keyboard from the pane beneath it, so Esc
     /// (and typing) reach the screen and the workspace's CloseOverlay, never
     /// an agent's Abort or a terminal. `close_overlay` gives it back.
@@ -220,6 +229,7 @@ impl Workspace {
             PaletteAction::Providers => self.open_providers(window, cx),
             PaletteAction::Sessions => self.open_sessions(window, cx),
             PaletteAction::Profiles => self.open_profiles(window, cx),
+            PaletteAction::Workflows => self.open_workflows(window, cx),
             PaletteAction::Usage => self.open_usage(window, cx),
             PaletteAction::Memory => self.open_memory(None, Default::default(), window, cx),
             PaletteAction::Docs => self.open_docs(window, cx),

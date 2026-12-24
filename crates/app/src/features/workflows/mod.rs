@@ -1,0 +1,234 @@
+//! The overlay observes an independently managed local service. Never drive a run on a poll.
+use crate::platform::workflows::{Error, call};
+use gentle_core::workflows::{Event, Revision, Snapshot, Summary, Template};
+use gpui_kit::component::input::{InputEvent, TextareaState};
+use gpui_kit::*;
+use serde_json::{Value, json};
+use std::time::Duration;
+
+mod view;
+
+struct Page {
+    catalog: Vec<Revision>,
+    revision: Revision,
+    template: Template,
+    runs: Vec<Summary>,
+    detail: Option<(Snapshot, Vec<Event>)>,
+}
+
+impl Page {
+    fn load(choice: Option<Revision>, selected: Option<String>) -> Result<Self, Error> {
+        let mut catalog: Vec<Revision> = call("templates.catalog", json!({}))?;
+        let revision = choice
+            .or_else(|| catalog.first().cloned())
+            .ok_or(Error::Invalid)?;
+        let template = call("templates.get", json!(revision))?;
+        // Publishing another revision must not silently change the reviewed draft.
+        if !catalog.contains(&revision) {
+            catalog.push(revision.clone());
+        }
+        let runs: Vec<Summary> = call("runs.list", json!({}))?;
+        let detail = if let Some(id) = selected.or_else(|| runs.first().map(|r| r.id.clone())) {
+            let snapshot: Snapshot = call("runs.get", json!({"id":id}))?;
+            if snapshot.id != id {
+                return Err(Error::Invalid);
+            }
+            let mut events: Vec<Event> = call("runs.events", json!({"id":id,"after":0}))?;
+            events.retain(|e| e.seq <= snapshot.seq);
+            Some((snapshot, events))
+        } else {
+            None
+        };
+        Ok(Self {
+            catalog,
+            revision,
+            template,
+            runs,
+            detail,
+        })
+    }
+}
+
+struct Request {
+    method: String,
+    params: Value,
+}
+
+impl Request {
+    fn new(action: &str, mut params: Value) -> Self {
+        use std::hash::{BuildHasher, RandomState};
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let nonce = RandomState::new().hash_one(std::process::id());
+        params["key"] = json!(format!(
+            "gpui-{nonce:x}-{}",
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let method = if action.starts_with("runs.") {
+            action
+        } else {
+            params["decision"] = json!(action);
+            "approvals.respond"
+        };
+        Self {
+            method: method.into(),
+            params,
+        }
+    }
+}
+
+pub struct WorkflowsView {
+    goal: Entity<TextareaState>,
+    artifacts: std::collections::BTreeMap<String, Entity<TextareaState>>,
+    page: Option<Page>,
+    choice: Option<Revision>,
+    selected: Option<String>,
+    confirm: Option<(u64, String)>,
+    poll_error: Option<Error>,
+    failure: Option<(Request, Error)>,
+    sending: bool,
+    refreshing: bool,
+    generation: u64,
+    _poll: Task<()>,
+}
+
+pub struct Close;
+impl EventEmitter<Close> for WorkflowsView {}
+
+impl WorkflowsView {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let goal = cx.new(|cx| TextareaState::new(window, cx).auto_grow(3, 6));
+        cx.subscribe(&goal, |_, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                cx.notify();
+            }
+        })
+        .detach();
+        let poll = cx.spawn(async move |this, cx| {
+            while this.update(cx, |view, cx| view.refresh(cx)).is_ok() {
+                cx.background_executor().timer(Duration::from_secs(1)).await;
+            }
+        });
+        Self {
+            goal,
+            artifacts: Default::default(),
+            page: None,
+            choice: None,
+            selected: None,
+            confirm: None,
+            poll_error: None,
+            failure: None,
+            sending: false,
+            refreshing: false,
+            generation: 0,
+            _poll: poll,
+        }
+    }
+
+    fn refresh(&mut self, cx: &mut Context<Self>) {
+        if self.refreshing || self.sending {
+            return;
+        }
+        self.refreshing = true;
+        let generation = self.generation;
+        let choice = self.choice.clone();
+        let selected = self.selected.clone();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { Page::load(choice, selected) })
+                .await;
+            _ = this.update(cx, |view, cx| {
+                view.refreshing = false;
+                if generation != view.generation {
+                    view.refresh(cx);
+                    return;
+                }
+                match result {
+                    Ok(page) => {
+                        if let Some((next, _)) = &page.detail {
+                            if let Some((old, _)) =
+                                view.page.as_ref().and_then(|p| p.detail.as_ref())
+                                && old.id == next.id
+                                && !old.accepts(next)
+                            {
+                                return;
+                            }
+                            view.selected = Some(next.id.clone());
+                        }
+                        view.choice = Some(page.revision.clone());
+                        view.page = Some(page);
+                        view.poll_error = None;
+                    }
+                    Err(error) => view.poll_error = Some(error),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn begin(&mut self, request: Option<Request>) -> Option<Request> {
+        if self.sending {
+            return None;
+        }
+        let request = request.or_else(|| self.failure.take().map(|f| f.0))?;
+        self.generation += 1;
+        self.sending = true;
+        self.confirm = None;
+        self.failure = None;
+        Some(request)
+    }
+
+    fn finish(
+        &mut self,
+        request: Request,
+        result: Result<Snapshot, Error>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.sending = false;
+        match result {
+            Ok(snapshot) => {
+                if request.method == "runs.create"
+                    && request.params["goal"] == self.goal.read(cx).value().to_string()
+                {
+                    self.goal.update(cx, |s, cx| s.set_value("", window, cx));
+                }
+                self.selected = Some(snapshot.id.clone());
+                if let Some(page) = &mut self.page
+                    && page
+                        .detail
+                        .as_ref()
+                        .is_none_or(|(old, _)| old.id != snapshot.id || old.accepts(&snapshot))
+                {
+                    page.detail = Some((snapshot, Vec::new()));
+                }
+            }
+            Err(error) => self.failure = Some((request, error)),
+        }
+    }
+
+    fn send(&mut self, request: Option<Request>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(request) = self.begin(request) else {
+            self.refresh(cx);
+            return;
+        };
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let (request, result) = cx
+                .background_executor()
+                .spawn(async move {
+                    let result = call::<Snapshot>(&request.method, request.params.clone());
+                    (request, result)
+                })
+                .await;
+            _ = this.update_in(cx, |view, window, cx| {
+                view.finish(request, result, window, cx);
+                view.refresh(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+}

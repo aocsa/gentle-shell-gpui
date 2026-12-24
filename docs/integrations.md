@@ -752,6 +752,16 @@ App paths: `dirs::data_dir()/gentle-shell-gpui/` (on macOS, `~/Library/Applicati
 
 `<agent>` and `<config>` are `pi_rpc::resolve_homes()`. When writing a Gentle Shell file, its exact schema is respected (e.g. `permission-mode.json` rejects extra keys) and it is written atomically (temp file + `rename`), as `shared/gentle_state.rs` and `profiles/files.rs` do.
 
+## Local workflows
+
+On macOS or Linux, start `gentle-workflows serve` separately and open **Workflows**
+from Commands or the screens menu. Both processes use the same private (0700)
+`GENTLE_WORKFLOWS_HOME` (default `~/.gentle-workflows`) and `workflow.sock` (v1).
+Start pins a template revision and goal without invoking a model. Each Run next
+step requests one potentially billable model turn for text drafts, not repository
+edits. Review the artifact before deciding. Closing the overlay or app stops
+polling, not the service or its runs.
+
 ## Other integrations
 
 ### Provider sign-in (`crates/pi-rpc/src/login.rs`)

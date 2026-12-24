@@ -35,5 +35,6 @@ pub mod tower;
 pub mod updates;
 pub mod usage;
 pub mod welcome;
+pub mod workflows;
 pub mod workspace;
 pub mod workspaces;

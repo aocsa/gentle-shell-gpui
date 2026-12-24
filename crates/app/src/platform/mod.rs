@@ -21,3 +21,4 @@ pub mod shims;
 pub mod trash;
 pub mod underlay;
 pub mod video;
+pub mod workflows;

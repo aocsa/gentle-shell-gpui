@@ -715,6 +715,7 @@ impl Workspace {
             Some((
                 Overlay::Settings(_)
                     | Overlay::Profiles(_)
+                    | Overlay::Workflows(_)
                     | Overlay::Memory(_)
                     | Overlay::Sessions(_)
                     | Overlay::Providers(_),
@@ -761,6 +762,13 @@ impl Workspace {
                                 language::text(cx, "workspace.screens.profiles_why"),
                                 None,
                                 |this, window, cx| this.open_profiles(window, cx),
+                            ))
+                            .item(entry(
+                                IconName::Workflow,
+                                language::text(cx, "workflows.title"),
+                                language::text(cx, "workflows.about"),
+                                None,
+                                |this, window, cx| this.open_workflows(window, cx),
                             ))
                             .item(entry(
                                 IconName::Brain,
