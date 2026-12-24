@@ -1,5 +1,6 @@
 use super::*;
 use crate::shared::{button::ActionButton, language::text, ui};
+use gentle_core::workflows::literal;
 use gpui_kit::component::{
     Selectable as _, h_flex,
     input::{Input, InputState},
@@ -27,15 +28,17 @@ impl Form {
         let mut field = |value: String, label: String| {
             let input = cx.new(|cx| {
                 InputState::new(window, cx)
-                    .placeholder(label)
-                    .default_value(value)
+                    .placeholder(literal(&label))
+                    .default_value(literal(&value))
             });
             cx.subscribe(&input, |_, _, _: &InputEvent, cx| cx.notify())
                 .detach();
             input
         };
         Self {
-            repository: t.repository.then(|| field(workspace.into(), String::new())),
+            repository: t
+                .needs_repository()
+                .then(|| field(workspace.into(), String::new())),
             fields: t
                 .params
                 .iter()
@@ -129,10 +132,10 @@ impl Form {
                 );
         }
         for (i, (p, input)) in t.params.iter().flatten().zip(&self.fields).enumerate() {
-            column = column.child(p.label.clone()).children(
+            column = column.child(literal(&p.label)).children(
                 p.description
                     .clone()
-                    .map(|d| div().text_color(ui::muted()).child(d)),
+                    .map(|d| div().text_color(ui::muted()).child(literal(&d))),
             );
             if p.r#type == "boolean" {
                 let enabled = input.read(cx).value().as_ref() == "true";
@@ -151,7 +154,7 @@ impl Form {
                             .debug_selector(|| "workflow-toggle".into())
                             .small()
                             .selected(enabled)
-                            .aria_label(format!("{}: {value}", p.label))
+                            .aria_label(format!("{}: {value}", literal(&p.label)))
                             .label(value)
                             .on_click(cx.listener(move |_, _, window, cx| {
                                 field.update(cx, |s, cx| {
@@ -164,7 +167,7 @@ impl Form {
                 column = column.child(
                     div()
                         .id(("workflow-field", i))
-                        .aria_label(p.label.clone())
+                        .aria_label(literal(&p.label))
                         .child(Input::new(input)),
                 );
             }

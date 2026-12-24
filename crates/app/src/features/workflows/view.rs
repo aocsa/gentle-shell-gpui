@@ -1,6 +1,8 @@
 use super::*;
+mod proposal;
 mod publication;
 use crate::shared::{button::ActionButton, language::text, ui, ui::ScrollArea as _};
+use gentle_core::workflows::literal;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{Icon, Selectable as _, Sizable as _, h_flex, input::Textarea, v_flex};
@@ -15,7 +17,7 @@ pub(super) fn message(error: &Error, cx: &App) -> String {
         #[cfg(unix)]
         Error::Version => text(cx, "workflows.version"),
         #[cfg(unix)]
-        Error::Service(message) => message.clone(),
+        Error::Service(message) => literal(message),
         #[cfg(not(unix))]
         Error::Unsupported => text(cx, "workflows.unsupported"),
         Error::Invalid => text(cx, "workflows.error"),
@@ -30,7 +32,7 @@ fn status(value: &str, cx: &App) -> Div {
         "completed" => ("workflows.completed", ui::success()),
         "cancelled" => ("workflows.cancelled", ui::muted()),
         "failed" => ("workflows.failed", ui::danger()),
-        _ => return ui::chip(value.to_owned(), ui::muted()),
+        _ => return ui::chip(literal(value), ui::muted()),
     };
     ui::chip(text(cx, key), color)
 }
@@ -44,7 +46,7 @@ impl WorkflowsView {
                 ActionButton::new(("template", i))
                     .small()
                     .selected(item == &page.revision)
-                    .label(format!("{} · #{}", item.slug, item.version))
+                    .label(format!("{} · #{}", literal(&item.slug), item.version))
                     .on_click(cx.listener(move |view, _, _, cx| {
                         view.choice = Some(revision.clone());
                         view.generation += 1;
@@ -124,9 +126,9 @@ impl WorkflowsView {
             .flex_none()
             .child(ui::section_label(text(cx, "workflows.template")))
             .child(options)
-            .child(div().text_color(ui::muted()).child(phases))
+            .child(div().text_color(ui::muted()).child(literal(&phases)))
             .when(
-                page.template.repository || page.template.params.is_some(),
+                page.template.needs_repository() || page.template.params.is_some(),
                 |card| card.child(form.render(&page.template, cx)),
             )
             .child(ui::section_label(text(cx, "workflows.goal")))
@@ -137,7 +139,9 @@ impl WorkflowsView {
                     .child(start)
                     .child(div().flex_1().min_w_0().child(text(
                         cx,
-                        if page.template.repository {
+                        if page.template.repository == "read" {
+                            "workflows.readOnly"
+                        } else if page.template.needs_repository() {
                             "workflows.pin"
                         } else {
                             "workflows.draft"
@@ -164,6 +168,12 @@ impl WorkflowsView {
                 "runs.publish" => "workflows.reconcile",
                 "continue" => "workflows.continue",
                 "skip" => "workflows.skip",
+                "runs.continue" => "workflows.auto",
+                "runs.retry" => "workflows.again",
+                "runs.step" if s.next_turns.is_some() => "workflows.one",
+                "answers.submit" => "workflows.send",
+                "confirmed" => "workflows.confirmTopics",
+                "rework" if s.requires_note() => "workflows.changes",
                 "runs.step" => "workflows.step",
                 "runs.pause" => "workflows.pause",
                 "runs.resume" => "workflows.resume",
@@ -177,12 +187,25 @@ impl WorkflowsView {
             let action = action.to_owned();
             let seq = s.seq;
             let id = s.id.clone();
-            let selector = action.clone();
+            let params = self.planning.params(s, &action, cx);
+            let disabled = params.is_none() || self.sending || self.failure.is_some();
+            let selector = if params.is_none() {
+                format!("{action}-disabled")
+            } else {
+                action.clone()
+            };
+            let mut caption = text(cx, label);
+            if matches!(action.as_str(), "runs.step" | "runs.retry")
+                && let Some(turns) = s.next_turns
+            {
+                caption.push_str(&format!(" · {turns} {}", text(cx, "workflows.turns")));
+            }
             let button = ActionButton::new(SharedString::from(action.clone()))
                 .small()
                 .debug_selector(move || selector)
-                .label(text(cx, label))
-                .disabled(self.sending || self.failure.is_some())
+                .when(action == "runs.continue", |b| b.primary())
+                .label(caption)
+                .disabled(disabled)
                 .on_click(cx.listener(move |view, event: &ClickEvent, window, cx| {
                     if event.click_count() > 1 || view.selected.as_ref() != Some(&id) {
                         return;
@@ -213,12 +236,8 @@ impl WorkflowsView {
                     if matches!(action.as_str(), "runs.cancel" | "cancel") && !confirming {
                         view.confirm = Some((seq, action.clone()));
                         cx.notify();
-                    } else {
-                        view.send(
-                            Some(Request::new(&action, json!({"id":id,"seq":seq}))),
-                            window,
-                            cx,
-                        );
+                    } else if let Some(params) = &params {
+                        view.send(Some(Request::new(&action, params.clone())), window, cx);
                     }
                 }));
             row = row.child(button);
@@ -294,9 +313,18 @@ impl WorkflowsView {
                     .child(format!(
                         "{}: {} · {}?",
                         text(cx, "workflows.confirmPush"),
-                        p.repo,
-                        p.branch
+                        literal(&p.repo),
+                        literal(&p.branch)
                     )),
+            );
+        }
+        if s.actions().contains(&"runs.continue")
+            && let Some((turns, parallel)) = s.estimate()
+        {
+            bar = bar.child(
+                text(cx, "workflows.estimate")
+                    .replace("{n}", &turns.to_string())
+                    .replace("{m}", &parallel.to_string()),
             );
         }
         bar.child(self.controls(s, cx))
@@ -324,13 +352,14 @@ impl WorkflowsView {
                             format!(
                                 "{} · {}",
                                 text(cx, "workflows.working"),
-                                s.current().map_or(s.run.node.as_str(), |n| n.name())
+                                literal(s.current().map_or(s.run.node.as_str(), |n| n.name()))
                             )
                         }),
                 )
             })
-            .child(s.run.goal.clone())
-            .children(s.reason.clone());
+            .child(literal(&s.run.goal))
+            .children(s.reason.as_deref().map(literal))
+            .children(s.retry_reason.as_deref().map(literal));
         for node in s.run.template.phases() {
             let state = if s.current_phase(node) {
                 "workflows.current"
@@ -353,7 +382,7 @@ impl WorkflowsView {
             if count > 0 {
                 phase.push_str(&format!(" · {}: {count}", text(cx, "workflows.attempts")));
             }
-            card = card.child(phase);
+            card = card.child(literal(&phase));
         }
         let input = s.current().and_then(|node| node.input.as_ref());
         if s.run.status == "waiting_approval" {
@@ -363,14 +392,17 @@ impl WorkflowsView {
         if s.run.status == "waiting_approval" && s.current().is_some_and(|n| n.r#type == "loop") {
             card = card.child(text(cx, "workflows.exhausted"));
         }
+        card = self.planning_card(card, s, cx);
         let mut artifacts = self
             .artifacts
             .iter()
-            .filter(|(k, _)| !k.starts_with(':'))
+            .filter(|(k, _)| {
+                !k.starts_with(':') && (!s.run.template.planning || self.planning.earlier)
+            })
             .collect::<Vec<_>>();
         artifacts.sort_by_key(|(name, _)| Some(*name) != input);
         for (name, _) in artifacts {
-            card = card.child(ui::section_label(name.clone())).child(
+            card = card.child(ui::section_label(literal(name))).child(
                 div()
                     .debug_selector(|| "workflow-artifact".into())
                     .w_full()
@@ -391,7 +423,7 @@ impl WorkflowsView {
             .collect::<Vec<_>>()
             .join(" · ");
         card.child(ui::section_label(text(cx, "workflows.events")))
-            .child(history)
+            .child(literal(&history))
     }
 }
 
@@ -484,9 +516,15 @@ impl Render for WorkflowsView {
             for (i, run) in page.runs.iter().enumerate() {
                 let id = run.id.clone();
                 let row = ui::option_row(("run", i), self.selected.as_ref() == Some(&id))
-                    .aria_label(run.goal.clone())
+                    .aria_label(literal(&run.goal))
                     .flex_none()
-                    .child(div().flex_1().min_w_0().truncate().child(run.goal.clone()))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .child(literal(&run.goal)),
+                    )
                     .child(status(&run.status, cx))
                     .on_click(cx.listener(move |view, _, _, cx| {
                         view.pending = None;
@@ -509,6 +547,7 @@ impl Render for WorkflowsView {
                 && self.selected.as_ref() == Some(&snapshot.id)
             {
                 // Keep selection and scroll across polls, even when the sequence advances.
+                self.planning.prepare(snapshot, window, cx);
                 let drafts = publication::drafts(snapshot, cx);
                 self.artifacts.retain(|name, state| {
                     drafts
@@ -1051,6 +1090,139 @@ mod tests {
         assert!(cx.debug_bounds("workflow-detail").unwrap().top() > body.top());
         view.read_with(cx, |v, _| {
             assert_eq!(v.body_scroll.offset().y, gpui_kit::px(-50.))
+        });
+    }
+
+    fn planning(view: &mut WorkflowsView, extra: serde_json::Value) {
+        let mut raw = json!({"id":"a","seq":3,"artifacts":{},"attempts":{},"nextTurns":0,
+            "run":{"goal":"Plan","node":"gate","status":"waiting_approval","template":{
+            "entry":"gate","planning":true,"limits":{"maxAttemptsPerNode":3},"nodes":[
+            {"id":"gate","type":"agent","questions":true}]}}});
+        raw.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        let mut page = view.page.take().unwrap();
+        page.detail = Some((serde_json::from_value(raw).unwrap(), vec![]));
+        view.accept_page(page);
+    }
+
+    #[gpui_kit::test]
+    fn planning_questions_topics_and_required_note(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (view, cx) = cx.add_window_view(fixture);
+        for (kind, extra, selector) in [
+            (
+                "agent",
+                json!({"questions":["Why?","When?"]}),
+                "answers.submit-disabled",
+            ),
+            (
+                "items",
+                json!({"structured":{"list":{"items":[{"name":"API","complexity":"simple"}]}}}),
+                "workflow-topic",
+            ),
+            ("approval", json!({}), "rework-disabled"),
+        ] {
+            for poll in 0..2 {
+                cx.update(|_, cx| view.update(cx, |v,cx| {
+                    planning(v,extra.clone());
+                    let s = &mut v.page.as_mut().unwrap().detail.as_mut().unwrap().0;
+                    s.run.template.nodes[0] = serde_json::from_value(json!({"type":kind,"id":"gate","max":4,"input":"list","next":{"approved":"end","rework":"rev","cancel":"end"}})).unwrap();
+                    cx.notify();
+                }));
+                cx.run_until_parked();
+                cx.update(|window, cx| {
+                    _ = window.draw(cx);
+                });
+                if poll == 0 {
+                    assert!(cx.debug_bounds(selector).is_some(), "{selector}");
+                    cx.update(|window, cx| {
+                        view.update(cx, |v, cx| {
+                            for (f, _) in &v.planning.fields {
+                                f.update(cx, |f, cx| f.set_value("Edited", window, cx));
+                            }
+                            cx.notify();
+                        })
+                    });
+                } else {
+                    let (action, key, expected) = match kind {
+                        "agent" => ("answers.submit", "answers", json!(["Edited", "Edited"])),
+                        "items" => (
+                            "confirmed",
+                            "items",
+                            json!([{"name":"Edited","complexity":"simple"}]),
+                        ),
+                        _ => ("rework", "note", json!("Edited")),
+                    };
+                    assert!(cx.debug_bounds(action).is_some(), "{action}");
+                    view.read_with(cx, |v, cx| {
+                        let s = &v.page.as_ref().unwrap().detail.as_ref().unwrap().0;
+                        let params = v.planning.params(s, action, cx).unwrap();
+                        assert_eq!(Request::new(action, params).params[key], expected);
+                    });
+                }
+            }
+        }
+    }
+
+    #[gpui_kit::test]
+    fn planning_live_activity_and_retry(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (view, cx) = cx.add_window_view(fixture);
+        for count in 0..=1 {
+            cx.update(|_,cx| view.update(cx, |v,cx| {
+                planning(v,json!({"reason":"timeout","nextTurns":count,"fanouts":{"research":{"items":[{
+                    "name":"API","status":"failed","attempts":1,"reason":"bad",
+                    "activity":[vec![json!({"name":"repo_read","path":"src/x.rs"});count]]
+                }]}}}));
+                v.page.as_mut().unwrap().detail.as_mut().unwrap().0.run.status = "paused".into();
+                cx.notify();
+            }));
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                _ = window.draw(cx);
+            });
+            assert!(cx.debug_bounds("workflow-job").is_some());
+            assert_eq!(cx.debug_bounds("workflow-activity").is_some(), count > 0);
+            assert_eq!(cx.debug_bounds("runs.retry").is_some(), count > 0);
+        }
+    }
+
+    #[gpui_kit::test]
+    fn revision_keeps_literal_proposal(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (view, cx) = cx.add_window_view(fixture);
+        cx.simulate_resize(gpui_kit::size(gpui_kit::px(640.), gpui_kit::px(1600.)));
+        view.update(cx, |v, cx| {
+            planning(
+                v,
+                json!({"attempt":"a","feedback":"revise",
+                "structured":{"proposal":{"sections":[{"title":"One","brief":"Overview",
+                "body":"![literal](https://example.org)\u{1b}","executed":false}],
+                "phases":[{"title":"Two","depends_on":["one"]}]}}}),
+            );
+            v.page
+                .as_mut()
+                .unwrap()
+                .detail
+                .as_mut()
+                .unwrap()
+                .0
+                .run
+                .status = "running".into();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            _ = window.draw(cx);
+        });
+        assert!(cx.debug_bounds("workflow-section-body").is_some());
+        assert!(cx.debug_bounds("workflow-save").is_some());
+        view.read_with(cx, |v, cx| {
+            assert_eq!(
+                v.artifacts[":section0"].read(cx).text(),
+                "![literal](https://example.org)�"
+            );
         });
     }
 

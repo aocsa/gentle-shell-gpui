@@ -1,4 +1,8 @@
 //! Local workflow service v1.
+mod planning;
+#[cfg(test)]
+mod planning_tests;
+pub use planning::*;
 use serde::Deserialize;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -55,7 +59,9 @@ pub struct Param {
 pub struct Template {
     pub params: Option<Vec<Param>>,
     #[serde(default)]
-    pub repository: bool,
+    pub repository: Value,
+    #[serde(default)]
+    pub planning: bool,
     pub entry: String,
     pub nodes: Vec<Node>,
     pub limits: Limits,
@@ -80,6 +86,12 @@ pub struct Node {
     pub body: Option<String>,
     #[serde(rename = "maxRounds")]
     pub max_rounds: Option<u64>,
+    #[serde(default)]
+    pub questions: Value,
+    #[serde(default)]
+    pub branches: Value,
+    #[serde(default)]
+    pub max: Value,
     #[serde(default, deserialize_with = "routes")]
     pub next: BTreeMap<String, String>,
 }
@@ -110,6 +122,7 @@ impl Node {
 pub struct Repository {
     pub root: String,
     pub branch: String,
+    #[serde(default)]
     pub base: String,
     pub base_ref: Option<String>,
     pub head: String,
@@ -168,6 +181,25 @@ pub struct Snapshot {
     pub pushed: bool,
     #[serde(default)]
     pub structured: Value,
+    #[serde(default)]
+    pub questions: Vec<String>,
+    #[serde(default)]
+    pub history: Vec<Value>,
+    #[serde(default)]
+    pub notes: Vec<Value>,
+    pub feedback: Option<String>,
+    pub retry_reason: Option<String>,
+    #[serde(default)]
+    pub activity: BTreeMap<String, Value>,
+    #[serde(default)]
+    pub fanouts: BTreeMap<String, Value>,
+    #[serde(default)]
+    pub automatic: bool,
+    #[serde(default)]
+    pub pausing: bool,
+    pub next_turns: Option<u64>,
+    #[serde(default)]
+    pub estimate: Value,
     pub id: String,
     pub seq: u64,
     pub run: Run,
@@ -184,6 +216,10 @@ pub struct Event {
 }
 
 impl Template {
+    pub fn needs_repository(&self) -> bool {
+        self.repository == true || self.repository == "read"
+    }
+
     pub fn phases(&self) -> impl Iterator<Item = &Node> {
         self.nodes.iter().filter(|node| !node.next.is_empty())
     }
@@ -198,7 +234,7 @@ impl Template {
             }
             path.push(node.name());
             let Some(next) = node.body.as_ref().or_else(|| {
-                ["success", "approved", "clean", "publish"]
+                ["success", "approved", "confirmed", "clean", "publish"]
                     .iter()
                     .find_map(|key| node.next.get(*key))
             }) else {
@@ -254,10 +290,24 @@ impl Snapshot {
         (n > 0 && result["url"] == url).then_some((n, url))
     }
 
+    pub fn requires_note(&self) -> bool {
+        self.current().is_some_and(|n| {
+            n.r#type == "approval"
+                && n.next.contains_key("approved")
+                && n.next.contains_key("rework")
+        })
+    }
+
     pub fn actions(&self) -> Vec<&str> {
         let mut actions = Vec::new();
         let node = self.current();
         let kind = node.map_or("", |n| n.r#type.as_str());
+        if self.next_turns.is_some()
+            && self.publication.is_none()
+            && matches!(kind, "agent" | "fanout" | "items")
+        {
+            return self.planning_actions(kind);
+        }
         match self.run.status.as_str() {
             "paused" if kind == "publish" && self.reason.is_some() && self.attempt.is_none() => {
                 actions.push("runs.publish")

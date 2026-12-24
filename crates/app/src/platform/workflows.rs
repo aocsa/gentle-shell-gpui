@@ -145,3 +145,117 @@ mod unix {
         }
     }
 }
+type Files = std::collections::BTreeMap<String, String>;
+
+#[cfg(all(test, unix))]
+#[test]
+fn save_refuses_links_and_existing_targets() {
+    use std::os::unix::fs::symlink;
+    let dir = crate::TestDir::new();
+    let root = dir.0.canonicalize().unwrap();
+    let files = Files::from([
+        ("proposal/sections/01-plan.md".into(), "plan".into()),
+        ("request.md".into(), "goal".into()),
+    ]);
+    symlink(&root, root.join("alias")).unwrap();
+    assert!(save(&root.join("alias"), files.clone()).is_err());
+    assert!(!root.join("request.md").exists());
+    save(&root, files.clone()).unwrap();
+    assert!(save(&root, files).is_err());
+    assert_eq!(
+        std::fs::read_to_string(root.join("proposal/sections/01-plan.md")).unwrap(),
+        "plan"
+    );
+}
+
+#[cfg(not(unix))]
+pub fn save(_: &std::path::Path, _: Files) -> std::io::Result<()> {
+    Err(std::io::ErrorKind::Unsupported.into())
+}
+
+// Pin every parent by descriptor. Never change the GUI process's working directory.
+#[cfg(unix)]
+pub fn save(path: &std::path::Path, files: Files) -> std::io::Result<()> {
+    use std::{
+        ffi::CString,
+        fs::File,
+        io::{Error, ErrorKind, Write},
+        os::{
+            fd::{AsRawFd, FromRawFd},
+            unix::ffi::OsStrExt,
+        },
+        path::Component,
+    };
+    fn open(parent: &File, name: &CString, flags: i32) -> std::io::Result<File> {
+        // SAFETY: live descriptor and NUL-terminated leaf; openat returns a fresh owned fd.
+        let fd = unsafe {
+            libc::openat(
+                parent.as_raw_fd(),
+                name.as_ptr(),
+                flags | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+                0o600 as libc::c_int,
+            )
+        };
+        if fd < 0 {
+            return Err(Error::last_os_error());
+        }
+        // SAFETY: ownership is transferred exactly once.
+        Ok(unsafe { File::from_raw_fd(fd) })
+    }
+    if !path.is_absolute() || !files.keys().all(|p| gentle_core::workflows::export_path(p)) {
+        return Err(ErrorKind::InvalidInput.into());
+    }
+    let mut root = File::open("/")?;
+    for part in path.components() {
+        match part {
+            Component::RootDir => continue,
+            Component::Normal(name) => {
+                root = open(&root, &CString::new(name.as_bytes())?, libc::O_DIRECTORY)?
+            }
+            _ => return Err(ErrorKind::InvalidInput.into()),
+        }
+    }
+    for path in files.keys() {
+        let name = CString::new(path.split('/').next().unwrap())?;
+        let mut stat = std::mem::MaybeUninit::uninit();
+        // SAFETY: valid parent, leaf and writable stat; never inspect uninitialized data.
+        if unsafe {
+            libc::fstatat(
+                root.as_raw_fd(),
+                name.as_ptr(),
+                stat.as_mut_ptr(),
+                libc::AT_SYMLINK_NOFOLLOW,
+            )
+        } == 0
+        {
+            return Err(ErrorKind::AlreadyExists.into());
+        }
+        let error = Error::last_os_error();
+        if error.kind() != ErrorKind::NotFound {
+            return Err(error);
+        }
+    }
+    let mut dirs = std::collections::BTreeMap::new();
+    for (path, body) in files {
+        let (folder, leaf) = path.rsplit_once('/').unwrap_or(("", &path));
+        if !folder.is_empty() && !dirs.contains_key(folder) {
+            let mut dir = root.try_clone()?;
+            for part in folder.split('/') {
+                let name = CString::new(part)?;
+                // SAFETY: valid descriptor and NUL-terminated allowlisted component.
+                if unsafe { libc::mkdirat(dir.as_raw_fd(), name.as_ptr(), 0o700) } != 0 {
+                    return Err(Error::last_os_error());
+                }
+                dir = open(&dir, &name, libc::O_DIRECTORY)?;
+            }
+            dirs.insert(folder.to_owned(), dir);
+        }
+        open(
+            dirs.get(folder).unwrap_or(&root),
+            &CString::new(leaf)?,
+            libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL,
+        )?
+        .write_all(body.as_bytes())?;
+    }
+    Ok(())
+}

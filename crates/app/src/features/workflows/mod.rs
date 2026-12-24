@@ -10,6 +10,7 @@ use gentle_core::workflows::Ticket;
 
 mod editor;
 mod form;
+mod planning;
 mod view;
 
 struct Page {
@@ -68,7 +69,7 @@ impl Request {
             "gpui-{nonce:x}-{}",
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
-        let method = if action.starts_with("runs.") {
+        let method = if action.starts_with("runs.") || action == "answers.submit" {
             action
         } else {
             params["decision"] = json!(action);
@@ -82,6 +83,7 @@ impl Request {
 }
 
 pub struct WorkflowsView {
+    planning: planning::Planning,
     workspace: String,
     forms: std::collections::BTreeMap<(String, u64), form::Form>,
     body_scroll: ScrollHandle,
@@ -122,6 +124,7 @@ impl WorkflowsView {
             }
         });
         Self {
+            planning: Default::default(),
             workspace,
             forms: Default::default(),
             body_scroll: ScrollHandle::new(),
