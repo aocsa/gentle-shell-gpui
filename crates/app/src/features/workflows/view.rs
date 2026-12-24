@@ -1,4 +1,5 @@
 use super::*;
+mod publication;
 use crate::shared::{button::ActionButton, language::text, ui, ui::ScrollArea as _};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{Icon, Selectable as _, Sizable as _, h_flex, input::Textarea, v_flex};
@@ -77,7 +78,10 @@ impl WorkflowsView {
                 })),
         );
         let phases = page.template.main_path().join(" → ");
-        let disabled = self.sending
+        let form = &self.forms[&page.form_key()];
+        let valid = form.params(page, cx).is_some();
+        let disabled = !valid
+            || self.sending
             || self.failure.is_some()
             || self.choice.as_ref() != Some(&page.revision)
             || self.goal.read(cx).value().to_string().trim().is_empty();
@@ -85,7 +89,14 @@ impl WorkflowsView {
         let start = ActionButton::new("workflow-start")
             .primary()
             .small()
-            .label(text(cx, "workflows.start"))
+            .label(text(
+                cx,
+                if self.creating {
+                    "workflows.creating"
+                } else {
+                    "workflows.start"
+                },
+            ))
             .disabled(disabled)
             .debug_selector(move || {
                 if disabled {
@@ -97,10 +108,13 @@ impl WorkflowsView {
             })
             .on_click(cx.listener(move |view, event: &ClickEvent, window, cx| {
                 let goal = view.goal.read(cx).value().to_string();
-                if event.click_count() <= 1 && !goal.trim().is_empty() {
-                    let params =
-                        json!({"template":revision.slug,"version":revision.version,"goal":goal});
-                    view.send(Some(Request::new("runs.create", params)), window, cx);
+                if event.click_count() <= 1
+                    && !goal.trim().is_empty()
+                    && let Some(page) = &view.page
+                    && page.revision == revision
+                    && let Some(request) = view.forms[&page.form_key()].create(page, goal, cx)
+                {
+                    view.send(Some(request), window, cx);
                 }
             }));
         ui::card()
@@ -110,13 +124,24 @@ impl WorkflowsView {
             .child(ui::section_label(text(cx, "workflows.template")))
             .child(options)
             .child(div().text_color(ui::muted()).child(phases))
+            .when(
+                page.template.repository || page.template.params.is_some(),
+                |card| card.child(form.render(&page.template, cx)),
+            )
             .child(ui::section_label(text(cx, "workflows.goal")))
             .child(Textarea::new(&self.goal).h(rems(6.)))
             .child(
                 h_flex()
                     .gap_2()
                     .child(start)
-                    .child(div().flex_1().min_w_0().child(text(cx, "workflows.draft"))),
+                    .child(div().flex_1().min_w_0().child(text(
+                        cx,
+                        if page.template.repository {
+                            "workflows.pin"
+                        } else {
+                            "workflows.draft"
+                        },
+                    ))),
             )
     }
 
@@ -125,7 +150,14 @@ impl WorkflowsView {
         let confirm = self.confirm.as_ref().filter(|(seq, _)| *seq == s.seq);
         for action in s.actions() {
             let confirming = confirm.is_some_and(|(_, name)| name == action);
+            let ticket = s.ticket();
+            let publishing = action == "publish" && self.pending.is_some();
             let label = match action {
+                "publish" if publishing => "workflows.confirmPush",
+                "publish" => "workflows.github",
+                "runs.publish" => "workflows.reconcile",
+                "continue" => "workflows.continue",
+                "skip" => "workflows.skip",
                 "runs.step" => "workflows.step",
                 "runs.pause" => "workflows.pause",
                 "runs.resume" => "workflows.resume",
@@ -149,6 +181,28 @@ impl WorkflowsView {
                     if event.click_count() > 1 || view.selected.as_ref() != Some(&id) {
                         return;
                     }
+                    if action == "publish" {
+                        let Some(shown) = &ticket else {
+                            return;
+                        };
+                        if publishing {
+                            if let Some(request) = view.confirm_publication(shown) {
+                                view.send(Some(request), window, cx);
+                            }
+                        } else if view
+                            .page
+                            .as_ref()
+                            .and_then(|p| p.detail.as_ref()?.0.ticket())
+                            .as_ref()
+                            == Some(shown)
+                        {
+                            view.confirm = None;
+                            view.pending = ticket.clone();
+                            cx.notify();
+                        }
+                        return;
+                    }
+                    view.pending = None;
                     if matches!(action.as_str(), "runs.cancel" | "cancel") && !confirming {
                         view.confirm = Some((seq, action.clone()));
                         cx.notify();
@@ -162,13 +216,14 @@ impl WorkflowsView {
                 }));
             row = row.child(button);
         }
-        row.when(confirm.is_some(), |row| {
+        row.when(confirm.is_some() || self.pending.is_some(), |row| {
             row.child(
                 ActionButton::new("keep")
                     .small()
                     .label(text(cx, "workflows.keep"))
                     .on_click(cx.listener(|view, _, _, cx| {
                         view.confirm = None;
+                        view.pending = None;
                         cx.notify();
                     })),
             )
@@ -182,6 +237,7 @@ impl WorkflowsView {
             .p_3()
             .gap_2()
             .flex_none()
+            .min_w_0()
             .child(h_flex().child(status(&s.run.status, cx)))
             .when(s.attempt.is_some(), |card| {
                 card.child(
@@ -189,11 +245,15 @@ impl WorkflowsView {
                         .debug_selector(|| "workflow-working".into())
                         .gap_2()
                         .child(ui::spinner(gpui_kit::component::Size::Small, ui::info()))
-                        .child(format!(
-                            "{} · {}",
-                            text(cx, "workflows.working"),
-                            s.run.node
-                        )),
+                        .child(if s.current().is_some_and(|n| n.r#type == "publish") {
+                            text(cx, "workflows.publishing")
+                        } else {
+                            format!(
+                                "{} · {}",
+                                text(cx, "workflows.working"),
+                                s.current().map_or(s.run.node.as_str(), |n| n.name())
+                            )
+                        }),
                 )
             })
             .child(s.run.goal.clone())
@@ -207,7 +267,10 @@ impl WorkflowsView {
                 "workflows.pending"
             };
             let count = s.attempts.get(&node.id).copied().unwrap_or(0);
-            let mut phase = format!("{} · {}", node.id, text(cx, state));
+            let mut phase = format!("{} · {}", node.name(), text(cx, state));
+            if let Some(round) = s.run.rounds.get(&node.id) {
+                phase.push_str(&format!(" · {}: {round}", text(cx, "workflows.round")));
+            }
             if count > 0 {
                 phase.push_str(&format!(" · {}: {count}", text(cx, "workflows.attempts")));
             }
@@ -217,8 +280,16 @@ impl WorkflowsView {
         if s.run.status == "waiting_approval" {
             card = card.child(ui::section_label(text(cx, "workflows.review")));
         }
+        card = self.publication(card, s, cx);
+        if s.run.status == "waiting_approval" && s.current().is_some_and(|n| n.r#type == "loop") {
+            card = card.child(text(cx, "workflows.exhausted"));
+        }
         card = card.child(self.controls(s, cx));
-        let mut artifacts = s.artifacts.iter().collect::<Vec<_>>();
+        let mut artifacts = self
+            .artifacts
+            .iter()
+            .filter(|(k, _)| !k.starts_with(':'))
+            .collect::<Vec<_>>();
         artifacts.sort_by_key(|(name, _)| Some(*name) != input);
         for (name, _) in artifacts {
             card = card.child(ui::section_label(name.clone())).child(
@@ -280,9 +351,10 @@ impl Render for WorkflowsView {
         }
         let mut body = v_flex().gap_3().p_4().text_sm().text_color(ui::fg());
         if let Some(error) = self
-            .poll_error
+            .failure
             .as_ref()
-            .or_else(|| self.failure.as_ref().map(|f| &f.1))
+            .map(|f| &f.1)
+            .or(self.poll_error.as_ref())
         {
             let retry = ActionButton::new("retry")
                 .small()
@@ -313,8 +385,11 @@ impl Render for WorkflowsView {
                 );
         }
         if let Some(page) = &self.page {
+            self.forms
+                .entry(page.form_key())
+                .or_insert_with(|| form::Form::new(&page.template, &self.workspace, window, cx));
             body = body
-                .child(self.launcher(page, cx))
+                .child(self.launcher(page, cx).min_w_0())
                 .child(ui::section_label(text(cx, "workflows.runs")));
             let mut runs = v_flex()
                 .id("workflow-runs")
@@ -329,6 +404,7 @@ impl Render for WorkflowsView {
                     .child(div().flex_1().min_w_0().truncate().child(run.goal.clone()))
                     .child(status(&run.status, cx))
                     .on_click(cx.listener(move |view, _, _, cx| {
+                        view.pending = None;
                         view.selected = Some(id.clone());
                         view.generation += 1;
                         view.confirm = None;
@@ -346,13 +422,13 @@ impl Render for WorkflowsView {
                 && self.selected.as_ref() == Some(&snapshot.id)
             {
                 // Keep selection and scroll across polls, even when the sequence advances.
+                let drafts = publication::drafts(snapshot, cx);
                 self.artifacts.retain(|name, state| {
-                    snapshot
-                        .artifacts
+                    drafts
                         .get(name)
                         .is_some_and(|body| state.read(cx).text() == body.as_str())
                 });
-                for (name, body) in &snapshot.artifacts {
+                for (name, body) in &drafts {
                     self.artifacts.entry(name.clone()).or_insert_with(|| {
                         cx.new(|cx| {
                             TextareaState::new(window, cx)
@@ -385,7 +461,7 @@ mod tests {
     use gpui_kit::{Context, Modifiers, Task, TestAppContext, Window};
 
     fn fixture(window: &mut Window, cx: &mut Context<WorkflowsView>) -> WorkflowsView {
-        let mut view = WorkflowsView::new(window, cx);
+        let mut view = WorkflowsView::new(String::new(), window, cx);
         view._poll = Task::ready(());
         let template = json!({"entry":"gate","limits":{"maxAttemptsPerNode":1},
         "nodes":[{"id":"gate","input":"plan","next":{"approved":"yes","rejected":"no"}}]});
@@ -647,6 +723,168 @@ mod tests {
                 );
                 assert!(v.template_request("templates.publish", cx).is_none());
             });
+        });
+    }
+
+    fn publication(view: &mut WorkflowsView, node: &str, status: &str) {
+        let page = view.page.as_mut().unwrap();
+        let template = json!({"entry":"open-pr","limits":{"maxAttemptsPerNode":3},"nodes":[
+            {"id":"future","type":"unknown","extra":[],"next":{"success":"open-pr"}},
+            {"id":"open-pr","type":"approval","next":{"publish":"publish","rejected":"end"}},
+            {"id":"publish","type":"publish","next":{"success":"end"}}]});
+        page.detail.as_mut().unwrap().0 = serde_json::from_value(json!({
+            "id":"a","seq":3,"artifacts":{"review":"raw"},"attempts":{},"reason":"interrupted",
+            "structured":{"prepare":{"files":{"one":"first","two":"second"}},"review":{"findings":[{"severity":"blocking","where":"a","problem":"bad","fix":"good"}]}},
+            "publication":{"host":"github.com","repo":"a/b","remote":"origin","branch":"topic","head":"abc",
+                "base":"main","title":"Test","draft":true,"commits":1,"review":"skip","bodySha256":"digest"},
+            "publicationHash":"shown","publicationBody":"# Literal",
+            "run":{"template":template,"goal":"Review","node":node,"status":status}
+        })).unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn unknown_node_findings_and_publication_controls(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (view, cx) = cx.add_window_view(fixture);
+        cx.simulate_resize(gpui_kit::size(gpui_kit::px(640.), gpui_kit::px(1900.)));
+        for (node, status, expected) in [
+            (
+                "open-pr",
+                "waiting_approval",
+                vec!["publish", "rejected", "runs.pause", "runs.cancel"],
+            ),
+            ("publish", "paused", vec!["runs.publish", "runs.cancel"]),
+            ("future", "running", vec!["runs.cancel"]),
+        ] {
+            view.update(cx, |v, cx| {
+                publication(v, node, status);
+                cx.notify();
+            });
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                _ = window.draw(cx);
+            });
+            for action in [
+                "publish",
+                "approved",
+                "rejected",
+                "runs.pause",
+                "runs.resume",
+                "runs.step",
+                "runs.publish",
+                "runs.cancel",
+            ] {
+                assert_eq!(
+                    cx.debug_bounds(action).is_some(),
+                    expected.contains(&action),
+                    "{action}"
+                );
+            }
+            view.read_with(cx, |v, cx| {
+                assert_eq!(
+                    v.artifacts["prepare · one"].read(cx).value().as_ref(),
+                    "first"
+                );
+                assert_eq!(
+                    v.artifacts["prepare · two"].read(cx).value().as_ref(),
+                    "second"
+                );
+                assert_eq!(v.artifacts[":body"].read(cx).value().as_ref(), "# Literal");
+                let review = v.artifacts["review"].read(cx).value().to_string();
+                for word in ["blocking", "bad", "good"] {
+                    assert!(review.contains(word));
+                }
+            });
+        }
+    }
+
+    #[gpui_kit::test]
+    fn params_form(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            let mut v = fixture(window, cx);
+            v.page.as_mut().unwrap().template = serde_json::from_value(json!({
+                "entry":"a","limits":{"maxAttemptsPerNode":2},"nodes":[],"repository":true,
+                "params":[{"key":"base","label":"Base","type":"string","default":"main"},
+                    {"key":"draft","label":"Draft","type":"boolean","default":true},
+                    {"key":"count","label":"Count","type":"number","default":2}]
+            }))
+            .unwrap();
+            v
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            _ = window.draw(cx);
+        });
+        assert!(cx.debug_bounds("workflow-repository").is_some());
+        cx.update(|window, cx| {
+            view.update(cx, |v, cx| {
+                let page = v.page.as_ref().unwrap();
+                let form = &v.forms[&page.form_key()];
+                let repo = form.repository.as_ref().unwrap();
+                let path = if cfg!(windows) { r"C:\repo" } else { "/repo" };
+                repo.update(cx, |s, cx| s.set_value(path, window, cx));
+                form.fields[0].update(cx, |s, cx| s.set_value("topic", window, cx));
+                let request = form.create(page, "Goal".into(), cx).unwrap();
+                assert_eq!(request.params["repository"], path);
+                assert_eq!(
+                    request.params["params"],
+                    json!({"base":"topic","draft":true,"count":2})
+                );
+                #[cfg(unix)]
+                let error = Error::Service("unknown base".into());
+                #[cfg(not(unix))]
+                let error = Error::Invalid;
+                v.finish(request, Err(error), window, cx);
+                let page = v.page.take().unwrap();
+                v.accept_page(page);
+                let page = v.page.as_ref().unwrap();
+                assert_eq!(
+                    v.forms[&page.form_key()].fields[0]
+                        .read(cx)
+                        .value()
+                        .to_string(),
+                    "topic"
+                );
+                #[cfg(unix)]
+                assert_eq!(
+                    super::message(&v.failure.as_ref().unwrap().1, cx),
+                    "unknown base"
+                );
+            })
+        });
+    }
+
+    #[gpui_kit::test]
+    fn publish_twice_uses_displayed_hash_and_expires_on_refresh(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            let mut v = fixture(window, cx);
+            publication(&mut v, "open-pr", "waiting_approval");
+            v
+        });
+        cx.simulate_resize(gpui_kit::size(gpui_kit::px(640.), gpui_kit::px(1900.)));
+        cx.run_until_parked();
+        cx.update(|w, cx| {
+            _ = w.draw(cx);
+        });
+        let pos = cx.debug_bounds("publish").unwrap().center();
+        cx.simulate_click(pos, Modifiers::none());
+        cx.run_until_parked();
+        view.update(cx, |v, _| {
+            assert!(!v.sending);
+            let ticket = v.pending.clone().unwrap();
+            let req = v.confirm_publication(&ticket).unwrap();
+            assert_eq!(req.method, "approvals.respond");
+            assert_eq!(req.params["decision"], "publish");
+            assert_eq!(req.params["hash"], "shown");
+            assert_eq!(req.params["seq"], 3);
+            assert_eq!(req.params["id"], "a");
+            let mut page = v.page.take().unwrap();
+            page.detail.as_mut().unwrap().0.seq += 1;
+            v.accept_page(page);
+            assert!(v.pending.is_none());
+            assert!(v.confirm_publication(&ticket).is_none());
         });
     }
 

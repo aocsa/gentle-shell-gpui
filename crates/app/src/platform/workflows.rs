@@ -73,13 +73,13 @@ mod unix {
             return Err(Error::Unsafe);
         }
         let mut stream = UnixStream::connect(path)?;
-        let timeout = Some(Duration::from_secs(8));
+        let timeout = Some(Duration::from_secs(15));
         stream.set_write_timeout(timeout)?;
         stream.set_read_timeout(timeout)?;
         stream.write_all(line.as_bytes())?;
         let mut bytes = Vec::new();
         BufReader::new(stream)
-            .take(8 << 20)
+            .take(64 << 20)
             .read_until(b'\n', &mut bytes)?;
         if bytes.last() != Some(&b'\n') {
             return Err(Error::Invalid);

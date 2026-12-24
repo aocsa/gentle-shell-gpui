@@ -13,7 +13,12 @@ impl Workspace {
 
     pub(super) fn open_workflows(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         use crate::features::workflows::WorkflowsView;
-        let view = cx.new(|cx| WorkflowsView::new(window, cx));
+        let workspace = self
+            .space()
+            .and_then(|s| s.root.to_str())
+            .unwrap_or_default()
+            .to_owned();
+        let view = cx.new(|cx| WorkflowsView::new(workspace, window, cx));
         let subscription = cx.subscribe_in(&view, window, |this, _, _, window, cx| {
             this.close_overlay(window, cx);
         });

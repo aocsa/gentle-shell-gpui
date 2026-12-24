@@ -6,7 +6,10 @@ use gpui_kit::*;
 use serde_json::{Value, json};
 use std::time::Duration;
 
+use gentle_core::workflows::Ticket;
+
 mod editor;
+mod form;
 mod view;
 
 struct Page {
@@ -79,6 +82,10 @@ impl Request {
 }
 
 pub struct WorkflowsView {
+    workspace: String,
+    forms: std::collections::BTreeMap<(String, u64), form::Form>,
+    pending: Option<Ticket>,
+    creating: bool,
     editor: Option<editor::TemplateEditor>,
     goal: Entity<TextareaState>,
     artifacts: std::collections::BTreeMap<String, Entity<TextareaState>>,
@@ -98,7 +105,7 @@ pub struct Close;
 impl EventEmitter<Close> for WorkflowsView {}
 
 impl WorkflowsView {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(workspace: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let goal = cx.new(|cx| TextareaState::new(window, cx).auto_grow(3, 6));
         cx.subscribe(&goal, |_, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
@@ -112,6 +119,10 @@ impl WorkflowsView {
             }
         });
         Self {
+            workspace,
+            forms: Default::default(),
+            pending: None,
+            creating: false,
             editor: None,
             goal,
             artifacts: Default::default(),
@@ -167,9 +178,26 @@ impl WorkflowsView {
             }
             self.selected = Some(next.id.clone());
         }
+        if page.detail.as_ref().and_then(|(s, _)| s.ticket()) != self.pending {
+            self.pending = None;
+        }
         self.choice = Some(page.revision.clone());
         self.page = Some(page);
         self.poll_error = None;
+    }
+
+    fn confirm_publication(&self, shown: &Ticket) -> Option<Request> {
+        let snapshot = &self.page.as_ref()?.detail.as_ref()?.0;
+        if self.pending.as_ref() != Some(shown)
+            || snapshot.ticket().as_ref() != Some(shown)
+            || self.selected.as_ref() != Some(&shown.id)
+        {
+            return None;
+        }
+        Some(Request::new(
+            "publish",
+            json!({"id":shown.id,"seq":shown.seq,"hash":shown.hash}),
+        ))
     }
 
     fn begin(&mut self, request: Option<Request>) -> Option<Request> {
@@ -177,7 +205,24 @@ impl WorkflowsView {
             return None;
         }
         let request = request.or_else(|| self.failure.take().map(|f| f.0))?;
+        // A transport retry keeps its key, but never replays a publication
+        // against a different selection or a superseded gate.
+        if request.params["decision"] == "publish" || request.method == "runs.publish" {
+            let snapshot = &self.page.as_ref()?.detail.as_ref()?.0;
+            if self.selected.as_ref() != Some(&snapshot.id)
+                || request.params["id"] != snapshot.id
+                || request.params["seq"] != snapshot.seq
+                || (request.method == "runs.publish"
+                    && !snapshot.actions().contains(&"runs.publish"))
+                || (request.params["decision"] == "publish"
+                    && request.params["hash"] != snapshot.ticket()?.hash)
+            {
+                return None;
+            }
+        }
         self.generation += 1;
+        self.creating = request.method == "runs.create";
+        self.pending = None;
         self.sending = true;
         self.confirm = None;
         self.failure = None;
@@ -191,6 +236,7 @@ impl WorkflowsView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.creating = false;
         self.sending = false;
         match result {
             Ok(snapshot) => {

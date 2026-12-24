@@ -43,7 +43,19 @@ pub struct Summary {
 }
 
 #[derive(Deserialize)]
+pub struct Param {
+    pub key: String,
+    pub label: String,
+    pub description: Option<String>,
+    pub default: Value,
+    pub r#type: String,
+}
+
+#[derive(Deserialize)]
 pub struct Template {
+    pub params: Option<Vec<Param>>,
+    #[serde(default)]
+    pub repository: bool,
     pub entry: String,
     pub nodes: Vec<Node>,
     pub limits: Limits,
@@ -58,13 +70,80 @@ pub struct Limits {
 #[derive(Deserialize)]
 pub struct Node {
     pub id: String,
+    #[serde(default, deserialize_with = "optional_text")]
     pub input: Option<String>,
+    #[serde(default, deserialize_with = "optional_text")]
+    pub label: Option<String>,
     #[serde(default)]
+    pub r#type: String,
+    #[serde(default, deserialize_with = "optional_text")]
+    pub body: Option<String>,
+    #[serde(rename = "maxRounds")]
+    pub max_rounds: Option<u64>,
+    #[serde(default, deserialize_with = "routes")]
     pub next: BTreeMap<String, String>,
+}
+
+fn optional_text<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    Ok(Value::deserialize(d)?.as_str().map(str::to_owned))
+}
+
+fn routes<'de, D: serde::Deserializer<'de>>(d: D) -> Result<BTreeMap<String, String>, D::Error> {
+    Ok(match Value::deserialize(d)? {
+        Value::String(exit) => BTreeMap::from([("skip".into(), exit)]),
+        Value::Object(routes) => routes
+            .into_iter()
+            .filter_map(|(k, v)| Some((k, v.as_str()?.into())))
+            .collect(),
+        _ => BTreeMap::new(),
+    })
+}
+
+impl Node {
+    pub fn name(&self) -> &str {
+        self.label.as_deref().unwrap_or(&self.id)
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Repository {
+    pub root: String,
+    pub branch: String,
+    pub base: String,
+    pub base_ref: Option<String>,
+    pub head: String,
+    pub common_dir: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Publication {
+    pub host: String,
+    pub repo: String,
+    pub remote: String,
+    pub branch: String,
+    pub head: String,
+    pub base: String,
+    pub title: String,
+    pub draft: bool,
+    pub commits: u64,
+    pub review: String,
+    pub body_sha256: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Ticket {
+    pub id: String,
+    pub seq: u64,
+    pub hash: String,
 }
 
 #[derive(Deserialize)]
 pub struct Run {
+    pub repository: Option<Repository>,
+    #[serde(default)]
+    pub rounds: BTreeMap<String, u64>,
     pub goal: String,
     pub status: String,
     pub node: String,
@@ -72,7 +151,15 @@ pub struct Run {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Snapshot {
+    pub publication: Option<Publication>,
+    pub publication_hash: Option<String>,
+    pub publication_body: Option<String>,
+    #[serde(default)]
+    pub pushed: bool,
+    #[serde(default)]
+    pub structured: Value,
     pub id: String,
     pub seq: u64,
     pub run: Run,
@@ -95,17 +182,18 @@ impl Template {
 
     pub fn main_path(&self) -> Vec<&str> {
         let mut path = Vec::new();
+        let mut seen = BTreeSet::new();
         let mut at = &self.entry;
         while let Some(node) = self.phases().find(|n| n.id == *at) {
-            if path.contains(&node.id.as_str()) {
+            if !seen.insert(&node.id) {
                 break;
             }
-            path.push(node.id.as_str());
-            let Some(next) = node
-                .next
-                .get("success")
-                .or_else(|| node.next.get("approved"))
-            else {
+            path.push(node.name());
+            let Some(next) = node.body.as_ref().or_else(|| {
+                ["success", "approved", "clean", "publish"]
+                    .iter()
+                    .find_map(|key| node.next.get(*key))
+            }) else {
                 break;
             };
             at = next;
@@ -119,13 +207,74 @@ impl Snapshot {
         self.id == incoming.id && self.seq <= incoming.seq
     }
 
+    pub fn ticket(&self) -> Option<Ticket> {
+        let node = self.current()?;
+        if self.run.status != "waiting_approval"
+            || self.attempt.is_some()
+            || node.r#type != "approval"
+            || node.id != "open-pr"
+            || node.next.get("publish")? != "publish"
+            || self.publication.as_ref()?.host != "github.com"
+        {
+            return None;
+        }
+        self.publication_body.as_ref()?;
+        Some(Ticket {
+            id: self.id.clone(),
+            seq: self.seq,
+            hash: self.publication_hash.clone()?,
+        })
+    }
+
+    pub fn pull_request(&self) -> Option<(u64, String)> {
+        let p = self.publication.as_ref()?;
+        let (owner, repo) = p.repo.split_once('/')?;
+        if self.run.status != "completed"
+            || p.host != "github.com"
+            || [owner, repo].iter().any(|s| {
+                matches!(*s, "" | "." | "..")
+                    || !s
+                        .bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
+            })
+        {
+            return None;
+        }
+        let result: Value = serde_json::from_str(self.artifacts.get("publish")?).ok()?;
+        let n = result["number"].as_u64()?;
+        let url = format!("https://github.com/{}/pull/{n}", p.repo);
+        (n > 0 && result["url"] == url).then_some((n, url))
+    }
+
     pub fn actions(&self) -> Vec<&str> {
         let mut actions = Vec::new();
+        let node = self.current();
+        let kind = node.map_or("", |n| n.r#type.as_str());
         match self.run.status.as_str() {
+            "paused" if kind == "publish" && self.reason.is_some() && self.attempt.is_none() => {
+                actions.push("runs.publish")
+            }
+            "running" if !matches!(kind, "agent" | "") => {}
             "running" | "waiting_approval" if self.attempt.is_none() => {
                 if let Some(node) = self.current() {
                     if self.run.status == "waiting_approval" {
-                        actions.extend(node.next.keys().map(String::as_str));
+                        match kind {
+                            "loop" => actions.extend(["continue", "skip"]),
+                            "approval" | "" if node.next.contains_key("publish") => {
+                                if self.ticket().is_some() {
+                                    actions.push("publish");
+                                }
+                                if node.next.contains_key("rejected") {
+                                    actions.push("rejected");
+                                }
+                            }
+                            "approval" | "" => {
+                                actions.extend(node.next.keys().map(String::as_str).filter(|k| {
+                                    matches!(*k, "approved" | "rejected" | "rework" | "cancel")
+                                }))
+                            }
+                            _ => {}
+                        }
                     } else if self.attempts.get(&node.id).copied().unwrap_or(0)
                         < self.run.template.limits.attempts
                     {
@@ -165,7 +314,25 @@ impl Snapshot {
                 .nodes
                 .iter()
                 .find(|n| n.id == *at)
-                .and_then(|n| n.next.get(&event.kind))
+                .and_then(|n| {
+                    // Entering a loop automatically starts its body unless exhausted.
+                    if let Some(body) = &n.body
+                        && event.kind != "skip"
+                    {
+                        if event.kind == "continue" {
+                            return Some(body);
+                        }
+                        let step = self.run.template.nodes.iter().find(|n| n.id == *body)?;
+                        let next = step.next.get(&event.kind)?;
+                        done.insert(body.as_str());
+                        return Some(next);
+                    }
+                    n.next.get(if event.kind == "pr-created" {
+                        "success"
+                    } else {
+                        &event.kind
+                    })
+                })
             {
                 done.insert(at.as_str());
                 at = next;
@@ -209,6 +376,71 @@ mod tests {
         assert!(dirty(&draft, &original));
         assert!(dirty(&draft, "{"));
         assert_eq!(parse_draft("{\n  ?"), Err((2, 3)));
+    }
+
+    #[test]
+    fn loop_path_and_decisions() {
+        let mut s = snapshot();
+        s.run.template.nodes = serde_json::from_value(json!([
+            {"id":"draft","type":"loop","label":"Rounds","body":"review","next":"open-pr","maxRounds":2},
+            {"id":"review","next":{"clean":"open-pr","findings":"draft"}},
+            {"id":"open-pr","next":{"publish":"publish","rejected":"end"}},
+            {"id":"publish","type":"publish","next":{"success":"end"}}
+        ])).unwrap();
+        s.run.node = "draft".into();
+        assert_eq!(
+            s.run.template.main_path(),
+            ["Rounds", "review", "open-pr", "publish"]
+        );
+        assert_eq!(
+            s.actions(),
+            ["continue", "skip", "runs.pause", "runs.cancel"]
+        );
+    }
+
+    #[test]
+    fn publication_is_bound_to_gate_and_exact_github_url() {
+        let mut s = snapshot();
+        s.run.node = "open-pr".into();
+        s.run.template.nodes = serde_json::from_value(json!([
+            {"id":"open-pr","type":"approval","next":{"publish":"publish","rejected":"end"}},
+            {"id":"publish","type":"publish","next":{"success":"end"}}
+        ]))
+        .unwrap();
+        assert!(!s.actions().contains(&"publish"));
+        s.publication = Some(serde_json::from_value(json!({
+            "host":"github.com","repo":"a/b","branch":"topic","head":"abc","remote":"origin",
+            "base":"main","commits":2,"review":"clean","draft":true,"title":"PR","bodySha256":"abc"
+        })).unwrap());
+        s.publication_body = Some("text".into());
+        s.publication_hash = Some("first".into());
+        let shown = s.ticket().unwrap();
+        assert!(s.actions().contains(&"publish"));
+        s.seq += 1;
+        assert_ne!(s.ticket().unwrap(), shown);
+        s.seq -= 1;
+        s.publication_hash = Some("other".into());
+        assert_ne!(s.ticket().unwrap(), shown);
+        s.run.status = "paused".into();
+        s.run.node = "publish".into();
+        s.reason = Some("held".into());
+        assert_eq!(s.actions(), ["runs.publish", "runs.cancel"]);
+        assert!(s.ticket().is_none());
+        s.run.status = "completed".into();
+        for url in [
+            "https://github.com/a/b/pull/9",
+            "http://github.com/a/b/pull/9",
+            "https://github.com/x/b/pull/9",
+            "https://github.com/a/b/pull/10",
+            "https://github.com/a/b/pull/9?",
+        ] {
+            s.artifacts
+                .insert("publish".into(), json!({"number":9,"url":url}).to_string());
+            assert_eq!(
+                s.pull_request().is_some(),
+                url == "https://github.com/a/b/pull/9"
+            );
+        }
     }
 
     fn snapshot() -> Snapshot {

@@ -1,0 +1,170 @@
+use super::*;
+use crate::shared::{button::ActionButton, language::text, ui};
+use gpui_kit::component::{
+    Selectable as _, h_flex,
+    input::{Input, InputState},
+    v_flex,
+};
+
+impl Page {
+    pub(super) fn form_key(&self) -> (String, u64) {
+        (self.revision.slug.clone(), self.revision.version)
+    }
+}
+
+pub(super) struct Form {
+    pub(super) repository: Option<Entity<InputState>>,
+    pub(super) fields: Vec<Entity<InputState>>,
+}
+
+impl Form {
+    pub(super) fn new(
+        t: &Template,
+        workspace: &str,
+        window: &mut Window,
+        cx: &mut Context<WorkflowsView>,
+    ) -> Self {
+        let mut field = |value: String, label: String| {
+            let input = cx.new(|cx| {
+                InputState::new(window, cx)
+                    .placeholder(label)
+                    .default_value(value)
+            });
+            cx.subscribe(&input, |_, _, _: &InputEvent, cx| cx.notify())
+                .detach();
+            input
+        };
+        Self {
+            repository: t.repository.then(|| field(workspace.into(), String::new())),
+            fields: t
+                .params
+                .iter()
+                .flatten()
+                .map(|p| {
+                    field(
+                        p.default
+                            .as_str()
+                            .map(str::to_owned)
+                            .unwrap_or_else(|| p.default.to_string()),
+                        p.label.clone(),
+                    )
+                })
+                .collect(),
+        }
+    }
+
+    pub(super) fn create(&self, page: &Page, goal: String, cx: &App) -> Option<Request> {
+        let mut args = self.params(page, cx)?;
+        args["goal"] = goal.into();
+        Some(Request::new("runs.create", args))
+    }
+
+    pub(super) fn params(&self, page: &Page, cx: &App) -> Option<Value> {
+        let mut args = json!({"template":page.revision.slug,"version":page.revision.version});
+        if let Some(input) = &self.repository {
+            let path = input.read(cx).value().to_string();
+            if !std::path::Path::new(&path).is_absolute() {
+                return None;
+            }
+            args["repository"] = path.into();
+        }
+        if let Some(specs) = &page.template.params {
+            let mut values = json!({});
+            for (p, input) in specs.iter().zip(&self.fields) {
+                let raw = input.read(cx).value().to_string();
+                values[&p.key] = match p.r#type.as_str() {
+                    "boolean" => raw.parse::<bool>().ok()?.into(),
+                    "number" => raw.trim().parse::<serde_json::Number>().ok()?.into(),
+                    "string" => raw.into(),
+                    _ => return None,
+                };
+            }
+            args["params"] = values;
+        }
+        Some(args)
+    }
+
+    pub(super) fn render(&self, t: &Template, cx: &Context<WorkflowsView>) -> Div {
+        let mut column = v_flex().gap_2();
+        if let Some(repo) = &self.repository {
+            let field = repo.clone();
+            let label = text(cx, "workflows.repository");
+            let pick = ActionButton::new("workflow-pick")
+                .small()
+                .label(text(cx, "workspace.open_folder"))
+                .on_click(cx.listener(move |_, _, window, cx| {
+                    let field = field.clone();
+                    let paths = cx.prompt_for_paths(PathPromptOptions {
+                        files: false,
+                        directories: true,
+                        multiple: false,
+                        prompt: None,
+                    });
+                    cx.spawn_in(window, async move |this, cx| {
+                        if let Ok(Ok(Some(mut paths))) = paths.await
+                            && let Some(path) = paths.pop()
+                            && let Some(path) = path.to_str()
+                        {
+                            _ = this.update_in(cx, |_, window, cx| {
+                                field.update(cx, |s, cx| s.set_value(path.to_owned(), window, cx))
+                            });
+                        }
+                    })
+                    .detach();
+                }));
+            column = column
+                .child(
+                    h_flex()
+                        .flex_wrap()
+                        .gap_2()
+                        .child(label.clone())
+                        .child(pick),
+                )
+                .child(
+                    div()
+                        .id("workflow-repository")
+                        .aria_label(label)
+                        .debug_selector(|| "workflow-repository".into())
+                        .child(Input::new(repo)),
+                );
+        }
+        for (i, (p, input)) in t.params.iter().flatten().zip(&self.fields).enumerate() {
+            column = column.child(p.label.clone()).children(
+                p.description
+                    .clone()
+                    .map(|d| div().text_color(ui::muted()).child(d)),
+            );
+            if p.r#type == "boolean" {
+                let enabled = input.read(cx).value().as_ref() == "true";
+                let field = input.clone();
+                let value = text(
+                    cx,
+                    if enabled {
+                        "workflows.yes"
+                    } else {
+                        "workflows.no"
+                    },
+                );
+                column = column.child(
+                    ActionButton::new(("workflow-toggle", i))
+                        .small()
+                        .selected(enabled)
+                        .aria_label(format!("{}: {value}", p.label))
+                        .label(value)
+                        .on_click(cx.listener(move |_, _, window, cx| {
+                            field
+                                .update(cx, |s, cx| s.set_value((!enabled).to_string(), window, cx))
+                        })),
+                );
+            } else {
+                column = column.child(
+                    div()
+                        .id(("workflow-field", i))
+                        .aria_label(p.label.clone())
+                        .child(Input::new(input)),
+                );
+            }
+        }
+        column
+    }
+}

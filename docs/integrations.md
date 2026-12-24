@@ -762,6 +762,16 @@ step requests one potentially billable model turn for text drafts, not repositor
 edits. Review the artifact before deciding. Closing the overlay or app stops
 polling, not the service or its runs.
 
+For **Push & open PR**, select the repository's absolute worktree root and
+check the base branch and draft setting. Start pins committed changes; check
+the resolved Git directory before requesting a turn. If review runs out of
+rounds, request more model turns or explicitly accept the outstanding issues.
+Inspect the repository, branch, commits, title and body before **Publish to
+GitHub**, then confirm the destination. All commits in the range become visible
+to repository readers. Neither cancellation nor this tool can undo a push.
+If publication pauses, **Check GitHub and continue** checks existing effects
+and can finish the push and pull request. A confirmed push alone is not a PR.
+
 **Edit template** opens the latest revision. Fork a read-only built-in under
 a unique slug, or edit a custom template directly. The JSON draft already
 increments `version`. **Validate** checks it without saving. **Publish** selects
