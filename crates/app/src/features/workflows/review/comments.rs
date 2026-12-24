@@ -1,0 +1,348 @@
+use super::*;
+
+const PAGE: usize = 12;
+impl Review {
+    pub fn edit(&mut self, c: &Value, w: &mut Window, cx: &mut Cx) {
+        self.editing = Some(c.clone());
+        for key in ["title", "body", "severity", "file", "line", "side"] {
+            self.fields.remove(key);
+            let value = match key {
+                "severity" if c.is_null() => "minor",
+                "side" => "RIGHT",
+                _ => field(c, key),
+            };
+            self.input(key, value, w, cx);
+        }
+    }
+    fn save(&self, c: &Value, cx: &App) -> Option<(&'static str, Value)> {
+        let mut args = json!({"id":self.key.0,"revision":c["revision"],"comment":c["id"]});
+        for k in ["title", "body", "severity"] {
+            let value = self.value(k, cx);
+            if value.trim().is_empty() {
+                return None;
+            }
+            args[k] = value.into();
+        }
+        if c.is_null() {
+            let file = self.value("file", cx);
+            let n = self.value("line", cx);
+            args["revision"] = json!(0);
+            args["file"] = json!((!file.is_empty()).then_some(&file));
+            args["line"] = Value::Null;
+            if !n.is_empty() {
+                if file.is_empty() {
+                    return None;
+                }
+                args["line"] = json!(n.parse::<u64>().ok()?);
+                args["side"] = self.value("side", cx).into();
+            }
+            return Some(("comments.add", args));
+        }
+        Some(("comments.edit", args))
+    }
+    fn editor(&self, c: &Value, cx: &Cx) -> Div {
+        let mut d = v_flex().gap_1().min_w_0().p_2().bg(ui::well());
+        if c.is_null() {
+            for (key, label) in [
+                ("file", "workflows.prFile"),
+                ("line", "workflows.prLine"),
+                ("side", "workflows.side"),
+            ] {
+                d = d.child(self.entry(key, text(cx, label)));
+            }
+        }
+        for (key, label) in [
+            ("title", "workflows.draftTitle"),
+            ("body", "workflows.prBody"),
+            ("severity", "workflows.severity"),
+        ] {
+            d = d.child(self.entry(key, text(cx, label)));
+        }
+        let current = conflict(c, &self.rows);
+        if let Some(row) = current {
+            let latest = row.clone();
+            d = d.child(
+                v_flex()
+                    .debug_selector(|| "pr-conflict".into())
+                    .child(text(cx, "workflows.staleComment"))
+                    .child(line(row, "severity"))
+                    .child(line(row, "title"))
+                    .child(line(row, "body"))
+                    .child(h_flex().child(button(
+                        cx,
+                        "pr-rebase",
+                        text(cx, "workflows.rebase"),
+                        move |v, _, _| v.pr.editing = Some(latest.clone()),
+                    ))),
+            );
+        }
+        d.child(
+            h_flex()
+                .gap_2()
+                .flex_wrap()
+                .child(
+                    button(
+                        cx,
+                        "pr-save",
+                        text(cx, "workflows.saveDraft"),
+                        |v, w, cx| {
+                            if let Some(c) = &v.pr.editing
+                                && conflict(c, &v.pr.rows).is_none()
+                                && let Some((method, args)) = v.pr.save(c, cx)
+                            {
+                                v.send(Some(Request::new(method, args)), w, cx);
+                            }
+                        },
+                    )
+                    .disabled(current.is_some() || self.save(c, cx).is_none()),
+                )
+                .child(button(
+                    cx,
+                    "pr-discard",
+                    text(cx, "workflows.back"),
+                    |v, _, _| v.pr.editing = None,
+                )),
+        )
+    }
+    fn problems(&self, s: &Snapshot, cx: &Cx) -> Div {
+        let mut d = v_flex().gap_2().child(names(&s.review["problems"]));
+        for f in list(&self.coverage["withheld"]) {
+            d = d.child(format!(
+                "{}: {} · {}",
+                text(cx, "workflows.withheld"),
+                line(f, "path"),
+                line(f, "reason")
+            ));
+        }
+        d = d.child(format!(
+            "{}: {}",
+            text(cx, "workflows.unaccounted"),
+            names(&self.coverage["unaccounted"])
+        ));
+        for item in list(&self.coverage["items"]) {
+            d = d.child(format!(
+                "{} #{} · {}",
+                line(item, "role"),
+                item["section"],
+                names(&item["problems"])
+            ));
+            for (key, label) in [
+                ("files", "workflows.assigned"),
+                ("missing", "workflows.missing"),
+            ] {
+                d = d.child(format!("{}: {}", text(cx, label), names(&item[key])));
+            }
+        }
+        d
+    }
+    pub(super) fn comments(&self, s: &Snapshot, cx: &Cx) -> Div {
+        let editable = s.gate("review") && self.editing.is_none();
+        let mut row = h_flex().gap_2().flex_wrap();
+        for (i, key) in [
+            "workflows.active",
+            "workflows.removed",
+            "workflows.problems",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            row = row.child(
+                button(
+                    cx,
+                    format!("pr-filter-{i}"),
+                    text(cx, key),
+                    move |v, _, _| {
+                        v.pr.filter = i;
+                        v.pr.page = 0;
+                    },
+                )
+                .selected(self.filter == i),
+            );
+        }
+        if editable {
+            row = row.child(button(
+                cx,
+                "pr-add",
+                text(cx, "workflows.addComment"),
+                |v, w, cx| {
+                    v.drop_post();
+                    v.pr.edit(&Value::Null, w, cx);
+                },
+            ));
+        }
+        let mut d = v_flex().min_w_0().gap_2().child(row);
+        if let Some(c) = &self.editing
+            && s.gate("review")
+        {
+            d = d.child(self.editor(c, cx));
+        }
+        if self.filter == 2 {
+            return d.child(self.problems(s, cx));
+        }
+        let removed = self.filter == 1;
+        let all = comments(&self.rows, removed);
+        let pages = all.len().div_ceil(PAGE).max(1);
+        let page = self.page.min(pages - 1);
+        if pages > 1 {
+            d = d.child(
+                h_flex()
+                    .gap_2()
+                    .child(
+                        button(
+                            cx,
+                            "pr-prev",
+                            text(cx, "workflows.prevPage"),
+                            move |v, _, _| v.pr.page = page.saturating_sub(1),
+                        )
+                        .disabled(page == 0),
+                    )
+                    .child(format!("{} / {pages}", page + 1))
+                    .child(
+                        button(
+                            cx,
+                            "pr-next",
+                            text(cx, "workflows.nextPage"),
+                            move |v, _, _| v.pr.page = page + 1,
+                        )
+                        .disabled(page + 1 >= pages),
+                    ),
+            );
+        }
+        let mut group = None;
+        for c in all.into_iter().skip(page * PAGE).take(PAGE) {
+            let p = &c["placement"];
+            let path = field(p, "file");
+            if group != Some(path) {
+                group = Some(path);
+                d = d.child(ui::section_label(if path.is_empty() {
+                    text(cx, "workflows.general")
+                } else {
+                    literal(path)
+                }));
+                if !path.is_empty() {
+                    let key = path.to_owned();
+                    d = d.child(
+                        h_flex().child(
+                            button(
+                                cx,
+                                format!("pr-diff-{}", c["id"]),
+                                text(cx, "workflows.diff"),
+                                move |v, _, cx| {
+                                    let r = &mut v.pr;
+                                    r.diff = Value::Null;
+                                    if key == r.open {
+                                        r.open.clear();
+                                        return;
+                                    }
+                                    r.open = key.clone();
+                                    let path = key.clone();
+                                    r.query(
+                                        cx,
+                                        0,
+                                        move |id| context(&id, Some(&path)),
+                                        |v, data, _| v.pr.diff = data,
+                                    );
+                                },
+                            )
+                            .selected(self.open == path),
+                        ),
+                    );
+                }
+            }
+            let id = c["id"].clone();
+            let mut card = v_flex()
+                .gap_1()
+                .min_w_0()
+                .bg(ui::well())
+                .p_2()
+                .child(format!(
+                    "#{id} · {} {} {} · {}",
+                    line(c, "severity"),
+                    line(p, "side"),
+                    place(p),
+                    names(&c["roles"])
+                ))
+                .child(
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(line(c, "title")),
+                )
+                .child(line(c, "body"));
+            if let Some((context, changes)) = excerpt(&self.diff, c) {
+                card = card.child(literal(&context));
+                for (before, after) in changes {
+                    card = card
+                        .child(
+                            div()
+                                .text_color(ui::danger())
+                                .child(format!("− {}", literal(&before))),
+                        )
+                        .child(
+                            div()
+                                .text_color(ui::success())
+                                .child(format!("+ {}", literal(&after))),
+                        );
+                }
+            }
+            let history = list(&c["history"]);
+            let show = self.history == id;
+            for h in history.iter().rev().take(if show {
+                history.len()
+            } else {
+                usize::from(removed)
+            }) {
+                card = card.child(format!(
+                    "{} · {} · {}",
+                    line(h, "stage"),
+                    line(h, "state"),
+                    line(h, "note")
+                ));
+            }
+            let mut buttons = h_flex().gap_2().flex_wrap();
+            if safe_link(&s.pull_request, field(c, "url")) {
+                let url = line(c, "url");
+                buttons = buttons.child(button(
+                    cx,
+                    format!("pr-comment-{id}"),
+                    text(cx, "workflows.openReview"),
+                    move |_, _, cx| cx.open_url(&url),
+                ));
+            }
+            if editable {
+                if !removed {
+                    let draft = c.clone();
+                    buttons = buttons.child(button(
+                        cx,
+                        format!("pr-edit-{id}"),
+                        text(cx, "workflows.editComment"),
+                        move |v, w, cx| {
+                            v.drop_post();
+                            v.pr.edit(&draft, w, cx);
+                            v.reveal_detail = true;
+                        },
+                    ));
+                }
+                let args = json!({"id":s.id,"comment":id,"revision":c["revision"]});
+                let (method, label) = if removed {
+                    ("comments.restore", "workflows.restore")
+                } else {
+                    ("comments.delete", "workflows.delete")
+                };
+                buttons = buttons.child(button(
+                    cx,
+                    format!("{method}-{id}"),
+                    text(cx, label),
+                    move |v, w, cx| v.send(Some(Request::new(method, args.clone())), w, cx),
+                ));
+            }
+            buttons = buttons.child(button(
+                cx,
+                format!("pr-history-{id}"),
+                text(cx, "workflows.commentHistory"),
+                move |v, _, _| v.pr.history = if show { Value::Null } else { id.clone() },
+            ));
+            d = d.child(card.child(buttons));
+        }
+        d
+    }
+}

@@ -92,7 +92,10 @@ impl WorkflowsView {
         );
         let phases = page.template.main_path().join(" → ");
         let form = &self.forms[&page.form_key()];
-        let valid = form.params(page, cx).is_some();
+        let pull = page.template.repository == "pull-request";
+        let valid = form.params(page, cx).is_some()
+            && (!pull
+                || gentle_core::workflows::review::valid_pull(self.goal.read(cx).value().as_ref()));
         let disabled = !valid
             || self.sending
             || self.failure.is_some()
@@ -141,15 +144,31 @@ impl WorkflowsView {
                 page.template.needs_repository() || page.template.params.is_some(),
                 |card| card.child(form.render(&page.template, cx)),
             )
-            .child(ui::section_label(text(cx, "workflows.goal")))
-            .child(Textarea::new(&self.goal).h(rems(6.)))
+            .child(ui::section_label(text(
+                cx,
+                if pull {
+                    "workflows.prRef"
+                } else {
+                    "workflows.goal"
+                },
+            )))
+            .child(Textarea::new(&self.goal).h(if pull { rems(3.) } else { rems(6.) }))
+            .when(pull && !valid, |c| {
+                c.child(
+                    div()
+                        .text_color(ui::warning())
+                        .child(text(cx, "workflows.example")),
+                )
+            })
             .child(
                 h_flex()
                     .gap_2()
                     .child(start)
                     .child(div().flex_1().min_w_0().child(text(
                         cx,
-                        if page.template.repository == "read" {
+                        if pull {
+                            "workflows.noTurn"
+                        } else if page.template.repository == "read" {
                             "workflows.readOnly"
                         } else if page.template.needs_repository() {
                             "workflows.pin"
@@ -176,6 +195,10 @@ impl WorkflowsView {
             let label = match action {
                 "publish" if publishing => "workflows.github",
                 "publish" => "workflows.reviewPublication",
+                "review.reconcile" => "workflows.reconcile",
+                "runs.step" if s.current().is_some_and(|n| n.r#type == "pull-request") => {
+                    "workflows.readPr"
+                }
                 "runs.publish" => "workflows.reconcile",
                 "continue" => "workflows.continue",
                 "skip" => "workflows.skip",
@@ -207,6 +230,7 @@ impl WorkflowsView {
             };
             let mut caption = text(cx, label);
             if matches!(action.as_str(), "runs.step" | "runs.retry")
+                && !s.current().is_some_and(|n| n.r#type == "pull-request")
                 && let Some(turns) = s.next_turns
             {
                 let unit = if turns == 1 {
@@ -227,6 +251,9 @@ impl WorkflowsView {
                 .on_click(cx.listener(move |view, event: &ClickEvent, window, cx| {
                     if event.click_count() > 1 || view.selected.as_ref() != Some(&id) {
                         return;
+                    }
+                    if action == "runs.cancel" {
+                        view.pr.confirmed = None;
                     }
                     if action == "publish" {
                         let Some(shown) = &ticket else {
@@ -286,7 +313,7 @@ impl WorkflowsView {
                 }
             }
         }
-        let keep = confirm.is_some() || self.pending.is_some();
+        let keep = confirm.is_some() || self.pending.is_some() && s.publication.is_some();
         let row = row.when(keep, |row| {
             row.child(
                 ActionButton::new("keep")
@@ -307,7 +334,7 @@ impl WorkflowsView {
 
     // One-shot anchors for selection, creation, review and new input requests.
     // Arm the final action only after a frame has placed the gate in view.
-    fn reveal(&self, ticket: Option<Ticket>, cx: &Context<Self>) -> impl IntoElement {
+    pub(super) fn reveal(&self, ticket: Option<Ticket>, cx: &Context<Self>) -> impl IntoElement {
         let scroll = self.body_scroll.clone();
         let weak = cx.entity().downgrade();
         canvas(
@@ -371,6 +398,9 @@ impl WorkflowsView {
                         literal(&p.branch)
                     )),
             );
+        }
+        if s.run.template.repository == "pull-request" {
+            bar = bar.child(self.review_bar(s, cx));
         }
         bar.child(self.controls(s, cx))
     }
@@ -516,6 +546,7 @@ impl Render for WorkflowsView {
                         view.review = None;
                         view.reveal_detail = true;
                         view.launcher_open = false;
+                        view.pr.invalidate();
                         view.selected = Some(id.clone());
                         view.generation += 1;
                         view.confirm = None;
@@ -557,8 +588,13 @@ impl Render for WorkflowsView {
                     && !typing
                     && !self.reveal_detail
                     && matches!(run.status.as_str(), "waiting_approval" | "paused");
+                self.pr.prepare(snapshot, window, cx);
                 self.planning.prepare(snapshot, window, cx);
-                let drafts = publication::drafts(snapshot, cx);
+                let drafts = if snapshot.run.template.repository == "pull-request" {
+                    Default::default()
+                } else {
+                    publication::drafts(snapshot, cx)
+                };
                 self.artifacts.retain(|name, state| {
                     drafts
                         .get(name)
@@ -615,6 +651,33 @@ impl Render for WorkflowsView {
 mod tests {
     use super::{Error, Page, Request, Revision, WorkflowsView, json};
     use gpui_kit::{Context, Modifiers, Task, TestAppContext, Window};
+
+    mod review_tests {
+        include!("review_tests.rs");
+    }
+
+    #[gpui_kit::test]
+    fn held_post_only_reconciles_or_cancels(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let mut view = fixture(window, cx);
+            view.page.as_mut().unwrap().detail.as_mut().unwrap().0 = serde_json::from_value(json!({
+                "id":"a","seq":4,"artifacts":{},"attempts":{},"posting":{"phase":"pending"},
+                "run":{"template":{"entry":"review","repository":"pull-request","limits":{"maxAttemptsPerNode":3},
+                "nodes":[{"id":"review","type":"review-gate"}]},"goal":"Review","node":"review","status":"paused"}
+            })).unwrap();
+            view
+        });
+        cx.update(|window, cx| {
+            _ = window.draw(cx);
+        });
+        for id in ["review.reconcile", "runs.cancel"] {
+            assert!(cx.debug_bounds(id).is_some(), "{id}");
+        }
+        for id in ["runs.retry", "runs.continue", "review.post"] {
+            assert!(cx.debug_bounds(id).is_none());
+        }
+    }
 
     fn fixture(window: &mut Window, cx: &mut Context<WorkflowsView>) -> WorkflowsView {
         let mut view = WorkflowsView::new(String::new(), window, cx);

@@ -2,6 +2,9 @@
 mod planning;
 #[cfg(test)]
 mod planning_tests;
+pub mod review;
+#[cfg(test)]
+mod review_tests;
 pub use planning::*;
 use serde::Deserialize;
 use serde_json::Value;
@@ -179,6 +182,13 @@ pub struct Run {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Snapshot {
+    #[serde(default)]
+    pub pull_request: Value,
+    #[serde(default)]
+    pub review: Value,
+    #[serde(default)]
+    pub posting: Value,
+    pub progress: Option<String>,
     pub publication: Option<Publication>,
     pub publication_hash: Option<String>,
     pub publication_body: Option<String>,
@@ -323,6 +333,11 @@ impl Snapshot {
         let mut actions = Vec::new();
         let node = self.current();
         let kind = node.map_or("", |n| n.r#type.as_str());
+        if self.run.template.repository == "pull-request"
+            && let Some(actions) = self.review_actions(kind)
+        {
+            return actions;
+        }
         if self.next_turns.is_some()
             && self.publication.is_none()
             && matches!(kind, "agent" | "fanout" | "items")

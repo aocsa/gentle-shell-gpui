@@ -11,6 +11,7 @@ use gentle_core::workflows::Ticket;
 mod editor;
 mod form;
 mod planning;
+mod review;
 mod view;
 
 struct Page {
@@ -69,7 +70,11 @@ impl Request {
             "gpui-{nonce:x}-{}",
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
-        let method = if action.starts_with("runs.") || action == "answers.submit" {
+        let method = if action.starts_with("runs.")
+            || action.starts_with("review.")
+            || action.starts_with("comments.")
+            || action == "answers.submit"
+        {
             action
         } else {
             params["decision"] = json!(action);
@@ -83,6 +88,7 @@ impl Request {
 }
 
 pub struct WorkflowsView {
+    pr: review::Review,
     planning: planning::Planning,
     workspace: String,
     forms: std::collections::BTreeMap<(String, u64), form::Form>,
@@ -128,6 +134,7 @@ impl WorkflowsView {
             }
         });
         Self {
+            pr: Default::default(),
             planning: Default::default(),
             workspace,
             forms: Default::default(),
@@ -195,7 +202,10 @@ impl WorkflowsView {
             }
             self.selected = Some(next.id.clone());
         }
-        let ticket = page.detail.as_ref().and_then(|(s, _)| s.ticket());
+        let ticket = page.detail.as_ref().and_then(|(s, _)| {
+            s.ticket()
+                .or_else(|| s.post_ticket(&self.pr.payload, self.pr.event))
+        });
         if ticket != self.review {
             self.review = None;
         }
@@ -225,7 +235,18 @@ impl WorkflowsView {
         if self.sending {
             return None;
         }
+        let retry = request.is_none();
         let request = request.or_else(|| self.failure.take().map(|f| f.0))?;
+        if retry && request.method.starts_with("review.") {
+            return None;
+        }
+        if request.method == "review.post"
+            && (self.pending.as_ref() != self.pr.confirmed.as_ref()
+                || self.pending.as_ref()?.hash != request.params["hash"])
+        {
+            return None;
+        }
+        self.pr.invalidate();
         // A transport retry keeps its key, but never replays a publication
         // against a different selection or a superseded gate.
         if request.params["decision"] == "publish" || request.method == "runs.publish" {
@@ -267,6 +288,12 @@ impl WorkflowsView {
                 {
                     self.goal.update(cx, |s, cx| s.set_value("", window, cx));
                 }
+                if request.method == "review.choose" {
+                    self.pr.event = "";
+                }
+                if matches!(request.method.as_str(), "comments.edit" | "comments.add") {
+                    self.pr.editing = None;
+                }
                 self.reveal_detail = request.method == "runs.create";
                 if self.reveal_detail {
                     self.launcher_open = false;
@@ -280,6 +307,12 @@ impl WorkflowsView {
                 {
                     page.detail = Some((snapshot, Vec::new()));
                 }
+            }
+            Err(error)
+                if request.method.starts_with("review.")
+                    || request.method.starts_with("comments.") =>
+            {
+                self.pr.error = Some(error);
             }
             Err(error) => self.failure = Some((request, error)),
         }

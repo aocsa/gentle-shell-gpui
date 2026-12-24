@@ -69,12 +69,17 @@ impl WorkflowsView {
         details: bool,
         cx: &Context<Self>,
     ) -> Div {
-        for (node, group) in &s.fanouts {
+        let review = !s.review.is_null();
+        let mut groups: Vec<_> = s.fanouts.iter().collect();
+        if review {
+            groups.sort_by_key(|(id, _)| s.run.template.nodes.iter().position(|n| &n.id == *id));
+        }
+        for (node, group) in groups {
             for job in list(&group["items"]) {
                 let live = (node == &s.run.node
                     && matches!(field(job, "status"), "running" | "pending"))
                     || (s.run.status == "paused" && job["status"] == "failed");
-                if !details && !live {
+                if !(details || live || review && s.run.status == "running") {
                     continue;
                 }
                 let state = match field(job, "status") {

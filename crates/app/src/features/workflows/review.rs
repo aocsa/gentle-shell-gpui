@@ -1,0 +1,387 @@
+use super::*;
+use crate::shared::{button::ActionButton, language::text, ui};
+use gentle_core::workflows::{field, list, literal, review::*};
+use gpui_kit::component::{Selectable as _, h_flex, input::Textarea, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
+use std::collections::{BTreeMap, BTreeSet};
+
+mod choose;
+mod comments;
+mod post;
+
+type Cx<'a> = Context<'a, WorkflowsView>;
+#[derive(Default)]
+pub(super) struct Review {
+    pub key: (String, u64),
+    pub catalog: Value,
+    pub paths: Vec<String>,
+    pub selected: BTreeSet<String>,
+    exclude: BTreeSet<String>,
+    joined: bool,
+    pub preview: Value,
+    fields: BTreeMap<String, Entity<TextareaState>>,
+    pub rows: Value,
+    coverage: Value,
+    filter: usize,
+    page: usize,
+    history: Value,
+    pub editing: Option<Value>,
+    diff: Value,
+    open: String,
+    pub event: &'static str,
+    pub payload: Value,
+    summary: String,
+    pub confirmed: Option<Ticket>,
+    expanded: bool,
+    pub error: Option<Error>,
+    task: Option<Task<()>>,
+    loading: Option<Task<()>>,
+    reload: bool,
+}
+
+fn context(id: &str, path: Option<&str>) -> Result<Value, Error> {
+    let mut params = json!({"id":id,"part":"context","limit":262144});
+    if let Some(path) = path {
+        params["part"] = json!("structured");
+        params["path"] = json!(path);
+    }
+    let mut buf = String::new();
+    let mut offset = 0;
+    loop {
+        params["offset"] = json!(offset);
+        let page: Value = call("runs.context", params.clone())?;
+        let chunk = page["text"].as_str().ok_or(Error::Invalid)?;
+        buf.push_str(chunk);
+        if page["next"].is_null() {
+            break;
+        }
+        let next = page["next"].as_u64().ok_or(Error::Invalid)?;
+        if next <= offset || next - offset > 262144 || next > 128 * 1024 * 1024 {
+            return Err(Error::Invalid);
+        }
+        offset = next;
+    }
+    serde_json::from_str(&buf).map_err(|_| Error::Invalid)
+}
+
+fn button(
+    cx: &Cx,
+    id: impl Into<String>,
+    label: String,
+    action: impl Fn(&mut WorkflowsView, &mut Window, &mut Cx) + 'static,
+) -> ActionButton {
+    let id = id.into();
+    ActionButton::new(SharedString::from(id.clone()))
+        .small()
+        .debug_selector(move || id)
+        .aria_label(label.clone())
+        .label(label)
+        .on_click(cx.listener(move |v, event: &ClickEvent, w, cx| {
+            if event.click_count() <= 1 && !v.sending && v.selected.as_ref() == Some(&v.pr.key.0) {
+                action(v, w, cx);
+                cx.notify();
+            }
+        }))
+}
+fn line(v: &Value, key: &str) -> String {
+    literal(field(v, key))
+}
+fn place(p: &Value) -> String {
+    let Some(line) = p["line"].as_u64() else {
+        return String::new();
+    };
+    format!("{}–{line}", p["start_line"].as_u64().unwrap_or(line))
+}
+fn names(v: &Value) -> String {
+    list(v)
+        .iter()
+        .filter_map(Value::as_str)
+        .map(literal)
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+impl Review {
+    pub fn invalidate(&mut self) {
+        self.payload = Value::Null;
+        self.confirmed = None;
+        self.task = None;
+        self.error = None;
+    }
+    // Each read belongs to one selected snapshot. Replacing the task also cancels
+    // delivery of stale debounced previews, even if the socket call has started.
+    fn query(
+        &mut self,
+        cx: &mut Cx,
+        delay: u64,
+        read: impl FnOnce(String) -> Result<Value, Error> + Send + 'static,
+        apply: impl FnOnce(&mut WorkflowsView, Value, &mut Cx) + 'static,
+    ) {
+        let (id, seq) = self.key.clone();
+        self.error = None;
+        self.task = Some(cx.spawn(async move |this, cx| {
+            if delay > 0 {
+                cx.background_executor()
+                    .timer(Duration::from_millis(delay))
+                    .await;
+            }
+            let run = id.clone();
+            let result = cx
+                .background_executor()
+                .spawn(async move { read(run) })
+                .await;
+            _ = this.update(cx, |v, cx| {
+                if v.selected.as_ref() != Some(&id) || v.pr.key != (id, seq) {
+                    return;
+                }
+                match result {
+                    Ok(data) => apply(v, data, cx),
+                    Err(e) => v.pr.error = Some(e),
+                }
+                cx.notify();
+            });
+        }));
+    }
+    pub fn prepare(&mut self, s: &Snapshot, w: &mut Window, cx: &mut Cx) {
+        if self.key.0 != s.id {
+            *self = Self::default();
+        }
+        if self.reload || self.key != (s.id.clone(), s.seq) {
+            self.reload = false;
+            self.key = (s.id.clone(), s.seq);
+            self.invalidate();
+            self.preview = Value::Null;
+            if s.gate("choose") && self.catalog.is_null() {
+                self.query(
+                    cx,
+                    0,
+                    |id| {
+                        let mut catalog: Value = call("review.catalog", json!({"id":id}))?;
+                        let data = context(&id, None)?;
+                        let mut paths: BTreeSet<_> = list(&data["files"])
+                            .iter()
+                            .map(|f| field(f, "path"))
+                            .collect();
+                        for f in list(&data["differences"]) {
+                            if f["reason"] == "only GitHub" {
+                                paths.remove(field(f, "path"));
+                            } else {
+                                paths.insert(field(f, "path"));
+                            }
+                        }
+                        catalog["paths"] = json!(paths);
+                        Ok(catalog)
+                    },
+                    |v, data, cx| {
+                        let r = &mut v.pr;
+                        r.exclude = list(&data["exclude"])
+                            .iter()
+                            .filter_map(Value::as_str)
+                            .map(str::to_owned)
+                            .collect();
+                        r.paths = list(&data["paths"])
+                            .iter()
+                            .filter_map(Value::as_str)
+                            .map(str::to_owned)
+                            .collect();
+                        r.catalog = data;
+                        r.selected.clear();
+                        cx.notify();
+                    },
+                );
+            } else if s.gate("choose") {
+                self.plan(cx);
+                return;
+            } else if s.gate("review") || s.posting["result"].is_object() {
+                self.selected.clear();
+                self.query(
+                    cx,
+                    0,
+                    |id| {
+                        let rows: Value = call("comments.list", json!({"id":id,"all":true}))?;
+                        let coverage: Value = call("review.coverage", json!({"id":id}))?;
+                        Ok(Value::Array(vec![rows, coverage]))
+                    },
+                    |v, mut data, _| {
+                        v.pr.rows = data[0].take();
+                        v.pr.coverage = data[1].take();
+                    },
+                );
+            }
+            // Typing during a refresh must not cancel delivery of a newer comment revision.
+            self.loading = self.task.take();
+        }
+        if s.gate("review") {
+            self.input("summary", "", w, cx);
+        }
+        if s.gate("choose") {
+            for r in list(&self.catalog["reviewers"].clone()) {
+                let k = field(r, "key");
+                for name in ["model", "effort", "brief"] {
+                    self.input(&format!("{k}-{name}"), field(r, name), w, cx);
+                }
+            }
+        }
+    }
+    fn input(&mut self, name: &str, value: &str, w: &mut Window, cx: &mut Cx) {
+        self.fields.entry(name.into()).or_insert_with(|| {
+            let input = cx.new(|cx| {
+                TextareaState::new(w, cx)
+                    .auto_grow(1, 6)
+                    .default_value(literal(value))
+            });
+            let choice = name.contains('-');
+            cx.subscribe(&input, move |v, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    v.drop_post();
+                    if choice {
+                        v.pr.plan(cx);
+                    }
+                    cx.notify();
+                }
+            })
+            .detach();
+            input
+        });
+    }
+    pub fn value(&self, key: &str, cx: &App) -> String {
+        self.fields
+            .get(key)
+            .map(|f| f.read(cx).value().to_string())
+            .unwrap_or_default()
+    }
+    fn entry(&self, key: &str, label: String) -> Div {
+        v_flex()
+            .min_w_0()
+            .child(label.clone())
+            .when_some(self.fields.get(key), |d, f| {
+                d.child(
+                    div()
+                        .id(SharedString::from(format!("pr-{key}")))
+                        .aria_label(label)
+                        .child(Textarea::new(f)),
+                )
+            })
+    }
+}
+
+impl WorkflowsView {
+    pub(super) fn review_card(&self, s: &Snapshot, cx: &Cx) -> Div {
+        let p = &s.pull_request;
+        let mut d = v_flex()
+            .gap_2()
+            .min_w_0()
+            .debug_selector(|| "pr-header".into());
+        if p.is_null() {
+            return d
+                .child(text(cx, "workflows.noTurn"))
+                .children(s.progress.as_deref().map(literal));
+        }
+        let title = format!(
+            "{} #{} · {}",
+            line(p, "repo"),
+            p["number"],
+            line(p, "title")
+        );
+        d = d
+            .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
+            .child(format!(
+                "@{} · {} {} · {} {} · +{} −{}",
+                line(p, "author"),
+                line(p, "state"),
+                if p["draft"] == true {
+                    text(cx, "workflows.prDraft")
+                } else {
+                    String::new()
+                },
+                p["files"],
+                text(cx, "workflows.prFiles"),
+                p["additions"],
+                p["deletions"]
+            ));
+        let mut row = h_flex().gap_2().flex_wrap();
+        for (id, url, label) in [
+            ("pr-open", field(p, "url"), "workflows.openPr"),
+            (
+                "pr-result",
+                field(&s.posting["result"], "url"),
+                "workflows.openReview",
+            ),
+        ] {
+            if safe_link(p, url) {
+                let url = url.to_owned();
+                row = row.child(button(cx, id, text(cx, label), move |_, _, cx| {
+                    cx.open_url(&url)
+                }));
+            }
+        }
+        d = d.child(row.child(button(
+            cx,
+            "pr-incomplete",
+            format!(
+                "{} · {}",
+                text(cx, "workflows.incomplete"),
+                list(&p["incomplete"]).len()
+            ),
+            |v, _, _| v.pr.expanded = !v.pr.expanded,
+        )));
+        if self.pr.expanded {
+            d = d
+                .child(format!(
+                    "{}: {} · {}",
+                    text(cx, "workflows.baseConfirmed"),
+                    text(
+                        cx,
+                        if p["mergeBaseConfirmed"] == true {
+                            "workflows.yes"
+                        } else {
+                            "workflows.no"
+                        }
+                    ),
+                    line(p, "mergeBase")
+                ))
+                .child(names(&p["incomplete"]));
+        }
+        if !s.posting.is_null() {
+            d = d.child(self.post_status(s, cx));
+        }
+        if !list(&s.review["skipped"]).is_empty() {
+            d = d.child(format!(
+                "{}: {}",
+                text(cx, "workflows.prSkipped"),
+                names(&s.review["skipped"])
+            ));
+        }
+        if s.gate("choose") && !self.pr.catalog.is_null() {
+            d = d.child(self.pr.choose(cx));
+        }
+        if s.gate("review") || s.posting["result"].is_object() {
+            d = d.child(self.pr.comments(s, cx));
+        }
+        if s.gate("review") {
+            d = d.child(self.post_form(s, cx));
+        }
+        d
+    }
+    pub(super) fn review_bar(&self, s: &Snapshot, cx: &Cx) -> Div {
+        let mut bar = v_flex().gap_1().min_w_0();
+        if let Some(e) = &self.pr.error {
+            bar = bar.child(div().text_color(ui::danger()).child(view::message(e, cx)));
+            if s.gate("choose") || s.gate("review") {
+                bar = bar.child(h_flex().child(button(
+                    cx,
+                    "pr-reload",
+                    text(cx, "workflows.again"),
+                    |v, _, _| v.pr.reload = true,
+                )));
+            }
+        }
+        if s.gate("choose") {
+            bar = bar.child(self.pr.launch(s, cx));
+        }
+        if s.gate("review") {
+            bar = bar.child(self.post_bar(s, cx));
+        }
+        bar
+    }
+}

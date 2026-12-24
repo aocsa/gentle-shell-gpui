@@ -58,6 +58,12 @@ impl Form {
 
     pub(super) fn create(&self, page: &Page, goal: String, cx: &App) -> Option<Request> {
         let mut args = self.params(page, cx)?;
+        if page.template.repository == "pull-request" {
+            if !gentle_core::workflows::review::valid_pull(&goal) {
+                return None;
+            }
+            args["pullRequest"] = json!(goal);
+        }
         args["goal"] = goal.into();
         Some(Request::new("runs.create", args))
     }

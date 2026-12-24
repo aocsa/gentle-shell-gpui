@@ -78,23 +78,28 @@ impl WorkflowsView {
                 |now| now.p_3().rounded_lg().bg(ui::well()),
             )
             .when(reveal_now, |row| row.child(self.reveal(None, cx)))
-            .when(s.attempt.is_some(), |card| {
-                card.child(
-                    h_flex()
-                        .debug_selector(|| "workflow-working".into())
-                        .gap_2()
-                        .child(ui::spinner(gpui_kit::component::Size::Small, ui::info()))
-                        .child(if s.current().is_some_and(|n| n.r#type == "publish") {
-                            text(cx, "workflows.publishing")
-                        } else {
-                            format!(
-                                "{} · {}",
-                                text(cx, "workflows.working"),
-                                literal(s.current().map_or(s.run.node.as_str(), |n| n.name()))
-                            )
-                        }),
-                )
-            })
+            .when(
+                s.attempt.is_some()
+                    && s.posting.is_null()
+                    && !s.current().is_some_and(|n| n.r#type == "pull-request"),
+                |card| {
+                    card.child(
+                        h_flex()
+                            .debug_selector(|| "workflow-working".into())
+                            .gap_2()
+                            .child(ui::spinner(gpui_kit::component::Size::Small, ui::info()))
+                            .child(if s.current().is_some_and(|n| n.r#type == "publish") {
+                                text(cx, "workflows.publishing")
+                            } else {
+                                format!(
+                                    "{} · {}",
+                                    text(cx, "workflows.working"),
+                                    literal(s.current().map_or(s.run.node.as_str(), |n| n.name()))
+                                )
+                            }),
+                    )
+                },
+            )
             .children(s.retry_reason.as_deref().map(literal));
         if let Some(reason) = &s.reason {
             now = now.child(format!(
@@ -103,7 +108,7 @@ impl WorkflowsView {
                 literal(reason)
             ));
         }
-        if s.run.status == "waiting_approval" {
+        if s.run.status == "waiting_approval" && s.run.template.repository != "pull-request" {
             if s.current().is_some_and(|n| n.r#type == "loop") {
                 now = now.child(text(cx, "workflows.exhausted"));
             } else if self.planning.fields.is_empty() && s.publication.is_none() {
@@ -140,6 +145,9 @@ impl WorkflowsView {
             }
         }
         now = self.activity_card(now, s, cx);
+        if s.run.template.repository == "pull-request" {
+            now = now.child(self.review_card(s, cx));
+        }
         now = self.publication(now, s, cx);
         let mut results = self.proposal(v_flex().min_w_0().gap_2(), s, cx);
         if !s.run.template.planning {

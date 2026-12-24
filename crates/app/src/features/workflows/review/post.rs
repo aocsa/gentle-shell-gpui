@@ -1,0 +1,240 @@
+use super::*;
+
+impl WorkflowsView {
+    pub(in crate::features::workflows) fn drop_post(&mut self) {
+        self.pr.invalidate();
+        self.pending = None;
+        self.review = None;
+        self.confirm = None;
+    }
+    fn preview_post(&mut self, cx: &mut Cx) {
+        self.drop_post();
+        let event = self.pr.event;
+        let summary = self.pr.value("summary", cx);
+        self.pr.summary = summary.clone();
+        self.pr.query(
+            cx,
+            0,
+            move |id| {
+                call(
+                    "review.payload",
+                    json!({"id":id,"event":event,"summary":summary}),
+                )
+            },
+            |v, data, _| {
+                if let Some((s, _)) = v.page.as_ref().and_then(|p| p.detail.as_ref())
+                    && let Some(ticket) = s.post_ticket(&data, v.pr.event)
+                {
+                    v.review = Some(ticket);
+                    v.pr.payload = data;
+                }
+            },
+        );
+    }
+    pub(in crate::features::workflows) fn post_request(&self, cx: &App) -> Option<Request> {
+        let s = &self.page.as_ref()?.detail.as_ref()?.0;
+        let t = s.post_ticket(&self.pr.payload, self.pr.event)?;
+        if self.selected.as_ref() != Some(&t.id)
+            || self.pending.as_ref() != Some(&t)
+            || self.pr.confirmed.as_ref() != Some(&t)
+            || self.pr.value("summary", cx) != self.pr.summary
+        {
+            return None;
+        }
+        Some(Request::new(
+            "review.post",
+            json!({"id":t.id,"seq":t.seq,"event":self.pr.event,"summary":self.pr.summary,"hash":t.hash}),
+        ))
+    }
+    pub(super) fn post_form(&self, s: &Snapshot, cx: &Cx) -> Div {
+        let own = s.pull_request["ownPullRequest"] != false;
+        let mut row = h_flex().gap_2().flex_wrap();
+        for (event, key) in [
+            ("COMMENT", "workflows.comment"),
+            ("APPROVE", "workflows.approve"),
+            ("REQUEST_CHANGES", "workflows.rework"),
+        ] {
+            if own && event != "COMMENT" {
+                continue;
+            }
+            row = row.child(
+                button(cx, event, text(cx, key), move |v, _, _| {
+                    v.drop_post();
+                    v.pr.event = event;
+                })
+                .selected(self.pr.event == event),
+            );
+        }
+        let mut d = v_flex()
+            .gap_2()
+            .min_w_0()
+            .child(row)
+            .when(own, |d| d.child(text(cx, "workflows.own")))
+            .child(self.pr.entry("summary", text(cx, "workflows.summary")));
+        let p = &self.pr.payload;
+        if let Some(t) = s.post_ticket(p, self.pr.event) {
+            let mut preview = v_flex()
+                .relative()
+                .min_w_0()
+                .gap_2()
+                .p_2()
+                .bg(ui::well())
+                .debug_selector(|| "pr-payload".into())
+                .when(self.review.as_ref() == Some(&t), |d| {
+                    d.child(self.reveal(Some(t), cx))
+                })
+                .child(format!(
+                    "@{} → {} #{} · {}",
+                    line(p, "viewer"),
+                    line(&p["target"], "repo"),
+                    p["target"]["number"],
+                    line(p, "event")
+                ))
+                .child(line(p, "body"));
+            for (i, c) in list(&p["comments"]).iter().enumerate() {
+                preview = preview
+                    .child(format!(
+                        "#{} · {}:{} · {}",
+                        p["inline"][i]["id"],
+                        line(c, "path"),
+                        place(c),
+                        line(c, "side")
+                    ))
+                    .child(line(c, "body"));
+            }
+            for (key, label) in [
+                ("inBody", "workflows.inBody"),
+                ("excluded", "workflows.excluded"),
+            ] {
+                for c in list(&p[key]) {
+                    preview = preview.child(format!(
+                        "{} #{} · {} {}",
+                        text(cx, label),
+                        c["id"],
+                        line(c, "path"),
+                        line(c, "reason")
+                    ));
+                }
+            }
+            d = d.child(preview);
+        }
+        d
+    }
+    pub(super) fn post_bar(&self, s: &Snapshot, cx: &Cx) -> Div {
+        let mut bar = v_flex().gap_1();
+        let mut row = h_flex().gap_2().flex_wrap();
+        if self.pr.editing.is_some() {
+            return bar;
+        }
+        let p = &self.pr.payload;
+        if let Some(t) = s
+            .post_ticket(p, self.pr.event)
+            .filter(|t| self.pending.as_ref() == Some(t))
+        {
+            let armed = self.pr.confirmed.as_ref() == Some(&t);
+            if armed {
+                let n = list(&p["comments"]).len() + list(&p["inBody"]).len();
+                bar = bar.child(format!(
+                    "{} #{} · {} · {}?",
+                    line(&p["target"], "repo"),
+                    p["target"]["number"],
+                    line(p, "event"),
+                    text(cx, "workflows.prCount").replace("{n}", &n.to_string())
+                ));
+            }
+            row = row
+                .child(
+                    button(
+                        cx,
+                        "review.post",
+                        text(
+                            cx,
+                            if armed {
+                                "workflows.confirmReview"
+                            } else {
+                                "workflows.post"
+                            },
+                        ),
+                        move |v, w, cx| {
+                            if v.pending.as_ref() != Some(&t) {
+                                return;
+                            }
+                            if armed {
+                                if let Some(req) = v.post_request(cx) {
+                                    v.send(Some(req), w, cx);
+                                }
+                            } else {
+                                v.pr.confirmed = Some(t.clone());
+                            }
+                        },
+                    )
+                    .primary(),
+                )
+                .child(button(
+                    cx,
+                    "pr-back",
+                    text(cx, "workflows.back"),
+                    |v, _, _| v.drop_post(),
+                ));
+        } else {
+            let args = json!({"id":s.id,"seq":s.seq});
+            let finishing = self
+                .confirm
+                .as_ref()
+                .is_some_and(|(seq, key)| *seq == s.seq && key == "review.finish");
+            row = row.child(
+                button(
+                    cx,
+                    "review.payload",
+                    text(cx, "workflows.previewReview"),
+                    |v, _, cx| v.preview_post(cx),
+                )
+                .disabled(self.pr.event.is_empty())
+                .primary(),
+            );
+            for (id, label) in [
+                ("review.choose", "workflows.more"),
+                (
+                    "review.finish",
+                    if finishing {
+                        "workflows.confirmFinish"
+                    } else {
+                        "workflows.finish"
+                    },
+                ),
+            ] {
+                let args = args.clone();
+                row = row.child(button(cx, id, text(cx, label), move |v, w, cx| {
+                    if id == "review.finish" && !finishing {
+                        v.confirm = Some((v.pr.key.1, id.into()));
+                    } else {
+                        v.send(Some(Request::new(id, args.clone())), w, cx);
+                    }
+                }));
+            }
+        }
+        bar.child(row)
+    }
+    pub(super) fn post_status(&self, s: &Snapshot, cx: &Cx) -> Div {
+        let phase = field(&s.posting, "phase");
+        let label = match phase {
+            "approved" => "workflows.preflight",
+            "creating" => "workflows.privateDraft",
+            "pending" => "workflows.checkDraft",
+            "submitting" => "workflows.submitReview",
+            "submitted" => "workflows.submitted",
+            "public" => "workflows.public",
+            _ => "",
+        };
+        v_flex()
+            .gap_1()
+            .child(if label.is_empty() {
+                literal(phase)
+            } else {
+                text(cx, label)
+            })
+            .when(s.actions().contains(&"runs.cancel"), |d| {
+                d.child(text(cx, "workflows.cancelPost"))
+            })
+    }
+}
