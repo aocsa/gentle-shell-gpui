@@ -1,5 +1,176 @@
 use super::*;
 use serde_json::Value;
+use gpui_kit::{point, px, size};
+
+fn missing() -> Page {
+    Page {
+        catalog: vec![],
+        revision: Revision { slug:"test".into(), version:1, builtin:false },
+        template: serde_json::from_value(json!({"entry":"gate","nodes":[],"limits":{"maxAttemptsPerNode":1}})).unwrap(),
+        runs: vec![],
+        detail: None,
+    }
+}
+
+fn preview(v:&mut WorkflowsView, lines:usize) {
+    v.pr.event="COMMENT";
+    v.pr.payload=json!({"target":{"repo":"a/b","number":1},"viewer":"me","event":"COMMENT","marker":"marker","body":"marker\n".to_owned()+&"line\n".repeat(lines),"hash":"h","comments":[]});
+    v.review=v.page.as_ref().unwrap().detail.as_ref().unwrap().0.post_ticket(&v.pr.payload,v.pr.event);
+}
+
+#[gpui_kit::test]
+fn visible_preview_waits_for_settled_frame(cx:&mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let (view,cx)=cx.add_window_view(|w,cx|gate("review",w,cx));
+    cx.simulate_resize(size(px(1200.),px(1500.)));
+    cx.update(|w,cx| { _=w.draw(cx); });
+    cx.update(|w,cx| {
+        view.update(cx,|v,cx|{preview(v,1);cx.notify();});
+        _=w.draw(cx);
+        view.update(cx,|v,_|{
+            assert!(v.pending.is_none(),"armed on scroll frame at {:?}",v.body_scroll.offset());
+        });
+    });
+    for _ in 0..4 {cx.run_until_parked();cx.update(|w,cx|{_=w.draw(cx);});}
+    let viewport=cx.debug_bounds("workflows-body").unwrap();
+    let preview=cx.debug_bounds("pr-payload").unwrap();
+    assert!(preview.top()>=viewport.top() && preview.top()<viewport.bottom());
+    assert!(cx.debug_bounds("review.post").is_some());
+}
+
+#[gpui_kit::test]
+fn missing_after_display_preserves_scroll_but_disarms(cx:&mut TestAppContext){
+    cx.update(gpui_kit::init);
+    let (view,cx)=cx.add_window_view(|w,cx|gate("review",w,cx));
+    cx.simulate_resize(size(px(1200.),px(850.)));
+    view.update(cx,|v,cx|{
+        v.page.as_mut().unwrap().detail.as_mut().unwrap().0.run.goal="Goal\n".repeat(60);
+        preview(v,100);
+        cx.notify();
+    });
+    for _ in 0..5 {cx.run_until_parked();cx.update(|w,cx|{_=w.draw(cx);});}
+    let pos=cx.debug_bounds("review.post").unwrap().center();
+    cx.simulate_click(pos,Modifiers::none());
+    let offset=view.update(cx,|v,cx|{
+        assert!(v.post_request(cx).is_some());
+        let offset=v.body_scroll.offset();
+        assert!(offset.y<px(0.));
+        v.accept_page(missing());
+        cx.notify();
+        offset
+    });
+    cx.update(|w,cx|{_=w.draw(cx);});
+    view.update(cx,|v,cx|{
+        assert_eq!(v.body_scroll.offset(),offset);
+        assert!(v.page.as_ref().unwrap().detail.is_some());
+        assert!(v.poll_error.is_some() && v.pr.confirmed.is_none() && v.post_request(cx).is_none());
+        assert!(v.begin(Some(Request::new("runs.cancel",json!({"id":"a","seq":3})))).is_none());
+    });
+    assert!(cx.debug_bounds("review.post").is_none());
+    assert!(cx.debug_bounds("pr-post-disabled").is_some());
+    assert!(cx.debug_bounds("workflow-connection").is_some());
+    view.update(cx,|v,cx|{
+        let page=v.page.take().unwrap();
+        v.accept_page(page);
+        cx.notify();
+    });
+    for _ in 0..5 {cx.run_until_parked();cx.update(|w,cx|{_=w.draw(cx);});}
+    assert!(cx.debug_bounds("review.post").is_some());
+    let viewport=cx.debug_bounds("workflows-body").unwrap();
+    assert!(viewport.contains(&cx.debug_bounds("pr-target").unwrap().center()));
+    view.update(cx,|v,cx|{
+        assert!(v.post_request(cx).is_none());
+        v.body_scroll.set_offset(point(px(0.),px(-50.)));
+    });
+    for _ in 0..4 {
+        view.update(cx,|v,cx|{
+            let p=v.page.take().unwrap();
+            v.accept_page(p);
+            cx.notify();
+        });
+        cx.update(|w,cx|{_=w.draw(cx);});
+        view.update(cx,|v,_|assert_eq!(v.body_scroll.offset().y,px(-50.)));
+    }
+}
+
+#[gpui_kit::test]
+fn missing_before_display_and_manual_reveal(cx:&mut TestAppContext){
+    cx.update(gpui_kit::init);
+    let (view,cx)=cx.add_window_view(|w,cx|gate("review",w,cx));
+    cx.simulate_resize(size(px(1200.),px(850.)));
+    view.update(cx,|v,cx|{preview(v,1);v.accept_page(missing());cx.notify();});
+    cx.update(|w,cx|{_=w.draw(cx);});
+    assert!(cx.debug_bounds("workflow-detail").is_some());
+    assert!(cx.debug_bounds("review.post").is_none());
+    view.update(cx,|v,cx|{
+        let p=v.page.take().unwrap();
+        v.accept_page(p);
+        cx.notify();
+    });
+    for _ in 0..5 {cx.run_until_parked();cx.update(|w,cx|{_=w.draw(cx);});}
+    assert!(cx.debug_bounds("review.post").is_some());
+    let cancel=cx.debug_bounds("runs.cancel").unwrap().center();
+    cx.simulate_click(cancel,Modifiers::none());
+    cx.update(|w,cx|{_=w.draw(cx);});
+    assert!(cx.debug_bounds("review.post").is_none());
+    let show=cx.debug_bounds("pr-show-preview").unwrap().center();
+    cx.simulate_click(show,Modifiers::none());
+    for _ in 0..5 {cx.run_until_parked();cx.update(|w,cx|{_=w.draw(cx);});}
+    assert!(cx.debug_bounds("review.post").is_some());
+}
+
+#[gpui_kit::test]
+fn interrupted_reveal_does_not_arm_or_scroll_again(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let (view, cx) = cx.add_window_view(|w, cx| gate("review", w, cx));
+    cx.simulate_resize(size(px(1200.), px(850.)));
+    cx.update(|w, cx| {
+        _ = w.draw(cx);
+        view.update(cx, |v, cx| {
+            v.page.as_mut().unwrap().detail.as_mut().unwrap().0.run.goal = "Goal\n".repeat(60);
+            preview(v, 100);
+            cx.notify();
+        });
+        _ = w.draw(cx);
+        view.update(cx, |v, _| {
+            assert!(v.body_scroll.offset().y < px(0.));
+            v.body_scroll.set_offset(point(px(0.), px(0.)));
+        });
+    });
+    for _ in 0..3 {
+        cx.run_until_parked();
+        cx.update(|w, cx| { _ = w.draw(cx); });
+    }
+    view.update(cx, |v, _| {
+        assert_eq!(v.body_scroll.offset().y, px(0.));
+        assert!(v.pending.is_none());
+    });
+    assert!(cx.debug_bounds("review.post").is_none());
+    assert!(cx.debug_bounds("pr-show-preview").is_some());
+}
+
+#[gpui_kit::test]
+fn publication_and_planning_refuse_missing_detail(cx:&mut TestAppContext){
+    cx.update(gpui_kit::init);
+    let (view,cx)=cx.add_window_view(fixture);
+    view.update(cx,|v,cx|{
+        publication(v,"open-pr","waiting_approval");
+        let t=v.page.as_ref().unwrap().detail.as_ref().unwrap().0.ticket().unwrap();
+        v.pending=Some(t.clone());
+        v.accept_page(missing());
+        assert!(v.confirm_publication(&t).is_none());
+        assert!(v.page.as_ref().unwrap().detail.is_some());
+        let p=v.page.take().unwrap();
+        v.accept_page(p);
+        assert!(v.confirm_publication(&t).is_none());
+        planning(v,json!({"questions":["Why?"]}));
+        v.accept_page(missing());
+        assert!(v.begin(Some(Request::new("answers.submit",json!({"id":"a","seq":3})))).is_none());
+        cx.notify();
+    });
+    cx.update(|w,cx|{_=w.draw(cx);});
+    assert!(cx.debug_bounds("workflow-now").is_some());
+}
 
 fn gate(node: &str, window: &mut Window, cx: &mut Context<WorkflowsView>) -> WorkflowsView {
     let mut v = fixture(window, cx);

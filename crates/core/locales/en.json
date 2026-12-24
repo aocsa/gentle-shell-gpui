@@ -3440,6 +3440,8 @@
   "workflows.prCount": "{n} comments",
   "workflows.confirmReview": "Confirm post to GitHub",
   "workflows.post": "Post review",
+  "workflows.previewRequired": "View the current preview before posting.",
+  "workflows.showPreview": "Show preview",
   "workflows.previewReview": "Preview review",
   "workflows.more": "More reviewers",
   "workflows.finish": "Finish without posting",

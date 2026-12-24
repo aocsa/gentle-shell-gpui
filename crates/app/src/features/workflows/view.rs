@@ -97,6 +97,7 @@ impl WorkflowsView {
             && (!pull
                 || gentle_core::workflows::review::valid_pull(self.goal.read(cx).value().as_ref()));
         let disabled = !valid
+            || self.poll_error.is_some()
             || self.sending
             || self.failure.is_some()
             || self.choice.as_ref() != Some(&page.revision)
@@ -222,7 +223,10 @@ impl WorkflowsView {
             let seq = s.seq;
             let id = s.id.clone();
             let params = self.planning.params(s, &action, cx);
-            let disabled = params.is_none() || self.sending || self.failure.is_some();
+            let disabled = params.is_none()
+                || self.sending
+                || self.failure.is_some()
+                || self.poll_error.is_some();
             let selector = if params.is_none() {
                 format!("{action}-disabled")
             } else {
@@ -249,11 +253,11 @@ impl WorkflowsView {
                 .label(caption)
                 .disabled(disabled)
                 .on_click(cx.listener(move |view, event: &ClickEvent, window, cx| {
-                    if event.click_count() > 1 || view.selected.as_ref() != Some(&id) {
+                    if event.click_count() > 1
+                        || view.poll_error.is_some()
+                        || view.selected.as_ref() != Some(&id)
+                    {
                         return;
-                    }
-                    if action == "runs.cancel" {
-                        view.pr.confirmed = None;
                     }
                     if action == "publish" {
                         let Some(shown) = &ticket else {
@@ -270,14 +274,12 @@ impl WorkflowsView {
                             .as_ref()
                             == Some(shown)
                         {
-                            view.confirm = None;
-                            view.review = ticket.clone();
+                            view.queue_preview(ticket.clone());
                             cx.notify();
                         }
                         return;
                     }
-                    view.review = None;
-                    view.pending = None;
+                    view.queue_preview(None);
                     if matches!(action.as_str(), "runs.cancel" | "cancel") && !confirming {
                         view.confirm = Some((seq, action.clone()));
                         cx.notify();
@@ -320,8 +322,7 @@ impl WorkflowsView {
                     .small()
                     .label(text(cx, "workflows.keep"))
                     .on_click(cx.listener(|view, _, _, cx| {
-                        view.confirm = None;
-                        view.pending = None;
+                        view.queue_preview(None);
                         cx.notify();
                     })),
             )
@@ -337,43 +338,62 @@ impl WorkflowsView {
     pub(super) fn reveal(&self, ticket: Option<Ticket>, cx: &Context<Self>) -> impl IntoElement {
         let scroll = self.body_scroll.clone();
         let weak = cx.entity().downgrade();
+        // Capture the phase at render, not during layout: prepaint can run more
+        // than once. Only a later frame's paint may acknowledge the target.
+        let checking = ticket.is_some() && self.checking_preview;
         canvas(
             move |bounds, window, cx| {
-                let viewport = scroll.bounds();
-                let mut offset = scroll.offset();
-                if viewport.size.height < window.rem_size() {
-                    return;
+                if checking {
+                    return ticket;
                 }
-                // The canvas sits inside the card's edge. Leave space above the gate.
-                let inset = if ticket.is_some() {
-                    rems(0.5).to_pixels(window.rem_size())
-                } else {
-                    px(0.)
-                };
-                offset.y += viewport.top() - bounds.top() + inset;
-                scroll.set_offset(offset);
-                let visible = bounds.top() >= viewport.top() && bounds.top() < viewport.bottom();
+                let viewport = scroll.bounds();
+                if viewport.size.height < window.rem_size() {
+                    return None;
+                }
                 _ = weak.update(cx, |view, _| {
-                    if let Some(ticket) = ticket {
-                        if !view.pr.payload.is_null() {
-                            // A short preview also needs enough trailing space to reach the top.
-                            view.reveal_space += (-offset.y - scroll.max_offset().y).max(px(0.));
-                        }
-                        if visible && view.review.as_ref() == Some(&ticket) {
-                            view.pending = view.review.take();
-                        }
-                    } else {
-                        // Short requests need enough trailing scroll range to
-                        // reach the top, even when Details is folded.
-                        if !view.reveal_detail {
-                            view.reveal_space = (-offset.y - scroll.max_offset().y).max(px(0.));
-                        }
-                        view.reveal_detail = false;
+                    if view.poll_error.is_some()
+                        || (ticket.is_some() && (view.review != ticket || view.checking_preview))
+                    {
+                        return;
                     }
+                    let mut offset = scroll.offset();
+                    offset.y += viewport.top() - bounds.top();
+                    if ticket.is_some() {
+                        offset.y += rems(0.5).to_pixels(window.rem_size());
+                        view.checking_preview = true;
+                    }
+                    if !view.reveal_detail {
+                        view.reveal_space += (-offset.y - scroll.max_offset().y).max(px(0.));
+                    }
+                    view.reveal_detail = false;
+                    scroll.set_offset(offset);
+                    window.on_next_frame(|window, _| window.refresh());
                 });
-                window.on_next_frame(|window, _| window.refresh());
+                None
             },
-            |_, _, _, _| {},
+            {
+                let weak = cx.entity().downgrade();
+                move |bounds, ticket, window, cx| {
+                    let Some(ticket) = ticket else {
+                        return;
+                    };
+                    _ = weak.update(cx, |view, _| {
+                        if view.poll_error.is_some()
+                            || !view.checking_preview
+                            || view.review.as_ref() != Some(&ticket)
+                        {
+                            return;
+                        }
+                        let viewport = view.body_scroll.bounds();
+                        view.checking_preview = false;
+                        view.review = None;
+                        if bounds.top() >= viewport.top() && bounds.top() < viewport.bottom() {
+                            view.pending = Some(ticket);
+                        }
+                        window.on_next_frame(|window, _| window.refresh());
+                    });
+                }
+            },
         )
         .absolute()
         .inset_0()
@@ -389,6 +409,14 @@ impl WorkflowsView {
             .text_sm()
             .text_color(ui::fg())
             .debug_selector(|| "workflow-actions".into());
+        if let Some(error) = &self.poll_error {
+            bar = bar.child(
+                div()
+                    .debug_selector(|| "workflow-connection".into())
+                    .text_color(ui::warning())
+                    .child(message(error, cx)),
+            );
+        }
         if self.pending.is_some()
             && let Some(p) = &s.publication
         {
@@ -450,12 +478,15 @@ impl Render for WorkflowsView {
             .p_4()
             .text_sm()
             .text_color(ui::fg());
-        if let Some(error) = self
-            .failure
-            .as_ref()
-            .map(|f| &f.1)
-            .or(self.poll_error.as_ref())
-        {
+        if let Some(error) = self.failure.as_ref().map(|f| &f.1).or_else(|| {
+            self.poll_error.as_ref().filter(|_| {
+                !self
+                    .page
+                    .as_ref()
+                    .and_then(|p| p.detail.as_ref())
+                    .is_some_and(|(s, _)| self.selected.as_ref() == Some(&s.id))
+            })
+        }) {
             let retry = ActionButton::new("retry")
                 .small()
                 .label(text(cx, "workflows.retry"))
@@ -546,8 +577,7 @@ impl Render for WorkflowsView {
                         cx,
                     ))
                     .on_click(cx.listener(move |view, _, _, cx| {
-                        view.pending = None;
-                        view.review = None;
+                        view.queue_preview(None);
                         view.reveal_detail = true;
                         view.launcher_open = false;
                         view.pr.invalidate();

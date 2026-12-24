@@ -3440,6 +3440,8 @@
   "workflows.prCount": "{n} comentarios",
   "workflows.confirmReview": "Confirmar publicación en GitHub",
   "workflows.post": "Publicar revisión",
+  "workflows.previewRequired": "Revisa la vista previa actual antes de publicar.",
+  "workflows.showPreview": "Mostrar vista previa",
   "workflows.previewReview": "Vista previa de la revisión",
   "workflows.more": "Más revisores",
   "workflows.finish": "Finalizar sin publicar",

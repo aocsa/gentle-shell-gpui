@@ -99,6 +99,7 @@ pub struct WorkflowsView {
     launcher_open: bool,
     details_open: bool,
     review: Option<Ticket>,
+    checking_preview: bool,
     pending: Option<Ticket>,
     creating: bool,
     editor: Option<editor::TemplateEditor>,
@@ -145,6 +146,7 @@ impl WorkflowsView {
             launcher_open: false,
             details_open: false,
             review: None,
+            checking_preview: false,
             pending: None,
             creating: false,
             editor: None,
@@ -184,7 +186,7 @@ impl WorkflowsView {
                 }
                 match result {
                     Ok(page) => view.accept_page(page),
-                    Err(error) => view.poll_error = Some(error),
+                    Err(error) => view.missed_poll(error),
                 }
                 cx.notify();
             });
@@ -192,12 +194,34 @@ impl WorkflowsView {
         .detach();
     }
 
+    fn queue_preview(&mut self, ticket: Option<Ticket>) {
+        self.review = ticket;
+        self.checking_preview = false;
+        self.pending = None;
+        self.pr.confirmed = None;
+        self.confirm = None;
+    }
+
+    fn missed_poll(&mut self, error: Error) {
+        // Keep the layout and local drafts, but lose both levels of consent.
+        // Only an identical fresh ticket may resume the reveal.
+        self.queue_preview(self.pending.clone().or_else(|| self.review.clone()));
+        self.poll_error = Some(error);
+    }
+
     fn accept_page(&mut self, page: Page) {
+        if let Some(id) = &self.selected
+            && page.detail.as_ref().is_none_or(|(s, _)| &s.id != id)
+        {
+            self.missed_poll(Error::Invalid);
+            return;
+        }
         if let Some((next, _)) = &page.detail {
             if let Some((old, _)) = self.page.as_ref().and_then(|p| p.detail.as_ref())
                 && old.id == next.id
                 && !old.accepts(next)
             {
+                self.missed_poll(Error::Invalid);
                 return;
             }
             self.selected = Some(next.id.clone());
@@ -206,11 +230,13 @@ impl WorkflowsView {
             s.ticket()
                 .or_else(|| s.post_ticket(&self.pr.payload, self.pr.event))
         });
-        if ticket != self.review {
-            self.review = None;
-        }
-        if ticket != self.pending {
-            self.pending = None;
+        if self
+            .review
+            .as_ref()
+            .or(self.pending.as_ref())
+            .is_some_and(|shown| Some(shown) != ticket.as_ref())
+        {
+            self.queue_preview(None);
         }
         self.choice = Some(page.revision.clone());
         self.page = Some(page);
@@ -219,7 +245,8 @@ impl WorkflowsView {
 
     fn confirm_publication(&self, shown: &Ticket) -> Option<Request> {
         let snapshot = &self.page.as_ref()?.detail.as_ref()?.0;
-        if self.pending.as_ref() != Some(shown)
+        if self.poll_error.is_some()
+            || self.pending.as_ref() != Some(shown)
             || snapshot.ticket().as_ref() != Some(shown)
             || self.selected.as_ref() != Some(&shown.id)
         {
@@ -232,7 +259,7 @@ impl WorkflowsView {
     }
 
     fn begin(&mut self, request: Option<Request>) -> Option<Request> {
-        if self.sending {
+        if self.sending || self.poll_error.is_some() {
             return None;
         }
         let retry = request.is_none();
@@ -257,17 +284,16 @@ impl WorkflowsView {
                 || (request.method == "runs.publish"
                     && !snapshot.actions().contains(&"runs.publish"))
                 || (request.params["decision"] == "publish"
-                    && request.params["hash"] != snapshot.ticket()?.hash)
+                    && (request.params["hash"] != snapshot.ticket()?.hash
+                        || self.pending.as_ref() != snapshot.ticket().as_ref()))
             {
                 return None;
             }
         }
         self.generation += 1;
-        self.review = None;
+        self.queue_preview(None);
         self.creating = request.method == "runs.create";
-        self.pending = None;
         self.sending = true;
-        self.confirm = None;
         self.failure = None;
         Some(request)
     }

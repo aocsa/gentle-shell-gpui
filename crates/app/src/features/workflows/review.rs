@@ -77,7 +77,11 @@ fn button(
         .aria_label(label.clone())
         .label(label)
         .on_click(cx.listener(move |v, event: &ClickEvent, w, cx| {
-            if event.click_count() <= 1 && !v.sending && v.selected.as_ref() == Some(&v.pr.key.0) {
+            if event.click_count() <= 1
+                && !v.sending
+                && v.poll_error.is_none()
+                && v.selected.as_ref() == Some(&v.pr.key.0)
+            {
                 action(v, w, cx);
                 cx.notify();
             }

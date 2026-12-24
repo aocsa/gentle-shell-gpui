@@ -9,9 +9,7 @@ const EVENTS: [(&str, &str); 3] = [
 impl WorkflowsView {
     pub(in crate::features::workflows) fn drop_post(&mut self) {
         self.pr.invalidate();
-        self.pending = None;
-        self.review = None;
-        self.confirm = None;
+        self.queue_preview(None);
     }
     fn preview_post(&mut self, cx: &mut Cx) {
         self.drop_post();
@@ -31,7 +29,7 @@ impl WorkflowsView {
                 if let Some((s, _)) = v.page.as_ref().and_then(|p| p.detail.as_ref())
                     && let Some(ticket) = s.post_ticket(&data, v.pr.event)
                 {
-                    v.review = Some(ticket);
+                    v.queue_preview(Some(ticket));
                     v.pr.payload = data;
                 }
             },
@@ -40,7 +38,8 @@ impl WorkflowsView {
     pub(in crate::features::workflows) fn post_request(&self, cx: &App) -> Option<Request> {
         let s = &self.page.as_ref()?.detail.as_ref()?.0;
         let t = s.post_ticket(&self.pr.payload, self.pr.event)?;
-        if self.selected.as_ref() != Some(&t.id)
+        if self.poll_error.is_some()
+            || self.selected.as_ref() != Some(&t.id)
             || self.pending.as_ref() != Some(&t)
             || self.pr.confirmed.as_ref() != Some(&t)
             || self.pr.value("summary", cx) != self.pr.summary
@@ -138,7 +137,7 @@ impl WorkflowsView {
         let p = &self.pr.payload;
         if let Some(t) = s
             .post_ticket(p, self.pr.event)
-            .filter(|t| self.pending.as_ref() == Some(t))
+            .filter(|t| self.poll_error.is_none() && self.pending.as_ref() == Some(t))
         {
             let armed = self.pr.confirmed.as_ref() == Some(&t);
             let n = list(&p["comments"]).len() + list(&p["inBody"]).len();
@@ -200,6 +199,36 @@ impl WorkflowsView {
                     text(cx, "workflows.back"),
                     |v, _, _| v.drop_post(),
                 ));
+        } else if let Some(ticket) = s.post_ticket(p, self.pr.event) {
+            bar = bar.child(text(cx, "workflows.previewRequired"));
+            row = row
+                .child(
+                    ActionButton::new("pr-post-disabled")
+                        .debug_selector(|| "pr-post-disabled".into())
+                        .small()
+                        .label(text(cx, "workflows.post"))
+                        .disabled(true),
+                )
+                .child(
+                    button(
+                        cx,
+                        "pr-show-preview",
+                        text(cx, "workflows.showPreview"),
+                        move |v, _, _| {
+                            if v.page
+                                .as_ref()
+                                .and_then(|p| {
+                                    p.detail.as_ref()?.0.post_ticket(&v.pr.payload, v.pr.event)
+                                })
+                                .as_ref()
+                                == Some(&ticket)
+                            {
+                                v.queue_preview(Some(ticket.clone()));
+                            }
+                        },
+                    )
+                    .disabled(self.poll_error.is_some()),
+                );
         } else {
             if self.pr.event.is_empty() {
                 let own = s.pull_request["ownPullRequest"] != false;
