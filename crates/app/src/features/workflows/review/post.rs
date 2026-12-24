@@ -285,25 +285,112 @@ impl WorkflowsView {
         bar.child(row)
     }
     pub(super) fn post_status(&self, s: &Snapshot, cx: &Cx) -> Div {
-        let phase = field(&s.posting, "phase");
-        let label = match phase {
-            "approved" => "workflows.preflight",
-            "creating" => "workflows.privateDraft",
-            "pending" => "workflows.checkDraft",
-            "submitting" => "workflows.submitReview",
-            "submitted" => "workflows.submitted",
-            "public" => "workflows.public",
-            _ => "",
-        };
-        v_flex()
-            .gap_1()
-            .child(if label.is_empty() {
-                literal(phase)
+        let viewer = literal(field(&s.posting["payload"], "viewer"));
+        let mut d = v_flex().gap_1().min_w_0();
+        for key in post_notes(s) {
+            let note = if key.is_empty() {
+                literal(field(&s.posting, "phase"))
             } else {
-                text(cx, label)
-            })
-            .when(s.actions().contains(&"runs.cancel"), |d| {
-                d.child(text(cx, "workflows.cancelPost"))
-            })
+                text(cx, key).replace("{viewer}", &viewer)
+            };
+            d = d.child(div().debug_selector(move || key.into()).child(note));
+        }
+        d
     }
+}
+
+/// Message keys for a posting record, headline first (empty for an unknown
+/// phase). They state only what the record proves: without a creation receipt,
+/// or with a review GitHub does not show, nothing is "not posted" or "deleted".
+fn post_notes(s: &Snapshot) -> Vec<&'static str> {
+    let p = &s.posting;
+    let phase = field(p, "phase");
+    let held = s.run.status == "paused" && s.attempt.is_none();
+    let confirmed = p["confirmedCreate"] == true;
+    let cancel = p["cancel"] == true;
+    let mut notes = vec![match phase {
+        "approved" if held => "workflows.postHeldApproved",
+        "approved" => "workflows.preflight",
+        "creating" | "pending" if held && !confirmed => "workflows.postCreationUnconfirmed",
+        "creating" => "workflows.privateDraft",
+        "pending" if held => "workflows.postHeldDraft",
+        "pending" => "workflows.checkDraft",
+        "submitting" if held => "workflows.postSubmitUnconfirmed",
+        "submitting" => "workflows.submitReview",
+        "submitted" if held => "workflows.postSubmittedHeld",
+        "submitted" => "workflows.submitted",
+        "deleting" if held => "workflows.postDeleteUnconfirmed",
+        "deleting" => "workflows.postDeleting",
+        "deleted" if confirmed => "workflows.postDeleted",
+        "deleted" => "workflows.postDeletedUnverified",
+        "rejected" => "workflows.postRejected",
+        "public" => "workflows.public",
+        "cancelled" if p["deletionUncertain"] == true => "workflows.postDeletionUncertain",
+        "cancelled" if confirmed => "workflows.postCancelledDeleted",
+        "cancelled" => "workflows.postCancelledUnknown",
+        _ => "",
+    }];
+    if phase == "cancelled" && p["submitRequested"] == true {
+        notes.push("workflows.postSubmitRequested");
+    }
+    if phase == "public" {
+        let result = &p["result"];
+        if result["foundByContent"] == true {
+            notes.push("workflows.postFoundByContent");
+        }
+        // Null means the follow-up failed; older results have no field at all.
+        match result.get("drift") {
+            Some(drift) if drift.is_null() => notes.push("workflows.postDriftUnknown"),
+            Some(drift) => notes.extend(
+                [
+                    ("repository", "workflows.postDriftRepository"),
+                    ("viewer", "workflows.postDriftViewer"),
+                    ("head", "workflows.postDriftHead"),
+                    ("base", "workflows.postDriftBase"),
+                    ("state", "workflows.postDriftState"),
+                ]
+                .into_iter()
+                .filter(|(name, _)| drift[*name] == true)
+                .map(|(_, key)| key),
+            ),
+            None => {}
+        }
+    }
+    if !s.actions().contains(&"runs.cancel") {
+        return notes;
+    }
+    let finished = matches!(phase, "rejected" | "deleted");
+    let uncertain = !confirmed && !finished && phase != "approved";
+    if p["authorConflict"].is_string() {
+        notes.push("workflows.postAuthorConflict");
+        notes.push(if uncertain {
+            "workflows.postAuthorLocalCancel"
+        } else {
+            "workflows.postAuthorStuck"
+        });
+        return notes;
+    }
+    if finished {
+        notes.push("workflows.postStartOver");
+        return notes;
+    }
+    // The server ends such a run without reading or changing GitHub.
+    if cancel && !confirmed {
+        notes.push("workflows.postCancelPending");
+        return notes;
+    }
+    notes.push(match phase {
+        "approved" => "workflows.postApprovedHelp",
+        _ if uncertain && held => "workflows.postUncertainHelp",
+        _ if uncertain => "workflows.postUncertainRunning",
+        "submitted" => "workflows.postSubmittedHelp",
+        "deleting" => "workflows.postCancelRequested",
+        _ if cancel => "workflows.postCancelRequested",
+        _ => "workflows.cancelPost",
+    });
+    if held && phase != "approved" {
+        notes.push("workflows.postMissing");
+    }
+    notes.push("workflows.postViewer");
+    notes
 }

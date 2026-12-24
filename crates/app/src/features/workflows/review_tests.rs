@@ -306,3 +306,135 @@ fn own_pull_post_after_display_and_confirmation_expires(cx: &mut TestAppContext)
         assert!(v.post_request(cx).is_none());
     });
 }
+
+const POST_NOTES: &[&str] = &[
+    "workflows.preflight", "workflows.privateDraft", "workflows.checkDraft", "workflows.submitReview",
+    "workflows.submitted", "workflows.public", "workflows.cancelPost",
+    "workflows.postHeldApproved", "workflows.postCreationUnconfirmed", "workflows.postHeldDraft",
+    "workflows.postSubmitUnconfirmed", "workflows.postSubmittedHeld", "workflows.postDeleting",
+    "workflows.postDeleteUnconfirmed", "workflows.postDeleted", "workflows.postDeletedUnverified",
+    "workflows.postRejected", "workflows.postCancelledDeleted", "workflows.postDeletionUncertain",
+    "workflows.postCancelledUnknown", "workflows.postSubmitRequested", "workflows.postUncertainHelp",
+    "workflows.postUncertainRunning", "workflows.postApprovedHelp", "workflows.postCancelRequested",
+    "workflows.postCancelPending",
+    "workflows.postSubmittedHelp", "workflows.postStartOver", "workflows.postAuthorConflict",
+    "workflows.postAuthorLocalCancel", "workflows.postAuthorStuck", "workflows.postMissing",
+    "workflows.postViewer", "workflows.postFoundByContent", "workflows.postDriftRepository",
+    "workflows.postDriftViewer", "workflows.postDriftHead", "workflows.postDriftBase",
+    "workflows.postDriftState", "workflows.postDriftUnknown",
+];
+
+/// Renders each posting snapshot and requires exactly the expected messages.
+fn assert_post_notes(cx: &mut TestAppContext, status: &str, cases: &[(Value, &[&str])]) {
+    cx.update(gpui_kit::init);
+    let (view, cx) = cx.add_window_view(|w, cx| gate("review", w, cx));
+    cx.simulate_resize(size(px(1200.), px(1500.)));
+    for (posting, expected) in cases {
+        view.update(cx, |v, cx| {
+            let s = &mut v.page.as_mut().unwrap().detail.as_mut().unwrap().0;
+            s.run.status = status.into();
+            s.attempt = (status == "running").then(|| "x".into());
+            s.posting = posting.clone();
+            cx.notify();
+        });
+        cx.update(|w, cx| { _ = w.draw(cx); });
+        let shown: Vec<_> = POST_NOTES.iter().copied().filter(|key| cx.debug_bounds(key).is_some()).collect();
+        let wanted: Vec<_> = POST_NOTES.iter().copied().filter(|key| expected.contains(key)).collect();
+        assert_eq!(wanted.len(), expected.len(), "unknown key in {expected:?}");
+        assert_eq!(shown, wanted, "{posting}");
+    }
+}
+
+fn posting(phase: &str, extra: Value) -> Value {
+    let mut p = json!({"phase":phase,"payload":{"viewer":"me"}});
+    for (key, value) in extra.as_object().unwrap() {
+        p[key.as_str()] = value.clone();
+    }
+    p
+}
+
+#[gpui_kit::test]
+fn held_uncertain_creation_is_read_only_and_cancel_is_local(cx: &mut TestAppContext) {
+    let uncertain: &[&str] = &["workflows.postCreationUnconfirmed", "workflows.postUncertainHelp", "workflows.postMissing", "workflows.postViewer"];
+    assert_post_notes(cx, "paused", &[
+        (posting("creating", json!({})), uncertain),
+        // Older snapshots inferred an ID from the marker; it is not a receipt.
+        (posting("pending", json!({"reviewId":7})), uncertain),
+        (posting("submitting", json!({"reviewId":7})), &["workflows.postSubmitUnconfirmed", "workflows.postUncertainHelp", "workflows.postMissing", "workflows.postViewer"]),
+        (posting("submitted", json!({"reviewId":7})), &["workflows.postSubmittedHeld", "workflows.postUncertainHelp", "workflows.postMissing", "workflows.postViewer"]),
+    ]);
+}
+
+#[gpui_kit::test]
+fn running_post_keeps_progress_labels(cx: &mut TestAppContext) {
+    let receipt = json!({"confirmedCreate":true,"reviewId":7});
+    assert_post_notes(cx, "running", &[
+        (posting("approved", json!({})), &["workflows.preflight", "workflows.postApprovedHelp", "workflows.postViewer"]),
+        (posting("creating", json!({})), &["workflows.privateDraft", "workflows.postUncertainRunning", "workflows.postViewer"]),
+        (posting("pending", receipt.clone()), &["workflows.checkDraft", "workflows.cancelPost", "workflows.postViewer"]),
+        (posting("submitting", receipt.clone()), &["workflows.submitReview", "workflows.cancelPost", "workflows.postViewer"]),
+        (posting("submitted", receipt.clone()), &["workflows.submitted", "workflows.postSubmittedHelp", "workflows.postViewer"]),
+        (posting("deleting", receipt), &["workflows.postDeleting", "workflows.postCancelRequested", "workflows.postViewer"]),
+    ]);
+}
+
+#[gpui_kit::test]
+fn held_confirmed_post_describes_only_recorded_evidence(cx: &mut TestAppContext) {
+    let receipt = json!({"confirmedCreate":true,"reviewId":7});
+    let cancelled = json!({"confirmedCreate":true,"reviewId":7,"cancel":true});
+    assert_post_notes(cx, "paused", &[
+        (posting("approved", json!({})), &["workflows.postHeldApproved", "workflows.postApprovedHelp", "workflows.postViewer"]),
+        (posting("pending", receipt.clone()), &["workflows.postHeldDraft", "workflows.cancelPost", "workflows.postMissing", "workflows.postViewer"]),
+        (posting("pending", cancelled.clone()), &["workflows.postHeldDraft", "workflows.postCancelRequested", "workflows.postMissing", "workflows.postViewer"]),
+        (posting("submitting", receipt.clone()), &["workflows.postSubmitUnconfirmed", "workflows.cancelPost", "workflows.postMissing", "workflows.postViewer"]),
+        (posting("submitted", cancelled.clone()), &["workflows.postSubmittedHeld", "workflows.postSubmittedHelp", "workflows.postMissing", "workflows.postViewer"]),
+        (posting("deleting", cancelled), &["workflows.postDeleteUnconfirmed", "workflows.postCancelRequested", "workflows.postMissing", "workflows.postViewer"]),
+        // Already cancelled without a receipt: no read or change on GitHub follows.
+        (posting("approved", json!({"cancel":true})), &["workflows.postHeldApproved", "workflows.postCancelPending"]),
+        (posting("creating", json!({"cancel":true})), &["workflows.postCreationUnconfirmed", "workflows.postCancelPending"]),
+        (posting("rejected", json!({})), &["workflows.postRejected", "workflows.postStartOver"]),
+        (posting("deleted", receipt), &["workflows.postDeleted", "workflows.postStartOver"]),
+        (posting("deleted", json!({"reviewId":7})), &["workflows.postDeletedUnverified", "workflows.postStartOver"]),
+    ]);
+}
+
+#[gpui_kit::test]
+fn other_author_needs_a_manual_check(cx: &mut TestAppContext) {
+    assert_post_notes(cx, "paused", &[
+        (posting("creating", json!({"authorConflict":"other"})), &["workflows.postCreationUnconfirmed", "workflows.postAuthorConflict", "workflows.postAuthorLocalCancel"]),
+        (posting("submitting", json!({"authorConflict":"other","confirmedCreate":true,"reviewId":7})), &["workflows.postSubmitUnconfirmed", "workflows.postAuthorConflict", "workflows.postAuthorStuck"]),
+    ]);
+}
+
+#[gpui_kit::test]
+fn cancelled_post_never_infers_unposted_or_deleted(cx: &mut TestAppContext) {
+    assert_post_notes(cx, "cancelled", &[
+        (posting("cancelled", json!({})), &["workflows.postCancelledUnknown"]),
+        (posting("cancelled", json!({"reviewId":7,"submitRequested":true})), &["workflows.postCancelledUnknown", "workflows.postSubmitRequested"]),
+        (posting("cancelled", json!({"confirmedCreate":true,"reviewId":7})), &["workflows.postCancelledDeleted"]),
+        (posting("cancelled", json!({"confirmedCreate":true,"reviewId":7,"deletionUncertain":true})), &["workflows.postDeletionUncertain"]),
+        (posting("cancelled", json!({"confirmedCreate":true,"reviewId":7,"deletionUncertain":true,"submitRequested":true})), &["workflows.postDeletionUncertain", "workflows.postSubmitRequested"]),
+    ]);
+}
+
+#[gpui_kit::test]
+fn public_post_reports_content_adoption_and_drift(cx: &mut TestAppContext) {
+    let drift = |field: &str| {
+        let mut d = json!({"repository":false,"viewer":false,"head":false,"base":false,"state":false});
+        d[field] = json!(true);
+        posting("public", json!({"result":{"id":7,"foundByContent":false,"drift":d}}))
+    };
+    let none = json!({"repository":false,"viewer":false,"head":false,"base":false,"state":false});
+    assert_post_notes(cx, "completed", &[
+        // Older results carry neither field: nothing is claimed about them.
+        (posting("public", json!({"result":{"id":7}})), &["workflows.public"]),
+        (posting("public", json!({"result":{"id":7,"foundByContent":false,"drift":none.clone()}})), &["workflows.public"]),
+        (posting("public", json!({"result":{"id":7,"foundByContent":true,"drift":none}})), &["workflows.public", "workflows.postFoundByContent"]),
+        (drift("repository"), &["workflows.public", "workflows.postDriftRepository"]),
+        (drift("viewer"), &["workflows.public", "workflows.postDriftViewer"]),
+        (drift("head"), &["workflows.public", "workflows.postDriftHead"]),
+        (drift("base"), &["workflows.public", "workflows.postDriftBase"]),
+        (drift("state"), &["workflows.public", "workflows.postDriftState"]),
+        (posting("public", json!({"result":{"id":7,"foundByContent":false,"drift":null}})), &["workflows.public", "workflows.postDriftUnknown"]),
+    ]);
+}
