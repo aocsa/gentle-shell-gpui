@@ -1,6 +1,88 @@
 use super::*;
 
 const PAGE: usize = 12;
+
+fn mono() -> Div {
+    div()
+        .min_w_0()
+        .font_family(ui::mono())
+        .text_size(ui::code_rems(12.))
+}
+
+fn draft_body(c: &Value, diff: &Value, cx: &App) -> Div {
+    let mut body = v_flex().gap_1().min_w_0();
+    let excerpt = excerpt(diff, c);
+    for part in draft_parts(field(c, "body")) {
+        match part {
+            DraftPart::Text(prose) => body = body.child(literal(&prose)),
+            DraftPart::Suggestion(code) if excerpt.is_none() => {
+                body = body.child(
+                    v_flex()
+                        .debug_selector(|| "pr-suggestion".into())
+                        .gap_1()
+                        .rounded_md()
+                        .bg(ui::surface())
+                        .p_2()
+                        .child(text(cx, "workflows.suggestion"))
+                        .child(mono().child(literal(&code))),
+                );
+            }
+            _ => {}
+        }
+    }
+    if let Some((context, changes)) = excerpt {
+        let mut code = v_flex().min_w_0().p_2().rounded_md().bg(ui::surface());
+        for row in context.lines() {
+            let color = match row.as_bytes().first() {
+                Some(b'+') => ui::success(),
+                Some(b'-') => ui::danger(),
+                _ => ui::muted(),
+            };
+            code = code.child(mono().text_color(color).child(literal(row)));
+        }
+        body = body.child(code);
+        for (before, after) in changes {
+            let mut change = v_flex()
+                .debug_selector(|| "pr-replacement".into())
+                .min_w_0()
+                .p_2()
+                .rounded_md()
+                .bg(ui::surface())
+                .child(text(cx, "workflows.suggestion"));
+            for (sign, content, color) in [("-", before, ui::danger()), ("+", after, ui::success())]
+            {
+                for row in content.split('\n') {
+                    change = change.child(
+                        mono()
+                            .text_color(color)
+                            .child(format!("{sign} {}", literal(row))),
+                    );
+                }
+            }
+            body = body.child(change);
+        }
+    }
+    body
+}
+
+fn reviewer_names(s: &Snapshot, roles: &Value) -> String {
+    list(roles)
+        .iter()
+        .filter_map(Value::as_str)
+        .map(|k| role_label(&s.run.template.roles, k))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn note(s: &Snapshot, raw: &str) -> String {
+    let mut result = literal(raw);
+    if let Some(roles) = s.run.template.roles.as_object() {
+        for k in roles.keys().filter(|k| k.starts_with("reviewer_")) {
+            result = result.replace(k, &role_label(&s.run.template.roles, k));
+        }
+    }
+    result
+}
 impl Review {
     pub fn edit(&mut self, c: &Value, w: &mut Window, cx: &mut Cx) {
         self.editing = Some(c.clone());
@@ -105,7 +187,9 @@ impl Review {
         )
     }
     fn problems(&self, s: &Snapshot, cx: &Cx) -> Div {
-        let mut d = v_flex().gap_2().child(names(&s.review["problems"]));
+        let mut d = v_flex()
+            .gap_2()
+            .child(note(s, &names(&s.review["problems"])));
         for f in list(&self.coverage["withheld"]) {
             d = d.child(format!(
                 "{}: {} · {}",
@@ -122,9 +206,9 @@ impl Review {
         for item in list(&self.coverage["items"]) {
             d = d.child(format!(
                 "{} #{} · {}",
-                line(item, "role"),
+                role_label(&s.run.template.roles, field(item, "role")),
                 item["section"],
-                names(&item["problems"])
+                note(s, &names(&item["problems"]))
             ));
             for (key, label) in [
                 ("files", "workflows.assigned"),
@@ -214,11 +298,15 @@ impl Review {
             let path = field(p, "file");
             if group != Some(path) {
                 group = Some(path);
-                d = d.child(ui::section_label(if path.is_empty() {
-                    text(cx, "workflows.general")
-                } else {
-                    literal(path)
-                }));
+                d = d.child(
+                    mono()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(if path.is_empty() {
+                            text(cx, "workflows.general")
+                        } else {
+                            literal(path)
+                        }),
+                );
                 if !path.is_empty() {
                     let key = path.to_owned();
                     d = d.child(
@@ -255,35 +343,38 @@ impl Review {
                 .min_w_0()
                 .bg(ui::well())
                 .p_2()
-                .child(format!(
-                    "#{id} · {} {} {} · {}",
-                    line(c, "severity"),
-                    line(p, "side"),
-                    place(p),
-                    names(&c["roles"])
-                ))
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .flex_wrap()
+                        .child(ui::chip(
+                            line(c, "severity"),
+                            match field(c, "severity") {
+                                "blocking" => ui::danger(),
+                                "major" => ui::warning(),
+                                _ => ui::muted(),
+                            },
+                        ))
+                        .child(format!("#{id}"))
+                        .child(location(
+                            p,
+                            &text(cx, "workflows.line"),
+                            &text(cx, "workflows.lines"),
+                            &text(cx, "workflows.removedLine"),
+                        ))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .text_color(ui::muted())
+                                .child(reviewer_names(s, &c["roles"])),
+                        ),
+                )
                 .child(
                     div()
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(line(c, "title")),
                 )
-                .child(line(c, "body"));
-            if let Some((context, changes)) = excerpt(&self.diff, c) {
-                card = card.child(literal(&context));
-                for (before, after) in changes {
-                    card = card
-                        .child(
-                            div()
-                                .text_color(ui::danger())
-                                .child(format!("− {}", literal(&before))),
-                        )
-                        .child(
-                            div()
-                                .text_color(ui::success())
-                                .child(format!("+ {}", literal(&after))),
-                        );
-                }
-            }
+                .child(draft_body(c, &self.diff, cx));
             let history = list(&c["history"]);
             let show = self.history == id;
             for h in history.iter().rev().take(if show {
@@ -295,7 +386,7 @@ impl Review {
                     "{} · {} · {}",
                     line(h, "stage"),
                     line(h, "state"),
-                    line(h, "note")
+                    note(s, field(h, "note"))
                 ));
             }
             let mut buttons = h_flex().gap_2().flex_wrap();

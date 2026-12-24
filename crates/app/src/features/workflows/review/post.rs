@@ -1,5 +1,11 @@
 use super::*;
 
+const EVENTS: [(&str, &str); 3] = [
+    ("COMMENT", "workflows.comment"),
+    ("APPROVE", "workflows.approve"),
+    ("REQUEST_CHANGES", "workflows.rework"),
+];
+
 impl WorkflowsView {
     pub(in crate::features::workflows) fn drop_post(&mut self) {
         self.pr.invalidate();
@@ -49,11 +55,7 @@ impl WorkflowsView {
     pub(super) fn post_form(&self, s: &Snapshot, cx: &Cx) -> Div {
         let own = s.pull_request["ownPullRequest"] != false;
         let mut row = h_flex().gap_2().flex_wrap();
-        for (event, key) in [
-            ("COMMENT", "workflows.comment"),
-            ("APPROVE", "workflows.approve"),
-            ("REQUEST_CHANGES", "workflows.rework"),
-        ] {
+        for (event, key) in EVENTS {
             if own && event != "COMMENT" {
                 continue;
             }
@@ -68,6 +70,7 @@ impl WorkflowsView {
         let mut d = v_flex()
             .gap_2()
             .min_w_0()
+            .child(ui::section_label(text(cx, "workflows.postHeading")))
             .child(row)
             .when(own, |d| d.child(text(cx, "workflows.own")))
             .child(self.pr.entry("summary", text(cx, "workflows.summary")));
@@ -83,13 +86,19 @@ impl WorkflowsView {
                 .when(self.review.as_ref() == Some(&t), |d| {
                     d.child(self.reveal(Some(t), cx))
                 })
-                .child(format!(
-                    "@{} → {} #{} · {}",
-                    line(p, "viewer"),
-                    line(&p["target"], "repo"),
-                    p["target"]["number"],
-                    line(p, "event")
-                ))
+                .child(
+                    div()
+                        .debug_selector(|| "pr-target".into())
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(format!(
+                            "@{} → {} #{} · {}",
+                            line(p, "viewer"),
+                            line(&p["target"], "repo"),
+                            p["target"]["number"],
+                            line(p, "event")
+                        )),
+                )
+                .child(text(cx, "workflows.exact"))
                 .child(line(p, "body"));
             for (i, c) in list(&p["comments"]).iter().enumerate() {
                 preview = preview
@@ -132,16 +141,31 @@ impl WorkflowsView {
             .filter(|t| self.pending.as_ref() == Some(t))
         {
             let armed = self.pr.confirmed.as_ref() == Some(&t);
-            if armed {
-                let n = list(&p["comments"]).len() + list(&p["inBody"]).len();
-                bar = bar.child(format!(
-                    "{} #{} · {} · {}?",
-                    line(&p["target"], "repo"),
-                    p["target"]["number"],
-                    line(p, "event"),
-                    text(cx, "workflows.prCount").replace("{n}", &n.to_string())
-                ));
-            }
+            let n = list(&p["comments"]).len() + list(&p["inBody"]).len();
+            let count = text(
+                cx,
+                if n == 1 {
+                    "workflows.prOneComment"
+                } else {
+                    "workflows.prCount"
+                },
+            )
+            .replace("{n}", &n.to_string());
+            let event = EVENTS
+                .iter()
+                .find(|(event, _)| *event == self.pr.event)
+                .map(|(_, key)| text(cx, key))
+                .unwrap_or_default();
+            let destination = text(cx, "workflows.postDestination")
+                .replace("{count}", &count)
+                .replace("{event}", &event)
+                .replace("{repo}", &line(&p["target"], "repo"))
+                .replace("{number}", &p["target"]["number"].to_string());
+            bar = bar.child(
+                div()
+                    .debug_selector(|| "pr-destination".into())
+                    .child(destination),
+            );
             row = row
                 .child(
                     button(
@@ -177,6 +201,22 @@ impl WorkflowsView {
                     |v, _, _| v.drop_post(),
                 ));
         } else {
+            if self.pr.event.is_empty() {
+                let own = s.pull_request["ownPullRequest"] != false;
+                bar = bar.child(
+                    div()
+                        .debug_selector(|| "pr-event-hint".into())
+                        .text_color(ui::muted())
+                        .child(text(
+                            cx,
+                            if own {
+                                "workflows.chooseComment"
+                            } else {
+                                "workflows.chooseEvent"
+                            },
+                        )),
+                );
+            }
             let args = json!({"id":s.id,"seq":s.seq});
             let finishing = self
                 .confirm

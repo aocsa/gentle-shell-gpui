@@ -67,6 +67,101 @@ pub fn selection(
     Some(json!({"id":id,"reviewers":reviewers,"exclude":exclude,"sectioned":sectioned}))
 }
 
+pub fn turn_keys(plan: &Value) -> (&'static str, &'static str) {
+    if plan["turns"] == 1 {
+        ("workflows.prTurn", "workflows.launchOne")
+    } else {
+        ("workflows.prTurns", "workflows.launch")
+    }
+}
+
+pub fn section_files(section: &Value) -> String {
+    list(&section["files"])
+        .iter()
+        .map(|f| {
+            let path = literal(field(f, "path"));
+            let ranges = list(&f["ranges"])
+                .iter()
+                .filter_map(Value::as_str)
+                .map(literal)
+                .collect::<Vec<_>>()
+                .join(", ");
+            if ranges.is_empty() {
+                path
+            } else {
+                format!("{path} {ranges}")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+pub fn role_label(roles: &Value, key: &str) -> String {
+    let label = field(&roles[key], "label");
+    if label.is_empty() {
+        return literal(key.trim_start_matches("reviewer_")).replace('_', " ");
+    }
+    literal(label.trim_start_matches("Reviewer: "))
+}
+
+pub fn location(p: &Value, one: &str, many: &str, removed: &str) -> String {
+    let Some(end) = p["line"].as_u64() else {
+        return String::new();
+    };
+    let start = p["start_line"].as_u64().unwrap_or(end);
+    let place = if start == end {
+        format!("{one} {end}")
+    } else {
+        format!("{many} {start}–{end}")
+    };
+    if p["side"] == "LEFT" {
+        format!("{place} {removed}")
+    } else {
+        place
+    }
+}
+
+#[derive(Debug, PartialEq)]
+pub enum DraftPart {
+    Text(String),
+    Suggestion(String),
+}
+
+pub fn draft_parts(body: &str) -> Vec<DraftPart> {
+    let mut parts = vec![];
+    let mut lines = body.lines();
+    let mut prose = vec![];
+    while let Some(line) = lines.next() {
+        if line != "```suggestion" {
+            prose.push(line);
+            continue;
+        }
+        let mut code = vec![];
+        loop {
+            match lines.next() {
+                Some("```") => {
+                    if !prose.is_empty() {
+                        parts.push(DraftPart::Text(prose.join("\n")));
+                        prose.clear();
+                    }
+                    parts.push(DraftPart::Suggestion(code.join("\n")));
+                    break;
+                }
+                Some(row) => code.push(row),
+                None => {
+                    prose.push(line);
+                    prose.extend(code);
+                    break;
+                }
+            }
+        }
+    }
+    if !prose.is_empty() {
+        parts.push(DraftPart::Text(prose.join("\n")));
+    }
+    parts
+}
+
 pub fn turns(pattern: &str, plan: &Value) -> Option<String> {
     Some(
         pattern
@@ -119,16 +214,13 @@ pub fn excerpt(diff: &Value, c: &Value) -> Option<(String, Vec<(String, String)>
             .map(|l| field(l, "text"))
             .collect::<Vec<_>>()
             .join("\n");
-        let mut changes = vec![];
-        let mut body = field(c, "body").lines();
-        while body.any(|l| l == "```suggestion") {
-            let after = body
-                .by_ref()
-                .take_while(|l| *l != "```")
-                .collect::<Vec<_>>()
-                .join("\n");
-            changes.push((before.clone(), after));
-        }
+        let changes = draft_parts(field(c, "body"))
+            .into_iter()
+            .filter_map(|part| match part {
+                DraftPart::Suggestion(after) => Some((before.clone(), after)),
+                DraftPart::Text(_) => None,
+            })
+            .collect();
         let context = lines[first.saturating_sub(3)..(last + 4).min(lines.len())]
             .iter()
             .map(|l| {
@@ -138,7 +230,7 @@ pub fn excerpt(diff: &Value, c: &Value) -> Option<(String, Vec<(String, String)>
                     _ => " ",
                 };
                 format!(
-                    "{sign} {} {}",
+                    "{sign} {:>6} {}",
                     l["new"].as_u64().or(l["old"].as_u64()).unwrap_or_default(),
                     field(l, "text")
                 )
@@ -151,6 +243,13 @@ pub fn excerpt(diff: &Value, c: &Value) -> Option<(String, Vec<(String, String)>
 }
 
 impl Snapshot {
+    pub fn skipped(&self, id: &str) -> bool {
+        list(&self.review["skipped"])
+            .iter()
+            .filter_map(Value::as_str)
+            .any(|row| row.split(':').next() == Some(id))
+    }
+
     pub fn gate(&self, name: &str) -> bool {
         self.run.template.repository == "pull-request"
             && self.run.status == "waiting_approval"

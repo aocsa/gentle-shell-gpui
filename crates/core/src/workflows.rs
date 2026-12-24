@@ -471,6 +471,9 @@ impl Snapshot {
                 done.insert(step.id.as_str());
             }
         }
+        if self.review["batch"].as_u64().is_some_and(|n| n > 0) {
+            done.insert("choose");
+        }
         done.remove(self.run.node.as_str());
         done
     }

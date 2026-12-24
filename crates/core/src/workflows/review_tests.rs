@@ -2,6 +2,78 @@ use super::review::*;
 use super::*;
 
 #[test]
+fn review_labels_sections_and_anchors() {
+    let roles = json!({"reviewer_docs":{"label":"Reviewer: Comments & docs"}});
+    assert_eq!(role_label(&roles, "reviewer_docs"), "Comments & docs");
+    assert_eq!(role_label(&roles, "reviewer_unknown"), "unknown");
+    assert_eq!(
+        location(
+            &json!({"line":5,"start_line":5,"side":"RIGHT"}),
+            "Line",
+            "Lines",
+            "(removed line)"
+        ),
+        "Line 5"
+    );
+    assert_eq!(
+        location(
+            &json!({"line":8,"start_line":5,"side":"LEFT"}),
+            "Line",
+            "Lines",
+            "(removed line)"
+        ),
+        "Lines 5–8 (removed line)"
+    );
+    assert_eq!(
+        section_files(&json!({"files":[{"path":"join.py"},{"path":"README.md"}]})),
+        "join.py, README.md"
+    );
+    assert_eq!(
+        draft_parts("Try\n```suggestion\na\nb\n```\nEnd"),
+        [
+            DraftPart::Text("Try".into()),
+            DraftPart::Suggestion("a\nb".into()),
+            DraftPart::Text("End".into())
+        ]
+    );
+    assert_eq!(
+        draft_parts("```suggestion\nx"),
+        [DraftPart::Text("```suggestion\nx".into())]
+    );
+}
+
+#[test]
+fn localized_review_costs() {
+    let catalog = crate::locale::Catalog::builtin();
+    for (lang, n, expected, start) in [
+        ("en", 1, "1 agent turn now, up to 6 more", "Start · 1 turn"),
+        (
+            "es",
+            1,
+            "1 turno de agente ahora, hasta 6 más",
+            "Iniciar · 1 turno",
+        ),
+        (
+            "en",
+            2,
+            "2 agent turns now, up to 6 more",
+            "Start · 2 turns",
+        ),
+        (
+            "es",
+            2,
+            "2 turnos de agente ahora, hasta 6 más",
+            "Iniciar · 2 turnos",
+        ),
+    ] {
+        let plan = json!({"turns":n,"maxFollowing":6});
+        let (cost, launch) = turn_keys(&plan);
+        assert_eq!(turns(catalog.text(lang, cost), &plan).unwrap(), expected);
+        assert_eq!(turns(catalog.text(lang, launch), &plan).unwrap(), start);
+    }
+}
+
+#[test]
 fn references_and_same_pull_links() {
     let url = "https://github.com/a/b/pull/7";
     assert!(valid_pull("a/b#7") && valid_pull(url));
@@ -72,6 +144,19 @@ fn run(node: &str, status: &str) -> Snapshot {
         "nodes":[{"id":node,"type":if node=="review"{"review-gate"}else{"pull-request"}}]},
         "goal":"Review","node":node,"status":status}
     })).unwrap()
+}
+
+#[test]
+fn reviewer_launch_completes_choice() {
+    let mut s = run("review", "waiting_approval");
+    s.run.template =
+        serde_json::from_value(json!({"entry":"choose","limits":{"maxAttemptsPerNode":2},
+        "nodes":[{"id":"choose","type":"review-gate","next":{"launch":"reviewers"}}]}))
+        .unwrap();
+    s.review = json!({"batch":1,"skipped":["critic-round: no input, no turn"]});
+    assert!(s.done(&[]).contains("choose"));
+    assert!(s.skipped("critic-round"));
+    assert!(!s.skipped("critic"));
 }
 
 #[test]

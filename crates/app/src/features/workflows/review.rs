@@ -26,7 +26,7 @@ pub(super) struct Review {
     page: usize,
     history: Value,
     pub editing: Option<Value>,
-    diff: Value,
+    pub diff: Value,
     open: String,
     pub event: &'static str,
     pub payload: Value,
@@ -315,17 +315,20 @@ impl WorkflowsView {
                 }));
             }
         }
-        d = d.child(row.child(button(
-            cx,
-            "pr-incomplete",
-            format!(
-                "{} · {}",
-                text(cx, "workflows.incomplete"),
-                list(&p["incomplete"]).len()
-            ),
-            |v, _, _| v.pr.expanded = !v.pr.expanded,
-        )));
-        if self.pr.expanded {
+        if !list(&p["incomplete"]).is_empty() {
+            row = row.child(button(
+                cx,
+                "pr-incomplete",
+                format!(
+                    "{} · {}",
+                    text(cx, "workflows.incomplete"),
+                    list(&p["incomplete"]).len()
+                ),
+                |v, _, _| v.pr.expanded = !v.pr.expanded,
+            ));
+        }
+        d = d.child(row);
+        if self.pr.expanded || list(&p["incomplete"]).is_empty() && p["mergeBase"].is_string() {
             d = d
                 .child(format!(
                     "{}: {} · {}",
@@ -345,12 +348,19 @@ impl WorkflowsView {
         if !s.posting.is_null() {
             d = d.child(self.post_status(s, cx));
         }
-        if !list(&s.review["skipped"]).is_empty() {
-            d = d.child(format!(
-                "{}: {}",
-                text(cx, "workflows.prSkipped"),
-                names(&s.review["skipped"])
-            ));
+        let skipped = list(&s.review["skipped"]).len();
+        if skipped > 0 {
+            d = d.child(
+                text(
+                    cx,
+                    if skipped == 1 {
+                        "workflows.prSkippedOne"
+                    } else {
+                        "workflows.prSkipped"
+                    },
+                )
+                .replace("{n}", &skipped.to_string()),
+            );
         }
         if s.gate("choose") && !self.pr.catalog.is_null() {
             d = d.child(self.pr.choose(cx));

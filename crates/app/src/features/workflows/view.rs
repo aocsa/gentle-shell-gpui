@@ -355,6 +355,10 @@ impl WorkflowsView {
                 let visible = bounds.top() >= viewport.top() && bounds.top() < viewport.bottom();
                 _ = weak.update(cx, |view, _| {
                     if let Some(ticket) = ticket {
+                        if !view.pr.payload.is_null() {
+                            // A short preview also needs enough trailing space to reach the top.
+                            view.reveal_space += (-offset.y - scroll.max_offset().y).max(px(0.));
+                        }
                         if visible && view.review.as_ref() == Some(&ticket) {
                             view.pending = view.review.take();
                         }

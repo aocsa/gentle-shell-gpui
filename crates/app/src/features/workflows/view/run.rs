@@ -20,6 +20,8 @@ impl WorkflowsView {
                         ui::accent()
                     },
                 )
+            } else if s.skipped(&node.id) {
+                ("–", "workflows.stepSkipped", ui::muted())
             } else if done.contains(node.id.as_str()) {
                 ("✓", "workflows.done", ui::success())
             } else {
