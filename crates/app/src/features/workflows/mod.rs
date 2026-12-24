@@ -285,7 +285,8 @@ impl WorkflowsView {
                     && !snapshot.actions().contains(&"runs.publish"))
                 || (request.params["decision"] == "publish"
                     && (request.params["hash"] != snapshot.ticket()?.hash
-                        || self.pending.as_ref() != snapshot.ticket().as_ref()))
+                        // Only the stored, already approved request can reuse its key.
+                        || (!retry && self.pending.as_ref() != snapshot.ticket().as_ref())))
             {
                 return None;
             }

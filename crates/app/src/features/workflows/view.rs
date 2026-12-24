@@ -1111,6 +1111,43 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn publish_retry_preserves_request_but_rechecks_gate(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            let mut v = fixture(window, cx);
+            publication(&mut v, "open-pr", "waiting_approval");
+            v
+        });
+        view.update(cx, |v, _| {
+            let ticket = v
+                .page
+                .as_ref()
+                .unwrap()
+                .detail
+                .as_ref()
+                .unwrap()
+                .0
+                .ticket()
+                .unwrap();
+            v.pending = Some(ticket.clone());
+            let req = v.confirm_publication(&ticket).unwrap();
+            let sent = v.begin(Some(req)).unwrap();
+            assert!(v.pending.is_none());
+            v.sending = false;
+            let fresh = Request::new("publish", sent.params.clone());
+            assert!(v.begin(Some(fresh)).is_none());
+            let params = sent.params.clone();
+            v.failure = Some((sent, Error::Invalid));
+            let replay = v.begin(None).expect("retry the same approved request");
+            assert_eq!(replay.params, params);
+            v.sending = false;
+            v.failure = Some((replay, Error::Invalid));
+            v.page.as_mut().unwrap().detail.as_mut().unwrap().0.seq += 1;
+            assert!(v.begin(None).is_none());
+        });
+    }
+
+    #[gpui_kit::test]
     fn publish_twice_uses_displayed_hash_and_expires_on_refresh(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);
         let (view, cx) = cx.add_window_view(|window, cx| {
