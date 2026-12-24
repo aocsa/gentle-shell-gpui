@@ -6,6 +6,7 @@ use gpui_kit::*;
 use serde_json::{Value, json};
 use std::time::Duration;
 
+mod editor;
 mod view;
 
 struct Page {
@@ -78,6 +79,7 @@ impl Request {
 }
 
 pub struct WorkflowsView {
+    editor: Option<editor::TemplateEditor>,
     goal: Entity<TextareaState>,
     artifacts: std::collections::BTreeMap<String, Entity<TextareaState>>,
     page: Option<Page>,
@@ -110,6 +112,7 @@ impl WorkflowsView {
             }
         });
         Self {
+            editor: None,
             goal,
             artifacts: Default::default(),
             page: None,
@@ -145,27 +148,28 @@ impl WorkflowsView {
                     return;
                 }
                 match result {
-                    Ok(page) => {
-                        if let Some((next, _)) = &page.detail {
-                            if let Some((old, _)) =
-                                view.page.as_ref().and_then(|p| p.detail.as_ref())
-                                && old.id == next.id
-                                && !old.accepts(next)
-                            {
-                                return;
-                            }
-                            view.selected = Some(next.id.clone());
-                        }
-                        view.choice = Some(page.revision.clone());
-                        view.page = Some(page);
-                        view.poll_error = None;
-                    }
+                    Ok(page) => view.accept_page(page),
                     Err(error) => view.poll_error = Some(error),
                 }
                 cx.notify();
             });
         })
         .detach();
+    }
+
+    fn accept_page(&mut self, page: Page) {
+        if let Some((next, _)) = &page.detail {
+            if let Some((old, _)) = self.page.as_ref().and_then(|p| p.detail.as_ref())
+                && old.id == next.id
+                && !old.accepts(next)
+            {
+                return;
+            }
+            self.selected = Some(next.id.clone());
+        }
+        self.choice = Some(page.revision.clone());
+        self.page = Some(page);
+        self.poll_error = None;
     }
 
     fn begin(&mut self, request: Option<Request>) -> Option<Request> {
@@ -219,12 +223,19 @@ impl WorkflowsView {
             let (request, result) = cx
                 .background_executor()
                 .spawn(async move {
-                    let result = call::<Snapshot>(&request.method, request.params.clone());
+                    let result = call::<Value>(&request.method, request.params.clone());
                     (request, result)
                 })
                 .await;
             _ = this.update_in(cx, |view, window, cx| {
-                view.finish(request, result, window, cx);
+                if request.method.starts_with("templates.") {
+                    view.finish_template(request, result, window, cx);
+                } else {
+                    let snapshot = result.and_then(|value| {
+                        serde_json::from_value(value).map_err(|_| Error::Invalid)
+                    });
+                    view.finish(request, snapshot, window, cx);
+                }
                 view.refresh(cx);
                 cx.notify();
             });

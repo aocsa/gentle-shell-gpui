@@ -4,7 +4,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::{Icon, Selectable as _, Sizable as _, h_flex, input::Textarea, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 
-fn message(error: &Error, cx: &App) -> String {
+pub(super) fn message(error: &Error, cx: &App) -> String {
     match error {
         #[cfg(unix)]
         Error::Offline => text(cx, "workflows.offline"),
@@ -51,6 +51,31 @@ impl WorkflowsView {
                     })),
             );
         }
+        // A run may still be pinned to an older revision. Edit the latest.
+        let latest = page
+            .catalog
+            .iter()
+            .filter(|r| r.slug == page.revision.slug)
+            .max_by_key(|r| r.version)
+            .unwrap_or(&page.revision)
+            .clone();
+        options = options.child(
+            ActionButton::new("workflow-edit")
+                .small()
+                .label(text(cx, "workflows.edit"))
+                .disabled(
+                    self.sending
+                        || self.failure.is_some()
+                        || self.choice.as_ref() != Some(&page.revision),
+                )
+                .on_click(cx.listener(move |v, _, window, cx| {
+                    let request = Request {
+                        method: "templates.get".into(),
+                        params: json!(latest),
+                    };
+                    v.send(Some(request), window, cx);
+                })),
+        );
         let phases = page.template.main_path().join(" → ");
         let disabled = self.sending
             || self.failure.is_some()
@@ -244,8 +269,15 @@ impl Render for WorkflowsView {
                     .xsmall()
                     .icon(Icon::new(IconName::X))
                     .aria_label(text(cx, "workflows.close"))
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(Close))),
+                    .on_click(cx.listener(|v, _, _, cx| v.leave(true, cx))),
             );
+        let panel = panel.w_full().max_w(rems(52.)).h_full().child(header);
+        if let Some(editor) = &self.editor {
+            return backdrop.occlude().child(ui::pop_in(
+                "workflows-screen",
+                panel.child(self.editor_body(editor, cx)),
+            ));
+        }
         let mut body = v_flex().gap_3().p_4().text_sm().text_color(ui::fg());
         if let Some(error) = self
             .poll_error
@@ -340,12 +372,7 @@ impl Render for WorkflowsView {
             .min_h_0()
             .scroll_y()
             .child(body);
-        let panel = panel
-            .w_full()
-            .max_w(rems(52.))
-            .h_full()
-            .child(header)
-            .child(content);
+        let panel = panel.child(content);
         backdrop
             .occlude()
             .child(ui::pop_in("workflows-screen", panel))
@@ -373,6 +400,7 @@ mod tests {
             revision: Revision {
                 slug: "test".into(),
                 version: 1,
+                builtin: false,
             },
             template: serde_json::from_value(template).unwrap(),
             runs: vec![],
@@ -475,6 +503,151 @@ mod tests {
                 previous = Some(state.entity_id());
             });
         }
+    }
+
+    #[gpui_kit::test]
+    fn builtin_only_allows_fork_with_a_new_slug(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (view, cx) = cx.add_window_view(fixture);
+        cx.update(|window, cx| {
+            view.update(cx, |v, cx| {
+                let page = v.page.as_mut().unwrap();
+                page.revision.builtin = true;
+                page.catalog.push(page.revision.clone());
+                let revision = page.revision.clone();
+                v.open_editor(revision, json!({"version":1}), window, cx);
+            });
+        });
+        for (name, valid) in [("A", false), ("test", false), ("copy", true)] {
+            cx.update(|window, cx| {
+                view.update(cx, |v, cx| {
+                    let editor = v.editor.as_ref().unwrap();
+                    let slug = editor.slug.as_ref().unwrap();
+                    slug.update(cx, |s, cx| s.set_value(name, window, cx));
+                    assert_eq!(v.template_request("templates.fork", cx).is_some(), valid);
+                    assert!(v.template_request("templates.publish", cx).is_none());
+                });
+            });
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                _ = window.draw(cx);
+            });
+            assert!(cx.debug_bounds("builtin-json").is_some());
+            assert_eq!(cx.debug_bounds("fork-ready").is_some(), valid);
+        }
+        cx.update(|window, cx| {
+            view.update(cx, |v, cx| {
+                let fork = v.template_request("templates.fork", cx).unwrap();
+                assert_eq!(
+                    fork.params,
+                    json!({"source":"test","version":1,"slug":"copy"})
+                );
+                v.finish_template(fork, Ok(json!({"version":1})), window, cx);
+                let draft = v.template_request("templates.validate", cx).unwrap();
+                assert_eq!(
+                    draft.params,
+                    json!({"slug":"copy","definition":{"version":2}})
+                );
+            });
+        });
+        for width in [640., 1200.] {
+            use gpui_kit::{px, size};
+            cx.simulate_resize(size(px(width), px(700.)));
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                _ = window.draw(cx);
+            });
+            let bounds = cx.debug_bounds("draft-json").unwrap();
+            assert!(bounds.right() <= px(width) && bounds.size.height > px(0.));
+        }
+    }
+
+    #[gpui_kit::test]
+    fn poll_refusal_and_dirty_close_preserve_draft_and_launcher(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (view, cx) = cx.add_window_view(fixture);
+        cx.update(|window, cx| {
+            view.update(cx, |v, cx| {
+                v.goal.update(cx, |s, cx| s.set_value("Goal", window, cx));
+                let revision = v.choice.clone().unwrap();
+                v.open_editor(revision, json!({"version":1}), window, cx);
+                assert!(v.template_request("templates.publish", cx).is_none());
+                let code = v.editor.as_ref().unwrap().code.clone();
+                let draft = r#"{"version":2,"extra":true}"#;
+                code.update(cx, |s, cx| s.set_value(draft, window, cx));
+                let page = v.page.take().unwrap();
+                v.accept_page(page);
+                let request = v.template_request("templates.publish", cx).unwrap();
+                assert_eq!(request.params["definition"]["extra"], true);
+                #[cfg(unix)]
+                let error = Error::Service("conflicting revision".into());
+                #[cfg(not(unix))]
+                let error = Error::Invalid;
+                v.finish_template(request, Err(error), window, cx);
+                let editor = v.editor.as_ref().unwrap();
+                assert_eq!(editor.code.entity_id(), code.entity_id());
+                assert_eq!(code.read(cx).text(), draft);
+                assert!(editor.notice.is_some());
+                v.leave(true, cx);
+                assert_eq!(v.editor.as_ref().unwrap().leaving, Some(true));
+                v.leave(false, cx);
+                assert_eq!(v.editor.as_ref().unwrap().leaving, Some(false));
+                v.discard(false, cx);
+                assert!(v.editor.is_none());
+                assert_eq!(v.goal.read(cx).value().to_string(), "Goal");
+                assert_eq!(v.selected.as_deref(), Some("a"));
+            });
+        });
+    }
+
+    #[gpui_kit::test]
+    fn validation_is_non_mutating_and_publish_selects_revision(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (view, cx) = cx.add_window_view(fixture);
+        cx.update(|window, cx| {
+            view.update(cx, |v, cx| {
+                let revision = v.choice.clone().unwrap();
+                v.open_editor(revision, json!({"version":1}), window, cx);
+                let code = v.editor.as_ref().unwrap().code.clone();
+                code.update(cx, |s, cx| s.set_value("{\n  ?", window, cx));
+                assert!(v.template_request("templates.validate", cx).is_none());
+                assert_eq!(
+                    v.editor.as_ref().unwrap().notice.as_deref(),
+                    Some("Invalid JSON at line 2, column 3.")
+                );
+                let draft = json!({"version":2,"custom":true});
+                code.update(cx, |s, cx| s.set_value(draft.to_string(), window, cx));
+                #[cfg(unix)]
+                for reason in ["invalid graph", "unknown method"] {
+                    let request = v.template_request("templates.validate", cx).unwrap();
+                    v.finish_template(request, Err(Error::Service(reason.into())), window, cx);
+                    let notice = v.editor.as_ref().unwrap().notice.as_deref().unwrap();
+                    if reason == "unknown method" {
+                        assert!(notice.contains("Restart") && notice.contains("publish"));
+                    } else {
+                        assert_eq!(notice, reason);
+                    }
+                }
+                let validate = v.template_request("templates.validate", cx).unwrap();
+                assert_eq!(validate.params, json!({"slug":"test","definition":draft}));
+                v.finish_template(validate, Ok(draft.clone()), window, cx);
+                assert_eq!(v.choice.as_ref().unwrap().version, 1);
+                assert_eq!(
+                    v.editor.as_ref().unwrap().notice.as_deref(),
+                    Some("Template is valid.")
+                );
+                let publish = v.template_request("templates.publish", cx).unwrap();
+                let request = v.begin(Some(publish)).unwrap();
+                assert!(v.template_request("templates.publish", cx).is_none());
+                v.finish_template(request, Ok(draft), window, cx);
+                assert_eq!(v.choice.as_ref().unwrap().version, 2);
+                assert_eq!(
+                    v.editor.as_ref().unwrap().notice.as_deref(),
+                    Some("Published version 2")
+                );
+                assert!(v.template_request("templates.publish", cx).is_none());
+            });
+        });
     }
 
     fn create() -> Request {

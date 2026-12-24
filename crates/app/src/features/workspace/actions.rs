@@ -801,6 +801,10 @@ impl Workspace {
     fn dismiss_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let busy = match &self.overlay {
             None => return,
+            Some((Overlay::Workflows(view), _)) => {
+                view.update(cx, |view, cx| view.leave(true, cx));
+                return;
+            }
             Some((Overlay::Onboarding(view), _)) => view.read(cx).busy(),
             Some((Overlay::Welcome(view), _)) => view.read(cx).busy(cx),
             Some(_) => false,

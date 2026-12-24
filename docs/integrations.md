@@ -762,6 +762,13 @@ step requests one potentially billable model turn for text drafts, not repositor
 edits. Review the artifact before deciding. Closing the overlay or app stops
 polling, not the service or its runs.
 
+**Edit template** opens the latest revision. Fork a read-only built-in under
+a unique slug, or edit a custom template directly. The JSON draft already
+increments `version`. **Validate** checks it without saving. **Publish** selects
+the new revision for future runs; existing runs keep their snapshots. After
+a lost reply, retry with unchanged JSON. On conflict, copy your edits before
+discarding and reopening the latest revision.
+
 ## Other integrations
 
 ### Provider sign-in (`crates/pi-rpc/src/login.rs`)

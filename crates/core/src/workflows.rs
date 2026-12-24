@@ -1,11 +1,38 @@
 //! Local workflow service v1.
 use serde::Deserialize;
+use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Deserialize, PartialEq, serde::Serialize)]
 pub struct Revision {
     pub slug: String,
     pub version: u64,
+    #[serde(skip_serializing)]
+    pub builtin: bool,
+}
+
+pub fn available_slug(slug: &str, catalog: &[Revision]) -> bool {
+    slug.len() <= 64
+        && slug.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
+        && slug
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-'))
+        && !catalog.iter().any(|r| r.slug == slug)
+}
+
+pub fn draft_text(mut definition: Value, builtin: bool) -> Option<String> {
+    if !builtin {
+        definition["version"] = definition["version"].as_u64()?.checked_add(1)?.into();
+    }
+    serde_json::to_string_pretty(&definition).ok()
+}
+
+pub fn dirty(initial: &str, current: &str) -> bool {
+    initial != current
+}
+
+pub fn parse_draft(text: &str) -> Result<Value, (usize, usize)> {
+    serde_json::from_str(text).map_err(|e| (e.line(), e.column()))
 }
 
 #[derive(Deserialize)]
@@ -153,6 +180,36 @@ impl Snapshot {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn fork_names_are_unique_lowercase_ascii_slugs() {
+        let catalog = serde_json::from_value::<Vec<Revision>>(json!([
+            {"slug":"taken","builtin":true,"version":1}
+        ]))
+        .unwrap();
+        for slug in ["", "taken", "-a", "0a", "aB", "a b", "á", &"a".repeat(65)] {
+            assert!(!available_slug(slug, &catalog), "{slug}");
+        }
+        for slug in ["a", "a_1-b", &"z".repeat(64)] {
+            assert!(available_slug(slug, &catalog));
+        }
+        assert_eq!(json!(catalog[0]), json!({"slug":"taken","version":1}));
+    }
+
+    #[test]
+    fn draft_round_trips_unknown_fields_and_tracks_unpublished_text() {
+        let mut definition = json!({"version":4,"extra":[null,{"version":7,"name":"ñ"}]});
+        let original = draft_text(definition.clone(), true).unwrap();
+        assert_eq!(parse_draft(&original).unwrap(), definition);
+        let draft = draft_text(definition.clone(), false).unwrap();
+        definition["version"] = json!(5);
+        assert_eq!(parse_draft(&draft).unwrap(), definition);
+        assert!(draft.contains("\n  \"version\": 5"));
+        assert!(!dirty(&draft, &draft));
+        assert!(dirty(&draft, &original));
+        assert!(dirty(&draft, "{"));
+        assert_eq!(parse_draft("{\n  ?"), Err((2, 3)));
+    }
 
     fn snapshot() -> Snapshot {
         serde_json::from_value(json!({
