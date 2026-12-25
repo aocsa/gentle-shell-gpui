@@ -1,6 +1,8 @@
 //! The overlay observes an independently managed local service. Never drive a run on a poll.
 use crate::platform::workflows::{Error, call};
-use gentle_core::workflows::{Event, Revision, Snapshot, Summary, Template};
+use gentle_core::workflows::{
+    Event, Revision, Snapshot, Summary, Template, default_run, order_runs,
+};
 use gpui_kit::component::input::{InputEvent, TextareaState};
 use gpui_kit::*;
 use serde_json::{Value, json};
@@ -29,7 +31,7 @@ impl Page {
     fn load(
         choice: Option<Revision>,
         selected: Option<String>,
-        turns: Option<implementation::Turns>,
+        seen: implementation::Service,
     ) -> Result<Self, Error> {
         let mut catalog: Vec<Revision> = call("templates.catalog", json!({}))?;
         let revision = choice
@@ -40,8 +42,11 @@ impl Page {
         if !catalog.contains(&revision) {
             catalog.push(revision.clone());
         }
-        let runs: Vec<Summary> = call("runs.list", json!({}))?;
-        let detail = if let Some(id) = selected.or_else(|| runs.first().map(|r| r.id.clone())) {
+        let mut runs: Vec<Summary> = call("runs.list", json!({}))?;
+        // Chosen before reordering: the service lists the newest first.
+        let shown = selected.or_else(|| default_run(&runs).map(|r| r.id.clone()));
+        order_runs(&mut runs);
+        let detail = if let Some(id) = shown {
             let snapshot: Snapshot = call("runs.get", json!({"id":id}))?;
             if snapshot.id != id {
                 return Err(Error::Invalid);
@@ -52,7 +57,8 @@ impl Page {
         } else {
             None
         };
-        let service = implementation::Service::load(detail.as_ref().map(|(s, _)| s), turns);
+        let service =
+            implementation::Service::load(&catalog, detail.as_ref().map(|(s, _)| s), seen);
         Ok(Self {
             catalog,
             revision,
@@ -120,6 +126,11 @@ pub struct WorkflowsView {
     checking_preview: bool,
     pending: Option<Ticket>,
     creating: bool,
+    /// An Implementation run is being created, which can take minutes.
+    preparing: bool,
+    runs_scroll: ScrollHandle,
+    /// The selected run and its row, last scrolled into view.
+    runs_shown: Option<(String, usize)>,
     editor: Option<editor::TemplateEditor>,
     goal: Entity<TextareaState>,
     artifacts: std::collections::BTreeMap<String, Entity<TextareaState>>,
@@ -168,6 +179,9 @@ impl WorkflowsView {
             checking_preview: false,
             pending: None,
             creating: false,
+            preparing: false,
+            runs_scroll: ScrollHandle::new(),
+            runs_shown: None,
             editor: None,
             goal,
             artifacts: Default::default(),
@@ -192,11 +206,15 @@ impl WorkflowsView {
         let generation = self.generation;
         let choice = self.choice.clone();
         let selected = self.selected.clone();
-        let turns = self.page.as_ref().and_then(|p| p.service.turns.clone());
+        let seen = self
+            .page
+            .as_ref()
+            .map(|p| p.service.clone())
+            .unwrap_or_default();
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move { Page::load(choice, selected, turns) })
+                .spawn(async move { Page::load(choice, selected, seen) })
                 .await;
             _ = this.update(cx, |view, cx| {
                 view.refreshing = false;
@@ -321,6 +339,7 @@ impl WorkflowsView {
         self.generation += 1;
         self.queue_preview(None);
         self.creating = request.creates();
+        self.preparing = request.method == "implementation.create";
         self.sending = true;
         self.failure = None;
         Some(request)
@@ -334,6 +353,7 @@ impl WorkflowsView {
         cx: &mut Context<Self>,
     ) {
         self.creating = false;
+        self.preparing = false;
         self.sending = false;
         match result {
             Ok(snapshot) => {

@@ -80,6 +80,11 @@ impl WorkflowsView {
     ) -> Div {
         let i = &s.implementation;
         let mut card = v_flex().gap_2().min_w_0();
+        // A finished run opens with what came out of it.
+        let finished = matches!(s.run.status.as_str(), "completed" | "cancelled");
+        if finished {
+            card = implementation_branch(card, s, cx);
+        }
         let phases = list(&i["phases"]);
         if let Some(index) = i["phase"].as_u64()
             && let Some(phase) = phases.get(index as usize)
@@ -100,7 +105,7 @@ impl WorkflowsView {
                 .font_weight(FontWeight::SEMIBOLD),
             );
         }
-        if !matches!(s.run.status.as_str(), "completed" | "cancelled") {
+        if !finished {
             card = card.child(line(
                 "impl-stage",
                 format!(
@@ -222,7 +227,10 @@ impl WorkflowsView {
             }
             card = card.child(asked);
         }
-        self.implementation_branch(card, s, cx)
+        if !finished {
+            card = implementation_branch(card, s, cx);
+        }
+        card
     }
 
     fn comment_box(&self, key: &'static str, cx: &Context<Self>) -> Div {
@@ -519,34 +527,6 @@ impl WorkflowsView {
         }
     }
 
-    fn implementation_branch(&self, mut card: Div, s: &Snapshot, cx: &Context<Self>) -> Div {
-        let i = &s.implementation;
-        let branch = literal(field(i, "branch"));
-        // The branch exists only once something was approved and delivered.
-        if branch.is_empty() || s.run.status != "completed" && list(&i["approvals"]).is_empty() {
-            return card;
-        }
-        let command = format!("git log -p {branch}");
-        card = card
-            .child(line(
-                "impl-branch",
-                fill(cx, "workflows.implBranch", &[("{branch}", branch)]),
-            ))
-            .child(text(cx, "workflows.implLook"))
-            .child(mono().child(command.clone()));
-        card.child(
-            h_flex().child(
-                ActionButton::new("impl-copy")
-                    .small()
-                    .debug_selector(|| "impl-copy".into())
-                    .label(text(cx, "workflows.implCopy"))
-                    .on_click(move |_, _, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(command.clone()))
-                    }),
-            ),
-        )
-    }
-
     /// The decisions the run is waiting for, kept in the footer.
     pub(in crate::features::workflows) fn implementation_bar(
         &self,
@@ -655,6 +635,58 @@ impl WorkflowsView {
     }
 }
 
+fn implementation_branch(card: Div, s: &Snapshot, cx: &App) -> Div {
+    let i = &s.implementation;
+    let branch = literal(field(i, "branch"));
+    let approvals = list(&i["approvals"]);
+    // The branch exists only once something was approved and delivered.
+    if branch.is_empty() || s.run.status != "completed" && approvals.is_empty() {
+        return card;
+    }
+    let commit = match approvals.last() {
+        Some(approval) => field(approval, "commit"),
+        None => field(i, "approved"),
+    };
+    let command = format!("git log -p {branch}");
+    let mut result = v_flex()
+        .gap_1()
+        .min_w_0()
+        .p_2()
+        .rounded_md()
+        .bg(ui::surface())
+        .debug_selector(|| "impl-result".into())
+        .child(line(
+            "impl-branch",
+            fill(cx, "workflows.implBranch", &[("{branch}", branch)]),
+        ));
+    if !commit.is_empty() {
+        result = result.child(line(
+            "impl-result-commit",
+            format!(
+                "{}: {}",
+                text(cx, "workflows.implApprovedCommit"),
+                literal(commit)
+            ),
+        ));
+    }
+    card.child(
+        result
+            .child(text(cx, "workflows.implLook"))
+            .child(mono().child(command.clone()))
+            .child(
+                h_flex().child(
+                    ActionButton::new("impl-copy")
+                        .small()
+                        .debug_selector(|| "impl-copy".into())
+                        .label(text(cx, "workflows.implCopy"))
+                        .on_click(move |_, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(command.clone()))
+                        }),
+                ),
+            ),
+    )
+}
+
 fn implementation_findings(mut card: Div, s: &Snapshot, cx: &App) -> Div {
     let Some(reviews) = s.implementation["reviews"]
         .as_object()
@@ -665,13 +697,10 @@ fn implementation_findings(mut card: Div, s: &Snapshot, cx: &App) -> Div {
     card =
         card.child(heading(cx, "workflows.implFindings").debug_selector(|| "impl-findings".into()));
     for (reviewer, findings) in reviews {
-        let reviewer = literal(reviewer);
-        if list(findings).is_empty() {
-            card = card.child(format!("{reviewer}: {}", text(cx, "workflows.noFindings")));
-        }
         for finding in list(findings) {
             card = card.child(div().min_w_0().child(format!(
-                "{reviewer} · {} · {}\n{}\n{}: {}",
+                "{} · {} · {}\n{}\n{}: {}",
+                literal(reviewer),
                 literal(field(finding, "severity")),
                 literal(field(finding, "where")),
                 literal(field(finding, "problem")),
@@ -679,6 +708,18 @@ fn implementation_findings(mut card: Div, s: &Snapshot, cx: &App) -> Div {
                 literal(field(finding, "fix"))
             )));
         }
+    }
+    let clean = s.clean_reviewers();
+    if !clean.is_empty() {
+        let names = clean
+            .into_iter()
+            .map(literal)
+            .collect::<Vec<_>>()
+            .join(", ");
+        card = card.child(line(
+            "impl-no-findings",
+            format!("{names}: {}", text(cx, "workflows.noFindings")),
+        ));
     }
     card
 }

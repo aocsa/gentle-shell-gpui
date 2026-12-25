@@ -51,6 +51,28 @@ pub struct Summary {
     pub id: String,
     pub goal: String,
     pub status: String,
+    /// The workflow's name; older services do not send it.
+    #[serde(default, deserialize_with = "optional_text")]
+    pub template: Option<String>,
+}
+
+/// The run to show on opening: one that waits for the user, else the newest,
+/// which the service lists first.
+pub fn default_run(runs: &[Summary]) -> Option<&Summary> {
+    runs.iter()
+        .find(|run| run.status == "waiting_approval")
+        .or_else(|| runs.first())
+}
+
+/// Runs that wait for the user, paused ones, running ones, then the rest. The service's
+/// order holds inside each group.
+pub fn order_runs(runs: &mut [Summary]) {
+    runs.sort_by_key(|run| match run.status.as_str() {
+        "waiting_approval" => 0,
+        "paused" => 1,
+        "running" => 2,
+        _ => 3,
+    });
 }
 
 #[derive(Deserialize)]

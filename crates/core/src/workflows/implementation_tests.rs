@@ -285,3 +285,60 @@ fn checks_commands_and_planning_runs_are_read_literally() {
     assert!(!plan("completed", false, json!({"proposal":{}})));
     assert!(!plan("completed", true, json!({})));
 }
+
+#[test]
+fn runs_that_wait_come_first_then_running_in_service_order() {
+    let runs = |statuses: &[(&str, &str)]| -> Vec<Summary> {
+        statuses
+            .iter()
+            .map(|(id, status)| {
+                serde_json::from_value(json!({"id":id,"goal":"g","status":status})).unwrap()
+            })
+            .collect()
+    };
+    let ids = |runs: &[Summary]| runs.iter().map(|r| r.id.clone()).collect::<Vec<_>>();
+    let mut mixed = runs(&[
+        ("done", "completed"),
+        ("go", "running"),
+        ("ask", "waiting_approval"),
+        ("held", "paused"),
+        ("new", "later"),
+        ("go2", "running"),
+        ("ask2", "waiting_approval"),
+    ]);
+    assert_eq!(default_run(&mixed).unwrap().id, "ask");
+    order_runs(&mut mixed);
+    assert_eq!(
+        ids(&mixed),
+        ["ask", "ask2", "held", "go", "go2", "done", "new"]
+    );
+    // Nothing waits: the newest, even when a running one sorts above it.
+    let quiet = runs(&[("done", "completed"), ("go", "running")]);
+    assert_eq!(default_run(&quiet).unwrap().id, "done");
+    assert!(default_run(&[]).is_none());
+}
+
+#[test]
+fn a_run_summary_may_name_its_workflow() {
+    let name = |extra: Value| {
+        let mut run = json!({"id":"a","goal":"g","status":"running"});
+        if !extra.is_null() {
+            run["template"] = extra;
+        }
+        serde_json::from_value::<Summary>(run).unwrap().template
+    };
+    assert_eq!(name(json!("PR review")).as_deref(), Some("PR review"));
+    for absent in [Value::Null, json!({"name":"x"}), json!(3)] {
+        assert_eq!(name(absent), None);
+    }
+}
+
+#[test]
+fn reviewers_with_nothing_to_report_are_named_together() {
+    let s = run(|v| {
+        v["implementation"]["reviews"] = json!({"race":[{"severity":"note"}],"legibility":[],
+            "duplication":[],"odd":"text"});
+    });
+    assert_eq!(s.clean_reviewers(), ["duplication", "legibility"]);
+    assert!(run(|_| {}).clean_reviewers().is_empty());
+}

@@ -3664,6 +3664,8 @@
   "workflows.implBranch": "El trabajo aprobado está en la rama {branch}. Tu rama y tus archivos no cambian; no se sube nada.",
   "workflows.implLook": "Para verlo, ejecuta esto en el repositorio:",
   "workflows.implCopy": "Copiar comando",
+  "workflows.implApprovedCommit": "Commit aprobado",
+  "workflows.implPreparing": "Preparando la ejecución: el servicio está leyendo el repositorio. Puede tardar unos minutos y esta pantalla no se actualiza hasta que esté lista.",
   "workflows.reviewPublication": "Revisar publicación",
   "workflows.of": "de",
   "workflows.round": "Ronda",

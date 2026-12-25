@@ -2,7 +2,7 @@ use super::*;
 mod proposal;
 mod publication;
 mod run;
-use crate::shared::{button::ActionButton, language::text, ui, ui::ScrollArea as _};
+use crate::shared::{button::ActionButton, language::text, ui};
 use gentle_core::workflows::literal;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::scroll::ScrollableElement as _;
@@ -47,15 +47,24 @@ fn status(value: &str, snapshot: Option<&Snapshot>, node: Option<&str>, cx: &App
     ui::chip(text(cx, key), color)
 }
 
+/// About six and a half rows, so that a cut row says there are more.
+const RUNS_HEIGHT: f32 = 15.;
+
+fn runs_heading(count: usize, cx: &App) -> String {
+    format!("{} · {count}", text(cx, "workflows.runs"))
+}
+
 impl WorkflowsView {
     fn launcher(&self, page: &Page, cx: &Context<Self>) -> Div {
         let mut options = h_flex().flex_wrap().gap_2();
         for (i, item) in page.catalog.iter().enumerate() {
             let revision = item.clone();
+            let slug = item.slug.clone();
             options = options.child(
                 ActionButton::new(("template", i))
                     .small()
-                    .selected(item == &page.revision && !self.implementation.chosen)
+                    .debug_selector(move || format!("template-{slug}"))
+                    .selected(item == &page.revision && !self.builtin_chosen(page))
                     .label(format!("{} · #{}", literal(&item.slug), item.version))
                     .on_click(cx.listener(move |view, _, _, cx| {
                         view.implementation.chosen = false;
@@ -91,10 +100,10 @@ impl WorkflowsView {
                 v.send(Some(request), window, cx);
             }));
         // The built-in Implementation graph is not a template of the catalog.
-        if !(self.implementation.chosen && page.service.implementation) {
+        if !self.builtin_chosen(page) {
             options = options.child(edit);
         }
-        if page.service.implementation {
+        if page.service.builtin(&page.catalog) {
             options = options.child(self.implementation_option(cx));
         }
         if self.implementing(page) {
@@ -563,15 +572,43 @@ impl Render for WorkflowsView {
                 .when(!active || self.launcher_open, |body| {
                     body.child(self.launcher(page, cx).min_w_0())
                 })
-                .child(ui::section_label(text(cx, "workflows.runs")));
+                .child(
+                    ui::section_label(runs_heading(page.runs.len(), cx))
+                        .debug_selector(|| "workflow-runs-heading".into()),
+                );
+            // Follow the selection, without undoing the user's own scrolling.
+            let selected = self.selected.as_ref().and_then(|id| {
+                let row = page.runs.iter().position(|run| &run.id == id)?;
+                Some((id.clone(), row))
+            });
+            if selected != self.runs_shown {
+                if let Some((_, row)) = &selected {
+                    self.runs_scroll.scroll_to_item(*row);
+                }
+                self.runs_shown = selected;
+            }
             let mut runs = v_flex()
                 .id("workflow-runs")
-                .max_h(rems(9.))
-                .flex_none()
-                .scroll_y();
+                .debug_selector(|| "workflow-runs".into())
+                .max_h(rems(RUNS_HEIGHT))
+                .overflow_y_scroll()
+                .track_scroll(&self.runs_scroll);
             for (i, run) in page.runs.iter().enumerate() {
                 let id = run.id.clone();
+                let row_id = run.id.clone();
+                let template = run.template.as_deref().map(|name| {
+                    let id = run.id.clone();
+                    div()
+                        .debug_selector(move || format!("run-template-{id}"))
+                        .min_w_0()
+                        .max_w(rems(10.))
+                        .truncate()
+                        .text_xs()
+                        .text_color(ui::muted())
+                        .child(literal(name.lines().next().unwrap_or_default()))
+                });
                 let row = ui::option_row(("run", i), self.selected.as_ref() == Some(&id))
+                    .debug_selector(move || format!("run-{row_id}"))
                     .aria_label(literal(&run.goal))
                     .flex_none()
                     .child(
@@ -579,8 +616,10 @@ impl Render for WorkflowsView {
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .child(literal(&run.goal)),
+                            // One line, so that every row has the same height.
+                            .child(literal(run.goal.lines().next().unwrap_or_default())),
                     )
+                    .children(template)
                     .child(status(
                         &run.status,
                         page.detail
@@ -604,7 +643,13 @@ impl Render for WorkflowsView {
                     .test_support();
                 runs = runs.child(row);
             }
-            body = body.child(runs);
+            body = body.child(
+                div()
+                    .relative()
+                    .flex_none()
+                    .child(runs)
+                    .vertical_scrollbar(&self.runs_scroll),
+            );
             if page.runs.is_empty() {
                 body = body.child(text(cx, "workflows.empty"));
             }
@@ -632,11 +677,17 @@ impl Render for WorkflowsView {
                         .fields
                         .iter()
                         .any(|(f, _)| f.read(cx).focus_handle(cx).is_focused(window))
-                    || self.implementation.typing(window, cx);
+                    || self.implementation.typing(
+                        snapshot.offer().is_some() || snapshot.question().is_some(),
+                        window,
+                        cx,
+                    );
                 let reveal_now = changed
                     && !typing
                     && !self.reveal_detail
-                    && matches!(run.status.as_str(), "waiting_approval" | "paused");
+                    && (matches!(run.status.as_str(), "waiting_approval" | "paused")
+                        // A finished Implementation run opens with its result.
+                        || run.status == "completed" && !snapshot.implementation.is_null());
                 self.pr.prepare(snapshot, window, cx);
                 self.planning.prepare(snapshot, window, cx);
                 self.implementation.prepare(snapshot, window, cx);
@@ -690,7 +741,26 @@ impl Render for WorkflowsView {
                     .child(div().flex_none().h(self.reveal_space)),
             )
             .vertical_scrollbar(&self.body_scroll);
-        let panel = panel.child(content).children(footer);
+        // Nothing else moves while the service reads the repository.
+        let preparing = self.preparing.then(|| {
+            h_flex()
+                .flex_none()
+                .gap_2()
+                .px_4()
+                .py_2()
+                .bg(ui::well())
+                .text_sm()
+                .text_color(ui::fg())
+                .debug_selector(|| "workflow-preparing".into())
+                .child(ui::spinner(gpui_kit::component::Size::Small, ui::info()))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(text(cx, "workflows.implPreparing")),
+                )
+        });
+        let panel = panel.children(preparing).child(content).children(footer);
         backdrop
             .occlude()
             .child(ui::pop_in("workflows-screen", panel))

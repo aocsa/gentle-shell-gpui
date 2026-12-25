@@ -3664,6 +3664,8 @@
   "workflows.implBranch": "Approved work is on branch {branch}. Your branch and files are not changed; nothing is pushed.",
   "workflows.implLook": "To look at it, run this in the repository:",
   "workflows.implCopy": "Copy command",
+  "workflows.implApprovedCommit": "Approved commit",
+  "workflows.implPreparing": "Preparing the run: the service is reading the repository. This can take a few minutes, and this screen does not update until it is ready.",
   "workflows.reviewPublication": "Review publication",
   "workflows.of": "of",
   "workflows.round": "Round",

@@ -237,6 +237,19 @@ impl Snapshot {
         (files, cut)
     }
 
+    /// Reviewers that reported nothing, by name.
+    pub fn clean_reviewers(&self) -> Vec<&str> {
+        let mut clean: Vec<&str> = self.implementation["reviews"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter(|(_, findings)| findings.as_array().is_some_and(Vec::is_empty))
+            .map(|(reviewer, _)| reviewer.as_str())
+            .collect();
+        clean.sort_unstable();
+        clean
+    }
+
     /// A Planning run that an Implementation run can build.
     pub fn finished_planning(&self) -> bool {
         self.run.status == "completed"

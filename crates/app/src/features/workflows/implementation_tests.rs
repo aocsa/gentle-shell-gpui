@@ -9,6 +9,8 @@ const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
 /// A scripted service: what it holds and what it was asked to change.
 struct Service {
     old: bool,
+    /// The catalog also holds an imported Implementation template.
+    imported: bool,
     template: Value,
     runs: Vec<Value>,
     diff: Result<String, ()>,
@@ -65,6 +67,7 @@ fn asking(id: &str, kind: &str) -> Value {
 fn serve(runs: Vec<Value>) -> Rc<RefCell<Service>> {
     let service = Rc::new(RefCell::new(Service {
         old: false,
+        imported: false,
         template: template(),
         runs,
         diff: Ok("diff --git a/src/a b/src/a\n+good\n-bad\n".into()),
@@ -75,10 +78,25 @@ fn serve(runs: Vec<Value>) -> Rc<RefCell<Service>> {
     fake::set(move |method, params| {
         let mut s = shared.borrow_mut();
         Ok(match method {
-            "templates.catalog" => json!([{"slug":"test","version":1,"builtin":false}]),
+            "templates.catalog" => {
+                let mut catalog = vec![json!({"slug":"test","version":1,"builtin":false})];
+                if s.imported {
+                    catalog.push(json!({"slug":"implementation","version":1,"builtin":false}));
+                }
+                json!(catalog)
+            }
+            "templates.get" if params["slug"] == "implementation" => {
+                implementation()["run"]["template"].clone()
+            }
             "templates.get" => s.template.clone(),
-            "runs.list" => json!(s.runs.iter().map(|r| json!({"id":r["id"],"goal":r["run"]["goal"],
-                "status":r["run"]["status"],"node":r["run"]["node"]})).collect::<Vec<_>>()),
+            "runs.list" => json!(s.runs.iter().map(|r| {
+                let mut row = json!({"id":r["id"],"goal":r["run"]["goal"],
+                    "status":r["run"]["status"],"node":r["run"]["node"]});
+                if let Some(name) = r.get("workflow") {
+                    row["template"] = name.clone();
+                }
+                row
+            }).collect::<Vec<_>>()),
             "runs.get" => s.runs.iter().find(|r| r["id"] == params["id"]).cloned().ok_or(Error::Invalid)?,
             "runs.events" => json!([]),
             method if method.starts_with("implementation.") && s.old => {
@@ -504,4 +522,210 @@ fn a_long_question_leaves_room_for_the_run(cx: &mut TestAppContext) {
     assert!(body.size.height > px(200.), "{body:?} {footer:?}");
     shown(cx, &["impl-retry"]);
     assert!(cx.debug_bounds("impl-retry").unwrap().bottom() <= px(700.));
+}
+
+fn plain(id: &str, status: &str) -> Value {
+    json!({"id":id,"seq":1,"attempts":{},"artifacts":{},
+        "run":{"goal":"Same goal","status":status,"node":"draft","template":template()}})
+}
+
+fn selected(view: &gpui_kit::Entity<WorkflowsView>, cx: &mut VisualTestContext) -> String {
+    view.read_with(cx, |v, _| v.selected.clone().unwrap())
+}
+
+fn bounds(cx: &mut VisualTestContext, id: &'static str) -> gpui_kit::Bounds<gpui_kit::Pixels> {
+    cx.debug_bounds(id).unwrap_or_else(|| panic!("missing {id}"))
+}
+
+#[gpui_kit::test]
+fn a_waiting_run_is_listed_first_and_selected_on_opening(cx: &mut TestAppContext) {
+    serve(vec![
+        plain("c", "completed"),
+        plain("r", "running"),
+        plain("w", "waiting_approval"),
+        plain("p", "paused"),
+        plain("v", "waiting_approval"),
+    ]);
+    let (view, cx) = open(cx);
+    assert_eq!(selected(&view, cx), "w");
+    let tops = ["run-w", "run-v", "run-r", "run-c", "run-p"].map(|id| bounds(cx, id).top());
+    assert!(tops.windows(2).all(|pair| pair[0] < pair[1]), "{tops:?}");
+}
+
+#[gpui_kit::test]
+fn without_a_waiting_run_the_newest_is_selected(cx: &mut TestAppContext) {
+    serve(vec![plain("c", "completed"), plain("r", "running")]);
+    let (view, cx) = open(cx);
+    assert_eq!(selected(&view, cx), "c");
+    assert!(bounds(cx, "run-r").top() < bounds(cx, "run-c").top());
+}
+
+#[gpui_kit::test]
+fn the_run_list_shows_a_cut_row_a_count_and_the_selected_run(cx: &mut TestAppContext) {
+    const IDS: [&str; 12] = [
+        "r00", "r01", "r02", "r03", "r04", "r05", "r06", "r07", "r08", "r09", "r10", "r11",
+    ];
+    serve(IDS.iter().map(|id| plain(id, "completed")).collect());
+    let (view, cx) = open(cx);
+    shown(cx, &["workflow-runs-heading"]);
+    view.read_with(cx, |_, cx| {
+        assert_eq!(super::super::runs_heading(12, cx), "Runs · 12");
+    });
+    let list = bounds(cx, "workflow-runs");
+    let rows = list.size.height / bounds(cx, "run-r00").size.height;
+    assert!((6.3..6.7).contains(&rows), "{rows}");
+    let visible = |cx: &mut VisualTestContext, id| {
+        let (list, row) = (bounds(cx, "workflow-runs"), bounds(cx, id));
+        row.top() >= list.top() && row.bottom() <= list.bottom() + px(0.5)
+    };
+    assert!(!visible(cx, "run-r11"));
+    view.update(cx, |v, _| {
+        v.selected = Some("r11".into());
+        v.generation += 1;
+    });
+    poll(&view, cx);
+    assert!(visible(cx, "run-r11"));
+    // Looking further up is not undone by the next poll.
+    let at = bounds(cx, "workflow-runs").center();
+    cx.simulate_event(gpui_kit::ScrollEvent {
+        position: at,
+        delta: gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(2000.))),
+        ..Default::default()
+    });
+    settle(cx);
+    assert!(visible(cx, "run-r00"));
+    poll(&view, cx);
+    assert!(visible(cx, "run-r00"));
+}
+
+#[gpui_kit::test]
+fn rows_name_the_workflow_when_the_service_sends_it(cx: &mut TestAppContext) {
+    let mut named = plain("w", "waiting_approval");
+    named["workflow"] = json!("A rather long workflow name ".repeat(4));
+    named["run"]["goal"] = json!("first line\nsecond line\nthird line");
+    serve(vec![named, plain("x", "completed")]);
+    let (_, cx) = open(cx);
+    shown(cx, &["run-template-w"]);
+    hidden(cx, &["run-template-x"]);
+    cx.simulate_resize(size(px(420.), px(3200.)));
+    settle(cx);
+    let (row, name) = (bounds(cx, "run-w"), bounds(cx, "run-template-w"));
+    assert!(name.left() >= row.left() && name.right() <= row.right(), "{name:?} {row:?}");
+    assert_eq!(row.size.height, bounds(cx, "run-x").size.height);
+}
+
+#[gpui_kit::test]
+fn an_imported_implementation_template_replaces_the_built_in_entry(cx: &mut TestAppContext) {
+    let service = serve(vec![]);
+    let (view, cx) = open(cx);
+    click(cx, "workflow-implementation");
+    shown(cx, &["impl-form"]);
+    service.borrow_mut().imported = true;
+    poll(&view, cx);
+    hidden(cx, &["workflow-implementation", "impl-form"]);
+    shown(cx, &["template-implementation", "workflow-edit"]);
+    click(cx, "template-implementation");
+    shown(cx, &["impl-form", "workflow-edit"]);
+    type_into(&view, cx, "goal", "Goal");
+    type_into(&view, cx, "checks", "true");
+    click(cx, "start-ready");
+    let sent = sent(&service);
+    assert_eq!(
+        (&sent[0].1["template"], &sent[0].1["version"]),
+        (&json!("implementation"), &json!(1))
+    );
+}
+
+fn finished(status: &str) -> Value {
+    let mut s = implementation();
+    s["run"]["status"] = json!(status);
+    s["implementation"]["status"] = json!(status);
+    s["implementation"]["approvals"] = json!([{"phase":"core","commit":COMMIT}]);
+    s["implementation"].as_object_mut().unwrap().remove("offer");
+    s
+}
+
+#[gpui_kit::test]
+fn a_finished_run_shows_its_result_first(cx: &mut TestAppContext) {
+    let service = serve(vec![finished("completed")]);
+    let (view, cx) = open(cx);
+    for (status, seq) in [("completed", 7), ("cancelled", 8)] {
+        let mut s = finished(status);
+        s["seq"] = json!(seq);
+        service.borrow_mut().runs[0] = s;
+        poll(&view, cx);
+        let result = bounds(cx, "impl-result");
+        for below in ["impl-phase", "impl-task-0", "impl-findings"] {
+            assert!(result.bottom() <= bounds(cx, below).top(), "{status} {below}");
+        }
+        for inside in ["impl-branch", "impl-result-commit", "impl-copy"] {
+            assert!(result.contains(&bounds(cx, inside).center()), "{inside}");
+        }
+    }
+    let mut running = finished("running");
+    running["seq"] = json!(9);
+    service.borrow_mut().runs[0] = running;
+    poll(&view, cx);
+    assert!(bounds(cx, "impl-result").top() > bounds(cx, "impl-phase").top());
+}
+
+#[gpui_kit::test]
+fn completing_brings_the_result_into_view(cx: &mut TestAppContext) {
+    let service = serve(vec![implementation()]);
+    let (view, cx) = open(cx);
+    cx.simulate_resize(size(px(1200.), px(850.)));
+    settle(cx);
+    click(cx, "impl-review-offer");
+    let mut done = finished("completed");
+    done["seq"] = json!(8);
+    done["run"]["node"] = json!("done");
+    service.borrow_mut().runs[0] = done;
+    poll(&view, cx);
+    let (body, result) = (bounds(cx, "workflows-body"), bounds(cx, "impl-result"));
+    assert!(
+        result.top() >= body.top() && result.bottom() <= body.bottom(),
+        "{result:?} {body:?}"
+    );
+}
+
+#[gpui_kit::test]
+fn reviewers_without_findings_share_one_line(cx: &mut TestAppContext) {
+    let mut one = implementation();
+    one["implementation"]["reviews"].as_object_mut().unwrap().remove("legibility");
+    one["implementation"]["reviews"]["frugality"] = json!([]);
+    let mut three = one.clone();
+    three["seq"] = json!(8);
+    three["implementation"]["reviews"]["legibility"] = json!([]);
+    three["implementation"]["reviews"]["duplication"] = json!([]);
+    let service = serve(vec![one]);
+    let (view, cx) = open(cx);
+    shown(cx, &["impl-no-findings"]);
+    let height = bounds(cx, "workflow-detail").size.height;
+    service.borrow_mut().runs[0] = three;
+    poll(&view, cx);
+    assert_eq!(bounds(cx, "workflow-detail").size.height, height);
+}
+
+#[gpui_kit::test]
+fn creating_an_implementation_run_says_it_is_being_prepared(cx: &mut TestAppContext) {
+    serve(vec![plain("c", "completed")]);
+    let (view, cx) = open(cx);
+    hidden(cx, &["workflow-preparing"]);
+    for (method, prepares) in [("runs.create", false), ("implementation.create", true)] {
+        let request = view.update(cx, |v, cx| {
+            cx.notify();
+            v.begin(Some(Request::new(method, json!({"goal":"Goal"})))).unwrap()
+        });
+        settle(cx);
+        assert_eq!(cx.debug_bounds("workflow-preparing").is_some(), prepares, "{method}");
+        cx.update(|w, cx| {
+            view.update(cx, |v, cx| {
+                v.finish(request, Err(Error::Invalid), w, cx);
+                v.failure = None;
+                cx.notify();
+            })
+        });
+        settle(cx);
+        hidden(cx, &["workflow-preparing"]);
+    }
 }

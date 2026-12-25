@@ -47,20 +47,43 @@ impl Turns {
 }
 
 /// What a page needs from the service beyond the snapshot.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct Service {
     pub implementation: bool,
     pub turns: Option<Turns>,
+    /// Custom revisions already read, which never change: whether each is an
+    /// Implementation template.
+    templates: BTreeMap<(String, u64), bool>,
 }
 
 impl Service {
-    pub fn load(detail: Option<&Snapshot>, seen: Option<Turns>) -> Self {
+    pub fn load(catalog: &[Revision], detail: Option<&Snapshot>, seen: Service) -> Self {
+        let implementation = offers_implementation();
+        let mut templates = seen.templates;
+        for revision in catalog.iter().filter(|r| implementation && !r.builtin) {
+            let key = (revision.slug.clone(), revision.version);
+            // A revision that cannot be read now is asked again at the next poll.
+            if !templates.contains_key(&key)
+                && let Ok(template) = call::<Template>("templates.get", json!(revision))
+            {
+                templates.insert(key, template.implementation == true);
+            }
+        }
         Self {
-            implementation: offers_implementation(),
+            implementation,
             turns: detail
                 .filter(|s| s.implementation.is_object())
-                .and_then(|s| Turns::read(&s.id, seen).ok()),
+                .and_then(|s| Turns::read(&s.id, seen.turns).ok()),
+            templates,
         }
+    }
+
+    /// The built-in graph is offered while no imported template stands for it.
+    pub fn builtin(&self, catalog: &[Revision]) -> bool {
+        self.implementation
+            && !catalog
+                .iter()
+                .any(|r| self.templates.get(&(r.slug.clone(), r.version)) == Some(&true))
     }
 }
 
@@ -248,16 +271,18 @@ impl Implementation {
             && matches!(self.diff.text, Some(Ok(_)))
     }
 
-    pub fn typing(&self, window: &Window, cx: &App) -> bool {
+    /// `answering`: the run shown has the comment box.
+    pub fn typing(&self, answering: bool, window: &Window, cx: &App) -> bool {
         self.form.as_ref().is_some_and(|f| {
             f.repository.read(cx).focus_handle(cx).is_focused(window)
                 || [&f.checks, &f.setup]
                     .iter()
                     .any(|f| f.read(cx).focus_handle(cx).is_focused(window))
-        }) || self
-            .comment
-            .as_ref()
-            .is_some_and(|c| c.read(cx).focus_handle(cx).is_focused(window))
+        }) || answering
+            && self
+                .comment
+                .as_ref()
+                .is_some_and(|c| c.read(cx).focus_handle(cx).is_focused(window))
     }
 
     fn comment_text(&self, cx: &App) -> String {
@@ -269,10 +294,13 @@ impl Implementation {
 }
 
 impl WorkflowsView {
+    pub(super) fn builtin_chosen(&self, page: &Page) -> bool {
+        self.implementation.chosen && page.service.builtin(&page.catalog)
+    }
+
     /// The launcher starts an Implementation run.
     pub(super) fn implementing(&self, page: &Page) -> bool {
-        page.template.implementation == true
-            || self.implementation.chosen && page.service.implementation
+        page.template.implementation == true || self.builtin_chosen(page)
     }
 
     pub(super) fn implementation_option(&self, cx: &Context<Self>) -> ActionButton {
@@ -308,7 +336,7 @@ impl WorkflowsView {
             .planning
             .as_deref()
             .filter(|id| page.runs.iter().any(|r| r.id == *id));
-        let imported = (page.template.implementation == true && !self.implementation.chosen)
+        let imported = (page.template.implementation == true && !self.builtin_chosen(page))
             .then_some((page.revision.slug.as_str(), page.revision.version));
         create_params(
             &self.goal.read(cx).value(),
