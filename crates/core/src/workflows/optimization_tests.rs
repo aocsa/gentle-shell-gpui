@@ -645,3 +645,71 @@ fn leftovers_are_read_as_the_service_wrote_them() {
     assert_eq!(leftovers(&json!(null)), Vec::<String>::new());
     assert_eq!(leftovers(&json!(["a", 1])), ["a"]);
 }
+
+#[test]
+fn a_win_the_reviewers_object_to_is_measured_but_never_kept() {
+    let mut not_clean = change("p", "won_not_clean", "passed", json!(20));
+    not_clean["units"][0]["decision"] = json!("won");
+    let unit = not_clean["units"][0].clone();
+    assert_eq!(verdict(&not_clean, None), Verdict::NotClean);
+    assert_eq!(verdict(&not_clean, Some(&unit)), Verdict::NotClean);
+    // Its numbers are real, and each is worded as its own unit was judged.
+    assert_eq!(
+        difference("ms", "lower", &not_clean, &unit),
+        Some(("20%".into(), Direction::Faster))
+    );
+    let mut noise = unit.clone();
+    noise["decision"] = json!("unresolved");
+    assert_eq!(
+        difference("ms", "lower", &not_clean, &noise),
+        Some(("20%".into(), Direction::Noise))
+    );
+    let kept = run(|v| v["optimization"]["changes"][0]["decision"] = json!("won_not_clean"));
+    assert_eq!(kept.opt_approvable(), None);
+}
+
+#[test]
+fn a_measured_win_that_is_not_yet_recorded_is_said_to_be_only_that() {
+    let building = |edit: fn(&mut Value)| {
+        let mut o = json!({"stage":"build","current":{"id":"p1","measured":{"decision":"won"}}});
+        edit(&mut o);
+        o
+    };
+    for (status, o, expected) in [
+        ("running", building(|_| {}), Some(Standing::Reviewing)),
+        ("paused", building(|_| {}), Some(Standing::Reviewing)),
+        (
+            "waiting_approval",
+            building(|o| o["current"]["unclean"] = json!({"findings":[]})),
+            Some(Standing::Objected),
+        ),
+        (
+            "running",
+            building(|o| o["current"]["skipped"] = json!(true)),
+            Some(Standing::Skipped),
+        ),
+        ("cancelled", building(|_| {}), Some(Standing::NotKept)),
+        (
+            "cancelled",
+            building(|o| o["current"]["unclean"] = json!({})),
+            Some(Standing::NotKept),
+        ),
+        ("completed", building(|_| {}), Some(Standing::NotKept)),
+        // The reviewed commit is being measured again: these are another commit's numbers.
+        ("running", building(|o| o["stage"] = json!("measure")), None),
+        // Not a win, not measured, and an older service.
+        (
+            "running",
+            building(|o| o["current"]["measured"]["decision"] = json!("lost")),
+            None,
+        ),
+        (
+            "running",
+            building(|o| o["current"] = json!({"id":"p1"})),
+            None,
+        ),
+        ("running", json!({"stage":"build"}), None),
+    ] {
+        assert_eq!(current_standing(status, &o), expected, "{status} {o}");
+    }
+}

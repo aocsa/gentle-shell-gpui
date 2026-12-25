@@ -4,7 +4,8 @@ use super::super::diff::mono;
 use super::super::view::{fill, left_behind, line};
 use super::*;
 use gentle_core::workflows::optimization::{
-    Direction, Machine, Verdict, difference, measured_on, number, timed, unknown_fields, verdict,
+    Direction, Machine, Standing, Verdict, current_standing, difference, measured_on, number,
+    timed, unknown_fields, verdict,
 };
 
 /// Snapshot fields this screen has a place for.
@@ -38,7 +39,7 @@ const KNOWN: [&str; 28] = [
     "leftovers",
     "sameOutput",
 ];
-const KNOWN_CHANGE: [&str; 16] = [
+const KNOWN_CHANGE: [&str; 17] = [
     "id",
     "title",
     "mechanismKey",
@@ -55,6 +56,7 @@ const KNOWN_CHANGE: [&str; 16] = [
     "touchesChecks",
     "touchesChecksCount",
     "touchesChecksNotes",
+    "findings",
 ];
 
 /// The service's sentences about edited files that the run's commands name.
@@ -80,6 +82,28 @@ fn why_nothing(card: Div, o: &Value, cx: &App) -> Div {
         }
         card.child(line(format!("opt-why-{i}-{tag}"), said))
     })
+}
+
+/// What reviewers still object to, one block each.
+fn findings(prefix: &str, i: usize, value: &Value, cx: &App) -> Option<Div> {
+    let found = list(value);
+    if found.is_empty() {
+        return None;
+    }
+    let each = found.iter().enumerate().map(|(j, finding)| {
+        let selector = format!("{prefix}-finding-{i}-{j}");
+        let fix = literal(field(finding, "fix"));
+        block()
+            .debug_selector(move || selector)
+            .child(div().text_color(ui::muted()).child(format!(
+                "{} · {}",
+                literal(field(finding, "reviewer")),
+                literal(field(finding, "where"))
+            )))
+            .child(literal(field(finding, "problem")))
+            .child(fill(cx, "workflows.optFix", &[("{fix}", fix)]))
+    });
+    Some(block().gap_2().children(each))
 }
 
 fn heading(cx: &App, key: &'static str) -> Div {
@@ -198,6 +222,8 @@ fn decision(
         Verdict::TooNoisy => ("noisy", "workflows.optNoisy", ui::muted()),
         Verdict::FailedChecks => ("checks", "workflows.optFailedChecks", ui::danger()),
         Verdict::NotBuilt => ("unbuilt", "workflows.optNotBuilt", ui::warning()),
+        Verdict::NotClean if !timed => ("notclean", "workflows.optNotCleanBetter", ui::muted()),
+        Verdict::NotClean => ("notclean", "workflows.optNotClean", ui::muted()),
         Verdict::OutputDiffers => ("output", "workflows.optOutputDiffers", ui::danger()),
         Verdict::NoNumber => ("nonumber", "workflows.optNoNumber", ui::muted()),
         Verdict::Other(word) => return ("other", literal(&word), ui::muted()),
@@ -639,163 +665,255 @@ impl WorkflowsView {
         )
     }
 
-    /// One row per measured unit of every change tried.
-    fn opt_results(&self, s: &Snapshot, cx: &Context<Self>) -> Div {
-        let o = &s.optimization;
+    /// One row per measured unit of one change, and what is said about it.
+    /// `said_instead` stands for the decision while there is none.
+    fn opt_change(
+        &self,
+        o: &Value,
+        change: &Value,
+        (i, rows_above): (usize, &mut usize),
+        prefix: &'static str,
+        said_instead: Option<(&'static str, String)>,
+        cx: &Context<Self>,
+    ) -> Div {
         let metric = &o["metric"];
         let time = timed(field(metric, "unit"), field(metric, "better"));
-        let mut table = block().gap_2().child(heading(cx, "workflows.optResults"));
-        let mut n = 0;
-        for (i, change) in list(&o["changes"]).iter().enumerate() {
-            let units = list(&change["units"]);
-            // Nothing is compared once the output differs: its reason stands
-            // where numbers would.
-            let differs = verdict(change, None) == Verdict::OutputDiffers;
-            let measured_units = if differs { &[] } else { units };
-            let rows: Vec<Option<&Value>> = if measured_units.is_empty() {
-                vec![None]
-            } else {
-                measured_units.iter().map(Some).collect()
+        let units = list(&change["units"]);
+        // Nothing is compared once the output differs: its reason stands
+        // where numbers would.
+        let differs = verdict(change, None) == Verdict::OutputDiffers;
+        let measured_units = if differs { &[] } else { units };
+        let rows: Vec<Option<&Value>> = if measured_units.is_empty() {
+            vec![None]
+        } else {
+            measured_units.iter().map(Some).collect()
+        };
+        let name = format!(
+            "{} {}",
+            literal(field(change, "id")),
+            literal(field(change, "title"))
+        );
+        let mut card = boxed();
+        for unit in rows {
+            let n = *rows_above;
+            // A column with nothing to show is left out, not dashed.
+            let measured = unit.filter(|u| u["diffPct"].is_number());
+            let (said, difference) = worded(cx, o, change, unit);
+            let said = format!("{prefix}-difference-{n}-{said}");
+            let noise = unit.and_then(|u| u["noisePct"].as_f64());
+            let what = match unit {
+                Some(unit) => format!("{name} · {}", literal(field(unit, "name"))),
+                None => name.clone(),
             };
-            let name = format!(
-                "{} {}",
-                literal(field(change, "id")),
-                literal(field(change, "title"))
-            );
-            let mut card = boxed();
-            for unit in rows {
-                // A column with nothing to show is left out, not dashed.
-                let measured = unit.filter(|u| u["diffPct"].is_number());
-                let (said, difference) = worded(cx, o, change, unit);
-                let said = format!("opt-difference-{n}-{said}");
-                let noise = unit.and_then(|u| u["noisePct"].as_f64());
-                let what = match unit {
-                    Some(unit) => format!("{name} · {}", literal(field(unit, "name"))),
-                    None => name.clone(),
-                };
-                let (tag, word, color) = decision(cx, change, unit, time);
-                let selector = format!("opt-verdict-{n}-{tag}");
-                let row = h_flex()
-                    .flex_wrap()
-                    .items_start()
-                    .gap_2()
-                    .w_full()
-                    .debug_selector(move || format!("opt-result-{n}"))
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w(rems(9.))
-                            .child(
+            // The current change is not decided yet, whatever its numbers say.
+            let (tag, word, color) = match &said_instead {
+                Some((tag, word)) => (*tag, word.clone(), ui::muted()),
+                None => decision(cx, change, unit, time),
+            };
+            let selector = format!("{prefix}-verdict-{n}-{tag}");
+            let row = h_flex()
+                .flex_wrap()
+                .items_start()
+                .gap_2()
+                .w_full()
+                .debug_selector(move || format!("{prefix}-result-{n}"))
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w(rems(5.))
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(ui::muted())
+                                .child(text(cx, "workflows.optColChange")),
+                        )
+                        .child(div().min_w_0().child(what)),
+                )
+                .child(
+                    cell(cx, "workflows.optColChecks", 4.)
+                        .child(checks(cx, field(change, "checks"))),
+                )
+                .when_some(measured, |row, unit| {
+                    let value = |key: &str, selector: String| {
+                        let value = shown(&unit[key]);
+                        div().debug_selector(move || selector).child(value)
+                    };
+                    let before = value("before", format!("{prefix}-before-{n}"));
+                    let after = value("after", format!("{prefix}-after-{n}"));
+                    row.child(cell(cx, "workflows.optColBefore", 4.5).child(before))
+                        .child(cell(cx, "workflows.optColAfter", 4.5).child(after))
+                        .child(
+                            cell(cx, "workflows.optColDiff", 6.).child(
                                 div()
-                                    .text_xs()
-                                    .text_color(ui::muted())
-                                    .child(text(cx, "workflows.optColChange")),
-                            )
-                            .child(div().min_w_0().child(what)),
-                    )
-                    .child(
-                        cell(cx, "workflows.optColChecks", 4.5)
-                            .child(checks(cx, field(change, "checks"))),
-                    )
-                    .when_some(measured, |row, unit| {
-                        let value = |key: &str, selector: String| {
-                            let value = shown(&unit[key]);
-                            div().debug_selector(move || selector).child(value)
-                        };
-                        let before = value("before", format!("opt-before-{n}"));
-                        let after = value("after", format!("opt-after-{n}"));
-                        row.child(cell(cx, "workflows.optColBefore", 5.).child(before))
-                            .child(cell(cx, "workflows.optColAfter", 5.).child(after))
-                            .child(
-                                cell(cx, "workflows.optColDiff", 6.5).child(
-                                    div()
-                                        .min_w_0()
-                                        .debug_selector(move || said)
-                                        .child(difference),
-                                ),
-                            )
-                    })
-                    .when_some(noise, |row, pct| {
-                        row.child(
-                            cell(cx, "workflows.optColNoise", 4.).child(
-                                div()
-                                    .debug_selector(move || format!("opt-noise-{n}"))
-                                    .child(format!("{pct:.1}%")),
+                                    .min_w_0()
+                                    .debug_selector(move || said)
+                                    .child(difference),
                             ),
                         )
-                    })
-                    .child(
-                        cell(cx, "workflows.optColDecision", 8.).child(
+                })
+                .when_some(noise, |row, pct| {
+                    row.child(
+                        cell(cx, "workflows.optColNoise", 3.).child(
+                            div()
+                                .debug_selector(move || format!("{prefix}-noise-{n}"))
+                                .child(format!("{pct:.1}%")),
+                        ),
+                    )
+                })
+                .child(
+                    cell(cx, "workflows.optColDecision", 6.)
+                        // Takes what is left, so it stays on the row.
+                        .flex_1()
+                        .min_w(rems(6.))
+                        .child(
                             div()
                                 .min_w_0()
                                 .debug_selector(move || selector)
                                 .text_color(color)
                                 .child(word),
                         ),
-                    );
-                card = card.child(row);
-                n += 1;
-            }
-            let reason = field(change, "reason");
-            if !reason.is_empty() {
-                card = card.child(line(format!("opt-reason-{i}"), literal(reason)));
-            }
-            if !list(&change["changed"]).is_empty() {
-                let files = format!(
-                    "{}: {}",
-                    text(cx, "workflows.optChanged"),
-                    names(&change["changed"])
                 );
-                card = card.child(line(format!("opt-changed-{i}"), files));
+            card = card.child(row);
+            *rows_above += 1;
+        }
+        let reason = field(change, "reason");
+        if !reason.is_empty() {
+            card = card.child(line(format!("{prefix}-reason-{i}"), literal(reason)));
+        }
+        if !list(&change["changed"]).is_empty() {
+            let files = format!(
+                "{}: {}",
+                text(cx, "workflows.optChanged"),
+                names(&change["changed"])
+            );
+            card = card.child(line(format!("{prefix}-changed-{i}"), files));
+        }
+        if let Some(output) = change["output"].as_str() {
+            let said = match output {
+                "identical" => text(cx, "workflows.optOutputSame"),
+                "different" => text(cx, "workflows.optOutputOther"),
+                other => literal(other),
+            };
+            card = card.child(line(format!("{prefix}-output-{i}"), said));
+        }
+        if notes(&change["touchesChecksNotes"]).next().is_some() {
+            let warned = block()
+                .text_color(ui::warning())
+                .debug_selector(move || format!("{prefix}-touches-{i}"));
+            card =
+                card.child(notes(&change["touchesChecksNotes"]).fold(warned, ParentElement::child));
+        }
+        card = card.children(findings(prefix, i, &change["findings"], cx));
+        // A newer service may say more about a change.
+        for (key, value) in unknown_fields(change, &[&KNOWN_CHANGE[..], &["units"]].concat()) {
+            let said = format!("{}: {}", literal(&key), literal(&value));
+            let selector = format!("{prefix}-change-other-{i}-{key}");
+            card = card.child(line(selector, said).text_color(ui::muted()));
+        }
+        // Runs that never happened are not offered.
+        let ran = !differs
+            && units
+                .iter()
+                .any(|u| !list(&u["control"]).is_empty() || !list(&u["candidate"]).is_empty());
+        let key = format!("change:{}", field(change, "id"));
+        if ran {
+            card = card.child(self.opt_toggle(format!("{prefix}-raw-toggle-{i}"), key.clone(), cx));
+        }
+        if ran && self.optimization.open.contains(&key) {
+            let mut raw = block().debug_selector(move || format!("{prefix}-raw-{i}"));
+            for unit in units {
+                raw = raw.child(mono().child(fill(
+                    cx,
+                    "workflows.optRunsLine",
+                    &[
+                        ("{name}", literal(field(unit, "name"))),
+                        ("{before}", samples(&unit["control"])),
+                        ("{after}", samples(&unit["candidate"])),
+                    ],
+                )));
             }
-            if let Some(output) = change["output"].as_str() {
-                let said = match output {
-                    "identical" => text(cx, "workflows.optOutputSame"),
-                    "different" => text(cx, "workflows.optOutputOther"),
-                    other => literal(other),
-                };
-                card = card.child(line(format!("opt-output-{i}"), said));
-            }
-            if notes(&change["touchesChecksNotes"]).next().is_some() {
-                let warned = block()
-                    .text_color(ui::warning())
-                    .debug_selector(move || format!("opt-touches-{i}"));
-                card = card
-                    .child(notes(&change["touchesChecksNotes"]).fold(warned, ParentElement::child));
-            }
-            // A newer service may say more about a change.
-            for (key, value) in unknown_fields(change, &[&KNOWN_CHANGE[..], &["units"]].concat()) {
-                let said = format!("{}: {}", literal(&key), literal(&value));
-                let selector = format!("opt-change-other-{i}-{key}");
-                card = card.child(line(selector, said).text_color(ui::muted()));
-            }
-            // Runs that never happened are not offered.
-            let ran = !differs
-                && units
-                    .iter()
-                    .any(|u| !list(&u["control"]).is_empty() || !list(&u["candidate"]).is_empty());
-            let key = format!("change:{}", field(change, "id"));
-            if ran {
-                card = card.child(self.opt_toggle(format!("opt-raw-toggle-{i}"), key.clone(), cx));
-            }
-            if ran && self.optimization.open.contains(&key) {
-                let mut raw = block().debug_selector(move || format!("opt-raw-{i}"));
-                for unit in units {
-                    raw = raw.child(mono().child(fill(
-                        cx,
-                        "workflows.optRunsLine",
-                        &[
-                            ("{name}", literal(field(unit, "name"))),
-                            ("{before}", samples(&unit["control"])),
-                            ("{after}", samples(&unit["candidate"])),
-                        ],
-                    )));
-                }
-                card = card.child(raw);
-            }
-            table = table.child(card);
+            card = card.child(raw);
+        }
+        card
+    }
+
+    /// One card for every change tried.
+    fn opt_results(&self, s: &Snapshot, cx: &Context<Self>) -> Div {
+        let o = &s.optimization;
+        let mut table = block().gap_2().child(heading(cx, "workflows.optResults"));
+        let mut n = 0;
+        for (i, change) in list(&o["changes"]).iter().enumerate() {
+            table = table.child(self.opt_change(o, change, (i, &mut n), "opt", None, cx));
         }
         table
+    }
+
+    /// The change being decided, once its win was measured. Nothing here is
+    /// kept yet.
+    fn opt_current(&self, s: &Snapshot, cx: &Context<Self>) -> Option<Div> {
+        let o = &s.optimization;
+        let standing = current_standing(&s.run.status, o)?;
+        let current = &o["current"];
+        let id = field(current, "id");
+        let proposed = list(&o["proposals"]).iter().find(|p| p["id"] == id);
+        let mut change = current["measured"].clone();
+        change["id"] = id.into();
+        change["title"] = proposed.map_or("", |p| field(p, "title")).into();
+        change["kept"] = false.into();
+        let metric = &o["metric"];
+        let time = timed(field(metric, "unit"), field(metric, "better"));
+        let (tag, title, word) = match standing {
+            Standing::Reviewing => (
+                "reviewing",
+                "workflows.optNowReviewing",
+                ("review", "workflows.optUnderReview"),
+            ),
+            Standing::Objected => (
+                "objected",
+                if time {
+                    "workflows.optNowObjected"
+                } else {
+                    "workflows.optNowObjectedBetter"
+                },
+                ("objects", "workflows.optObjects"),
+            ),
+            Standing::Skipped => (
+                "skipped",
+                "workflows.optNowSkipped",
+                ("notkept", "workflows.optNotKept"),
+            ),
+            Standing::NotKept => (
+                "ended",
+                "workflows.optNowNotKept",
+                ("notkept", "workflows.optNotKept"),
+            ),
+        };
+        let said = Some((word.0, text(cx, word.1)));
+        let commit = format!("{:.12}", literal(field(&current["measured"], "commit")));
+        let mut card = block()
+            .gap_2()
+            .debug_selector(|| "opt-now".into())
+            .child(
+                line(format!("opt-now-title-{tag}"), text(cx, title))
+                    .font_weight(FontWeight::SEMIBOLD),
+            )
+            .child(self.opt_change(o, &change, (0, &mut 0), "opt-now", said, cx))
+            .child(line(
+                "opt-now-commit",
+                fill(cx, "workflows.optMeasuredCommit", &[("{commit}", commit)]),
+            ));
+        if standing == Standing::Objected {
+            card = card.children(findings("opt-now", 0, &current["unclean"]["findings"], cx));
+        }
+        let comment = field(current, "comment");
+        if !comment.is_empty() && standing != Standing::Skipped {
+            let comment = literal(comment);
+            card = card.child(line(
+                "opt-now-comment",
+                fill(cx, "workflows.optYourComment", &[("{comment}", comment)]),
+            ));
+        }
+        Some(card)
     }
 
     /// The offered commit with its results and diff.
@@ -854,6 +972,7 @@ impl WorkflowsView {
         }
         card = card
             .child(self.opt_progress(s, cx))
+            .children(self.opt_current(s, cx))
             .children(self.opt_baseline(s, cx));
         let comments = list(&o["feedback"]);
         if !comments.is_empty() {
@@ -869,16 +988,18 @@ impl WorkflowsView {
             card = card.child(self.opt_results(s, cx));
         }
         if let Some(question) = s.opt_question() {
-            card = card.child(
-                block()
-                    .debug_selector(|| "opt-question".into())
-                    .child(
-                        div()
-                            .text_color(ui::warning())
-                            .child(text(cx, "workflows.implQuestion")),
-                    )
-                    .child(literal(&question.reason)),
-            );
+            let mut asked = block()
+                .debug_selector(|| "opt-question".into())
+                .child(
+                    div()
+                        .text_color(ui::warning())
+                        .child(text(cx, "workflows.implQuestion")),
+                )
+                .child(literal(&question.reason));
+            if question.kind == "unclean" {
+                asked = asked.child(self.opt_comment("workflows.optRetryHint", cx));
+            }
+            card = card.child(asked);
         }
         // Room for what a newer service adds: where checks run, what a queue
         // waits for, and whatever else.
@@ -1041,16 +1162,50 @@ impl WorkflowsView {
                     .overflow_y_scroll()
                     .child(literal(&question.reason)),
             );
-            row = row.child(
-                send(
-                    "opt-retry",
-                    text(cx, "workflows.implRetry"),
-                    "optimization.retry",
-                )
-                .primary(),
-            );
+            // Objections take another round, or are left behind; never kept.
+            if question.kind == "unclean" {
+                let again = text(cx, "workflows.optRetryRound");
+                row = row.child(send("opt-retry", again, "optimization.retry").primary());
+                row = if self.optimization.confirm_skip {
+                    let label = text(cx, "workflows.optConfirmSkip");
+                    row.child(send("opt-skip-confirm", label, "optimization.skip"))
+                } else {
+                    row.child(
+                        plain("opt-skip", text(cx, "workflows.optSkip"))
+                            .disabled(!idle)
+                            .on_click(cx.listener(|view, _, _, cx| {
+                                view.optimization.confirm_skip = true;
+                                cx.notify();
+                            })),
+                    )
+                };
+            } else {
+                let label = text(cx, "workflows.implRetry");
+                row = row.child(send("opt-retry", label, "optimization.retry").primary());
+            }
         }
         let asks = s.pick_list().is_some() || s.opt_offer().is_some() || s.opt_question().is_some();
         bar.when(asks, |bar| bar.child(row))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{decision, ui};
+
+    #[gpui_kit::test]
+    fn a_win_that_is_not_clean_is_worded_so_and_coloured_neutrally(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            let change = serde_json::json!({"decision":"won_not_clean","kept":false,"units":[]});
+            for (timed, said) in [(true, "Faster"), (false, "Better")] {
+                let (tag, word, color) = decision(cx, &change, None, timed);
+                let expected = format!("{said}, but not kept: reviewers still objected");
+                assert_eq!((tag, word), ("notclean", expected));
+                assert_eq!(color, ui::muted());
+            }
+        });
     }
 }

@@ -866,12 +866,12 @@ fn a_decision_this_app_does_not_know_is_neutral_and_never_a_gain(cx: &mut TestAp
     let mut s = offered();
     let o = &mut s["optimization"];
     o["changes"][0]["decision"] = json!("held_for_review");
-    o["changes"][0]["findings"] = json!(["reviewer: the cache is never cleared"]);
+    o["changes"][0]["notedBy"] = json!(["reviewer: the cache is never cleared"]);
     let service = serve(vec![s]);
     let (view, cx) = open(cx);
     // Its numbers, reason and whatever else it carries stay readable.
     shown(cx, &["opt-verdict-0-other", "opt-difference-0-unjudged", "opt-before-0", "opt-reason-0",
-        "opt-change-other-0-findings"]);
+        "opt-change-other-0-notedBy"]);
     hidden(cx, &["opt-verdict-0-faster"]);
     click(&view, cx, "opt-review-offer");
     hidden(cx, &["opt-approve"]);
@@ -882,4 +882,185 @@ fn a_decision_this_app_does_not_know_is_neutral_and_never_a_gain(cx: &mut TestAp
     service.borrow_mut().runs[0] = over;
     poll(&view, cx);
     shown(cx, &["opt-why-0-other"]);
+}
+
+/// A win the run is still reviewing, or asking about.
+fn current(status: &str, stage: &str) -> Value {
+    let mut s = optimization(status, stage);
+    let mut measured = change("p1", "won", "passed", 100, 80, 20.);
+    measured["commit"] = json!(COMMIT);
+    s["optimization"]["proposals"] = picking()["optimization"]["proposals"].clone();
+    s["optimization"]["current"] = json!({"id":"p1","run":"c-p1","commit":COMMIT,"measured":measured});
+    s
+}
+
+fn finding() -> Value {
+    json!({"reviewer":"race","where":"src/parse:12","problem":"the cache is never cleared ".repeat(8),
+        "fix":"clear it when the input changes"})
+}
+
+fn unclean() -> Value {
+    let mut s = current("asking", "build");
+    let o = &mut s["optimization"];
+    o["current"]["unclean"] = json!({"reason":"won but is not clean","findings":[finding()]});
+    o["question"] = json!({"id":"q7","kind":"unclean","reason":"change p1 won but is not clean"});
+    s
+}
+
+#[gpui_kit::test]
+fn a_win_under_review_shows_its_numbers_but_not_as_kept(cx: &mut TestAppContext) {
+    let service = serve(vec![current("running", "build")]);
+    let (view, cx) = open(cx);
+    shown(cx, &["opt-now", "opt-now-title-reviewing", "opt-now-result-0", "opt-now-before-0",
+        "opt-now-difference-0-faster", "opt-now-verdict-0-review", "opt-now-reason-0"]);
+    hidden(cx, &["opt-now-verdict-0-faster", "opt-approve", "opt-review-offer", "opt-skip"]);
+    // The next measurement is of another commit, and an older service sends none.
+    let mut again = current("running", "measure");
+    again["seq"] = json!(7);
+    let mut older = current("running", "build");
+    older["seq"] = json!(8);
+    older["optimization"]["current"].as_object_mut().unwrap().remove("measured");
+    for next in [again, older] {
+        service.borrow_mut().runs[0] = next;
+        poll(&view, cx);
+        hidden(cx, &["opt-now"]);
+    }
+}
+
+#[cfg(unix)]
+#[gpui_kit::test]
+fn a_win_the_reviewers_object_to_can_be_retried_with_a_comment(cx: &mut TestAppContext) {
+    let service = serve(vec![unclean()]);
+    let (view, cx) = open(cx);
+    shown(cx, &["opt-now-title-objected", "opt-now-verdict-0-objects", "opt-now-before-0",
+        "opt-now-finding-0-0", "opt-comment", "opt-retry", "opt-skip"]);
+    hidden(cx, &["opt-approve", "opt-review-offer", "opt-skip-confirm"]);
+    narrow(cx, &["opt-now-finding-0-0", "opt-comment", "opt-retry", "opt-skip"]);
+    click(&view, cx, "opt-retry");
+    assert_eq!(sent(&service), [("optimization.retry".to_string(), json!({"id":"o","question":"q7"}))]);
+    type_into(&view, cx, "comment", "clear the cache on change");
+    click(&view, cx, "opt-retry");
+    assert_eq!(sent(&service), [("optimization.retry".to_string(),
+        json!({"id":"o","question":"q7","feedback":"clear the cache on change"}))]);
+    view.read_with(cx, |v, cx| {
+        assert_eq!(v.optimization.comment.as_ref().unwrap().read(cx).value().as_ref(), "");
+    });
+}
+
+#[cfg(unix)]
+#[gpui_kit::test]
+fn going_on_without_it_is_asked_twice_and_keeps_nothing(cx: &mut TestAppContext) {
+    let service = serve(vec![unclean()]);
+    let (view, cx) = open(cx);
+    click(&view, cx, "opt-skip");
+    assert!(sent(&service).is_empty());
+    shown(cx, &["opt-skip-confirm"]);
+    // Another question asks again.
+    let mut next = unclean();
+    next["seq"] = json!(7);
+    next["optimization"]["question"]["id"] = json!("q8");
+    service.borrow_mut().runs[0] = next;
+    poll(&view, cx);
+    hidden(cx, &["opt-skip-confirm"]);
+    click(&view, cx, "opt-skip");
+    click(&view, cx, "opt-skip-confirm");
+    assert_eq!(sent(&service), [("optimization.skip".to_string(), json!({"id":"o","question":"q8"}))]);
+    view.update(cx, |v, _| {
+        let stale = Request::new("optimization.skip", json!({"id":"o","question":"q7"}));
+        assert!(v.begin(Some(stale)).is_none());
+    });
+}
+
+#[gpui_kit::test]
+fn other_questions_take_no_comment_and_offer_no_skip(cx: &mut TestAppContext) {
+    let mut s = current("asking", "build");
+    s["optimization"]["question"] = json!({"id":"q1","kind":"service","reason":"the host did not answer"});
+    serve(vec![s]);
+    let (view, cx) = open(cx);
+    shown(cx, &["opt-retry"]);
+    hidden(cx, &["opt-skip", "opt-comment"]);
+    view.update(cx, |v, _| {
+        for request in [
+            Request::new("optimization.skip", json!({"id":"o","question":"q1"})),
+            Request::new("optimization.retry", json!({"id":"o","question":"q1","feedback":"x"})),
+        ] {
+            assert!(v.begin(Some(request)).is_none());
+        }
+    });
+}
+
+#[gpui_kit::test]
+fn the_users_answer_to_the_objections_is_shown(cx: &mut TestAppContext) {
+    let mut retried = current("running", "build");
+    retried["optimization"]["current"]["comment"] = json!("clear the cache on change");
+    let service = serve(vec![retried]);
+    let (view, cx) = open(cx);
+    shown(cx, &["opt-now-title-reviewing", "opt-now-comment"]);
+    let mut skipped = current("running", "build");
+    skipped["seq"] = json!(7);
+    skipped["optimization"]["current"]["skipped"] = json!(true);
+    service.borrow_mut().runs[0] = skipped;
+    poll(&view, cx);
+    shown(cx, &["opt-now-title-skipped", "opt-now-verdict-0-notkept"]);
+    hidden(cx, &["opt-now-comment", "opt-now-title-reviewing"]);
+}
+
+#[gpui_kit::test]
+fn a_change_recorded_as_not_clean_lists_what_reviewers_objected(cx: &mut TestAppContext) {
+    let mut s = optimization("completed", "measure");
+    let mut recorded = change("p1", "won_not_clean", "passed", 100, 80, 20.);
+    recorded["units"][0]["decision"] = json!("won");
+    recorded["findings"] = json!([finding()]);
+    s["optimization"]["outcome"] = json!("nothing_won");
+    s["optimization"]["changes"] = json!([recorded]);
+    serve(vec![s]);
+    let (_, cx) = open(cx);
+    shown(cx, &["opt-verdict-0-notclean", "opt-difference-0-faster", "opt-finding-0-0",
+        "opt-why-0-notclean"]);
+    hidden(cx, &["opt-change-other-0-findings", "opt-verdict-0-faster"]);
+    narrow(cx, &["opt-finding-0-0", "opt-why-0-notclean"]);
+}
+
+#[gpui_kit::test]
+fn a_dropped_changes_run_says_dropped_only_when_the_optimization_says_so(cx: &mut TestAppContext) {
+    let mut building = child();
+    building["run"]["status"] = json!("cancelled");
+    building["implementation"]["status"] = json!("cancelled");
+    building["implementation"]["parent"] = json!({"runId":"o","changeId":"p1"});
+    // A cancelled optimization records no change for the run it cancels.
+    let service = serve(vec![optimization("cancelled", "build"), building]);
+    let (view, cx) = open(cx);
+    hidden(cx, &["run-dropped-c-p1"]);
+    let mut recorded = optimization("completed", "measure");
+    recorded["seq"] = json!(7);
+    let mut lost = change("p1", "lost", "passed", 80, 90, -12.5);
+    lost["run"] = json!("c-p1");
+    recorded["optimization"]["changes"] = json!([lost]);
+    service.borrow_mut().runs[0] = recorded;
+    poll(&view, cx);
+    shown(cx, &["run-dropped-c-p1"]);
+    hidden(cx, &["run-dropped-o", "workflow-dropped"]);
+    view.update(cx, |v, _| v.selected = Some("c-p1".into()));
+    poll(&view, cx);
+    shown(cx, &["run-dropped-c-p1", "workflow-dropped"]);
+}
+
+#[gpui_kit::test]
+fn the_decision_stays_on_its_row_at_a_normal_width(cx: &mut TestAppContext) {
+    let mut s = offered();
+    s["optimization"]["changes"][0]["title"] = json!("Cache the parsed syntax tree between calls");
+    serve(vec![s]);
+    let (_, cx) = open(cx);
+    // 900px is where it was seen on a line of its own; a smaller window fits too.
+    for width in [900., 780.] {
+        cx.simulate_resize(size(px(width), px(4000.)));
+        settle(cx);
+        for (verdict, before) in [
+            ("opt-verdict-0-faster", "opt-before-0"),
+            ("opt-verdict-1-slower", "opt-before-1"),
+        ] {
+            assert_eq!(bounds(cx, verdict).top(), bounds(cx, before).top(), "{verdict} at {width}");
+        }
+    }
+    narrow(cx, &["opt-verdict-0-faster", "opt-before-0"]);
 }

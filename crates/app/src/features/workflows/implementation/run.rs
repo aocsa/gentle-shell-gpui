@@ -17,6 +17,7 @@ fn stage(cx: &App, stage: &str) -> String {
         "work" => "workflows.implStageWork",
         "merge" => "workflows.implStageMerge",
         "check" => "workflows.implStageCheck",
+        "measure" => "workflows.implStageMeasure",
         "review" => "workflows.implStageReview",
         "approval" => "workflows.implStageApproval",
         "advance" => "workflows.implStageAdvance",
@@ -801,4 +802,17 @@ fn implementation_findings(mut card: Div, s: &Snapshot, cx: &App) -> Div {
         ));
     }
     card
+}
+
+#[cfg(test)]
+mod tests {
+    use super::stage;
+
+    #[gpui_kit::test]
+    fn a_building_run_says_it_waits_for_the_measurement(cx: &mut gpui_kit::TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            assert_eq!(stage(cx, "measure"), "Waiting while the change is measured");
+        });
+    }
 }

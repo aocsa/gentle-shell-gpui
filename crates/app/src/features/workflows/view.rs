@@ -25,6 +25,14 @@ pub(super) fn message(error: &Error, cx: &App) -> String {
     }
 }
 
+/// A change run its optimization dropped, which nobody cancelled by hand.
+pub(super) fn dropped_chip(selector: String, cx: &App) -> Div {
+    div()
+        .flex_none()
+        .debug_selector(|| selector)
+        .child(status("dropped", None, None, cx))
+}
+
 fn status(value: &str, snapshot: Option<&Snapshot>, node: Option<&str>, cx: &App) -> Div {
     if value == "waiting_approval" {
         let label = snapshot.map(Snapshot::waiting_label).unwrap_or(match node {
@@ -42,6 +50,8 @@ fn status(value: &str, snapshot: Option<&Snapshot>, node: Option<&str>, cx: &App
         "paused" => ("workflows.paused", ui::warning()),
         "completed" => ("workflows.completed", ui::success()),
         "cancelled" => ("workflows.cancelled", ui::muted()),
+        // Not a status of the service: a change run its optimization ended.
+        "dropped" => ("workflows.dropped", ui::muted()),
         "failed" => ("workflows.failed", ui::danger()),
         _ => return ui::chip(literal(value), ui::muted()),
     };
@@ -701,15 +711,21 @@ impl Render for WorkflowsView {
                             .child(literal(run.goal.lines().next().unwrap_or_default())),
                     )
                     .children(template)
-                    .child(status(
-                        shown,
-                        page.detail
-                            .as_ref()
-                            .map(|(s, _)| s)
-                            .filter(|s| s.id == run.id && s.run.status == run.status),
-                        run.node.as_deref(),
-                        cx,
-                    ))
+                    .child(
+                        if run.status == "cancelled" && self.optimization.dropped(&run.id) {
+                            dropped_chip(format!("run-dropped-{}", run.id), cx)
+                        } else {
+                            status(
+                                shown,
+                                page.detail
+                                    .as_ref()
+                                    .map(|(s, _)| s)
+                                    .filter(|s| s.id == run.id && s.run.status == run.status),
+                                run.node.as_deref(),
+                                cx,
+                            )
+                        },
+                    )
                     .on_click(cx.listener(move |view, _, _, cx| view.open_run(id.clone(), cx)))
                     .test_support();
                 runs = runs.child(row);
@@ -756,7 +772,9 @@ impl Render for WorkflowsView {
                         cx,
                     )
                     || self.optimization.typing(
-                        snapshot.pick_list().is_some() || snapshot.opt_offer().is_some(),
+                        snapshot.pick_list().is_some()
+                            || snapshot.opt_offer().is_some()
+                            || snapshot.opt_question().is_some_and(|q| q.kind == "unclean"),
                         window,
                         cx,
                     )

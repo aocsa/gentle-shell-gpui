@@ -18,6 +18,7 @@ pub enum Verdict {
     NotBuilt,
     /// The same-output command printed other bytes.
     OutputDiffers,
+    NotClean,
     NoNumber,
     /// A decision this app does not know, as sent.
     Other(String),
@@ -57,6 +58,8 @@ pub fn verdict(change: &Value, unit: Option<&Value>) -> Verdict {
         "no_number" if unit.is_none() && change["checks"] == "failed" => Verdict::FailedChecks,
         "no_number" => Verdict::NoNumber,
         "not_built" => Verdict::NotBuilt,
+        // Measured faster, and reviewers still object: never kept.
+        "won_not_clean" => Verdict::NotClean,
         other => Verdict::Other(other.into()),
     }
 }
@@ -114,7 +117,12 @@ pub fn difference(
     let rounded = (pct.abs() * 10.).round() / 10.;
     let size = format!("{rounded:.1}");
     let size = format!("{}%", size.strip_suffix(".0").unwrap_or(&size));
-    let direction = match verdict(change, Some(row)) {
+    let mut said = verdict(change, Some(row));
+    // A win that is not kept still words each number as its unit was judged.
+    if said == Verdict::NotClean {
+        said = verdict(row, None);
+    }
+    let direction = match said {
         Verdict::Faster | Verdict::Slower | Verdict::BelowBar => {
             match (pct > 0., timed(unit, better)) {
                 (true, true) => Direction::Faster,
@@ -420,4 +428,33 @@ pub fn measured_on(optimization: &Value) -> Machine<'_> {
 pub fn leftovers(value: &Value) -> Vec<String> {
     let entries = list(value).iter().filter_map(Value::as_str);
     entries.map(str::to_owned).collect()
+}
+
+/// What may be said of the current change's measured win.
+#[derive(Debug, PartialEq)]
+pub enum Standing {
+    Reviewing,
+    Objected,
+    Skipped,
+    NotKept,
+}
+
+/// `None` when there is no measured win to show: none yet, not a win, or the
+/// reviewed commit is being measured again, so the numbers are another's.
+pub fn current_standing(status: &str, optimization: &Value) -> Option<Standing> {
+    let current = &optimization["current"];
+    if current["measured"]["decision"] != "won" {
+        return None;
+    }
+    Some(if current["skipped"] == true {
+        Standing::Skipped
+    } else if matches!(status, "completed" | "cancelled") {
+        Standing::NotKept
+    } else if current["unclean"].is_object() {
+        Standing::Objected
+    } else if optimization["stage"] == "build" {
+        Standing::Reviewing
+    } else {
+        return None;
+    })
 }

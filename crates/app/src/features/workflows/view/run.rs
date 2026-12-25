@@ -69,7 +69,13 @@ impl WorkflowsView {
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(literal(&s.run.goal)),
                     )
-                    .child(status(&s.run.status, Some(s), None, cx)),
+                    .child(
+                        if s.run.status == "cancelled" && self.optimization.dropped(&s.id) {
+                            dropped_chip("workflow-dropped".into(), cx)
+                        } else {
+                            status(&s.run.status, Some(s), None, cx)
+                        },
+                    ),
             )
             .when(!drives_itself(s), |header| {
                 header.child(self.progress(s, events, cx))

@@ -71,6 +71,12 @@ pub(super) struct Optimization {
     list: String,
     picked: BTreeSet<String>,
     confirm_none: bool,
+    /// The question on screen, so that what was said to one does not answer
+    /// the next.
+    question: String,
+    pub confirm_skip: bool,
+    /// Change runs whose change their optimization recorded as not kept.
+    dropped: BTreeSet<String>,
     diff: Merged,
     /// Raw runs opened: a change's ID, or the baseline.
     open: BTreeSet<String>,
@@ -87,6 +93,11 @@ fn input(value: &str, window: &mut Window, cx: &mut Context<WorkflowsView>) -> E
 }
 
 impl Optimization {
+    /// Its optimization dropped its change: it was not cancelled by the user.
+    pub fn dropped(&self, run: &str) -> bool {
+        self.dropped.contains(run)
+    }
+
     pub fn owner(&self, run: &str) -> Option<&str> {
         self.owners.get(run).map(String::as_str)
     }
@@ -99,6 +110,8 @@ impl Optimization {
             self.list.clear();
             self.picked.clear();
             self.confirm_none = false;
+            self.question.clear();
+            self.confirm_skip = false;
             self.diff = Merged::default();
             self.open.clear();
         }
@@ -112,7 +125,19 @@ impl Optimization {
                 self.owners.insert(run.into(), s.id.clone());
             }
         }
-        self.comment.get_or_insert_with(|| textarea(2, window, cx));
+        for change in list(&o["changes"]) {
+            if change["kept"] == false && !field(change, "run").is_empty() {
+                self.dropped.insert(field(change, "run").into());
+            }
+        }
+        let comment = self.comment.get_or_insert_with(|| textarea(2, window, cx));
+        if let Some(question) = s.opt_question()
+            && question.id != self.question
+        {
+            comment.update(cx, |field, cx| field.set_value("", window, cx));
+            self.question = question.id;
+            self.confirm_skip = false;
+        }
         // Nothing chosen in one list is chosen in the next.
         if let Some(shown) = s.pick_list()
             && shown != self.list
@@ -519,7 +544,13 @@ impl WorkflowsView {
             "optimization.send_back" => listed(),
             "optimization.approve" => offered() && shown(s.opt_approvable()),
             "optimization.round" => offered() && more_rounds(o) && shown(s.opt_offer()),
-            "optimization.retry" => s.opt_question().is_some_and(|q| params["question"] == q.id),
+            // Only objections take a comment, or can be left behind.
+            "optimization.retry" => s.opt_question().is_some_and(|q| {
+                params["question"] == q.id && (params["feedback"].is_null() || q.kind == "unclean")
+            }),
+            "optimization.skip" => s
+                .opt_question()
+                .is_some_and(|q| params["question"] == q.id && q.kind == "unclean"),
             _ => false,
         }
     }
@@ -571,7 +602,17 @@ impl WorkflowsView {
                     params["feedback"] = comment.into();
                 }
             }
-            "optimization.retry" => params["question"] = s.opt_question()?.id.into(),
+            "optimization.retry" => {
+                let question = s.opt_question()?;
+                if question.kind == "unclean" && !comment.trim().is_empty() {
+                    if !valid_feedback(&comment) {
+                        return None;
+                    }
+                    params["feedback"] = comment.into();
+                }
+                params["question"] = question.id.into();
+            }
+            "optimization.skip" => params["question"] = s.opt_question()?.id.into(),
             _ => return None,
         }
         let request = Request::new(method, params);

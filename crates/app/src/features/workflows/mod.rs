@@ -428,7 +428,7 @@ impl WorkflowsView {
                 }
                 if matches!(
                     request.method.as_str(),
-                    "optimization.send_back" | "optimization.round"
+                    "optimization.send_back" | "optimization.round" | "optimization.retry"
                 ) && let Some(comment) = &self.optimization.comment
                 {
                     comment.update(cx, |s, cx| s.set_value("", window, cx));
