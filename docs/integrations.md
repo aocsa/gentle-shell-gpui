@@ -643,6 +643,10 @@ The same for native windows. Unlike `gentle-browser`, the command does the work 
 - **Linux (X11)**: `_NET_CLIENT_LIST_STACKING`, `get_image` of the root at the window's place, XTEST input only after the window manager reports the requested window as `_NET_ACTIVE_WINDOW` and, for a click or a scroll, no other app's window covers that point in the stacking order (checked every 10 ms for up to a second; `mode: foreground`, no background path). Wayland without XWayland answers that it needs X11.
 - **Timings**: before and after on macOS in [`spikes/faster-screen-actions.md`](spikes/faster-screen-actions.md).
 
+## Side questions
+
+"Ask on the side" (`features/side_question/`, prompt in `gentle_core::side_question`) answers a question about a workflow without touching it: one run of the bundled Pi CLI with the bundled Node, never the `gentle-shell` launcher, so only a self-contained or managed install has it (`pi_rpc::installed_backend`). It runs in an empty temporary directory with `--print --offline --no-session --no-tools --no-extensions --no-mcp --no-skills --no-prompt-templates --no-context-files --no-themes --no-approve --thinking off` (plus `--model`), context and question on stdin, `PI_CODING_AGENT_DIR` set to this computer's Gentle Shell home, and without the variables of a hosting agent session (`pi_rpc::run_once`). The context goes to this computer's model provider, also for a run on another machine. Providers registered by extensions are not available to it.
+
 ## Extension UI requests
 
 `UiRequest { id, timeout, method: UiMethod }` (`crates/pi-rpc/src/record.rs`). Unknown methods decode as `UiMethod::Unknown` and are ignored. `UiMethod::is_dialog()` identifies the ones that block the extension.

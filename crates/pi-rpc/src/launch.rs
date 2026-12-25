@@ -4,6 +4,7 @@ use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use crate::file_cache::Stamp;
@@ -1635,11 +1636,11 @@ const BUSY_SPAWN_GRACE: std::time::Duration = std::time::Duration::from_millis(5
 fn spawn_retrying_busy(
     command: &mut std::process::Command,
     deadline: std::time::Instant,
-) -> Option<std::process::Child> {
+) -> std::io::Result<std::process::Child> {
     let retry_until = deadline.min(std::time::Instant::now() + BUSY_SPAWN_GRACE);
     loop {
         match command.spawn() {
-            Ok(child) => return Some(child),
+            Ok(child) => return Ok(child),
             Err(err)
                 if err.kind() == std::io::ErrorKind::ExecutableFileBusy
                     && std::time::Instant::now() < retry_until =>
@@ -1647,7 +1648,7 @@ fn spawn_retrying_busy(
                 let remaining = retry_until.saturating_duration_since(std::time::Instant::now());
                 std::thread::sleep(std::time::Duration::from_millis(5).min(remaining));
             }
-            Err(_) => return None,
+            Err(err) => return Err(err),
         }
     }
 }
@@ -1666,7 +1667,8 @@ pub fn output_within(
     use std::time::Instant;
 
     let deadline = Instant::now() + timeout;
-    let mut child = spawn_retrying_busy(command.stdout(std::process::Stdio::piped()), deadline)?;
+    let mut child =
+        spawn_retrying_busy(command.stdout(std::process::Stdio::piped()), deadline).ok()?;
     // A run killed at its deadline may leave processes it started; they end
     // with the app at the latest (Windows; elsewhere a no-op).
     crate::job::contain(&child);
@@ -1720,6 +1722,178 @@ pub fn output_within(
     }
     let (status, _) = exited?;
     Some((status.success(), String::from_utf8_lossy(&out).into_owned()))
+}
+
+/// The most of a [`run_once`] child's stdout that is kept: its start.
+const STDOUT_BYTES: usize = 256 * 1024;
+/// The most of its stderr that is kept: its end.
+const STDERR_TAIL_BYTES: usize = 4 * 1024;
+
+/// How a [`run_once`] ended.
+#[derive(Debug, PartialEq, Eq)]
+pub enum OneShot {
+    Exited {
+        success: bool,
+        stdout: String,
+        stderr: String,
+    },
+    TimedOut,
+    Cancelled,
+}
+
+/// Run `command` once in a process group of its own, with `input` as its
+/// stdin, until it exits, `timeout` passes or `cancel` is set. However it
+/// ends, what is left of the group is killed, so nothing it started stays
+/// (on Windows, only on a timeout or a cancel). Blocking.
+pub fn run_once(
+    command: &mut std::process::Command,
+    input: &str,
+    timeout: std::time::Duration,
+    cancel: &AtomicBool,
+) -> std::io::Result<OneShot> {
+    use std::io::Write as _;
+    use std::time::Instant;
+
+    if cancel.load(Ordering::Relaxed) {
+        return Ok(OneShot::Cancelled);
+    }
+    let deadline = Instant::now() + timeout;
+    command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt as _;
+        command.process_group(0);
+    }
+    let mut child = spawn_retrying_busy(command, deadline)?;
+    crate::job::contain(&child);
+    // On a thread of its own: a child that doesn't read must not hold the
+    // caller. Dropping the pipe there ends its input.
+    if let Some(mut stdin) = child.stdin.take() {
+        let input = input.as_bytes().to_vec();
+        std::thread::spawn(move || {
+            let _ = stdin.write_all(&input);
+        });
+    }
+    let stdout = child.stdout.take().map(|pipe| {
+        Kept::read(pipe, |kept, chunk| {
+            let room = STDOUT_BYTES.saturating_sub(kept.len());
+            kept.extend_from_slice(&chunk[..chunk.len().min(room)]);
+        })
+    });
+    let stderr = child.stderr.take().map(|pipe| {
+        Kept::read(pipe, |kept, chunk| {
+            kept.extend_from_slice(chunk);
+            let extra = kept.len().saturating_sub(STDERR_TAIL_BYTES);
+            kept.drain(..extra);
+        })
+    });
+    let status = loop {
+        if cancel.load(Ordering::Relaxed) {
+            crate::kill_tree(&mut child);
+            return Ok(OneShot::Cancelled);
+        }
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Ok(None) => {
+                crate::kill_tree(&mut child);
+                return Ok(OneShot::TimedOut);
+            }
+            Err(error) => {
+                crate::kill_tree(&mut child);
+                return Err(error);
+            }
+        }
+    };
+    // What it left running, which may still hold its pipes.
+    crate::kill_tree(&mut child);
+    let drained = Instant::now() + DRAIN_GRACE;
+    let text = |kept: Option<Kept>| kept.map(|kept| kept.text(drained)).unwrap_or_default();
+    Ok(OneShot::Exited {
+        success: status.success(),
+        stdout: text(stdout),
+        stderr: text(stderr),
+    })
+}
+
+/// What a thread has kept of one of a child's pipes.
+struct Kept {
+    bytes: std::sync::Arc<Mutex<Vec<u8>>>,
+    /// Disconnects once the pipe closed.
+    closed: std::sync::mpsc::Receiver<()>,
+}
+
+impl Kept {
+    /// Drain `pipe` on a thread of its own, giving each chunk to `keep`.
+    fn read(mut pipe: impl std::io::Read + Send + 'static, keep: fn(&mut Vec<u8>, &[u8])) -> Self {
+        let bytes = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let (open, closed) = std::sync::mpsc::channel();
+        let kept = bytes.clone();
+        std::thread::spawn(move || {
+            let _open = open;
+            let mut buf = [0u8; 8192];
+            while let Ok(n) = pipe.read(&mut buf) {
+                if n == 0 {
+                    break;
+                }
+                keep(
+                    &mut kept.lock().unwrap_or_else(|e| e.into_inner()),
+                    &buf[..n],
+                );
+            }
+        });
+        Self { bytes, closed }
+    }
+
+    /// What was kept once the pipe closed, or at `deadline`: a process that
+    /// left the group may hold it open for good.
+    fn text(self, deadline: std::time::Instant) -> String {
+        let _ = self
+            .closed
+            .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()));
+        let bytes = self.bytes.lock().unwrap_or_else(|e| e.into_inner());
+        String::from_utf8_lossy(&bytes).into_owned()
+    }
+}
+
+/// The launch of this computer's self-contained or managed install, when that
+/// is the `gentle-shell` launches run: its `bundled` Node and package, and
+/// its environment. `None` for any other launcher. Nothing is started, the
+/// login shell included: the PATH searched is the login one only once
+/// [`child_path`] has read it, the inherited one before.
+pub fn installed_backend(cwd: &Path) -> Option<LaunchSpec> {
+    let known = BASE_PATH
+        .try_lock()
+        .ok()
+        .and_then(|base| base.value.clone())
+        .or_else(|| std::env::var_os("PATH"))
+        .unwrap_or_default();
+    let extra = EXTRA_PATH.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let path = with_extra(&extra, known);
+    installed_spec(
+        &Installs::here(),
+        shell_bin(),
+        || which::which_in("gentle-shell", Some(&path), cwd).ok(),
+        cwd,
+        path.clone(),
+    )
+}
+
+fn installed_spec(
+    installs: &Installs,
+    bin: Option<PathBuf>,
+    on_path: impl FnOnce() -> Option<PathBuf>,
+    cwd: &Path,
+    path: OsString,
+) -> Option<LaunchSpec> {
+    let launcher = pick_launcher(installs, bin, on_path)?;
+    let spec = launch_spec(launcher, cwd, path, None, &[]);
+    spec.bundled.is_some().then_some(spec)
 }
 
 static EXTRA_PATH: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
@@ -4198,5 +4372,249 @@ mod managed_tests {
         );
         assert_eq!(reg_value("    Path    REG_DWORD    0x1\r\n", "Path"), None);
         assert_eq!(expand_vars("50% off", lookup), "50% off");
+    }
+}
+
+#[cfg(test)]
+mod one_shot_tests {
+    use super::*;
+
+    /// A temporary directory, removed when the test ends.
+    struct Scratch(PathBuf);
+
+    impl Scratch {
+        fn new(name: &str) -> Self {
+            let dir =
+                std::env::temp_dir().join(format!("pi-rpc-once-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[cfg(unix)]
+    fn sh(dir: &Path, script: &str) -> std::process::Command {
+        let mut command = command("/bin/sh");
+        command.args(["-c", script]).current_dir(dir);
+        command
+    }
+
+    /// The pid `file` in `dir` names, once it is written.
+    #[cfg(unix)]
+    fn pid_in(dir: &Path, file: &str) -> libc::pid_t {
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            let text = std::fs::read_to_string(dir.join(file)).unwrap_or_default();
+            if text.ends_with('\n') {
+                return text.trim().parse().unwrap();
+            }
+            assert!(std::time::Instant::now() < deadline, "no {file}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[cfg(unix)]
+    fn assert_ended(dir: &Path, files: &[&str]) {
+        for file in files {
+            let pid = pid_in(dir, file);
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            // SAFETY: signal 0 only asks whether the process is there.
+            while unsafe { libc::kill(pid, 0) } == 0 {
+                assert!(std::time::Instant::now() < deadline, "{file} still runs");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+    }
+
+    /// Writes its own pid and a child's, which holds stdout and stderr open.
+    #[cfg(unix)]
+    const FAMILY: &str = "echo $$ > self; sleep 60 & echo $! > child; ";
+
+    #[cfg(unix)]
+    #[test]
+    fn the_input_arrives_on_stdin_and_both_outputs_are_returned() {
+        let dir = Scratch::new("input");
+        // More than a pipe buffer, both ways.
+        let input = format!("first\n{}\nlast é \"quoted\" $HOME\n", "x".repeat(300_000));
+        let run = run_once(
+            &mut sh(&dir.0, "cat > got; echo out; echo err >&2"),
+            &input,
+            Duration::from_secs(60),
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        assert_eq!(
+            run,
+            OneShot::Exited {
+                success: true,
+                stdout: "out\n".into(),
+                stderr: "err\n".into(),
+            }
+        );
+        assert_eq!(std::fs::read_to_string(dir.0.join("got")).unwrap(), input);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_the_end_of_stderr_is_kept() {
+        let dir = Scratch::new("stderr");
+        let script = "i=0; while [ $i -lt 2000 ]; do echo line-$i >&2; i=$((i+1)); done; exit 7";
+        let run = run_once(
+            &mut sh(&dir.0, script),
+            "",
+            Duration::from_secs(60),
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        let OneShot::Exited {
+            success, stderr, ..
+        } = run
+        else {
+            panic!("{run:?}");
+        };
+        assert!(!success);
+        assert_eq!(stderr.len(), STDERR_TAIL_BYTES);
+        assert!(stderr.ends_with("line-1999\n"), "{stderr}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_run_that_ends_takes_the_processes_it_left_with_it() {
+        for (name, end, success) in [("left-ok", "exit 0", true), ("left-bad", "exit 3", false)] {
+            let dir = Scratch::new(name);
+            let run = run_once(
+                &mut sh(&dir.0, &format!("{FAMILY}{end}")),
+                "",
+                Duration::from_secs(60),
+                &AtomicBool::new(false),
+            )
+            .unwrap();
+            assert!(
+                matches!(run, OneShot::Exited { success: s, .. } if s == success),
+                "{run:?}"
+            );
+            assert_ended(&dir.0, &["self", "child"]);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_timeout_ends_the_whole_process_group() {
+        let dir = Scratch::new("timeout");
+        // Its input is never read: writing it must not hold the caller.
+        let run = run_once(
+            &mut sh(&dir.0, &format!("{FAMILY}wait")),
+            &"x".repeat(300_000),
+            Duration::from_secs(2),
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        assert_eq!(run, OneShot::TimedOut);
+        assert_ended(&dir.0, &["self", "child"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_cancel_ends_the_whole_process_group() {
+        let dir = Scratch::new("cancel");
+        let cancel = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                pid_in(&dir.0, "child");
+                cancel.store(true, Ordering::Relaxed);
+            });
+            let run = run_once(
+                &mut sh(&dir.0, &format!("{FAMILY}wait")),
+                "",
+                Duration::from_secs(60),
+                &cancel,
+            )
+            .unwrap();
+            assert_eq!(run, OneShot::Cancelled);
+        });
+        assert_ended(&dir.0, &["self", "child"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_run_cancelled_before_it_starts_starts_nothing() {
+        let dir = Scratch::new("never");
+        let run = run_once(
+            &mut sh(&dir.0, "touch ran"),
+            "",
+            Duration::from_secs(60),
+            &AtomicBool::new(true),
+        )
+        .unwrap();
+        assert_eq!(run, OneShot::Cancelled);
+        assert!(!dir.0.join("ran").exists());
+    }
+
+    #[test]
+    fn a_program_that_cannot_start_is_an_error() {
+        let dir = Scratch::new("missing");
+        let mut command = command(dir.0.join("absent"));
+        let error = run_once(
+            &mut command,
+            "",
+            Duration::from_secs(60),
+            &AtomicBool::new(false),
+        )
+        .unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
+    }
+
+    #[test]
+    fn only_a_self_contained_or_managed_launcher_is_an_installed_backend() {
+        let dir = Scratch::new("installed");
+        let write = |path: PathBuf, text: &str| {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, text).unwrap();
+            path
+        };
+        let prefix = dir.0.join(".gentle-shell");
+        write(prefix.join("runtime/node-24.0.0/bin/node"), "");
+        write(
+            prefix.join("current/node_modules/gentle-pi/package.json"),
+            "",
+        );
+        write(
+            prefix.join("bin/gentle-shell"),
+            &format!("#!/bin/sh\n# {BUNDLED_LAUNCHER_MARK}\n# runtime/node-24.0.0/bin/node\n"),
+        );
+        let npm = write(dir.0.join("npm/gentle-shell"), "#!/usr/bin/env node\n");
+        let installs = |home: PathBuf| Installs {
+            home,
+            local_app_data: None,
+            windows: false,
+        };
+        let spec = installed_spec(
+            &installs(dir.0.clone()),
+            None,
+            || Some(npm.clone()),
+            &dir.0,
+            OsString::from("/usr/bin"),
+        )
+        .unwrap();
+        assert_eq!(
+            spec.bundled.map(|bundled| bundled.node),
+            Some(prefix.join("runtime/node-24.0.0/bin/node"))
+        );
+        for on_path in [Some(npm.clone()), None] {
+            let found = installed_spec(
+                &installs(dir.0.join("empty")),
+                None,
+                || on_path.clone(),
+                &dir.0,
+                OsString::new(),
+            );
+            assert!(found.is_none(), "{on_path:?}");
+        }
     }
 }
