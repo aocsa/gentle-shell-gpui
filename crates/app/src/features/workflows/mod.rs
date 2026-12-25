@@ -76,6 +76,7 @@ impl Page {
     }
 }
 
+#[derive(Clone)]
 struct Request {
     method: String,
     params: Value,
@@ -394,6 +395,17 @@ impl WorkflowsView {
         self.creating = false;
         self.preparing = false;
         self.sending = false;
+        if request.method == "review.launch" {
+            // A launch that got no answer may have been taken: it is kept, to
+            // be sent again as it was. A refusal is an answer.
+            let unanswered = match &result {
+                Ok(_) => false,
+                #[cfg(unix)]
+                Err(Error::Service(_)) => false,
+                Err(_) => true,
+            };
+            self.pr.lost = unanswered.then(|| request.clone());
+        }
         match result {
             Ok(snapshot) => {
                 if request.creates()

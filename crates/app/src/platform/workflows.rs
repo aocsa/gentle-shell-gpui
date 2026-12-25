@@ -70,6 +70,39 @@ pub fn offers_check_host() -> bool {
     takes("implementation.create", serde_json::json!({"checkHost":""}))
 }
 
+/// Services that take `userExclude` with a review's preview and launch.
+pub fn offers_user_exclude(run: &str) -> bool {
+    // Older services ignore the field, so only its own complaint tells: a
+    // preview with a wrong value changes nothing.
+    let params = serde_json::json!({"id":run,"userExclude":""});
+    match call::<Value>("review.preview", params) {
+        #[cfg(unix)]
+        Err(Error::Service(message)) => message.starts_with("Expected userExclude"),
+        _ => false,
+    }
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn user_exclusions_are_offered_only_by_services_that_check_them() {
+    for (reply, offered) in [
+        ("Expected userExclude as a list of paths", true),
+        // Older services ignore the field and complain about something else.
+        ("Choose 1\u{2013}16 reviewers", false),
+        ("Choose reviewers first", false),
+        ("Unexpected field \"userExclude\"", false),
+        ("unknown method", false),
+    ] {
+        fake::set(move |method, params| {
+            // A preview changes nothing.
+            assert_eq!(method, "review.preview");
+            assert_eq!(params, &serde_json::json!({"id":"r","userExclude":""}));
+            Err(Error::Service(reply.into()))
+        });
+        assert_eq!(offers_user_exclude("r"), offered, "{reply}");
+    }
+}
+
 #[cfg(all(test, unix))]
 #[test]
 fn a_check_host_is_offered_only_by_services_that_take_it() {
@@ -285,6 +318,15 @@ mod unix {
             ] {
                 assert_eq!(patience(method, params).as_secs(), 15, "{method}");
             }
+        }
+
+        #[test]
+        fn a_request_over_the_services_limit_is_never_sent() {
+            let home = Path::new("/nonexistent-gw-home");
+            let send = |bytes: usize| send(home, "review.launch", json!({"x":"a".repeat(bytes)}));
+            // Within the limit it gets as far as looking for the service.
+            assert_eq!(send(1024), Err(Error::Offline));
+            assert_eq!(send(128 * 1024), Err(Error::Invalid));
         }
 
         #[test]

@@ -42,7 +42,12 @@ impl Review {
                 r
             })
             .collect();
-        selection(&self.key.0, rows, &self.exclude, !self.joined)
+        let params = selection(&self.key.0, rows, &self.exclude, !self.joined)?;
+        Some(if self.catalog["userExclude"] == true {
+            with_user_exclude(params, &self.catalog["exclude"], &self.named)
+        } else {
+            params
+        })
     }
     pub(super) fn plan(&mut self, cx: &mut Cx) {
         self.preview = Value::Null;
@@ -56,6 +61,18 @@ impl Review {
                 |v, data, _| v.pr.preview = data,
             );
         }
+    }
+    /// The launch that got no answer, exactly as it was, while the choices are
+    /// still its own; otherwise a new one.
+    fn launch_request(&self, args: Value) -> Request {
+        if let Some(lost) = &self.lost {
+            let mut again = args.clone();
+            again["key"] = lost.params["key"].clone();
+            if again == lost.params {
+                return lost.clone();
+            }
+        }
+        Request::new("review.launch", args)
     }
     fn reviewer(&self, r: &Value, cx: &Cx) -> Div {
         let k = field(r, "key");
@@ -241,6 +258,17 @@ impl Review {
                 }),
             );
             for (i, path) in files {
+                if let Some(name) = covering(&self.exclude, path) {
+                    let with = text(cx, "workflows.excludedWith").replace("{name}", &literal(name));
+                    d = d.child(
+                        div()
+                            .min_w_0()
+                            .text_color(ui::muted())
+                            .debug_selector(move || format!("pr-covered-{i}"))
+                            .child(format!("{} · {with}", literal(path))),
+                    );
+                    continue;
+                }
                 let off = self.exclude.contains(path);
                 let key = path.clone();
                 d = d.child(
@@ -258,8 +286,11 @@ impl Review {
                                 },
                             ),
                             move |v, _, cx| {
-                                if !v.pr.exclude.remove(&key) {
+                                if v.pr.exclude.remove(&key) {
+                                    v.pr.named.remove(&key);
+                                } else {
                                     v.pr.exclude.insert(key.clone());
+                                    v.pr.named.insert(key.clone());
                                 }
                                 v.pr.plan(cx);
                             },
@@ -307,7 +338,8 @@ impl Review {
                                 && args["seq"] == v.pr.key.1
                                 && args["id"] == v.pr.key.0
                             {
-                                v.send(Some(Request::new("review.launch", args.clone())), w, cx);
+                                let request = v.pr.launch_request(args.clone());
+                                v.send(Some(request), w, cx);
                             }
                         },
                     )

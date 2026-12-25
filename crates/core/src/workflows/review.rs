@@ -67,6 +67,28 @@ pub fn selection(
     Some(json!({"id":id,"reviewers":reviewers,"exclude":exclude,"sectioned":sectioned}))
 }
 
+/// Says which exclusions the user named, when the catalog's proposals are sent
+/// with them. Without it the service counts every exclusion as the user's.
+pub fn with_user_exclude(mut params: Value, proposed: &Value, named: &BTreeSet<String>) -> Value {
+    let proposed = list(proposed);
+    let exclude = list(&params["exclude"]);
+    if exclude.iter().any(|path| proposed.contains(path)) {
+        let user = |path: &&Value| path.as_str().is_some_and(|p| named.contains(p));
+        let user: Vec<Value> = exclude.iter().filter(user).cloned().collect();
+        params["userExclude"] = user.into();
+    }
+    params
+}
+
+/// The excluded name above `path` that takes it along: a name excludes the file
+/// and everything under it.
+pub fn covering<'a>(exclude: &'a BTreeSet<String>, path: &str) -> Option<&'a str> {
+    exclude.iter().map(String::as_str).find(|name| {
+        path.strip_prefix(name)
+            .is_some_and(|rest| !rest.is_empty() && (name.ends_with('/') || rest.starts_with('/')))
+    })
+}
+
 pub fn turn_keys(plan: &Value) -> (&'static str, &'static str) {
     if plan["turns"] == 1 {
         ("workflows.prTurn", "workflows.launchOne")

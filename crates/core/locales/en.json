@@ -3431,6 +3431,7 @@
   "workflows.included": "Other changed files",
   "workflows.include": "Include",
   "workflows.exclude": "Exclude",
+  "workflows.excludedWith": "excluded with {name}",
   "workflows.prTurns": "{n} agent turns now, up to {m} more",
   "workflows.launch": "Start · {n} turns",
   "workflows.comment": "Comment",

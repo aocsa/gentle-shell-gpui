@@ -208,3 +208,47 @@ fn an_empty_suggestion_deletes_and_a_blank_one_replaces() {
         [DraftPart::Suggestion(String::new())]
     );
 }
+
+#[test]
+fn what_the_user_named_is_said_when_the_catalog_proposals_are_sent() {
+    let proposed = json!(["yarn.lock", "vendor/lib.py"]);
+    let params = |exclude: &[&str]| json!({"id":"r","exclude":exclude});
+    let named = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<BTreeSet<_>>();
+    let said = |exclude: &[&str], names: &[&str]| {
+        with_user_exclude(params(exclude), &proposed, &named(names))["userExclude"].clone()
+    };
+    // Only the catalog's proposals: the user named nothing.
+    assert_eq!(said(&["vendor/lib.py", "yarn.lock"], &[]), json!([]));
+    assert_eq!(
+        said(&["docs/a.md", "yarn.lock"], &["docs/a.md"]),
+        json!(["docs/a.md"])
+    );
+    // Put back and excluded again by hand: named. A name no longer excluded is not.
+    assert_eq!(
+        said(&["yarn.lock"], &["yarn.lock", "gone.md"]),
+        json!(["yarn.lock"])
+    );
+    // No proposal is sent, so every exclusion is the user's already.
+    assert_eq!(said(&["docs/a.md"], &["docs/a.md"]), Value::Null);
+    assert_eq!(said(&[], &[]), Value::Null);
+    let mut without = params(&["docs/a.md"]);
+    without = with_user_exclude(without, &Value::Null, &named(&["docs/a.md"]));
+    assert_eq!(without, params(&["docs/a.md"]));
+}
+
+#[test]
+fn a_name_excludes_everything_under_it() {
+    let names: BTreeSet<String> = ["docs", "src/old/", "a.rs"].map(str::to_owned).into();
+    for (path, by) in [
+        ("docs/a.md", Some("docs")),
+        ("docs/deep/b.md", Some("docs")),
+        ("src/old/x.py", Some("src/old/")),
+        // The name itself is excluded by its own entry, not covered by another.
+        ("docs", None),
+        ("a.rs", None),
+        ("docsx/a.md", None),
+        ("src/a.rs", None),
+    ] {
+        assert_eq!(covering(&names, path), by, "{path}");
+    }
+}

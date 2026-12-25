@@ -1,4 +1,5 @@
 use super::*;
+use crate::platform::workflows::offers_user_exclude;
 use crate::shared::{button::ActionButton, language::text, ui};
 use gentle_core::workflows::{field, list, literal, review::*};
 use gpui_kit::component::{Selectable as _, h_flex, input::Textarea, v_flex};
@@ -30,6 +31,10 @@ pub(super) struct Review {
     pub paths: Vec<String>,
     pub selected: BTreeSet<String>,
     exclude: BTreeSet<String>,
+    /// Paths the user excluded by hand, not by a proposal of the catalog.
+    named: BTreeSet<String>,
+    /// The launch that got no answer.
+    pub lost: Option<Request>,
     joined: bool,
     pub preview: Value,
     fields: BTreeMap<String, Entity<TextareaState>>,
@@ -170,7 +175,10 @@ impl Review {
     }
     pub fn prepare(&mut self, s: &Snapshot, w: &mut Window, cx: &mut Cx) {
         if self.key.0 != s.id {
+            // A launch names its run and sequence, so it is only ever resent there.
+            let lost = self.lost.take();
             *self = Self::default();
+            self.lost = lost;
         }
         self.local = s.local();
         if self.reload || self.key != (s.id.clone(), s.seq) {
@@ -201,6 +209,7 @@ impl Review {
                             }
                         }
                         catalog["paths"] = json!(paths);
+                        catalog["userExclude"] = offers_user_exclude(&id).into();
                         Ok(catalog)
                     },
                     |v, data, cx| {
@@ -216,6 +225,7 @@ impl Review {
                             .map(str::to_owned)
                             .collect();
                         r.catalog = data;
+                        r.named.clear();
                         r.selected.clear();
                         cx.notify();
                     },

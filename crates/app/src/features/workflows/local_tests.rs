@@ -11,6 +11,13 @@ struct Service {
     broken: bool,
     /// Answers coverage over all batches.
     batches: bool,
+    /// Takes `userExclude`.
+    named: bool,
+    /// A folder took the name of a proposed file.
+    folder: bool,
+    /// What the next launch meets.
+    lose: Option<Error>,
+    previews: Vec<Value>,
     sent: Vec<(String, Value)>,
 }
 
@@ -50,6 +57,10 @@ fn serve(runs: Vec<Value>) -> Rc<RefCell<Service>> {
         rows: json!([row(1, "draft", "Subtracts"), row(2, "withdrawn", "Gone")]),
         broken: false,
         batches: false,
+        named: false,
+        folder: false,
+        lose: None,
+        previews: vec![],
         sent: vec![],
     }));
     let shared = service.clone();
@@ -67,8 +78,20 @@ fn serve(runs: Vec<Value>) -> Rc<RefCell<Service>> {
             "review.catalog" => json!({"reviewers":[{"key":"tests","label":"Reviewer: Tests",
                 "focus":"Tests","model":"a/model","effort":"medium"}],
                 "exclude":["gen.lock"],"withheld":[{"path":".env","reason":"looks like a secret"}]}),
-            "review.preview" => json!({"turns":1,"maxFollowing":6,
-                "sections":[{"index":1,"lines":3,"files":[{"path":"src/app.py"}]}]}),
+            // The probe: older services ignore the field and miss the reviewers.
+            #[cfg(unix)]
+            "review.preview" if params["userExclude"] == "" => {
+                return Err(Error::Service(if s.named {
+                    "Expected userExclude as a list of paths".into()
+                } else {
+                    "Choose 1\u{2013}16 reviewers".into()
+                }));
+            }
+            "review.preview" => {
+                s.previews.push(params.clone());
+                json!({"turns":1,"maxFollowing":6,
+                    "sections":[{"index":1,"lines":3,"files":[{"path":"src/app.py"}]}]})
+            }
             "review.coverage" if s.broken => return Err(Error::Invalid),
             "review.coverage" if s.batches => {
                 let mut all = coverage();
@@ -87,8 +110,12 @@ fn serve(runs: Vec<Value>) -> Rc<RefCell<Service>> {
             // As the service answers for a local review: the context lists no files.
             "runs.context" => {
                 let part = if params["part"] == "structured" {
-                    json!([{"path":"src/app.py","hunks":[]},{"path":"gen.lock","hunks":[]},
-                        {"path":".env","hunks":[]}])
+                    let mut files = json!([{"path":"src/app.py","hunks":[]},{"path":"gen.lock","hunks":[]},
+                        {"path":".env","hunks":[]}]);
+                    if s.folder {
+                        files.as_array_mut().unwrap().push(json!({"path":"gen.lock/inner","hunks":[]}));
+                    }
+                    files
                 } else {
                     json!({"source":"Committed changes of a local branch","commits":[]})
                 };
@@ -96,6 +123,11 @@ fn serve(runs: Vec<Value>) -> Rc<RefCell<Service>> {
             }
             _ => {
                 s.sent.push((method.into(), params.clone()));
+                if method == "review.launch"
+                    && let Some(error) = s.lose.take()
+                {
+                    return Err(error);
+                }
                 if s.runs.is_empty() {
                     s.runs.push(local("choose", "waiting_approval"));
                 }
@@ -389,4 +421,105 @@ fn an_older_service_keeps_the_coverage_it_had(cx: &mut TestAppContext) {
     let (_, cx) = open(cx);
     click(cx, "pr-filter-2");
     hidden(cx, &["coverage-excluded", "coverage-unaccounted", "tab-excluded", "tab-batch-1"]);
+}
+
+fn choose(cx: &mut VisualTestContext, button: &'static str) {
+    click(cx, button);
+    cx.executor().advance_clock(Duration::from_millis(300));
+    settle(cx);
+}
+
+#[cfg(unix)]
+#[gpui_kit::test]
+fn preview_and_launch_say_which_exclusions_the_user_named(cx: &mut TestAppContext) {
+    let service = serve(vec![local("choose", "waiting_approval")]);
+    service.borrow_mut().named = true;
+    let (_, cx) = open(cx);
+    choose(cx, "pr-role-tests");
+    let last = |service: &Rc<RefCell<Service>>| service.borrow().previews.last().unwrap().clone();
+    assert_eq!(last(&service)["exclude"], json!(["gen.lock"]));
+    assert_eq!(last(&service)["userExclude"], json!([]));
+    // Exclude src/app.py by hand.
+    choose(cx, "pr-file-2");
+    assert_eq!(last(&service)["userExclude"], json!(["src/app.py"]));
+    // Put the proposed file back and exclude it again: now the user named it.
+    choose(cx, "pr-file-1");
+    assert_eq!(last(&service)["userExclude"], Value::Null);
+    choose(cx, "pr-file-1");
+    assert_eq!(last(&service)["userExclude"], json!(["gen.lock", "src/app.py"]));
+    choose(cx, "pr-file-2");
+    click(cx, "review.launch");
+    let launched = sent(&service);
+    assert_eq!(launched[0].1["exclude"], json!(["gen.lock"]));
+    assert_eq!(launched[0].1["userExclude"], json!(["gen.lock"]));
+}
+
+#[cfg(unix)]
+#[gpui_kit::test]
+fn a_lost_launch_is_sent_again_exactly_as_it_was(cx: &mut TestAppContext) {
+    let mut other = local("choose", "waiting_approval");
+    other["id"] = json!("b");
+    let service = serve(vec![local("choose", "waiting_approval"), other]);
+    service.borrow_mut().named = true;
+    let (view, cx) = open(cx);
+    choose(cx, "pr-role-tests");
+    let launch = |cx: &mut VisualTestContext, error: Option<Error>| {
+        service.borrow_mut().lose = error;
+        click(cx, "review.launch");
+        let mut sent = std::mem::take(&mut service.borrow_mut().sent);
+        assert_eq!(sent.len(), 1);
+        sent.remove(0).1
+    };
+    let first = launch(cx, Some(Error::Invalid));
+    assert_eq!(first["userExclude"], json!([]));
+    // Reading again keeps the choices, and still no new request is made of them.
+    click(cx, "pr-reload");
+    cx.executor().advance_clock(Duration::from_millis(300));
+    settle(cx);
+    assert_eq!(launch(cx, Some(Error::Offline)), first);
+    assert_eq!(launch(cx, Some(Error::Invalid)), first);
+    // Another choice is another request.
+    choose(cx, "pr-file-2");
+    let changed = launch(cx, Some(Error::Service("Choose reviewers first".into())));
+    assert_ne!(changed["key"], first["key"]);
+    // A refusal is an answer: nothing was lost, so nothing is repeated.
+    let lost = launch(cx, Some(Error::Invalid));
+    assert_ne!(lost["key"], changed["key"]);
+    // Looking at another run does not forget it; the same choices made again
+    // are the same request.
+    for run in ["b", "a"] {
+        view.update(cx, |v, _| v.selected = Some(run.into()));
+        poll(&view, cx);
+    }
+    choose(cx, "pr-role-tests");
+    choose(cx, "pr-file-2");
+    assert_eq!(launch(cx, None), lost);
+}
+
+#[cfg(unix)]
+#[gpui_kit::test]
+fn an_older_service_is_told_only_what_to_exclude(cx: &mut TestAppContext) {
+    let service = serve(vec![local("choose", "waiting_approval")]);
+    let (_, cx) = open(cx);
+    choose(cx, "pr-role-tests");
+    choose(cx, "pr-file-2");
+    assert!(service.borrow().previews.iter().all(|p| p.get("userExclude").is_none()));
+    click(cx, "review.launch");
+    let launched = sent(&service);
+    assert_eq!(launched[0].1["exclude"], json!(["gen.lock", "src/app.py"]));
+    assert_eq!(launched[0].1.get("userExclude"), None);
+}
+
+#[cfg(unix)]
+#[gpui_kit::test]
+fn a_file_under_an_excluded_name_is_shown_as_excluded_with_it(cx: &mut TestAppContext) {
+    let service = serve(vec![local("choose", "waiting_approval")]);
+    service.borrow_mut().folder = true;
+    let (_, cx) = open(cx);
+    // The withheld file, gen.lock (proposed), gen.lock/inner and src/app.py.
+    shown(cx, &["pr-file-1", "pr-covered-2", "pr-file-3"]);
+    hidden(cx, &["pr-file-2"]);
+    choose(cx, "pr-file-1");
+    shown(cx, &["pr-file-2"]);
+    hidden(cx, &["pr-covered-2"]);
 }
