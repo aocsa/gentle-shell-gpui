@@ -1,12 +1,11 @@
 //! A workflow session: the pane of a workspace that drives one run as a
 //! conversation. It never attaches, replaces or closes a run by itself.
-use super::view::{drives_itself, fill};
+use super::view::fill;
 use super::*;
 use crate::features::workspaces::root_key;
 use crate::platform::workflows::call;
-use crate::shared::ui::ScrollArea as _;
 use crate::shared::{button::ActionButton, language::text, ui};
-use gentle_core::workflows::{RAIL_REMS, Summary, field, list, literal, rail_fits};
+use gentle_core::workflows::{RAIL_REMS, Summary, field, literal, rail_fits};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -66,7 +65,6 @@ pub(super) struct Session {
     elsewhere: bool,
     /// The pane's own width, once drawn.
     width: Option<Pixels>,
-    panel_open: bool,
     /// The title it was saved with, shown until its run is read.
     saved_title: Option<String>,
 }
@@ -115,7 +113,6 @@ impl WorkflowsView {
             show_unknown: false,
             elsewhere: false,
             width: None,
-            panel_open: false,
             saved_title: None,
         });
         view
@@ -186,7 +183,6 @@ impl WorkflowsView {
         let reveal_now = self.prepare_detail(window, cx);
         let width = self.session.as_ref().and_then(|s| s.width);
         let wide = width.is_some_and(|w| rail_fits(f32::from(w), f32::from(window.rem_size())));
-        let panel_open = self.session.as_ref().is_some_and(|s| s.panel_open);
         let weak = cx.entity().downgrade();
         let measure = canvas(
             move |bounds, window, cx| {
@@ -217,6 +213,7 @@ impl WorkflowsView {
             .and_then(|p| p.detail.as_ref())
             .filter(|_| reveal_now.is_some());
         let title = self.session_title(cx);
+        let shown = run.is_some() && self.sidebar.follow(wide, window, cx);
         // In a narrow pane the state and Progress take another row.
         let header = ui::screen_header()
             .flex_wrap()
@@ -236,26 +233,7 @@ impl WorkflowsView {
                     .child(title),
             )
             .children(run.map(|(s, _)| self.run_chip(s, cx).flex_none()))
-            .when(!wide && run.is_some(), |header| {
-                header.child(
-                    ActionButton::new("session-progress-toggle")
-                        .small()
-                        .ghost()
-                        .debug_selector(|| "session-progress-toggle".into())
-                        .label(text(cx, "workflows.session.progress"))
-                        .icon(Icon::new(if panel_open {
-                            IconName::ChevronDown
-                        } else {
-                            IconName::ChevronRight
-                        }))
-                        .on_click(cx.listener(|view, _, _, cx| {
-                            if let Some(session) = &mut view.session {
-                                session.panel_open = !session.panel_open;
-                                cx.notify();
-                            }
-                        })),
-                )
-            });
+            .children(run.map(|_| self.sidebar_toggle(shown, cx)));
         let conversation = match (run, reveal_now) {
             (Some((s, events)), Some(reveal_now)) => self.conversation(s, events, reveal_now, cx),
             _ => self.unbound(cx),
@@ -267,29 +245,33 @@ impl WorkflowsView {
             .min_w_0()
             .h_full()
             .children(self.preparing_bar(cx))
-            .children(run.filter(|_| !wide && panel_open).map(|(s, events)| {
-                self.rail(s, events, cx)
+            .children(run.filter(|_| !wide && shown).map(|(s, events)| {
+                self.sidebar(s, events, cx)
                     .flex_none()
-                    .max_h(rems(14.))
+                    // The conversation keeps the other half.
+                    .max_h(relative(0.5))
                     .w_full()
             }))
             .child(self.scroller(vec![conversation]))
             .children(actions);
+        // Reversed: the sidebar is drawn on the right, and Tab reaches it
+        // straight from its toggle, as in a narrow pane.
         root.child(header).child(
             h_flex()
+                .flex_row_reverse()
                 .flex_1()
                 .min_h_0()
                 .items_stretch()
-                .child(column)
-                .children(run.filter(|_| wide).map(|(s, events)| {
+                .children(run.filter(|_| wide && shown).map(|(s, events)| {
                     div()
                         .flex_none()
                         .w(rems(RAIL_REMS))
                         .h_full()
                         .flex()
                         .flex_col()
-                        .child(self.rail(s, events, cx).flex_1().min_h_0())
-                })),
+                        .child(self.sidebar(s, events, cx).flex_1().min_h_0())
+                }))
+                .child(column),
         )
     }
 
@@ -447,113 +429,5 @@ impl WorkflowsView {
                     ),
                 )
             })
-    }
-
-    /// Who works on the run now, as far as the service says.
-    pub(super) fn agents(&self, s: &Snapshot, cx: &App) -> Vec<String> {
-        let mut agents: Vec<String> = s
-            .fanouts
-            .values()
-            .flat_map(|group| list(&group["items"]))
-            .filter(|job| field(job, "status") == "running")
-            .map(|job| literal(field(job, "name")))
-            .collect();
-        let building = s.running_agents();
-        if building > 0 {
-            let n = [("{n}", building.to_string())];
-            agents.push(fill(cx, "workflows.implRunning", &n));
-        }
-        if agents.is_empty() && s.attempt.is_some() {
-            let node = literal(s.current().map_or(s.run.node.as_str(), |n| n.name()));
-            agents.push(format!("{} · {node}", text(cx, "workflows.working")));
-        }
-        if agents.is_empty() {
-            // An optimization's agents work in its change runs, which its
-            // own state does not name.
-            let unseen = !s.optimization.is_null() && s.run.status == "running";
-            agents.push(text(
-                cx,
-                if unseen {
-                    "workflows.session.unreported"
-                } else {
-                    "workflows.session.noAgents"
-                },
-            ));
-        }
-        agents
-    }
-
-    /// Progress and facts of the run, only as the service reports them.
-    fn rail(&self, s: &Snapshot, events: &[Event], cx: &Context<Self>) -> Div {
-        let section = |key: &'static str, lines: Vec<String>| {
-            v_flex()
-                .min_w_0()
-                .gap_1()
-                .child(ui::section_label(text(cx, key)))
-                .children(lines.into_iter().map(|line| div().min_w_0().child(line)))
-        };
-        let node = || literal(s.current().map_or(s.run.node.as_str(), |n| n.name()));
-        let progress = if drives_itself(s) {
-            section("workflows.session.progress", vec![node()])
-        } else {
-            section("workflows.session.progress", vec![]).child(self.progress(s, events, cx))
-        };
-        let mut artifacts: Vec<String> = s.artifacts.keys().map(|name| literal(name)).collect();
-        if artifacts.is_empty() {
-            artifacts.push(text(cx, "workflows.session.noArtifacts"));
-        }
-        let service = self.page.as_ref().map(|p| &p.service);
-        let turns = service.and_then(|service| {
-            if !s.optimization.is_null() {
-                service.agent_turns
-            } else {
-                service
-                    .turns
-                    .as_ref()
-                    .filter(|turns| turns.id == s.id)
-                    .map(|turns| turns.count)
-            }
-        });
-        let mut pending = Vec::new();
-        if self.session_state().1 {
-            pending.push(text(cx, s.waiting_label()));
-        } else if s.run.status == "paused" {
-            pending.push(text(cx, "workflows.paused"));
-        }
-        if pending.is_empty() {
-            pending.push(text(cx, "workflows.session.nothing"));
-        }
-        let mut cost = vec![text(cx, "workflows.session.unreported")];
-        if let Some(turns) = turns {
-            cost.push(fill(
-                cx,
-                "workflows.session.turns",
-                &[("{n}", turns.to_string())],
-            ));
-        }
-        v_flex()
-            .min_w_0()
-            .debug_selector(|| "session-rail".into())
-            .child(
-                v_flex()
-                    .size_full()
-                    .min_h_0()
-                    .scroll_y()
-                    .gap_3()
-                    .p_3()
-                    .text_xs()
-                    .text_color(ui::fg())
-                    .child(
-                        section("workflows.session.pending", pending)
-                            .debug_selector(|| "session-pending".into()),
-                    )
-                    .child(progress)
-                    .child(section("workflows.session.agents", self.agents(s, cx)))
-                    .child(section("workflows.session.artifacts", artifacts))
-                    .child(
-                        section("workflows.session.cost", cost)
-                            .debug_selector(|| "session-cost".into()),
-                    ),
-            )
     }
 }

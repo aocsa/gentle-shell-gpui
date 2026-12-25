@@ -801,12 +801,34 @@ workflows run on this computer.
   the Workflows screen's, with the same confirmations and publication preview.
   There is no free chat: nothing typed outside a step's own field reaches the
   run.
-- **Panel.** Pending decision, progress, running agents, artifacts, agent turns
-  when the service reports them, and cost, which the service does not report.
-  A running optimization's agents are also shown as not reported: they work in
-  its change runs. It sits beside the conversation from 46 rem of pane width
-  and otherwise opens above it from the header's **Progress**, which moves to
-  another row when the header is too narrow.
+- **Sidebar.** Read-only: the run is answered in the conversation. It answers
+  five questions from the service's state, then lists cost
+  (`gentle_core::workflows::sidebar`, `workflows/sidebar.rs`):
+  - *Where am I?* The workflow's name (the template's, else the one `runs.list`
+    gives, else its kind) and its step; Implementation and Benchmark
+    optimization runs show their phase or round and stage.
+  - *What is happening?* The run's state in words and the running agents. A
+    running optimization's agents are shown as not reported: they work in its
+    change runs.
+  - *What is expected from me?* The pending input or decision, the offered
+    choices or the service's reason.
+  - *What has been produced?* Artifacts, approved phases, changes, branch,
+    offered commit, review comments, fix rounds and publication, only as
+    reported.
+  - *What happens next?* The template's steps and other routes, or the usual
+    stage order of Implementation and optimization runs, worded as conditional.
+    A run that ended says nothing more follows; an unknown state or stage says
+    the service does not report enough. No metric is predicted.
+
+  Cost is shown as not reported, with agent turns where the service counts
+  them. **Progress** in the header opens and closes the sidebar at every width.
+  Until pressed, it is open beside the conversation from 46 rem of pane width
+  and closed below that; the choice then holds through polls, resizes and zoom
+  while the pane lives. Narrower, it opens above the conversation, taking at
+  most half the height. Keys: Tab reaches **Progress** (Enter or Space presses
+  it), the next Tab reaches the sidebar, where ↑/↓, Page Up/Down, Home and End
+  scroll, Shift+Tab goes back and Esc closes it and returns to **Progress**.
+  When a resize hides a focused sidebar, focus moves to **Progress**.
 - **Closing** the tab or pane stops polling only, never the run, and asks
   nothing.
 

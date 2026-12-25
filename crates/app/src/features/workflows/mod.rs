@@ -18,6 +18,7 @@ mod optimization;
 mod planning;
 mod review;
 mod session;
+mod sidebar;
 mod view;
 
 struct Page {
@@ -138,6 +139,8 @@ impl Request {
 pub struct WorkflowsView {
     /// Set when this view is a workflow session's pane, not the overlay.
     session: Option<session::Session>,
+    /// Used by a session's pane only.
+    sidebar: sidebar::Sidebar,
     focus: FocusHandle,
     pr: review::Review,
     planning: planning::Planning,
@@ -198,6 +201,7 @@ impl WorkflowsView {
         });
         Self {
             session: None,
+            sidebar: sidebar::Sidebar::new(cx),
             focus: cx.focus_handle(),
             pr: Default::default(),
             planning: Default::default(),

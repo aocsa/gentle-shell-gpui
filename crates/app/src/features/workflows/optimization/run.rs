@@ -7,6 +7,7 @@ use gentle_core::workflows::optimization::{
     Direction, Machine, Standing, Verdict, current_standing, difference, measured_on, number,
     timed, unknown_fields, verdict,
 };
+use gentle_core::workflows::sidebar::optimization_stage;
 
 /// Snapshot fields this screen has a place for.
 const KNOWN: [&str; 28] = [
@@ -162,18 +163,7 @@ fn target(cx: &App, o: &Value) -> (&'static str, String) {
 }
 
 fn stage(cx: &App, stage: &str) -> String {
-    let key = match stage {
-        "baseline" => "workflows.optStageBaseline",
-        "analysis" => "workflows.optStageAnalysis",
-        "pick" => "workflows.optStagePick",
-        "build" => "workflows.optStageBuild",
-        "measure" => "workflows.optStageMeasure",
-        "approval" => "workflows.implStageApproval",
-        "deliver" => "workflows.optStageDeliver",
-        "" => "workflows.implUnknown",
-        _ => return literal(stage),
-    };
-    text(cx, key)
+    optimization_stage(stage).map_or_else(|| literal(stage), |key| text(cx, key))
 }
 
 /// "id title" of a change, from the proposals or the results.
@@ -1274,6 +1264,24 @@ mod tests {
                 let expected = format!("{said}, but not kept: reviewers still objected");
                 assert_eq!((tag, word), ("notclean", expected));
                 assert_eq!(color, ui::muted());
+            }
+        });
+    }
+}
+
+#[cfg(test)]
+mod stage_label_tests {
+    #[gpui_kit::test]
+    fn a_stage_keeps_its_label(cx: &mut gpui_kit::TestAppContext) {
+        cx.update(gpui_kit::init);
+        cx.update(|cx| {
+            for (sent, shown) in [
+                ("pick", "Choose the changes to try"),
+                ("approval", "Waiting for your approval"),
+                ("", "Unknown"),
+                ("later\u{202e}", "later\u{fffd}"),
+            ] {
+                assert_eq!(super::stage(cx, sent), shown, "{sent}");
             }
         });
     }

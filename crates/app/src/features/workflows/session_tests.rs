@@ -232,7 +232,8 @@ fn the_session_is_a_conversation_with_a_rail_that_yields(cx: &mut TestAppContext
     let rail = cx.debug_bounds("session-rail").unwrap();
     assert!(rail.left() >= cx.debug_bounds("workflows-body").unwrap().right());
     assert!(cx.debug_bounds("session-cost").is_some());
-    assert!(cx.debug_bounds("session-progress-toggle").is_none());
+    // The sidebar collapses at every width.
+    assert!(cx.debug_bounds("session-progress-toggle").is_some());
 
     cx.simulate_resize(size(px(500.), px(900.)));
     settle(cx);
@@ -249,7 +250,7 @@ fn the_session_is_a_conversation_with_a_rail_that_yields(cx: &mut TestAppContext
 
     cx.simulate_resize(size(px(1200.), px(900.)));
     settle(cx);
-    assert!(cx.debug_bounds("session-progress-toggle").is_none());
+    // Opened by hand, it stays open where it moves beside the conversation.
     assert!(cx.debug_bounds("session-rail").unwrap().left() > px(600.));
     only_reads(&service);
 }

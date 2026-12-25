@@ -7,7 +7,9 @@ use crate::platform::workflows::{
     offers_optimization,
 };
 use crate::shared::{button::ActionButton, language::text, ui};
-use gentle_core::workflows::{field, fix::with_check_host, implementation::*, list, literal};
+use gentle_core::workflows::{
+    field, fix::with_check_host, implementation::*, list, literal, sidebar::Kind,
+};
 use gpui_kit::component::input::{Input, InputState, Textarea};
 use gpui_kit::component::{Selectable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -76,18 +78,6 @@ fn optimization_turns(s: &Snapshot, reads: &mut BTreeMap<String, Turns>) -> Resu
     Ok(total)
 }
 
-/// What a custom template revision is for.
-#[derive(Clone, Copy, PartialEq)]
-enum Kind {
-    Implementation,
-    LocalReview,
-    Optimization,
-    Planning,
-    PullRequest,
-    Publish,
-    Other,
-}
-
 /// The workflows with no built-in template: what a new service lacks.
 const IMPORTS: [(Kind, &str, &str); 4] = [
     (
@@ -148,22 +138,7 @@ impl Service {
             if !templates.contains_key(&key)
                 && let Ok(template) = call::<Template>("templates.get", json!(revision))
             {
-                let kind = if template.implementation == true {
-                    Kind::Implementation
-                } else if template.local_review() {
-                    Kind::LocalReview
-                } else if template.optimization == true {
-                    Kind::Optimization
-                } else if template.planning {
-                    Kind::Planning
-                } else if template.repository == "pull-request" {
-                    Kind::PullRequest
-                } else if template.nodes.iter().any(|n| n.r#type == "publish") {
-                    Kind::Publish
-                } else {
-                    Kind::Other
-                };
-                templates.insert(key, kind);
+                templates.insert(key, template.kind());
             }
         }
         // Asked only where it matters; a fix run on screen is its own proof.

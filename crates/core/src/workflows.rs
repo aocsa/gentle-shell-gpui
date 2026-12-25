@@ -17,6 +17,9 @@ mod planning_tests;
 pub mod review;
 #[cfg(test)]
 mod review_tests;
+pub mod sidebar;
+#[cfg(test)]
+mod sidebar_tests;
 pub use planning::*;
 use serde::Deserialize;
 use serde_json::Value;
@@ -168,6 +171,9 @@ pub struct Template {
     /// Set on the closed Implementation graph. Loose, so unknown shapes load.
     #[serde(default)]
     pub implementation: Value,
+    /// The workflow's own name, when the service sends it.
+    #[serde(default, deserialize_with = "optional_text")]
+    pub name: Option<String>,
     /// Set on the closed benchmark optimization graph.
     #[serde(default)]
     pub optimization: Value,
@@ -228,6 +234,22 @@ fn routes<'de, D: serde::Deserializer<'de>>(d: D) -> Result<BTreeMap<String, Str
 impl Node {
     pub fn name(&self) -> &str {
         self.label.as_deref().unwrap_or(&self.id)
+    }
+
+    /// Where this step goes when it succeeds or is approved.
+    fn ahead(&self) -> Option<&String> {
+        self.body.as_ref().or_else(|| {
+            [
+                "success",
+                "approved",
+                "confirmed",
+                "clean",
+                "publish",
+                "launch",
+            ]
+            .iter()
+            .find_map(|key| self.next.get(*key))
+        })
     }
 }
 
@@ -374,26 +396,21 @@ impl Template {
     }
 
     pub fn main_path(&self) -> Vec<&str> {
+        let path = self.path_from(&self.entry);
+        path.into_iter().map(Node::name).collect()
+    }
+
+    /// The steps from `from`, while each one succeeds or is approved.
+    fn path_from<'a>(&'a self, from: &'a str) -> Vec<&'a Node> {
         let mut path = Vec::new();
         let mut seen = BTreeSet::new();
-        let mut at = &self.entry;
-        while let Some(node) = self.phases().find(|n| n.id == *at) {
+        let mut at = from;
+        while let Some(node) = self.phases().find(|n| n.id == at) {
             if !seen.insert(&node.id) {
                 break;
             }
-            path.push(node.name());
-            let Some(next) = node.body.as_ref().or_else(|| {
-                [
-                    "success",
-                    "approved",
-                    "confirmed",
-                    "clean",
-                    "publish",
-                    "launch",
-                ]
-                .iter()
-                .find_map(|key| node.next.get(*key))
-            }) else {
+            path.push(node);
+            let Some(next) = node.ahead() else {
                 break;
             };
             at = next;

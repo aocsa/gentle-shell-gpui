@@ -2,6 +2,7 @@
 use super::super::diff::mono;
 use super::super::view::{fill, line};
 use super::*;
+use gentle_core::workflows::sidebar::implementation_stage;
 
 fn heading(cx: &App, key: &'static str) -> Div {
     ui::section_label(text(cx, key))
@@ -12,19 +13,7 @@ fn count(value: &Value) -> u64 {
 }
 
 fn stage(cx: &App, stage: &str) -> String {
-    let key = match stage {
-        "breakdown" => "workflows.implStageBreakdown",
-        "work" => "workflows.implStageWork",
-        "merge" => "workflows.implStageMerge",
-        "check" => "workflows.implStageCheck",
-        "measure" => "workflows.implStageMeasure",
-        "review" => "workflows.implStageReview",
-        "approval" => "workflows.implStageApproval",
-        "advance" => "workflows.implStageAdvance",
-        "" => "workflows.implUnknown",
-        _ => return literal(stage),
-    };
-    text(cx, key)
+    implementation_stage(stage).map_or_else(|| literal(stage), |key| text(cx, key))
 }
 
 fn task_state(cx: &App, state: TaskState) -> String {
@@ -819,6 +808,24 @@ mod tests {
         cx.update(|cx| {
             gpui_kit::init(cx);
             assert_eq!(stage(cx, "measure"), "Waiting while the change is measured");
+        });
+    }
+}
+
+#[cfg(test)]
+mod stage_label_tests {
+    #[gpui_kit::test]
+    fn a_stage_keeps_its_label(cx: &mut gpui_kit::TestAppContext) {
+        cx.update(gpui_kit::init);
+        cx.update(|cx| {
+            for (sent, shown) in [
+                ("work", "Agents are working on tasks"),
+                ("measure", "Waiting while the change is measured"),
+                ("", "Unknown"),
+                ("warp\u{202e}", "warp\u{fffd}"),
+            ] {
+                assert_eq!(super::stage(cx, sent), shown, "{sent}");
+            }
         });
     }
 }
