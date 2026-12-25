@@ -3412,6 +3412,7 @@
   "workflows.lines": "Lines",
   "workflows.removedLine": "(removed line)",
   "workflows.suggestion": "Suggested change",
+  "workflows.deleteLines": "Suggested change: delete these lines",
   "workflows.stepSkipped": "Skipped",
   "workflows.prSkippedOne": "{n} follow-up step had nothing to do (no agent turns)",
   "workflows.postHeading": "Post to GitHub",

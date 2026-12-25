@@ -125,6 +125,8 @@ pub fn location(p: &Value, one: &str, many: &str, removed: &str) -> String {
 pub enum DraftPart {
     Text(String),
     Suggestion(String),
+    /// An empty suggestion: the commented lines go.
+    Deletion,
 }
 
 pub fn draft_parts(body: &str) -> Vec<DraftPart> {
@@ -144,7 +146,12 @@ pub fn draft_parts(body: &str) -> Vec<DraftPart> {
                         parts.push(DraftPart::Text(prose.join("\n")));
                         prose.clear();
                     }
-                    parts.push(DraftPart::Suggestion(code.join("\n")));
+                    // No line at all deletes; one blank line replaces.
+                    parts.push(if code.is_empty() {
+                        DraftPart::Deletion
+                    } else {
+                        DraftPart::Suggestion(code.join("\n"))
+                    });
                     break;
                 }
                 Some(row) => code.push(row),
@@ -170,6 +177,8 @@ pub fn turns(pattern: &str, plan: &Value) -> Option<String> {
     )
 }
 
+/// The drafts to show, worst first. Only the display: ids and the order the
+/// service posts and reports them in stay its own.
 pub fn comments(rows: &Value, removed: bool) -> Vec<&Value> {
     let mut result: Vec<_> = list(rows)
         .iter()
@@ -181,7 +190,12 @@ pub fn comments(rows: &Value, removed: bool) -> Vec<&Value> {
         })
         .collect();
     result.sort_by_key(|c| {
+        let severity = ["blocking", "major", "minor", "nit"]
+            .iter()
+            .position(|known| c["severity"] == *known)
+            .unwrap_or(4);
         (
+            severity,
             field(&c["placement"], "file"),
             c["placement"]["line"].as_u64(),
         )
@@ -195,11 +209,12 @@ pub fn conflict<'a>(original: &Value, rows: &'a Value) -> Option<&'a Value> {
         .find(|c| c["id"] == original["id"] && c["revision"] != original["revision"])
 }
 
-pub fn excerpt(diff: &Value, c: &Value) -> Option<(String, Vec<(String, String)>)> {
+/// The hunk holding a comment's range, with the range's first and last rows.
+fn span<'a>(diff: &'a Value, c: &Value) -> Option<(&'a [Value], usize, usize)> {
     let p = &c["placement"];
     let end = p["line"].as_u64()?;
     let start = p["start_line"].as_u64().unwrap_or(end);
-    let side = if p["side"] == "LEFT" { "old" } else { "new" };
+    let side = side(c);
     let file = list(diff).iter().find(|f| f["path"] == p["file"])?;
     for h in list(&file["hunks"]) {
         let lines = list(&h["lines"]);
@@ -207,39 +222,59 @@ pub fn excerpt(diff: &Value, c: &Value) -> Option<(String, Vec<(String, String)>
             continue;
         };
         let last = lines.iter().rposition(|l| l[side] == end)?;
-        let before = lines
-            .get(first..=last)?
-            .iter()
-            .filter(|l| l[side].is_number())
-            .map(|l| field(l, "text"))
-            .collect::<Vec<_>>()
-            .join("\n");
-        let changes = draft_parts(field(c, "body"))
-            .into_iter()
-            .filter_map(|part| match part {
-                DraftPart::Suggestion(after) => Some((before.clone(), after)),
-                DraftPart::Text(_) => None,
-            })
-            .collect();
-        let context = lines[first.saturating_sub(3)..(last + 4).min(lines.len())]
-            .iter()
-            .map(|l| {
-                let sign = match field(l, "kind") {
-                    "added" => "+",
-                    "removed" => "-",
-                    _ => " ",
-                };
-                format!(
-                    "{sign} {:>6} {}",
-                    l["new"].as_u64().or(l["old"].as_u64()).unwrap_or_default(),
-                    field(l, "text")
-                )
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
-        return Some((context, changes));
+        return (first <= last).then_some((lines, first, last));
     }
     None
+}
+
+fn side(c: &Value) -> &'static str {
+    if c["placement"]["side"] == "LEFT" {
+        "old"
+    } else {
+        "new"
+    }
+}
+
+/// The lines a comment covers, when the diff holds them.
+pub fn covered_lines(diff: &Value, c: &Value) -> Option<String> {
+    let (lines, first, last) = span(diff, c)?;
+    Some(
+        lines[first..=last]
+            .iter()
+            .filter(|l| l[side(c)].is_number())
+            .map(|l| field(l, "text"))
+            .collect::<Vec<_>>()
+            .join("\n"),
+    )
+}
+
+pub fn excerpt(diff: &Value, c: &Value) -> Option<(String, Vec<(String, String)>)> {
+    let (lines, first, last) = span(diff, c)?;
+    let before = covered_lines(diff, c)?;
+    let changes = draft_parts(field(c, "body"))
+        .into_iter()
+        .filter_map(|part| match part {
+            DraftPart::Suggestion(after) => Some((before.clone(), after)),
+            DraftPart::Text(_) | DraftPart::Deletion => None,
+        })
+        .collect();
+    let context = lines[first.saturating_sub(3)..(last + 4).min(lines.len())]
+        .iter()
+        .map(|l| {
+            let sign = match field(l, "kind") {
+                "added" => "+",
+                "removed" => "-",
+                _ => " ",
+            };
+            format!(
+                "{sign} {:>6} {}",
+                l["new"].as_u64().or(l["old"].as_u64()).unwrap_or_default(),
+                field(l, "text")
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    Some((context, changes))
 }
 
 impl Snapshot {

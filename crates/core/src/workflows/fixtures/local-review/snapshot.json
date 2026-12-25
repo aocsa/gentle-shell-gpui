@@ -1,0 +1,193 @@
+{
+ "id": "a0cb152c-17b5-40e8-8d2a-db27d6fe2035",
+ "seq": 17,
+ "run": {
+  "template": {
+   "schemaVersion": 2,
+   "version": 1,
+   "review": true,
+   "name": "Local review",
+   "entry": "choose",
+   "params": [],
+   "repository": "read",
+   "nodes": [
+    {
+     "id": "choose",
+     "type": "review-gate",
+     "next": {
+      "launch": "reviewers"
+     }
+    },
+    {
+     "id": "reviewers",
+     "type": "fanout",
+     "branches": [],
+     "pool": 4,
+     "next": {
+      "success": "consolidate",
+      "degraded": "consolidate"
+     }
+    },
+    {
+     "id": "consolidate",
+     "type": "fanout",
+     "branches": [],
+     "pool": 1,
+     "next": {
+      "success": "critique",
+      "degraded": "critique"
+     }
+    },
+    {
+     "id": "critique",
+     "type": "fanout",
+     "branches": [],
+     "pool": 1,
+     "next": {
+      "success": "defend",
+      "degraded": "defend"
+     }
+    },
+    {
+     "id": "defend",
+     "type": "fanout",
+     "branches": [],
+     "pool": 4,
+     "next": {
+      "success": "critic-round",
+      "degraded": "critic-round"
+     }
+    },
+    {
+     "id": "critic-round",
+     "type": "fanout",
+     "branches": [],
+     "pool": 1,
+     "next": {
+      "success": "defend-2",
+      "degraded": "defend-2"
+     }
+    },
+    {
+     "id": "defend-2",
+     "type": "fanout",
+     "branches": [],
+     "pool": 4,
+     "next": {
+      "success": "critic-round-2",
+      "degraded": "critic-round-2"
+     }
+    },
+    {
+     "id": "critic-round-2",
+     "type": "fanout",
+     "branches": [],
+     "pool": 1,
+     "next": {
+      "success": "review",
+      "degraded": "review"
+     }
+    },
+    {
+     "id": "review",
+     "type": "review-gate",
+     "next": {
+      "choose": "choose",
+      "finish": "finish"
+     }
+    },
+    {
+     "id": "finish",
+     "type": "terminal",
+     "status": "completed"
+    }
+   ],
+   "limits": {
+    "maxTransitions": 256,
+    "maxAttemptsPerNode": 256,
+    "budgetUsd": 1
+   },
+   "roles": {
+    "reviewer_correctness": {
+     "profile": "reviewer_correctness",
+     "label": "Reviewer: Correctness",
+     "model": "anthropic/claude-opus-5-6",
+     "effort": "medium",
+     "permissions": "read-only",
+     "tools": [
+      "repo-read"
+     ]
+    },
+    "reviewer_design": {
+     "profile": "reviewer_design",
+     "label": "Reviewer: Design",
+     "model": "anthropic/claude-opus-5-6",
+     "effort": "medium",
+     "permissions": "read-only",
+     "tools": [
+      "repo-read"
+     ]
+    },
+    "reviewer_tests": {
+     "profile": "reviewer_tests",
+     "label": "Reviewer: Tests + CI",
+     "model": "anthropic/claude-opus-5-6",
+     "effort": "medium",
+     "permissions": "read-only",
+     "tools": [
+      "repo-read"
+     ]
+    }
+   }
+  },
+  "goal": "Review this change. Its description says: \"Skip key serialization on cache hits.\"",
+  "node": "review",
+  "transitions": 8,
+  "status": "waiting_approval",
+  "params": {},
+  "repository": {
+   "root": "/private/tmp/gwlr/repos/review-tenant-cache",
+   "commonDir": "/private/tmp/gwlr/repos/review-tenant-cache/.git",
+   "head": "60cfec91300e1672af036ee640add8363f5d1ae0",
+   "base": "35fefbc6ef756eeae82b50d7c21d0e8064ec89ae",
+   "baseRef": "refs/heads/main",
+   "branch": "change"
+  }
+ },
+ "localReview": {
+  "branch": "change",
+  "baseRef": "refs/heads/main",
+  "base": "35fefbc6ef756eeae82b50d7c21d0e8064ec89ae",
+  "baseHead": "35fefbc6ef756eeae82b50d7c21d0e8064ec89ae",
+  "head": "60cfec91300e1672af036ee640add8363f5d1ae0",
+  "commits": 1,
+  "files": 1,
+  "additions": 6,
+  "deletions": 3,
+  "withheld": [],
+  "diffSha256": "b7bbfb6d361ed7528849cf13ee185fe21c788fc84dca4cc3597d21c616993631",
+  "contextSha256": "9d4e4226058a4d5427a65b5ba4ad1d0402507eca7546e5e50c0a485cf5d47c94"
+ },
+ "attempt": null,
+ "attempts": {
+  "reviewers": 1,
+  "consolidate": 1,
+  "critique": 1
+ },
+ "artifacts": {},
+ "nextTurns": 0,
+ "review": {
+  "batch": 1,
+  "total": 8,
+  "active": 4,
+  "skipped": [
+   "defend: no input, no turn",
+   "critic-round: no input, no turn",
+   "defend-2: no input, no turn",
+   "critic-round-2: no input, no turn"
+  ],
+  "problems": [],
+  "turns": 3,
+  "maxFollowing": 10
+ }
+}

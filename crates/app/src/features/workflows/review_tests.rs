@@ -1,6 +1,6 @@
 use super::*;
 use serde_json::Value;
-use gpui_kit::{point, px, size};
+use gpui_kit::{VisualTestContext, point, px, size};
 
 fn missing() -> Page {
     Page {
@@ -438,4 +438,101 @@ fn public_post_reports_content_adoption_and_drift(cx: &mut TestAppContext) {
         (drift("state"), &["workflows.public", "workflows.postDriftState"]),
         (posting("public", json!({"result":{"id":7,"foundByContent":false,"drift":null}})), &["workflows.public", "workflows.postDriftUnknown"]),
     ]);
+}
+
+fn draw(cx: &mut VisualTestContext) {
+    cx.run_until_parked();
+    cx.update(|w, cx| {
+        _ = w.draw(cx);
+    });
+}
+
+fn draft(id: u64, severity: &str, file: &str, line: u64) -> Value {
+    json!({"id":id,"state":"draft","revision":1,"severity":severity,"title":"T","body":"B",
+        "placement":{"file":file,"side":"RIGHT","line":line,"start_line":line}})
+}
+
+#[gpui_kit::test]
+fn drafts_show_the_worst_first_with_their_file_on_each_card(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let (_, cx) = cx.add_window_view(|w, cx| {
+        let mut v = gate("review", w, cx);
+        let mut general = draft(5, "later", "", 0);
+        general["placement"] = json!({"kind":"general"});
+        v.pr.rows = json!([
+            draft(1, "nit", "a.py", 1),
+            draft(2, "blocking", "z.py", 9),
+            draft(3, "major", "a.py", 3),
+            draft(4, "minor", "a.py", 2),
+            general,
+        ]);
+        v
+    });
+    cx.simulate_resize(size(px(900.), px(2400.)));
+    draw(cx);
+    let tops = ["pr-card-2", "pr-card-3", "pr-card-4", "pr-card-1", "pr-card-5"]
+        .map(|id| cx.debug_bounds(id).unwrap_or_else(|| panic!("missing {id}")).top());
+    assert!(tops.windows(2).all(|pair| pair[0] < pair[1]), "{tops:?}");
+    // Each card names its file and opens its diff, also when a file repeats.
+    for id in ["pr-place-1", "pr-place-5", "pr-diff-1", "pr-diff-2", "pr-diff-3", "pr-diff-4"] {
+        assert!(cx.debug_bounds(id).is_some(), "missing {id}");
+    }
+    assert!(cx.debug_bounds("pr-diff-5").is_none());
+}
+
+#[gpui_kit::test]
+fn the_first_page_holds_the_worst_draft(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let (_, cx) = cx.add_window_view(|w, cx| {
+        let mut v = gate("review", w, cx);
+        let mut rows: Vec<Value> = (1..=13).map(|id| draft(id, "nit", "a.py", id)).collect();
+        rows.push(draft(14, "blocking", "z.py", 1));
+        v.pr.rows = Value::Array(rows);
+        v
+    });
+    draw(cx);
+    assert!(cx.debug_bounds("pr-card-14").is_some());
+    assert!(cx.debug_bounds("pr-card-13").is_none());
+}
+
+#[gpui_kit::test]
+fn an_empty_suggestion_says_the_lines_are_deleted(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let (view, cx) = cx.add_window_view(|w, cx| {
+        let mut v = gate("review", w, cx);
+        let mut row = draft(1, "minor", "join.py", 5);
+        row["body"] = json!("Drop it.\n```suggestion\n```");
+        v.pr.rows = json!([row]);
+        v
+    });
+    draw(cx);
+    assert!(cx.debug_bounds("pr-delete").is_some());
+    assert!(cx.debug_bounds("pr-suggestion").is_none());
+    assert!(cx.debug_bounds("pr-delete-lines").is_none());
+    view.update(cx, |v, cx| {
+        v.pr.diff = json!([{"path":"join.py","hunks":[{"lines":[{"new":5,"kind":"added","text":"old"}]}]}]);
+        cx.notify();
+    });
+    draw(cx);
+    assert!(cx.debug_bounds("pr-delete").is_some());
+    assert!(cx.debug_bounds("pr-delete-lines").is_some());
+    assert!(cx.debug_bounds("pr-replacement").is_none());
+}
+
+#[gpui_kit::test]
+fn a_long_path_wraps_inside_its_card(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let (_, cx) = cx.add_window_view(|w, cx| {
+        let mut v = gate("review", w, cx);
+        v.pr.rows = json!([draft(1, "minor", &"deeply/".repeat(30), 4)]);
+        v
+    });
+    cx.simulate_resize(size(px(420.), px(2400.)));
+    draw(cx);
+    let (card, place) = (
+        cx.debug_bounds("pr-card-1").unwrap(),
+        cx.debug_bounds("pr-place-1").unwrap(),
+    );
+    assert!(card.right() <= px(420.), "{card:?}");
+    assert!(place.left() >= card.left() && place.right() <= card.right(), "{place:?} {card:?}");
 }

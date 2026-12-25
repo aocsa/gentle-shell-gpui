@@ -312,6 +312,24 @@ fn the_comments_are_copied_and_saved_as_review_md(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn only_the_display_puts_the_worst_draft_first(cx: &mut TestAppContext) {
+    let service = serve(vec![local("review", "waiting_approval")]);
+    {
+        let mut s = service.borrow_mut();
+        s.rows[0]["severity"] = json!("minor");
+        s.rows[1]["state"] = json!("draft");
+        s.rows[1]["severity"] = json!("blocking");
+    }
+    let (_, cx) = open(cx);
+    assert!(bounds(cx, "pr-card-2").top() < bounds(cx, "pr-card-1").top());
+    // The report keeps the service's order.
+    click(cx, "local-copy");
+    let copied = cx.read_from_clipboard().and_then(|c| c.text()).unwrap();
+    assert!(copied.contains("### 1. minor: Subtracts"), "{copied}");
+    assert!(copied.contains("### 2. blocking: Gone"), "{copied}");
+}
+
+#[gpui_kit::test]
 fn a_report_that_cannot_be_read_whole_is_not_copied(cx: &mut TestAppContext) {
     let service = serve(vec![local("review", "waiting_approval")]);
     let (_, cx) = open(cx);

@@ -3412,6 +3412,7 @@
   "workflows.lines": "Líneas",
   "workflows.removedLine": "(línea eliminada)",
   "workflows.suggestion": "Cambio sugerido",
+  "workflows.deleteLines": "Cambio sugerido: eliminar estas líneas",
   "workflows.stepSkipped": "Omitido",
   "workflows.prSkippedOne": "{n} paso posterior no tenía tareas (sin turnos de agente)",
   "workflows.postHeading": "Publicar en GitHub",

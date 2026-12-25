@@ -6,7 +6,9 @@ const PAGE: usize = 12;
 fn draft_body(c: &Value, diff: &Value, cx: &App) -> Div {
     let mut body = v_flex().gap_1().min_w_0();
     let excerpt = excerpt(diff, c);
-    for part in draft_parts(field(c, "body")) {
+    let parts = draft_parts(field(c, "body"));
+    let deletes = parts.contains(&DraftPart::Deletion);
+    for part in parts {
         match part {
             DraftPart::Text(prose) => body = body.child(literal(&prose)),
             DraftPart::Suggestion(code) if excerpt.is_none() => {
@@ -46,6 +48,27 @@ fn draft_body(c: &Value, diff: &Value, cx: &App) -> Div {
             }
             body = body.child(change);
         }
+    }
+    if deletes {
+        let mut gone = v_flex()
+            .debug_selector(|| "pr-delete".into())
+            .min_w_0()
+            .gap_1()
+            .p_2()
+            .rounded_md()
+            .bg(ui::surface())
+            .child(text(cx, "workflows.deleteLines"));
+        if let Some(lines) = covered_lines(diff, c) {
+            let mut rows = v_flex()
+                .min_w_0()
+                .debug_selector(|| "pr-delete-lines".into());
+            for row in lines.split('\n') {
+                let row = format!("- {}", literal(row));
+                rows = rows.child(mono().text_color(ui::danger()).child(row));
+            }
+            gone = gone.child(rows);
+        }
+        body = body.child(gone);
     }
     body
 }
@@ -277,53 +300,14 @@ impl Review {
                     ),
             );
         }
-        let mut group = None;
+        // Ordered by severity, so each card names its own file.
         for c in all.into_iter().skip(page * PAGE).take(PAGE) {
             let p = &c["placement"];
             let path = field(p, "file");
-            if group != Some(path) {
-                group = Some(path);
-                d = d.child(
-                    mono()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(if path.is_empty() {
-                            text(cx, "workflows.general")
-                        } else {
-                            literal(path)
-                        }),
-                );
-                if !path.is_empty() {
-                    let key = path.to_owned();
-                    d = d.child(
-                        h_flex().child(
-                            button(
-                                cx,
-                                format!("pr-diff-{}", c["id"]),
-                                text(cx, "workflows.diff"),
-                                move |v, _, cx| {
-                                    let r = &mut v.pr;
-                                    r.diff = Value::Null;
-                                    if key == r.open {
-                                        r.open.clear();
-                                        return;
-                                    }
-                                    r.open = key.clone();
-                                    let path = key.clone();
-                                    r.query(
-                                        cx,
-                                        0,
-                                        move |id| context(&id, Some(&path)),
-                                        |v, data, _| v.pr.diff = data,
-                                    );
-                                },
-                            )
-                            .selected(self.open == path),
-                        ),
-                    );
-                }
-            }
             let id = c["id"].clone();
+            let (card_id, place_id) = (format!("pr-card-{id}"), format!("pr-place-{id}"));
             let mut card = v_flex()
+                .debug_selector(move || card_id)
                 .gap_1()
                 .min_w_0()
                 .bg(ui::well())
@@ -341,6 +325,16 @@ impl Review {
                             },
                         ))
                         .child(format!("#{id}"))
+                        .child(
+                            mono()
+                                .debug_selector(move || place_id)
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(if path.is_empty() {
+                                    text(cx, "workflows.general")
+                                } else {
+                                    literal(path)
+                                }),
+                        )
                         .child(location(
                             p,
                             &text(cx, "workflows.line"),
@@ -375,6 +369,33 @@ impl Review {
                 ));
             }
             let mut buttons = h_flex().gap_2().flex_wrap();
+            if !path.is_empty() {
+                let key = path.to_owned();
+                buttons = buttons.child(
+                    button(
+                        cx,
+                        format!("pr-diff-{id}"),
+                        text(cx, "workflows.diff"),
+                        move |v, _, cx| {
+                            let r = &mut v.pr;
+                            r.diff = Value::Null;
+                            if key == r.open {
+                                r.open.clear();
+                                return;
+                            }
+                            r.open = key.clone();
+                            let path = key.clone();
+                            r.query(
+                                cx,
+                                0,
+                                move |id| context(&id, Some(&path)),
+                                |v, data, _| v.pr.diff = data,
+                            );
+                        },
+                    )
+                    .selected(self.open == path),
+                );
+            }
             if safe_link(&s.pull_request, field(c, "url")) {
                 let url = line(c, "url");
                 buttons = buttons.child(button(

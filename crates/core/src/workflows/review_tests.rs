@@ -174,3 +174,37 @@ fn service_read_and_held_post_actions() {
         ["review.reconcile", "runs.cancel"]
     );
 }
+
+#[test]
+fn drafts_are_shown_by_severity_then_file_and_line() {
+    let row = |id: u64, severity: &str, file: &str, line: Value| json!({"id":id,"state":"draft","severity":severity,"placement":{"file":file,"line":line}});
+    let rows = json!([
+        row(1, "nit", "a", json!(1)),
+        row(2, "minor", "b", json!(2)),
+        row(3, "later", "a", json!(1)),
+        row(4, "blocking", "z", json!(9)),
+        row(5, "minor", "a", json!(7)),
+        row(6, "major", "a", json!(1)),
+        row(7, "minor", "a", json!(3)),
+        row(8, "minor", "a", Value::Null),
+        row(9, "minor", "", Value::Null),
+        {"id":10,"state":"draft","placement":{"file":"a","line":0}},
+    ]);
+    let ids = comments(&rows, false)
+        .iter()
+        .map(|c| c["id"].as_u64().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(ids, [4, 6, 9, 8, 7, 5, 2, 1, 10, 3]);
+}
+
+#[test]
+fn an_empty_suggestion_deletes_and_a_blank_one_replaces() {
+    assert_eq!(
+        draft_parts("Drop it.\n```suggestion\n```"),
+        [DraftPart::Text("Drop it.".into()), DraftPart::Deletion]
+    );
+    assert_eq!(
+        draft_parts("```suggestion\n\n```"),
+        [DraftPart::Suggestion(String::new())]
+    );
+}
