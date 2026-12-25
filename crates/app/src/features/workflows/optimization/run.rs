@@ -4,11 +4,11 @@ use super::super::diff::mono;
 use super::super::view::{fill, line};
 use super::*;
 use gentle_core::workflows::optimization::{
-    Verdict, number, percent_change, unknown_fields, value_change, verdict,
+    Direction, Verdict, difference, number, timed, unknown_fields, verdict,
 };
 
 /// Snapshot fields this screen has a place for.
-const KNOWN: [&str; 26] = [
+const KNOWN: [&str; 27] = [
     "status",
     "stage",
     "round",
@@ -35,8 +35,9 @@ const KNOWN: [&str; 26] = [
     "question",
     "outcome",
     "leftovers",
+    "sameOutput",
 ];
-const KNOWN_CHANGE: [&str; 12] = [
+const KNOWN_CHANGE: [&str; 13] = [
     "id",
     "title",
     "mechanismKey",
@@ -49,6 +50,7 @@ const KNOWN_CHANGE: [&str; 12] = [
     "decision",
     "reason",
     "kept",
+    "output",
 ];
 
 fn heading(cx: &App, key: &'static str) -> Div {
@@ -78,6 +80,20 @@ fn names(values: &Value) -> String {
         .map(literal)
         .collect::<Vec<_>>()
         .join(", ")
+}
+
+/// A command as the service keeps it: a shell line, or its arguments.
+fn command_text(command: &Value) -> String {
+    command["command"].as_str().map_or_else(
+        || {
+            list(&command["argv"])
+                .iter()
+                .filter_map(Value::as_str)
+                .collect::<Vec<_>>()
+                .join(" ")
+        },
+        str::to_owned,
+    )
 }
 
 fn target(cx: &App, o: &Value) -> String {
@@ -126,22 +142,54 @@ fn checks(cx: &App, state: &str) -> String {
 }
 
 /// The decision in words, its selector and its colour. Only a measured win of
-/// a kept change is coloured as a gain.
-fn decision(cx: &App, change: &Value, unit: Option<&Value>) -> (&'static str, String, Hsla) {
+/// a kept change is coloured as a gain. A metric that is not a duration is
+/// better or worse, not faster or slower.
+fn decision(
+    cx: &App,
+    change: &Value,
+    unit: Option<&Value>,
+    timed: bool,
+) -> (&'static str, String, Hsla) {
     let kept = change["decision"] == "won" && change["kept"] == true;
     let (tag, key, color) = match verdict(change, unit) {
+        Verdict::Faster if !timed && kept => {
+            ("better", "workflows.optVerdictBetter", ui::success())
+        }
+        Verdict::Faster if !timed => ("better", "workflows.optVerdictBetterNotKept", ui::muted()),
         Verdict::Faster if kept => ("faster", "workflows.optFaster", ui::success()),
         Verdict::Faster => ("faster", "workflows.optFasterNotKept", ui::muted()),
+        Verdict::Slower if !timed => ("worse", "workflows.optVerdictWorse", ui::danger()),
         Verdict::Slower => ("slower", "workflows.optSlower", ui::danger()),
         Verdict::BelowBar => ("below", "workflows.optBelowBar", ui::warning()),
         Verdict::TooClose => ("close", "workflows.optClose", ui::muted()),
         Verdict::TooNoisy => ("noisy", "workflows.optNoisy", ui::muted()),
         Verdict::FailedChecks => ("checks", "workflows.optFailedChecks", ui::danger()),
         Verdict::NotBuilt => ("unbuilt", "workflows.optNotBuilt", ui::warning()),
+        Verdict::OutputDiffers => ("output", "workflows.optOutputDiffers", ui::danger()),
         Verdict::NoNumber => ("nonumber", "workflows.optNoNumber", ui::muted()),
         Verdict::Other(word) => return ("other", literal(&word), ui::muted()),
     };
     (tag, text(cx, key), color)
+}
+
+/// A unit's difference with the word for it, and the word's selector.
+fn worded(cx: &App, o: &Value, change: &Value, unit: Option<&Value>) -> (&'static str, String) {
+    let metric = &o["metric"];
+    let said = unit
+        .and_then(|unit| difference(field(metric, "unit"), field(metric, "better"), change, unit));
+    let Some((size, direction)) = said else {
+        return ("none", "–".into());
+    };
+    let (tag, key) = match direction {
+        Direction::Faster => ("faster", "workflows.optDiffFaster"),
+        Direction::Slower => ("slower", "workflows.optDiffSlower"),
+        Direction::Better => ("better", "workflows.optDiffBetter"),
+        Direction::Worse => ("worse", "workflows.optDiffWorse"),
+        Direction::Noise => ("noise", "workflows.optDiffNoise"),
+        Direction::TooNoisy => ("noisy", "workflows.optDiffNoisy"),
+        Direction::Unjudged => return ("unjudged", size),
+    };
+    (tag, text(cx, key).replace("{n}", &size))
 }
 
 /// A table column that keeps its width, and wraps to a new line when narrow.
@@ -264,18 +312,8 @@ impl WorkflowsView {
                     .font_weight(FontWeight::SEMIBOLD),
                 )
                 .children(measuring.map(|what| line("opt-measuring", what)));
-            // What is measured: the command, as a line or as arguments.
-            let benchmark = &o["benchmark"];
-            let command = benchmark["command"].as_str().map_or_else(
-                || {
-                    list(&benchmark["argv"])
-                        .iter()
-                        .filter_map(Value::as_str)
-                        .collect::<Vec<_>>()
-                        .join(" ")
-                },
-                str::to_owned,
-            );
+            // What is measured.
+            let command = command_text(&o["benchmark"]);
             if !command.is_empty() {
                 card = card.child(line("opt-benchmark", literal(&command)).font_family(ui::mono()));
             }
@@ -322,6 +360,40 @@ impl WorkflowsView {
                     .text_xs()
                     .text_color(ui::warning()),
             );
+        }
+        let protect = names(&o["protect"]);
+        if !protect.is_empty() {
+            card = card.child(line(
+                "opt-protected",
+                fill(cx, "workflows.optProtected", &[("{paths}", protect)]),
+            ));
+        }
+        let same = command_text(&o["sameOutput"]);
+        if !same.is_empty() {
+            card = card.child(line(
+                "opt-same-command",
+                fill(
+                    cx,
+                    "workflows.optSameCommand",
+                    &[("{command}", literal(&same))],
+                ),
+            ));
+        }
+        let kept_here = list(&o["commands"])
+            .iter()
+            .filter(|command| command["local"] == true)
+            .map(|command| literal(field(command, "name")))
+            .collect::<Vec<_>>()
+            .join(", ");
+        if field(o, "target") != "local" && !kept_here.is_empty() {
+            card = card.child(line(
+                "opt-checks-local",
+                fill(
+                    cx,
+                    "workflows.optChecksLocal",
+                    &[("{where}", here(cx)), ("{names}", kept_here)],
+                ),
+            ));
         }
         let turns = self.page.as_ref().and_then(|p| p.service.agent_turns);
         card = card.child(
@@ -527,7 +599,8 @@ impl WorkflowsView {
     /// One row per measured unit of every change tried.
     fn opt_results(&self, s: &Snapshot, cx: &Context<Self>) -> Div {
         let o = &s.optimization;
-        let better = field(&o["metric"], "better");
+        let metric = &o["metric"];
+        let time = timed(field(metric, "unit"), field(metric, "better"));
         let mut table = block().gap_2().child(heading(cx, "workflows.optResults"));
         let mut n = 0;
         for (i, change) in list(&o["changes"]).iter().enumerate() {
@@ -546,14 +619,8 @@ impl WorkflowsView {
             for unit in rows {
                 let measured = unit.filter(|u| u["diffPct"].is_number());
                 let value = |key: &str| measured.map_or_else(|| "–".into(), |u| shown(&u[key]));
-                // The measured value's own change; the decision says what it means.
-                let difference = measured.map_or_else(
-                    || "–".into(),
-                    |u| {
-                        let pct = u["diffPct"].as_f64().unwrap_or_default();
-                        percent_change(value_change(better, pct))
-                    },
-                );
+                let (said, difference) = worded(cx, o, change, unit);
+                let said = format!("opt-difference-{n}-{said}");
                 let noise = unit
                     .and_then(|u| u["noisePct"].as_f64())
                     .map_or_else(|| "–".into(), |pct| format!("{pct:.1}%"));
@@ -561,7 +628,7 @@ impl WorkflowsView {
                     Some(unit) => format!("{name} · {}", literal(field(unit, "name"))),
                     None => name.clone(),
                 };
-                let (tag, word, color) = decision(cx, change, unit);
+                let (tag, word, color) = decision(cx, change, unit, time);
                 let selector = format!("opt-verdict-{n}-{tag}");
                 let row = h_flex()
                     .flex_wrap()
@@ -587,7 +654,14 @@ impl WorkflowsView {
                     )
                     .child(cell(cx, "workflows.optColBefore", 5.).child(value("before")))
                     .child(cell(cx, "workflows.optColAfter", 5.).child(value("after")))
-                    .child(cell(cx, "workflows.optColDiff", 5.).child(difference))
+                    .child(
+                        cell(cx, "workflows.optColDiff", 6.5).child(
+                            div()
+                                .min_w_0()
+                                .debug_selector(move || said)
+                                .child(difference),
+                        ),
+                    )
                     .child(cell(cx, "workflows.optColNoise", 4.).child(noise))
                     .child(
                         cell(cx, "workflows.optColDecision", 8.).child(
@@ -600,6 +674,14 @@ impl WorkflowsView {
                     );
                 card = card.child(row);
                 n += 1;
+            }
+            if let Some(output) = change["output"].as_str() {
+                let said = match output {
+                    "identical" => text(cx, "workflows.optOutputSame"),
+                    "different" => text(cx, "workflows.optOutputOther"),
+                    other => literal(other),
+                };
+                card = card.child(line(format!("opt-output-{i}"), said));
             }
             // A newer service may say more about a change.
             for (key, value) in unknown_fields(change, &[&KNOWN_CHANGE[..], &["units"]].concat()) {

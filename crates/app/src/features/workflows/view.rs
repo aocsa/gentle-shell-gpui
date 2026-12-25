@@ -655,10 +655,27 @@ impl Render for WorkflowsView {
                         .text_color(ui::muted())
                         .child(literal(name.lines().next().unwrap_or_default()))
                 });
+                // Listed under its optimization, and never waiting for you.
+                let child = run.parent_run_id.is_some();
+                let mark = child.then(|| {
+                    let id = run.id.clone();
+                    div()
+                        .debug_selector(move || format!("run-child-{id}"))
+                        .flex_none()
+                        .pl_4()
+                        .text_color(ui::muted())
+                        .child("↳")
+                });
+                let shown = if child && run.status == "waiting_approval" {
+                    "running"
+                } else {
+                    run.status.as_str()
+                };
                 let row = ui::option_row(("run", i), self.selected.as_ref() == Some(&id))
                     .debug_selector(move || format!("run-{row_id}"))
                     .aria_label(literal(&run.goal))
                     .flex_none()
+                    .children(mark)
                     .child(
                         div()
                             .flex_1()
@@ -669,7 +686,7 @@ impl Render for WorkflowsView {
                     )
                     .children(template)
                     .child(status(
-                        &run.status,
+                        shown,
                         page.detail
                             .as_ref()
                             .map(|(s, _)| s)

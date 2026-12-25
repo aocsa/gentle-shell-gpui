@@ -16,6 +16,8 @@ pub enum Verdict {
     TooNoisy,
     FailedChecks,
     NotBuilt,
+    /// The same-output command printed other bytes.
+    OutputDiffers,
     NoNumber,
     /// A decision this app does not know, as sent.
     Other(String),
@@ -48,28 +50,77 @@ pub fn verdict(change: &Value, unit: Option<&Value>) -> Verdict {
         "unresolved" => Verdict::TooClose,
         "high_variance" => Verdict::TooNoisy,
         "no_number" if unit.is_none() && change["checks"] == "failed" => Verdict::FailedChecks,
+        "no_number" if unit.is_none() && change["output"] == "different" => Verdict::OutputDiffers,
         "no_number" => Verdict::NoNumber,
         "not_built" => Verdict::NotBuilt,
         other => Verdict::Other(other.into()),
     }
 }
 
-/// How the measured value moved. The service's `diffPct` is positive when
-/// better, whichever way the metric goes.
-pub fn value_change(better: &str, diff_pct: f64) -> f64 {
-    if better == "higher" {
-        diff_pct
-    } else {
-        -diff_pct
-    }
+/// What a measured difference may be called.
+#[derive(Debug, PartialEq)]
+pub enum Direction {
+    Faster,
+    Slower,
+    Better,
+    Worse,
+    Noise,
+    TooNoisy,
+    Unjudged,
 }
 
-pub fn percent_change(change: f64) -> String {
-    if change.abs() < 0.05 {
-        "0.0%".into()
-    } else {
-        format!("{change:+.1}%")
-    }
+/// A metric whose values are durations: less is faster.
+pub fn timed(unit: &str, better: &str) -> bool {
+    better == "lower"
+        && matches!(
+            unit.to_ascii_lowercase().as_str(),
+            "ns" | "us"
+                | "µs"
+                | "ms"
+                | "s"
+                | "sec"
+                | "secs"
+                | "second"
+                | "seconds"
+                | "min"
+                | "mins"
+                | "minute"
+                | "minutes"
+                | "h"
+                | "hr"
+                | "hrs"
+                | "hour"
+                | "hours"
+        )
+}
+
+/// A unit's difference as its size and what it may be called. As in `gw show`,
+/// a positive `diffPct` is an improvement, whichever way the metric goes. Only
+/// a measured difference is worded as one.
+pub fn difference(
+    unit: &str,
+    better: &str,
+    change: &Value,
+    row: &Value,
+) -> Option<(String, Direction)> {
+    let pct = row["diffPct"].as_f64()?;
+    let rounded = (pct.abs() * 10.).round() / 10.;
+    let size = format!("{rounded:.1}");
+    let size = format!("{}%", size.strip_suffix(".0").unwrap_or(&size));
+    let direction = match verdict(change, Some(row)) {
+        Verdict::Faster | Verdict::Slower | Verdict::BelowBar => {
+            match (pct > 0., timed(unit, better)) {
+                (true, true) => Direction::Faster,
+                (true, false) => Direction::Better,
+                (false, true) => Direction::Slower,
+                (false, false) => Direction::Worse,
+            }
+        }
+        Verdict::TooClose => Direction::Noise,
+        Verdict::TooNoisy => Direction::TooNoisy,
+        _ => Direction::Unjudged,
+    };
+    Some((size, direction))
 }
 
 /// Six significant digits, as the command line prints measurements.
@@ -107,11 +158,44 @@ pub fn unknown_fields(value: &Value, known: &[&str]) -> Vec<(String, String)> {
         .collect()
 }
 
-/// The goal the service gives the run that builds one change.
-pub fn built_change(goal: &str) -> bool {
-    goal.strip_prefix("Optimization change p")
-        .and_then(|rest| rest.split_once(':'))
-        .is_some_and(|(id, _)| !id.is_empty() && id.bytes().all(|c| c.is_ascii_digit()))
+/// The title in the goal an older service gives the run that builds a change:
+/// `Optimization change p<N>: <title>`.
+pub fn built_change(goal: &str) -> Option<&str> {
+    let (id, title) = goal
+        .strip_prefix("Optimization change p")?
+        .split_once(": ")?;
+    (!id.is_empty() && id.bytes().all(|c| c.is_ascii_digit()) && !title.is_empty()).then_some(title)
+}
+
+/// How the phase of such a run begins.
+const CHANGE_PHASE: &str = r#"Make the one change described in documents["proposal.json"]"#;
+
+/// Literal paths no change may touch, one per line, as the service accepts them.
+fn protected(text: &str) -> Option<Vec<&str>> {
+    let paths: Vec<&str> = text
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(|line| {
+            line.strip_prefix("./")
+                .unwrap_or(line)
+                .trim_end_matches('/')
+        })
+        .collect();
+    let literal = |path: &&str| {
+        path.encode_utf16().count() <= 1024
+            && !path.starts_with(':')
+            && !path.contains(['\\', '*', '?'])
+            && literal_text(path) == *path
+            && path
+                .split('/')
+                .all(|part| !matches!(part, "" | "." | "..") && !part.eq_ignore_ascii_case(".git"))
+    };
+    (paths.len() <= 64 && paths.iter().all(literal)).then_some(paths)
+}
+
+fn literal_text(path: &str) -> String {
+    literal(path).replace(['\n', '\t'], "�")
 }
 
 /// The launcher's fields, as typed.
@@ -128,6 +212,12 @@ pub struct Bench<'a> {
     pub noise: &'a str,
     /// `None` measures on this machine.
     pub host: Option<&'a str>,
+    /// One literal path per line that no change may touch.
+    pub protect: &'a str,
+    /// A command whose output must not change, or empty.
+    pub same_output: &'a str,
+    /// On an ssh host, keep setup and checks on this machine.
+    pub checks_here: bool,
     pub template: Option<(&'a str, u64)>,
 }
 
@@ -160,6 +250,19 @@ impl Bench<'_> {
         let mut params = json!({"goal":self.goal,"repository":self.repository,"checks":checks,
             "benchmark":{"command":benchmark},"metric":{"unit":unit,"better":better},
             "runs":runs,"maxNoisePct":noise});
+        let protect = protected(self.protect)?;
+        if !protect.is_empty() {
+            params["protect"] = json!(protect);
+        }
+        let same = self.same_output.trim();
+        if length(same) > 8192 || same.contains(['\n', '\0']) {
+            return None;
+        }
+        if !same.is_empty() {
+            params["sameOutput"] = json!({"command":same});
+        }
+        let mut checks = checks;
+        let mut setup = setup;
         if let Some(host) = self.host {
             let host = host.trim();
             let alias = host.len() <= 64
@@ -171,6 +274,13 @@ impl Bench<'_> {
                 return None;
             }
             params["host"] = host.into();
+            // Kept on this machine one by one; the service's default is the host.
+            if self.checks_here {
+                for command in checks.iter_mut().chain(&mut setup) {
+                    command["local"] = true.into();
+                }
+                params["checks"] = Value::Array(checks);
+            }
         }
         Some(with_options(params, setup, self.template))
     }
@@ -234,10 +344,28 @@ impl Snapshot {
         })
     }
 
+    /// The optimization run a change run says it belongs to.
+    pub fn parent_run(&self) -> Option<&str> {
+        Some(field(&self.implementation["parent"], "runId")).filter(|id| !id.is_empty())
+    }
+
     /// A run that builds one change for an optimization run, which drives it.
+    /// The service's `parent` says so. An older service says nothing, and its
+    /// change runs are known by their exact shape.
     pub fn builds_change(&self) -> bool {
-        let phases = list(&self.implementation["phases"]);
-        phases.len() == 1 && phases[0]["id"] == "change" && built_change(&self.run.goal)
+        self.parent_run().is_some() || !self.parents_named && self.shaped_as_change()
+    }
+
+    fn shaped_as_change(&self) -> bool {
+        let i = &self.implementation;
+        let [phase] = list(&i["phases"]) else {
+            return false;
+        };
+        phase["id"] == "change"
+            && i["planning"].is_null()
+            && i["review"].is_null()
+            && built_change(&self.run.goal).is_some_and(|title| phase["title"] == title)
+            && field(phase, "goal").starts_with(CHANGE_PHASE)
     }
 
     pub(super) fn optimization_waiting_label(&self) -> &'static str {

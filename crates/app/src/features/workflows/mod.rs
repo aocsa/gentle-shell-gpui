@@ -1,7 +1,7 @@
 //! The overlay observes an independently managed local service. Never drive a run on a poll.
 use crate::platform::workflows::{Error, call};
 use gentle_core::workflows::{
-    Event, Revision, Snapshot, Summary, Template, default_run, order_runs,
+    Event, Revision, Snapshot, Summary, Template, default_run, names_parents, order_runs,
 };
 use gpui_kit::component::input::{InputEvent, TextareaState};
 use gpui_kit::*;
@@ -48,10 +48,11 @@ impl Page {
         let shown = selected.or_else(|| default_run(&runs).map(|r| r.id.clone()));
         order_runs(&mut runs);
         let detail = if let Some(id) = shown {
-            let snapshot: Snapshot = call("runs.get", json!({"id":id}))?;
+            let mut snapshot: Snapshot = call("runs.get", json!({"id":id}))?;
             if snapshot.id != id {
                 return Err(Error::Invalid);
             }
+            snapshot.parents_named = names_parents(&runs);
             let mut events: Vec<Event> = call("runs.events", json!({"id":id,"after":0}))?;
             events.retain(|e| e.seq <= snapshot.seq);
             Some((snapshot, events))

@@ -63,39 +63,68 @@ pub struct Summary {
     /// The workflow's name; older services do not send it.
     #[serde(default, deserialize_with = "optional_text")]
     pub template: Option<String>,
+    /// The optimization run this run builds a change for.
+    #[serde(default, rename = "parentRunId", deserialize_with = "optional_text")]
+    pub parent_run_id: Option<String>,
+}
+
+/// The service names the parents of change runs.
+pub fn names_parents(runs: &[Summary]) -> bool {
+    runs.iter().any(|run| run.parent_run_id.is_some())
 }
 
 impl Summary {
-    /// The run that builds a change of an optimization run.
-    fn builds_change(&self) -> bool {
-        self.template.as_deref() == Some("Implementation") && optimization::built_change(&self.goal)
+    /// The run that builds a change of an optimization run: it says so, or an
+    /// older service gave it such a goal.
+    fn builds_change(&self, parents_named: bool) -> bool {
+        self.parent_run_id.is_some()
+            || !parents_named
+                && self.template.as_deref() == Some("Implementation")
+                && optimization::built_change(&self.goal).is_some()
     }
 
     /// Waiting for the user: a run another run drives never is.
-    fn waits(&self) -> bool {
-        self.status == "waiting_approval" && !self.builds_change()
+    fn waits(&self, parents_named: bool) -> bool {
+        self.status == "waiting_approval" && !self.builds_change(parents_named)
     }
 }
 
 /// The run to show on opening: one that waits for the user, else the newest,
 /// which the service lists first.
 pub fn default_run(runs: &[Summary]) -> Option<&Summary> {
+    let named = names_parents(runs);
     runs.iter()
-        .find(|run| run.waits())
-        .or_else(|| runs.iter().find(|run| !run.builds_change()))
+        .find(|run| run.waits(named))
+        .or_else(|| runs.iter().find(|run| !run.builds_change(named)))
         .or_else(|| runs.first())
 }
 
 /// Runs that wait for the user, paused ones, running ones, then the rest. The service's
 /// order holds inside each group.
 pub fn order_runs(runs: &mut [Summary]) {
+    let named = names_parents(runs);
     runs.sort_by_key(|run| match run.status.as_str() {
-        "waiting_approval" if run.waits() => 0,
+        "waiting_approval" if run.waits(named) => 0,
         "waiting_approval" => 2,
         "paused" => 1,
         "running" => 2,
         _ => 3,
     });
+    // Change runs sit under their optimization, in the same order.
+    let at: BTreeMap<String, usize> = runs
+        .iter()
+        .enumerate()
+        .map(|(i, run)| (run.id.clone(), i))
+        .collect();
+    let mut key: BTreeMap<String, (usize, bool)> = BTreeMap::new();
+    for (i, run) in runs.iter().enumerate() {
+        let owner = run.parent_run_id.as_ref().and_then(|id| at.get(id));
+        key.insert(
+            run.id.clone(),
+            owner.map_or((i, false), |owner| (*owner, true)),
+        );
+    }
+    runs.sort_by_key(|run| key[&run.id]);
 }
 
 #[derive(Deserialize)]
@@ -245,6 +274,15 @@ pub struct Snapshot {
     /// Public state of a benchmark optimization run, read field by field.
     #[serde(default)]
     pub optimization: Value,
+    /// What the run waits for, and remote folders its checks left behind.
+    /// Sent by `runs.get` alone, and changing without a new `seq`.
+    #[serde(default)]
+    pub waiting: Value,
+    #[serde(default)]
+    pub leftovers: Value,
+    /// This service is known to name a change run's parent.
+    #[serde(skip)]
+    pub parents_named: bool,
     /// The pinned branch of a Local review.
     #[serde(default)]
     pub local_review: Value,

@@ -2,7 +2,9 @@
 //! the requests a person's decisions become.
 use super::diff::{Merged, Source};
 use super::*;
-use crate::platform::workflows::{offers_fixes, offers_implementation, offers_optimization};
+use crate::platform::workflows::{
+    offers_bench_extras, offers_fixes, offers_implementation, offers_optimization,
+};
 use crate::shared::{button::ActionButton, language::text, ui};
 use gentle_core::workflows::{field, implementation::*, list, literal};
 use gpui_kit::component::{Selectable as _, h_flex, input::Textarea, v_flex};
@@ -89,6 +91,8 @@ pub(super) struct Service {
     pub fixes: bool,
     /// Benchmark optimization runs.
     pub optimization: bool,
+    /// Their same-output command and checks kept on this machine.
+    pub bench_extras: bool,
     pub turns: Option<Turns>,
     /// Turns of a benchmark optimization run and the runs building for it.
     pub agent_turns: Option<u64>,
@@ -134,10 +138,12 @@ impl Service {
         let agent_turns = detail
             .filter(|s| s.optimization.is_object())
             .and_then(|s| optimization_turns(s, &mut reads).ok());
+        let optimization = offers_optimization();
         Self {
             implementation,
             fixes,
-            optimization: offers_optimization(),
+            optimization,
+            bench_extras: optimization && offers_bench_extras(),
             turns: detail
                 .filter(|s| s.implementation.is_object())
                 .and_then(|s| Turns::read("implementation.records", &s.id, seen.turns).ok()),

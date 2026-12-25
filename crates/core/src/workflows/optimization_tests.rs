@@ -154,16 +154,7 @@ fn nothing_unresolved_is_ever_called_a_gain() {
 }
 
 #[test]
-fn numbers_show_the_value_that_changed() {
-    // The service's diffPct is positive when better; what is shown is how the
-    // value moved from before to after.
-    assert_eq!(value_change("lower", 20.), -20.);
-    assert_eq!(value_change("higher", 20.), 20.);
-    assert_eq!(percent_change(-20.), "-20.0%");
-    assert_eq!(percent_change(12.54), "+12.5%");
-    for none in [0., -0.04, 0.04] {
-        assert_eq!(percent_change(none), "0.0%");
-    }
+fn the_difference_is_said_in_words_and_never_claims_an_unresolved_gain() {
     for (value, shown) in [
         (100., "100"),
         (80.5, "80.5"),
@@ -172,6 +163,87 @@ fn numbers_show_the_value_that_changed() {
         (12.0000001, "12"),
     ] {
         assert_eq!(number(value), shown);
+    }
+    let of = |unit: &str, better: &str, decision: &str, diff: f64| {
+        let row = json!({"decision":decision,"diffPct":diff});
+        difference(
+            unit,
+            better,
+            &change("p", decision, "passed", json!(diff)),
+            &row,
+        )
+    };
+    let said = |text: &str, direction| Some((text.to_string(), direction));
+    // As `gw show`: a positive diffPct is an improvement, whichever way the unit goes.
+    assert_eq!(
+        of("ms", "lower", "won", 20.),
+        said("20%", Direction::Faster)
+    );
+    assert_eq!(
+        of("ms", "lower", "lost", -12.5),
+        said("12.5%", Direction::Slower)
+    );
+    for unit in ["ns", "us", "µs", "s", "sec", "seconds", "min", "h"] {
+        assert_eq!(
+            of(unit, "lower", "won", 2.).unwrap().1,
+            Direction::Faster,
+            "{unit}"
+        );
+    }
+    // Not time: a size, a rate, or a time of which more is better.
+    for (unit, better) in [
+        ("MB", "lower"),
+        ("req/s", "higher"),
+        ("s", "higher"),
+        ("points", "lower"),
+    ] {
+        assert_eq!(
+            of(unit, better, "won", 20.).unwrap().1,
+            Direction::Better,
+            "{unit}"
+        );
+        assert_eq!(
+            of(unit, better, "lost", -20.).unwrap().1,
+            Direction::Worse,
+            "{unit}"
+        );
+    }
+    // Better but below the bar is still truly faster; the decision says the rest.
+    assert_eq!(of("ms", "lower", "lost", 3.), said("3%", Direction::Faster));
+    assert_eq!(
+        of("ms", "lower", "unresolved", 1.25),
+        said("1.3%", Direction::Noise)
+    );
+    assert_eq!(
+        of("ms", "lower", "high_variance", -30.),
+        said("30%", Direction::TooNoisy)
+    );
+    assert_eq!(
+        of("ms", "lower", "sideways", 30.),
+        said("30%", Direction::Unjudged)
+    );
+    assert_eq!(
+        of("ms", "lower", "unresolved", 0.),
+        said("0%", Direction::Noise)
+    );
+    let row = json!({"decision":"won"});
+    assert_eq!(
+        difference("ms", "lower", &change("p", "won", "passed", json!(1)), &row),
+        None
+    );
+}
+
+#[test]
+fn time_units_are_told_from_the_others() {
+    assert!(timed("ms", "lower") && timed("MS", "lower"));
+    for (unit, better) in [
+        ("ms", "higher"),
+        ("m", "lower"),
+        ("MB", "lower"),
+        ("ms/op", "lower"),
+        ("", "lower"),
+    ] {
+        assert!(!timed(unit, better), "{unit} {better}");
     }
 }
 
@@ -189,52 +261,108 @@ fn new_fields_of_a_newer_service_are_kept_readable() {
     assert!(unknown_fields(&json!("text"), &[]).is_empty());
 }
 
-#[test]
-fn the_runs_that_build_changes_are_recognised_and_never_wait_for_the_user() {
-    let child = run(|v| {
+fn change_run(edit: impl FnOnce(&mut Value)) -> Snapshot {
+    run(|v| {
         v["run"]["goal"] = json!("Optimization change p1: faster");
         v.as_object_mut().unwrap().remove("optimization");
-        v["implementation"] = json!({"status":"awaiting_approval","phases":[{"id":"change"}],
+        v["implementation"] = json!({"status":"awaiting_approval",
+            "phases":[{"id":"change","title":"faster","deliverables":[],
+                "goal":"Make the one change described in documents[\"proposal.json\"] to speed up what the benchmark measures."}],
             "offer":{"commit":COMMIT,"checks":"c","omits":[],"results":[]}});
-    });
-    assert!(child.builds_change());
+        edit(v);
+    })
+}
+
+#[test]
+fn an_older_service_is_read_by_the_exact_shape_of_its_change_runs() {
+    let child = change_run(|_| {});
+    assert!(child.builds_change() && child.parent_run().is_none());
     assert_eq!(child.actions(), [] as [&str; 0]);
     assert_eq!(child.waiting_label(), "workflows.optChildWaiting");
-    // An ordinary goal, or another shape, is the user's own run.
-    for (goal, phase) in [
-        ("Add values", "change"),
-        ("Optimization change p1: faster", "goal"),
-    ] {
-        let other = run(|v| {
-            v.as_object_mut().unwrap().remove("optimization");
-            v["run"]["goal"] = json!(goal);
-            v["implementation"] = json!({"phases":[{"id":phase}]});
-        });
-        assert!(!other.builds_change(), "{goal} {phase}");
-    }
-    let summary = |id: &str, goal: &str, template: &str, status: &str| {
-        serde_json::from_value::<Summary>(
-            json!({"id":id,"goal":goal,"template":template,"status":status}),
-        )
-        .unwrap()
-    };
-    assert!(built_change("Optimization change p12: title"));
-    assert!(!built_change("Optimization change of plans"));
-    let mut runs = vec![
-        summary("new", "g", "Benchmark optimization", "completed"),
-        summary(
-            "child",
-            "Optimization change p1: faster",
-            "Implementation",
-            "waiting_approval",
-        ),
-        summary("mine", "Add values", "Implementation", "waiting_approval"),
+    // A user's run whose goal merely looks like it keeps its decisions.
+    let edits: [fn(&mut Value); 7] = [
+        |v| v["run"]["goal"] = json!("Optimization change p1: something else"),
+        |v| v["run"]["goal"] = json!("Add values"),
+        |v| v["implementation"]["phases"][0]["id"] = json!("goal"),
+        |v| v["implementation"]["phases"][0]["goal"] = json!("Optimization change p1: faster"),
+        |v| v["implementation"]["phases"] = json!([{"id":"change"},{"id":"more"}]),
+        |v| v["implementation"]["planning"] = json!("plan"),
+        |v| v["implementation"]["review"] = json!({"run":"r"}),
     ];
-    assert_eq!(default_run(&runs).unwrap().id, "mine");
+    for edit in edits {
+        let other = change_run(edit);
+        assert!(!other.builds_change());
+        assert_eq!(other.actions(), ["runs.pause", "runs.cancel"]);
+    }
+}
+
+#[test]
+fn a_service_that_names_parents_is_believed() {
+    // Named: a change run whatever its goal and phases say.
+    let child = change_run(|v| {
+        v["run"]["goal"] = json!("Anything");
+        v["implementation"]["phases"] = json!([]);
+        v["implementation"]["parent"] = json!({"runId":"o","changeId":"p2"});
+    });
+    assert!(child.builds_change());
+    assert_eq!(child.parent_run(), Some("o"));
+    assert_eq!(child.actions(), [] as [&str; 0]);
+    for odd in [
+        json!(null),
+        json!("o"),
+        json!({"runId":""}),
+        json!({"changeId":"p1"}),
+    ] {
+        assert_eq!(
+            change_run(|v| v["implementation"]["parent"] = odd).parent_run(),
+            None
+        );
+    }
+    // Once the service is known to name them, its silence means a user's run.
+    let mut silent = change_run(|_| {});
+    silent.parents_named = true;
+    assert!(!silent.builds_change());
+}
+
+#[test]
+fn change_runs_are_listed_under_their_optimization_and_never_wait() {
+    let summary = |id: &str, status: &str, parent: Option<&str>| {
+        let mut run = json!({"id":id,"goal":"g","status":status,"template":"Implementation"});
+        if let Some(parent) = parent {
+            run["parentRunId"] = json!(parent);
+        }
+        serde_json::from_value::<Summary>(run).unwrap()
+    };
+    let mut runs = vec![
+        summary("done", "completed", None),
+        summary("c2", "waiting_approval", Some("opt")),
+        summary("opt", "running", None),
+        summary("c1", "completed", Some("opt")),
+        summary("lost", "running", Some("gone")),
+        summary("ask", "waiting_approval", None),
+    ];
+    assert_eq!(default_run(&runs).unwrap().id, "ask");
     order_runs(&mut runs);
     assert_eq!(
         runs.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
-        ["mine", "child", "new"]
+        ["ask", "opt", "c2", "c1", "lost", "done"]
+    );
+    // Its word replaces the guess from the goal for every run of that list.
+    let mut guessed = summary("mine", "waiting_approval", None);
+    guessed.goal = "Optimization change p1: x".into();
+    assert_eq!(
+        default_run(&[summary("done", "completed", None), guessed])
+            .unwrap()
+            .id,
+        "done"
+    );
+    let mut named = summary("mine", "waiting_approval", None);
+    named.goal = "Optimization change p1: x".into();
+    assert_eq!(
+        default_run(&[summary("c", "completed", Some("o")), named])
+            .unwrap()
+            .id,
+        "mine"
     );
 }
 
@@ -370,4 +498,86 @@ fn a_benchmark_run_is_asked_for_as_the_service_accepts_it() {
     for unit in ["µs", "%", "MB_s", "req/s"] {
         assert!(Bench { unit, ..bench() }.params().is_some(), "{unit}");
     }
+}
+
+#[test]
+fn protected_files_an_identical_output_and_where_checks_run_are_asked_for() {
+    let params = Bench {
+        setup: "make deps",
+        protect: " bench/\n./data/golden.txt\n\nnotes with spaces.md ",
+        same_output: " make checksum ",
+        host: Some("box"),
+        checks_here: true,
+        ..bench()
+    }
+    .params()
+    .unwrap();
+    assert_eq!(
+        params["protect"],
+        json!(["bench", "data/golden.txt", "notes with spaces.md"])
+    );
+    assert_eq!(params["sameOutput"], json!({"command":"make checksum"}));
+    assert_eq!(
+        params["checks"],
+        json!([{"command":"make test","local":true}])
+    );
+    assert_eq!(
+        params["setup"],
+        json!([{"command":"make deps","local":true}])
+    );
+    // On this machine everything runs here already.
+    let here = Bench {
+        checks_here: true,
+        ..bench()
+    }
+    .params()
+    .unwrap();
+    assert_eq!(here["checks"], json!([{"command":"make test"}]));
+    for key in ["protect", "sameOutput"] {
+        assert!(here.get(key).is_none(), "{key}");
+    }
+    let many = "a\n".repeat(65);
+    for protect in [
+        "/abs",
+        "../x",
+        "a/../b",
+        "a//b",
+        ".git/config",
+        "a/.GIT",
+        "*.txt",
+        "a?b",
+        "a\\b",
+        ":x",
+        ".",
+        &*many,
+    ] {
+        assert_eq!(Bench { protect, ..bench() }.params(), None, "{protect}");
+    }
+    assert!(
+        Bench {
+            protect: &"a\n".repeat(64),
+            ..bench()
+        }
+        .params()
+        .is_some()
+    );
+    for same_output in ["one\ntwo", "a\0b", &*"x".repeat(8193)] {
+        assert_eq!(
+            Bench {
+                same_output,
+                ..bench()
+            }
+            .params(),
+            None
+        );
+    }
+}
+
+#[test]
+fn other_output_bytes_are_named_as_such() {
+    let mut differs = change("p", "no_number", "passed", Value::Null);
+    differs["output"] = json!("different");
+    assert_eq!(verdict(&differs, None), Verdict::OutputDiffers);
+    differs["output"] = json!("identical");
+    assert_eq!(verdict(&differs, None), Verdict::NoNumber);
 }

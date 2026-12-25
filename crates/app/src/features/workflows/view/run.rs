@@ -110,6 +110,27 @@ impl WorkflowsView {
                 },
             )
             .children(s.retry_reason.as_deref().map(literal));
+        for (i, what) in list(&s.waiting)
+            .iter()
+            .filter_map(Value::as_str)
+            .enumerate()
+        {
+            let said = fill(cx, "workflows.optWaiting", &[("{what}", literal(what))]);
+            now = now.child(line(format!("workflow-waiting-{i}"), said).text_color(ui::info()));
+        }
+        for (i, left) in list(&s.leftovers)
+            .iter()
+            .filter_map(Value::as_str)
+            .enumerate()
+        {
+            let (host, path) = left.split_once(':').unwrap_or(("", left));
+            let said = fill(
+                cx,
+                "workflows.optLeftover",
+                &[("{host}", literal(host)), ("{path}", literal(path))],
+            );
+            now = now.child(line(format!("workflow-leftover-{i}"), said).text_color(ui::warning()));
+        }
         if s.posted() {
             // Public, not stopped. The reason says what to know about it.
             now = now

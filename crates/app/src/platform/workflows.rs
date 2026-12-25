@@ -42,17 +42,27 @@ pub mod fake {
     }
 }
 
-/// Fix rounds, review branches and base commits came together. A service that
-/// has them refuses this keyless request for its key; an older one does not
-/// know its `review` field, or the method. Without a key nothing is created.
-pub fn offers_fixes() -> bool {
-    match call::<Value>("implementation.create", serde_json::json!({"review":""})) {
+/// Whether a service takes a newer field: asked with a keyless request, which
+/// can create nothing. A service that has the field refuses it for its key; an
+/// older one does not know the field, or the method.
+fn takes(method: &str, params: Value) -> bool {
+    match call::<Value>(method, params) {
         #[cfg(unix)]
         Err(Error::Service(message)) => {
             message != "unknown method" && !message.starts_with("Unexpected field")
         }
         _ => false,
     }
+}
+
+/// Fix rounds, review branches and base commits came together.
+pub fn offers_fixes() -> bool {
+    takes("implementation.create", serde_json::json!({"review":""}))
+}
+
+/// A same-output command and checks kept on this machine came together.
+pub fn offers_bench_extras() -> bool {
+    takes("optimization.create", serde_json::json!({"sameOutput":{}}))
 }
 
 #[cfg(all(test, unix))]
@@ -101,6 +111,27 @@ fn benchmark_optimization_is_offered_only_by_services_that_answer_for_it() {
     }
     fake::set(|_, _| Err(Error::Offline));
     assert!(!offers_optimization());
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn newer_benchmark_fields_are_offered_only_by_services_that_take_them() {
+    for (reply, offered) in [
+        ("Expected a request key", true),
+        (
+            "Unexpected field \"sameOutput\" in optimization.create",
+            false,
+        ),
+        ("unknown method", false),
+    ] {
+        fake::set(move |method, params| {
+            // Without a request key nothing can be created.
+            assert_eq!(method, "optimization.create");
+            assert_eq!(params, &serde_json::json!({"sameOutput":{}}));
+            Err(Error::Service(reply.into()))
+        });
+        assert_eq!(offers_bench_extras(), offered, "{reply}");
+    }
 }
 
 /// Older services answer every `implementation.*` method with "unknown method".

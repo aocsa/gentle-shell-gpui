@@ -10,6 +10,8 @@ struct Service {
     offers: bool,
     /// The catalog also holds an imported benchmark optimization template.
     imported: bool,
+    /// Takes a same-output command and checks kept on this machine.
+    extras: bool,
     runs: Vec<Value>,
     diff: Result<String, ()>,
     sent: Vec<(String, Value)>,
@@ -83,7 +85,9 @@ fn child() -> Value {
     "run":{"goal":"Optimization change p1: Cache the parse","status":"waiting_approval","node":"implement",
         "template":{"implementation":true,"entry":"implement","limits":{"maxAttemptsPerNode":1},
             "nodes":[{"id":"implement","type":"implementation","next":{"success":"done"}},{"id":"done","type":"terminal"}]}},
-    "implementation":{"status":"awaiting_approval","stage":"approval","phase":0,"phases":[{"id":"change","title":"Cache"}],
+    "implementation":{"status":"awaiting_approval","stage":"approval","phase":0,
+        "phases":[{"id":"change","title":"Cache the parse","deliverables":[],
+            "goal":"Make the one change described in documents[\"proposal.json\"] to speed up what the benchmark measures."}],
         "commands":[{"name":"check-1","command":"true"}],
         "offer":{"commit":COMMIT,"checks":"c","omits":[],"results":[{"name":"check-1","code":0,"stopped":null}]}}})
 }
@@ -92,6 +96,7 @@ fn serve(runs: Vec<Value>) -> Rc<RefCell<Service>> {
     let service = Rc::new(RefCell::new(Service {
         offers: true,
         imported: false,
+        extras: false,
         runs,
         diff: Ok("diff --git a/src/speed b/src/speed\n-100\n+80\n".into()),
         sent: vec![],
@@ -121,10 +126,14 @@ fn serve(runs: Vec<Value>) -> Rc<RefCell<Service>> {
             }
             "templates.get" if params["slug"] == "benchmark-optimization" => bench_template(),
             "templates.get" => draft_template(),
-            "runs.list" => json!(s.runs.iter().map(|r| json!({"id":r["id"],"goal":r["run"]["goal"],
-                "status":r["run"]["status"],
-                "template":if r["implementation"].is_null() { "Benchmark optimization" } else { "Implementation" }}))
-                .collect::<Vec<_>>()),
+            "runs.list" => json!(s.runs.iter().map(|r| {
+                let mut row = json!({"id":r["id"],"goal":r["run"]["goal"],"status":r["run"]["status"],
+                    "template":if r["implementation"].is_null() { "Benchmark optimization" } else { "Implementation" }});
+                if let Some(parent) = r["implementation"]["parent"]["runId"].as_str() {
+                    row["parentRunId"] = json!(parent);
+                }
+                row
+            }).collect::<Vec<_>>()),
             "runs.get" => s.runs.iter().find(|r| r["id"] == params["id"]).cloned().ok_or(Error::Invalid)?,
             "runs.events" => json!([]),
             "implementation.diff" if params["id"].is_null() => return refused("Expected run ID"),
@@ -135,6 +144,14 @@ fn serve(runs: Vec<Value>) -> Rc<RefCell<Service>> {
                 let text = s.diff.clone().map_err(|()| Error::Invalid)?;
                 let commit = s.runs[0]["optimization"]["kept"].clone();
                 json!({"commit":commit,"base":"b","text":text,"next":null,"truncated":false})
+            }
+            // The probe: a request without a key is refused for what it lacks.
+            "optimization.create" if params["key"].is_null() => {
+                return refused(if s.extras {
+                    "Expected a request key"
+                } else {
+                    "Unexpected field \"sameOutput\" in optimization.create"
+                });
             }
             "optimization.records" | "implementation.records" => {
                 let count = if method == "optimization.records" { 2 } else { 3 };
@@ -227,7 +244,11 @@ fn type_into(view: &Entity<WorkflowsView>, cx: &mut VisualTestContext, field: &s
                 input.update(cx, |s, cx| s.set_value(value, w, cx));
             } else {
                 let form = v.optimization.form.as_ref().unwrap();
-                let areas = [("checks", &form.checks), ("setup", &form.setup)];
+                let areas = [
+                    ("checks", &form.checks),
+                    ("setup", &form.setup),
+                    ("protect", &form.protect),
+                ];
                 if let Some((_, area)) = areas.into_iter().find(|(name, _)| *name == field) {
                     area.clone().update(cx, |s, cx| s.set_value(value, w, cx));
                 } else {
@@ -236,6 +257,7 @@ fn type_into(view: &Entity<WorkflowsView>, cx: &mut VisualTestContext, field: &s
                         "unit" => &form.unit,
                         "runs" => &form.runs,
                         "noise" => &form.noise,
+                        "same" => &form.same_output,
                         _ => &form.host,
                     };
                     input.clone().update(cx, |s, cx| s.set_value(value, w, cx));
@@ -571,4 +593,129 @@ fn the_benchmark_screens_wrap_in_a_narrow_window(cx: &mut TestAppContext) {
         let at = bounds(cx, id);
         assert!(at.left() >= px(0.) && at.right() <= px(420.), "{id}: {at:?}");
     }
+}
+
+#[gpui_kit::test]
+fn a_named_change_run_links_to_its_optimization_without_having_seen_it(cx: &mut TestAppContext) {
+    let mut named = child();
+    named["run"]["goal"] = json!("Whatever the service calls it");
+    named["implementation"]["phases"] = json!([{"id":"change","title":"Cache the parse"}]);
+    named["implementation"]["parent"] = json!({"runId":"o","changeId":"p1"});
+    serve(vec![optimization("running", "build"), named]);
+    let (view, cx) = open(cx);
+    view.update(cx, |v, _| v.selected = Some("c-p1".into()));
+    poll(&view, cx);
+    shown(cx, &["opt-child-note", "opt-parent", "run-child-c-p1"]);
+    hidden(cx, &["impl-offer", "impl-review-offer", "impl-approve", "runs.pause", "runs.cancel"]);
+    // Nested under its optimization, one row high like the others.
+    let (parent, row) = (bounds(cx, "run-o"), bounds(cx, "run-c-p1"));
+    assert!(row.top() >= parent.bottom() && row.size.height == parent.size.height);
+    click(&view, cx, "opt-parent");
+    view.read_with(cx, |v, _| assert_eq!(v.selected.as_deref(), Some("o")));
+}
+
+#[cfg(unix)]
+#[gpui_kit::test]
+fn a_users_run_with_a_similar_goal_keeps_its_decisions(cx: &mut TestAppContext) {
+    let mut own = child();
+    own["implementation"]["phases"] = json!([{"id":"goal","title":"Cache the parse","goal":"Cache it"}]);
+    serve(vec![own]);
+    let (_, cx) = open(cx);
+    shown(cx, &["impl-offer", "impl-review-offer", "runs.cancel"]);
+    hidden(cx, &["opt-child-note", "run-child-c-p1"]);
+}
+
+#[gpui_kit::test]
+fn differences_are_worded_as_measured(cx: &mut TestAppContext) {
+    let service = serve(vec![offered()]);
+    let (view, cx) = open(cx);
+    shown(cx, &["opt-difference-0-faster", "opt-difference-1-slower", "opt-difference-2-noise",
+        "opt-verdict-0-faster", "opt-verdict-1-slower"]);
+    hidden(cx, &["opt-difference-2-faster"]);
+    // A size is not faster or slower.
+    let mut memory = offered();
+    memory["seq"] = json!(7);
+    memory["optimization"]["metric"]["unit"] = json!("MB");
+    service.borrow_mut().runs[0] = memory;
+    poll(&view, cx);
+    shown(cx, &["opt-difference-0-better", "opt-difference-1-worse", "opt-difference-2-noise",
+        "opt-verdict-0-better", "opt-verdict-1-worse"]);
+    hidden(cx, &["opt-difference-0-faster", "opt-verdict-0-faster"]);
+}
+
+#[cfg(unix)]
+#[gpui_kit::test]
+fn files_that_must_not_change_are_sent_and_newer_fields_wait_for_the_service(cx: &mut TestAppContext) {
+    let service = serve(vec![]);
+    let (view, cx) = open(cx);
+    click(&view, cx, "workflow-optimization");
+    click(&view, cx, "opt-remote");
+    shown(cx, &["opt-protect", "opt-remote-note"]);
+    hidden(cx, &["opt-same", "opt-checks-here", "opt-checks-there", "opt-remote-note-host"]);
+    for (field, value) in [("goal", "g"), ("checks", "make test"), ("setup", "make deps"), ("bench", "b"),
+        ("host", "box"), ("protect", "../x")]
+    {
+        type_into(&view, cx, field, value);
+    }
+    shown(cx, &["start-disabled", "opt-invalid"]);
+    type_into(&view, cx, "protect", "bench/\ndata/golden.txt");
+    click(&view, cx, "start-ready");
+    let first = sent(&service);
+    assert_eq!(first[0].1["protect"], json!(["bench", "data/golden.txt"]));
+    assert_eq!(first[0].1.get("sameOutput"), None);
+    assert_eq!(first[0].1["checks"], json!([{"command":"make test"}]));
+    // A service that takes them shows where checks run and the command.
+    service.borrow_mut().extras = true;
+    service.borrow_mut().runs.clear();
+    view.update(cx, |v, _| {
+        v.selected = None;
+        v.page = None;
+    });
+    poll(&view, cx);
+    shown(cx, &["opt-same", "opt-checks-here", "opt-checks-there", "opt-remote-note-host"]);
+    hidden(cx, &["opt-remote-note"]);
+    click(&view, cx, "opt-checks-here");
+    type_into(&view, cx, "goal", "g");
+    type_into(&view, cx, "same", "make checksum");
+    click(&view, cx, "start-ready");
+    let second = sent(&service);
+    assert_eq!(second[0].1["sameOutput"], json!({"command":"make checksum"}));
+    assert_eq!(second[0].1["checks"], json!([{"command":"make test","local":true}]));
+    assert_eq!(second[0].1["setup"], json!([{"command":"make deps","local":true}]));
+}
+
+#[cfg(unix)]
+#[gpui_kit::test]
+fn a_run_says_what_it_protects_compares_and_where_its_checks_run(cx: &mut TestAppContext) {
+    let mut s = offered();
+    let o = &mut s["optimization"];
+    o["target"] = json!("box");
+    o["protect"] = json!(["bench"]);
+    o["sameOutput"] = json!({"name":"same output","command":"make checksum"});
+    o["commands"] = json!([{"name":"check-1","command":"make test","local":true},{"name":"check-2","command":"x"}]);
+    o["changes"][1]["decision"] = json!("no_number");
+    o["changes"][1]["output"] = json!("different");
+    o["changes"][1]["units"] = json!([]);
+    o["changes"][0]["output"] = json!("identical");
+    serve(vec![s]);
+    let (_, cx) = open(cx);
+    shown(cx, &["opt-protected", "opt-same-command", "opt-checks-local", "opt-output-0", "opt-output-1",
+        "opt-verdict-1-output"]);
+    hidden(cx, &["opt-output-2", "opt-other-sameOutput"]);
+}
+
+#[gpui_kit::test]
+fn any_run_says_what_it_waits_for_and_what_it_left_behind(cx: &mut TestAppContext) {
+    let mut waiting = child();
+    waiting["run"]["status"] = json!("running");
+    waiting["waiting"] = json!(["agent turn waits for this machine: measurement of run ID runs there"]);
+    waiting["leftovers"] = json!(["box:/tmp/gw-bench-9"]);
+    let service = serve(vec![waiting]);
+    let (view, cx) = open(cx);
+    shown(cx, &["workflow-waiting-0", "workflow-leftover-0"]);
+    // It changes without a new sequence number.
+    service.borrow_mut().runs[0]["waiting"] = json!("odd");
+    service.borrow_mut().runs[0]["leftovers"] = Value::Null;
+    poll(&view, cx);
+    hidden(cx, &["workflow-waiting-0", "workflow-leftover-0"]);
 }

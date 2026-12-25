@@ -39,13 +39,17 @@ pub(super) struct BenchForm {
     pub runs: Entity<InputState>,
     pub noise: Entity<InputState>,
     pub host: Entity<InputState>,
+    pub protect: Entity<TextareaState>,
+    pub same_output: Entity<InputState>,
+    checks_here: bool,
     higher: bool,
     remote: bool,
 }
 
 impl BenchForm {
-    fn inputs(&self) -> [&Entity<InputState>; 6] {
+    fn inputs(&self) -> [&Entity<InputState>; 7] {
         [
+            &self.same_output,
             &self.repository,
             &self.benchmark,
             &self.unit,
@@ -127,11 +131,12 @@ impl Optimization {
 
     /// `answering`: the run shown has the comment box.
     pub fn typing(&self, answering: bool, window: &Window, cx: &App) -> bool {
+        let areas = |f: &BenchForm| [f.checks.clone(), f.setup.clone(), f.protect.clone()];
         self.form.as_ref().is_some_and(|f| {
             f.inputs()
                 .iter()
                 .any(|i| i.read(cx).focus_handle(cx).is_focused(window))
-                || [&f.checks, &f.setup]
+                || areas(f)
                     .iter()
                     .any(|f| f.read(cx).focus_handle(cx).is_focused(window))
         }) || answering
@@ -204,6 +209,9 @@ impl WorkflowsView {
             runs: input("3", window, cx),
             noise: input("20", window, cx),
             host: input("", window, cx),
+            protect: textarea(1, window, cx),
+            same_output: input("", window, cx),
+            checks_here: false,
             higher: false,
             remote: false,
         });
@@ -216,6 +224,13 @@ impl WorkflowsView {
         let imported = (page.template.optimization == true && !self.bench_chosen(page))
             .then_some((page.revision.slug.as_str(), page.revision.version));
         let host = value(&form.host);
+        // What the service does not take is not sent, whatever was typed.
+        let extras = page.service.bench_extras;
+        let same_output = if extras {
+            value(&form.same_output)
+        } else {
+            String::new()
+        };
         Bench {
             goal: &self.goal.read(cx).value(),
             repository: &value(&form.repository),
@@ -228,6 +243,9 @@ impl WorkflowsView {
             noise: &value(&form.noise),
             host: form.remote.then_some(host.as_str()),
             template: imported,
+            protect: &form.protect.read(cx).value(),
+            same_output: &same_output,
+            checks_here: extras && form.checks_here,
         }
         .params()
     }
@@ -289,6 +307,8 @@ impl WorkflowsView {
                     }
                 }))
         };
+        let extras = page.service.bench_extras;
+        let checks_here: fn(&mut BenchForm, bool) = |form, on| form.checks_here = on;
         let higher: fn(&mut BenchForm, bool) = |form, on| form.higher = on;
         let remote: fn(&mut BenchForm, bool) = |form, on| form.remote = on;
         let params = self.optimization_params(page, cx);
@@ -355,6 +375,12 @@ impl WorkflowsView {
                 &form.setup,
                 cx,
             ))
+            .child(commands_field(
+                "opt-protect",
+                "workflows.optProtect",
+                &form.protect,
+                cx,
+            ))
             .child(labelled("opt-bench", "workflows.optBench", &form.benchmark))
             .child(note("opt-format", "workflows.optFormat").text_color(ui::muted()))
             .child(
@@ -362,6 +388,9 @@ impl WorkflowsView {
                     .font_family(ui::mono())
                     .text_color(ui::muted()),
             )
+            .when(extras, |card| {
+                card.child(labelled("opt-same", "workflows.optSame", &form.same_output))
+            })
             .child(
                 h_flex()
                     .flex_wrap()
@@ -415,11 +444,41 @@ impl WorkflowsView {
                     )),
             )
             .when(form.remote, |card| {
-                card.child(labelled("opt-host", "workflows.optHost", &form.host))
-                    .child(
+                let card = card.child(labelled("opt-host", "workflows.optHost", &form.host));
+                if !extras {
+                    return card.child(
                         note("opt-remote-note", "workflows.optRemoteNote")
                             .text_color(ui::warning()),
-                    )
+                    );
+                }
+                let note = text(cx, "workflows.optRemoteNoteHost").replace("{where}", &here(cx));
+                card.child(
+                    div()
+                        .min_w_0()
+                        .debug_selector(|| "opt-remote-note-host".into())
+                        .text_color(ui::warning())
+                        .child(note),
+                )
+                .child(ui::section_label(text(cx, "workflows.optChecksWhere")))
+                .child(
+                    h_flex()
+                        .flex_wrap()
+                        .gap_2()
+                        .child(choice(
+                            "opt-checks-there",
+                            text(cx, "workflows.optChecksThere"),
+                            !form.checks_here,
+                            checks_here,
+                            false,
+                        ))
+                        .child(choice(
+                            "opt-checks-here",
+                            text(cx, "workflows.optChecksHere").replace("{where}", &here(cx)),
+                            form.checks_here,
+                            checks_here,
+                            true,
+                        )),
+                )
             })
             .when(params.is_none() && filled, |card| {
                 card.child(note("opt-invalid", "workflows.optInvalid").text_color(ui::warning()))
@@ -524,13 +583,20 @@ impl WorkflowsView {
         if !s.builds_change() {
             return None;
         }
+        let change = literal(field(&s.implementation["parent"], "changeId"));
+        let said = if change.is_empty() {
+            text(cx, "workflows.optChild")
+        } else {
+            text(cx, "workflows.optChildChange").replace("{id}", &change)
+        };
         let block = v_flex().gap_1().min_w_0().child(
             div()
                 .debug_selector(|| "opt-child-note".into())
                 .text_color(ui::warning())
-                .child(text(cx, "workflows.optChild")),
+                .child(said),
         );
-        let Some(owner) = self.optimization.owner(&s.id).map(str::to_owned) else {
+        let owner = s.parent_run().or_else(|| self.optimization.owner(&s.id));
+        let Some(owner) = owner.map(str::to_owned) else {
             return Some(block);
         };
         Some(
