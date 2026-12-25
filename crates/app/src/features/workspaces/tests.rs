@@ -16,6 +16,7 @@ fn sample() -> SavedState {
         session: Some(PathBuf::from("/tmp/sessions/a.jsonl")),
         title: None,
         served: None,
+        run: None,
     };
     let terminal = SavedPane {
         kind: PaneKind::Terminal,
@@ -24,6 +25,7 @@ fn sample() -> SavedState {
         session: None,
         title: None,
         served: None,
+        run: None,
     };
     let file = SavedPane {
         kind: PaneKind::File,
@@ -32,6 +34,7 @@ fn sample() -> SavedState {
         session: None,
         title: None,
         served: None,
+        run: None,
     };
     SavedState {
         version: VERSION,
@@ -565,4 +568,22 @@ fn tab_stamps_round_trip_and_are_optional() {
     let back: SavedState = serde_json::from_value(json).unwrap();
     assert_eq!(back.workspaces, state.workspaces);
     assert!(back.workspaces[1].tabs[0].stamps.is_unset());
+}
+
+#[test]
+fn a_workflow_session_pane_keeps_its_run_and_older_panes_still_read() {
+    let older: SavedPane = serde_json::from_str(r#"{"kind":"agent","cwd":"/a"}"#).unwrap();
+    assert_eq!(older.run, None);
+    assert!(!serde_json::to_string(&older).unwrap().contains("run"));
+    let session: SavedPane =
+        serde_json::from_str(r#"{"kind":"workflow","cwd":"/a","run":"r1"}"#).unwrap();
+    assert_eq!(
+        (session.kind, session.run.as_deref()),
+        (PaneKind::Workflow, Some("r1"))
+    );
+    let written = serde_json::to_value(&session).unwrap();
+    assert_eq!(
+        written,
+        serde_json::json!({"kind":"workflow","cwd":"/a","run":"r1"})
+    );
 }

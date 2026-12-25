@@ -12,16 +12,19 @@ impl Workspace {
     // ── Screens ─────────────────────────────────────────────────────────────
 
     pub(super) fn open_workflows(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        use crate::features::workflows::WorkflowsView;
         let workspace = self
             .space()
             .and_then(|s| s.root.to_str())
             .unwrap_or_default()
             .to_owned();
         let view = cx.new(|cx| WorkflowsView::new(workspace, window, cx));
-        let subscription = cx.subscribe_in(&view, window, |this, _, _, window, cx| {
-            this.close_overlay(window, cx);
-        });
+        let subscription = cx.subscribe_in(
+            &view,
+            window,
+            |this, _, _: &crate::features::workflows::Close, window, cx| {
+                this.close_overlay(window, cx);
+            },
+        );
         self.show_overlay(Overlay::Workflows(view), subscription, window, cx);
     }
 
@@ -2181,6 +2184,7 @@ mod tests {
             session: None,
             title: None,
             served: None,
+            run: None,
         };
         let space = Space::new("A".into(), root.clone());
         with_workspace(cx, vec![space], 0, move |ws, window, cx| {
@@ -2544,6 +2548,7 @@ mod tests {
                         session: None,
                         title: None,
                         served: None,
+                        run: None,
                     };
                     let pane = ws.restore_pane_in_space(0, &saved, window, cx).unwrap();
                     // Set as its start would, before showing it starts it.
@@ -2614,6 +2619,7 @@ mod tests {
                         session: None,
                         title: None,
                         served: None,
+                        run: None,
                     };
                     let pane = ws.restore_pane_in_space(0, &saved, window, cx).unwrap();
                     ws.push_pane_tab(pane, window, cx);

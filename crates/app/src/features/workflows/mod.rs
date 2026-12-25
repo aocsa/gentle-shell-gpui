@@ -17,6 +17,7 @@ mod implementation;
 mod optimization;
 mod planning;
 mod review;
+mod session;
 mod view;
 
 struct Page {
@@ -32,6 +33,8 @@ impl Page {
     fn load(
         choice: Option<Revision>,
         selected: Option<String>,
+        // A session never picks a run by itself.
+        attach_default: bool,
         seen: implementation::Service,
     ) -> Result<Self, Error> {
         let mut catalog: Vec<Revision> = call("templates.catalog", json!({}))?;
@@ -45,7 +48,11 @@ impl Page {
         }
         let mut runs: Vec<Summary> = call("runs.list", json!({}))?;
         // Chosen before reordering: the service lists the newest first.
-        let shown = selected.or_else(|| default_run(&runs).map(|r| r.id.clone()));
+        let shown = selected.or_else(|| {
+            default_run(&runs)
+                .filter(|_| attach_default)
+                .map(|r| r.id.clone())
+        });
         order_runs(&mut runs);
         let detail = if let Some(id) = shown {
             let mut snapshot: Snapshot = call("runs.get", json!({"id":id}))?;
@@ -129,6 +136,9 @@ impl Request {
 }
 
 pub struct WorkflowsView {
+    /// Set when this view is a workflow session's pane, not the overlay.
+    session: Option<session::Session>,
+    focus: FocusHandle,
     pr: review::Review,
     planning: planning::Planning,
     implementation: implementation::Implementation,
@@ -168,6 +178,10 @@ pub struct WorkflowsView {
 pub struct Close;
 impl EventEmitter<Close> for WorkflowsView {}
 
+/// A session bound to another run: the workspace saves it.
+pub struct Changed;
+impl EventEmitter<Changed> for WorkflowsView {}
+
 impl WorkflowsView {
     pub fn new(workspace: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let goal = cx.new(|cx| TextareaState::new(window, cx).auto_grow(3, 6));
@@ -183,6 +197,8 @@ impl WorkflowsView {
             }
         });
         Self {
+            session: None,
+            focus: cx.focus_handle(),
             pr: Default::default(),
             planning: Default::default(),
             implementation: Default::default(),
@@ -231,10 +247,16 @@ impl WorkflowsView {
             .as_ref()
             .map(|p| p.service.clone())
             .unwrap_or_default();
+        let attach_default = self.session.is_none();
+        let places = self.session.as_ref().and_then(|s| s.to_sort(&selected));
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move { Page::load(choice, selected, seen) })
+                .spawn(async move {
+                    let mut page = Page::load(choice, selected, attach_default, seen)?;
+                    let places = places.map(|places| places.sort(&mut page.runs));
+                    Ok((page, places))
+                })
                 .await;
             _ = this.update(cx, |view, cx| {
                 view.refreshing = false;
@@ -243,7 +265,12 @@ impl WorkflowsView {
                     return;
                 }
                 match result {
-                    Ok(page) => view.accept_page(page),
+                    Ok((page, places)) => {
+                        if let Some((session, places)) = view.session.as_mut().zip(places) {
+                            session.places = places;
+                        }
+                        view.accept_page(page)
+                    }
                     Err(error) => view.missed_poll(error),
                 }
                 cx.notify();
@@ -258,7 +285,7 @@ impl WorkflowsView {
         self.reveal_detail = true;
         self.launcher_open = false;
         self.pr.invalidate();
-        self.selected = Some(id);
+        self.bind(id, cx);
         self.generation += 1;
         self.confirm = None;
         self.refresh(cx);
@@ -338,6 +365,11 @@ impl WorkflowsView {
         let retry = request.is_none();
         let request = request.or_else(|| self.failure.take().map(|f| f.0))?;
         if retry && request.method.starts_with("review.") {
+            return None;
+        }
+        if let Some(session) = &mut self.session
+            && !session.may_send(&request, self.selected.is_none())
+        {
             return None;
         }
         if request.method == "review.post"
@@ -437,7 +469,7 @@ impl WorkflowsView {
                 if self.reveal_detail {
                     self.launcher_open = false;
                 }
-                self.selected = Some(snapshot.id.clone());
+                self.bind(snapshot.id.clone(), cx);
                 if let Some(page) = &mut self.page
                     && page
                         .detail
@@ -460,6 +492,7 @@ impl WorkflowsView {
     fn send(&mut self, request: Option<Request>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(request) = self.begin(request) else {
             self.refresh(cx);
+            cx.notify();
             return;
         };
         cx.notify();

@@ -774,6 +774,42 @@ to repository readers. Neither cancellation nor this tool can undo a push.
 If publication pauses, **Check GitHub and continue** checks existing effects
 and can finish the push and pull request. A confirmed push alone is not a PR.
 
+### Workflow sessions
+
+A workflow session is a pane of a local workspace that drives one run as a
+conversation, beside the workspace's chats. The workspace's **+** menu (and its
+right-click menu) offers **New chat**, and under **Workflow Sessions**
+**New workflow** and **Resume workflow**. Machine workspaces don't offer them:
+workflows run on this computer.
+
+- **New workflow** shows the same launcher as the Workflows screen, without
+  **Edit template**: templates are edited on that screen, which asks before it
+  drops a draft. It starts runs only in the workspace's folder; a launcher
+  naming another repository is refused with a note.
+- **Resume workflow** lists the runs whose pinned repository root is the
+  workspace folder (compared canonically). `runs.list` names no repository, so
+  each listed run is read once with `runs.get`; one that can't be read is not
+  offered. Runs that name no repository are behind **Runs without a
+  repository**. Runs of other folders are never listed.
+- **Binding.** A session is bound only by starting or choosing a run (or by
+  opening or creating a follow-up run from it). Polls never attach one, and an
+  unreadable run stays bound and shows the error with Retry: there is no
+  fallback to another run. The run ID is saved with the pane (`run` in
+  `workspaces.json`), so a restored or reopened tab shows the same run.
+- **Conversation.** The goal, answered questions and notes, step outputs, and
+  the current questions and decisions are inline; the action bar is the same as
+  the Workflows screen's, with the same confirmations and publication preview.
+  There is no free chat: nothing typed outside a step's own field reaches the
+  run.
+- **Panel.** Pending decision, progress, running agents, artifacts, agent turns
+  when the service reports them, and cost, which the service does not report.
+  A running optimization's agents are also shown as not reported: they work in
+  its change runs. It sits beside the conversation from 46 rem of pane width
+  and otherwise opens above it from the header's **Progress**, which moves to
+  another row when the header is too narrow.
+- **Closing** the tab or pane stops polling only, never the run, and asks
+  nothing.
+
 **Edit template** opens the latest revision. Fork a read-only built-in under
 a unique slug, or edit a custom template directly. The JSON draft already
 increments `version`. **Validate** checks it without saving. **Publish** selects

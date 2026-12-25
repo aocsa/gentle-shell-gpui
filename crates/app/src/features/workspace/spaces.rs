@@ -327,6 +327,29 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Open a workflow session of a specific workspace, beside its chats:
+    /// a new one, or one that lists that folder's runs to resume.
+    pub(super) fn open_workflow_session(
+        &mut self,
+        index: usize,
+        resume: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(space) = self.spaces.get_mut(index) else {
+            return;
+        };
+        space.sidebar_expanded = true;
+        let root = space.root.clone();
+        if index != self.current {
+            self.switch_workspace(index, window, cx);
+        }
+        let pane = self.new_workflow_pane(root, None, None, resume, window, cx);
+        self.push_pane_tab(pane, window, cx);
+        self.schedule_save(cx);
+        cx.notify();
+    }
+
     /// Point the shown workspace at another folder: the sidebar re-roots on
     /// [`WorkspaceEvent::RootChanged`] and new tabs open there. Open tabs
     /// keep their own folders.
@@ -1072,6 +1095,7 @@ mod tests {
             session: None,
             title: None,
             served: None,
+            run: None,
         };
         let tab = |id, layout: PaneTree<SavedPane>, focused| Tab {
             id,

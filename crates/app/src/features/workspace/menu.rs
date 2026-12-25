@@ -83,11 +83,14 @@ pub(super) fn deferred_item(
 
 /// The items of a workspace's `+` menu ([`Workspace::open_add_menu`]):
 /// without `terminal` New terminal isn't offered; without `resume`,
-/// Continue last session shows greyed.
+/// Continue last session shows greyed. `workflows` (this computer's
+/// workspaces only) adds New workflow and Resume workflow under Workflow
+/// Sessions, and calls the agent New chat.
 pub(super) struct AddMenu {
     pub agent: AddMenuAction,
     pub terminal: Option<AddMenuAction>,
     pub resume: Option<AddMenuAction>,
+    pub workflows: Option<[AddMenuAction; 2]>,
 }
 
 /// Where a workspace menu was opened from: the inline rename field draws in
@@ -210,7 +213,15 @@ impl Workspace {
                 }
             })
         };
+        let workflow = |resume: bool| -> AddMenuAction {
+            Rc::new(move |this, window, cx| {
+                if let Some(index) = this.spaces.iter().position(|space| space.id == id) {
+                    this.open_workflow_session(index, resume, window, cx);
+                }
+            })
+        };
         let actions = AddMenu {
+            workflows: Some([workflow(false), workflow(true)]),
             agent: tab(PaneKind::Agent),
             terminal: Some(tab(PaneKind::Terminal)),
             resume: Some(Rc::new(move |this, window, cx| {
@@ -247,9 +258,14 @@ impl Workspace {
                     agent,
                     terminal,
                     resume,
+                    workflows,
                 } = actions;
                 let new_agent = item(
-                    "workspace.menu.new_agent",
+                    if workflows.is_some() {
+                        "workspace.menu.new_chat"
+                    } else {
+                        "workspace.menu.new_agent"
+                    },
                     PaneKind::Agent.icon(),
                     Some(agent),
                 );
@@ -271,7 +287,23 @@ impl Workspace {
                 if let Some(new_terminal) = new_terminal {
                     menu = menu.item(new_terminal);
                 }
-                menu.item(resume)
+                menu = menu.item(resume);
+                if let Some([new, existing]) = workflows {
+                    menu = menu
+                        .separator()
+                        .label(language::text(cx, "workspace.menu.workflow_sessions"))
+                        .item(item(
+                            "workflows.session.new",
+                            PaneKind::Workflow.icon(),
+                            Some(new),
+                        ))
+                        .item(item(
+                            "workflows.session.resume",
+                            IconName::RotateCcwClock,
+                            Some(existing),
+                        ));
+                }
+                menu
             },
             window,
             cx,
@@ -316,6 +348,8 @@ impl Workspace {
         let terminal = weak.clone();
         let canvas = weak.clone();
         let tower = weak.clone();
+        let workflow = weak.clone();
+        let resumed = weak.clone();
         let new_space = weak.clone();
         let delete = weak;
         let menu = menu
@@ -412,6 +446,26 @@ impl Workspace {
                             this.switch_workspace(index, window, cx);
                         }
                         this.open_tower(window, cx);
+                    });
+                }),
+        )
+        .separator()
+        .label(language::text(cx, "workspace.menu.workflow_sessions"))
+        .item(
+            PopupMenuItem::new(language::text(cx, "workflows.session.new"))
+                .icon(Icon::new(PaneKind::Workflow.icon()))
+                .on_click(move |_, window, cx| {
+                    let _ = workflow.update(cx, |this, cx| {
+                        this.open_workflow_session(index, false, window, cx)
+                    });
+                }),
+        )
+        .item(
+            PopupMenuItem::new(language::text(cx, "workflows.session.resume"))
+                .icon(Icon::new(IconName::RotateCcwClock))
+                .on_click(move |_, window, cx| {
+                    let _ = resumed.update(cx, |this, cx| {
+                        this.open_workflow_session(index, true, window, cx)
                     });
                 }),
         )

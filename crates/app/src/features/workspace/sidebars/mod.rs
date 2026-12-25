@@ -282,6 +282,7 @@ pub(super) fn pane_kind_name(kind: PaneKind, cx: &App) -> String {
         PaneKind::Canvas => "workspace.pane_kind.canvas",
         PaneKind::Tower => "workspace.pane_kind.tower",
         PaneKind::Browser => "workspace.pane_kind.browser",
+        PaneKind::Workflow => "workspace.pane_kind.workflow",
     };
     language::text(cx, key)
 }

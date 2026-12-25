@@ -283,6 +283,9 @@ impl Workspace {
         {
             return None;
         }
+        let workflow = pane.workflow_view();
+        let workflow = workflow.as_ref().map(|view| view.read(cx));
+        let run = workflow.and_then(|view| view.bound_run().map(str::to_owned));
         Some(SavedPane {
             kind: pane.item.kind,
             cwd: self.pane_cwd(pane, cx),
@@ -293,14 +296,18 @@ impl Workspace {
                 None if pane.item.kind == PaneKind::Canvas => pane.session_file.clone(),
                 None => None,
             },
-            title: pane
-                .session
-                .as_ref()
-                .and_then(|session| session.read(cx).named_title()),
+            title: match workflow {
+                Some(view) => view.run_title(),
+                None => pane
+                    .session
+                    .as_ref()
+                    .and_then(|session| session.read(cx).named_title()),
+            },
             served: pane
                 .session
                 .as_ref()
                 .and_then(|session| session.read(cx).served().map(str::to_string)),
+            run,
         })
     }
 
@@ -483,6 +490,7 @@ mod tests {
             session: None,
             title: None,
             served: None,
+            run: None,
         }
     }
 

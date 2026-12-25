@@ -22,6 +22,15 @@ use serde::Deserialize;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
+/// Whether a workflow session has room for its progress rail beside the
+/// conversation, at this pane width.
+pub fn rail_fits(width: f32, rem: f32) -> bool {
+    width >= (30. + RAIL_REMS) * rem
+}
+
+/// Width of that rail, in rems.
+pub const RAIL_REMS: f32 = 16.;
+
 #[derive(Clone, Deserialize, PartialEq, serde::Serialize)]
 pub struct Revision {
     pub slug: String,
@@ -646,6 +655,21 @@ mod tests {
         assert_eq!(name_runs("turn of run ffff", &runs), "turn of run ffff");
     }
     use serde_json::json;
+
+    #[test]
+    fn the_progress_rail_yields_to_the_conversation_in_a_narrow_pane() {
+        // 30 rem of conversation and 16 rem of rail, at any interface size.
+        for (width, rem, fits) in [
+            (1200., 16., true),
+            (736., 16., true),
+            (735., 16., false),
+            (400., 16., false),
+            (900., 24., false),
+            (1104., 24., true),
+        ] {
+            assert_eq!(rail_fits(width, rem), fits, "{width} at {rem}");
+        }
+    }
 
     #[test]
     fn fork_names_are_unique_lowercase_ascii_slugs() {

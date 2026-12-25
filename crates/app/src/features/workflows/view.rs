@@ -8,6 +8,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{Icon, Selectable as _, Sizable as _, h_flex, input::Textarea, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
+pub(super) use run::drives_itself;
 
 pub(super) fn message(error: &Error, cx: &App) -> String {
     match error {
@@ -125,7 +126,7 @@ fn runs_heading(count: usize, cx: &App) -> String {
 }
 
 impl WorkflowsView {
-    fn launcher(&self, page: &Page, cx: &Context<Self>) -> Div {
+    pub(super) fn launcher(&self, page: &Page, cx: &Context<Self>) -> Div {
         let mut options = h_flex().flex_wrap().gap_2();
         for (i, item) in page.catalog.iter().enumerate() {
             let revision = item.clone();
@@ -175,7 +176,8 @@ impl WorkflowsView {
                 v.send(Some(request), window, cx);
             }));
         // The built-in Implementation graph is not a template of the catalog.
-        if !self.builtin_chosen(page) && !self.bench_chosen(page) {
+        // A session has no editor: closing its tab would drop a draft unasked.
+        if self.session.is_none() && !self.builtin_chosen(page) && !self.bench_chosen(page) {
             options = options.child(edit);
         }
         if page.service.builtin(&page.catalog) {
@@ -567,7 +569,7 @@ impl WorkflowsView {
         .inset_0()
     }
 
-    fn footer(&self, s: &Snapshot, cx: &Context<Self>) -> Div {
+    pub(super) fn footer(&self, s: &Snapshot, cx: &Context<Self>) -> Div {
         let mut bar = v_flex()
             .flex_none()
             .min_w_0()
@@ -612,8 +614,268 @@ impl WorkflowsView {
     }
 }
 
+impl WorkflowsView {
+    /// The error of a request or of the first read, with its ways out.
+    pub(super) fn trouble(&self, cx: &Context<Self>) -> Option<Div> {
+        let error = self.failure.as_ref().map(|f| &f.1).or_else(|| {
+            self.poll_error.as_ref().filter(|_| {
+                !self
+                    .page
+                    .as_ref()
+                    .and_then(|p| p.detail.as_ref())
+                    .is_some_and(|(s, _)| self.selected.as_ref() == Some(&s.id))
+            })
+        })?;
+        let retry = ActionButton::new("retry")
+            .small()
+            .debug_selector(|| "retry".into())
+            .label(text(cx, "workflows.retry"))
+            .on_click(cx.listener(|view, event: &ClickEvent, window, cx| {
+                if event.click_count() > 1 {
+                    return;
+                }
+                view.send(None, window, cx);
+            }));
+        Some(
+            v_flex()
+                .gap_3()
+                .child(message(error, cx))
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .child(retry)
+                        .when(self.failure.is_some(), |row| {
+                            row.child(
+                                ActionButton::new("dismiss")
+                                    .small()
+                                    .label(text(cx, "workflows.dismiss"))
+                                    .on_click(cx.listener(|view, _, _, cx| {
+                                        view.failure = None;
+                                        cx.notify();
+                                    })),
+                            )
+                        }),
+                ),
+        )
+    }
+
+    /// The inputs the launcher shows for the loaded template.
+    pub(super) fn prepare_launchers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.prepare_implementation_launcher(window, cx);
+        self.prepare_optimization_launcher(window, cx);
+        if let Some(page) = &self.page {
+            self.forms
+                .entry(page.form_key())
+                .or_insert_with(|| form::Form::new(&page.template, &self.workspace, window, cx));
+        }
+    }
+
+    /// Follow the selected run before it is drawn. `Some` while it is loaded,
+    /// saying whether its current step should be scrolled into view.
+    pub(super) fn prepare_detail(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<bool> {
+        let page = self.page.as_ref()?;
+        let (snapshot, _) = page.detail.as_ref()?;
+        if self.selected.as_ref() != Some(&snapshot.id) {
+            return None;
+        }
+        // Keep selection and scroll across polls, even when the sequence advances.
+        let run = &snapshot.run;
+        let changed = self.last_run.as_ref().is_some_and(|(id, status, node)| {
+            id == &snapshot.id && (status != &run.status || node != &run.node)
+        });
+        if changed || self.reveal_detail {
+            self.reveal_space = px(0.);
+        }
+        self.last_run = Some((snapshot.id.clone(), run.status.clone(), run.node.clone()));
+        let form = &self.forms[&page.form_key()];
+        let typing = self.goal.read(cx).focus_handle(cx).is_focused(window)
+            || form
+                .repository
+                .iter()
+                .chain(&form.base)
+                .chain(&form.branch)
+                .chain(&form.fields)
+                .any(|f| f.read(cx).focus_handle(cx).is_focused(window))
+            || self
+                .planning
+                .fields
+                .iter()
+                .any(|(f, _)| f.read(cx).focus_handle(cx).is_focused(window))
+            || self.implementation.typing(
+                snapshot.offer().is_some() || snapshot.question().is_some(),
+                window,
+                cx,
+            )
+            || self.optimization.typing(
+                snapshot.pick_list().is_some()
+                    || snapshot.opt_offer().is_some()
+                    || snapshot.opt_question().is_some_and(|q| q.kind == "unclean"),
+                window,
+                cx,
+            )
+            || self.pr.fix.as_ref().is_some_and(|f| {
+                [&f.checks, &f.setup]
+                    .iter()
+                    .any(|f| f.read(cx).focus_handle(cx).is_focused(window))
+                    || f.place.host.read(cx).focus_handle(cx).is_focused(window)
+            });
+        let reveal_now = changed
+            && !typing
+            && !self.reveal_detail
+            && (matches!(run.status.as_str(), "waiting_approval" | "paused")
+                // A finished Implementation run, benchmark run or
+                // Local review opens with its result.
+                || run.status == "completed"
+                    && (!snapshot.implementation.is_null()
+                        || !snapshot.optimization.is_null()
+                        || snapshot.local()));
+        self.pr.prepare(snapshot, window, cx);
+        self.planning.prepare(snapshot, window, cx);
+        self.implementation.prepare(snapshot, window, cx);
+        self.optimization.prepare(snapshot, window, cx);
+        let drafts = if snapshot.reviewing() {
+            Default::default()
+        } else {
+            publication::drafts(snapshot, cx)
+        };
+        self.artifacts.retain(|name, state| {
+            drafts
+                .get(name)
+                .is_some_and(|body| state.read(cx).text() == body.as_str())
+        });
+        for (name, body) in &drafts {
+            self.artifacts.entry(name.clone()).or_insert_with(|| {
+                cx.new(|cx| {
+                    TextareaState::new(window, cx)
+                        .auto_grow(1, 10)
+                        .default_value(body.clone())
+                })
+            });
+        }
+        Some(reveal_now)
+    }
+
+    /// A run of the list, which opens it.
+    pub(super) fn run_row(
+        &self,
+        page: &Page,
+        i: usize,
+        run: &gentle_core::workflows::Summary,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let id = run.id.clone();
+        let row_id = run.id.clone();
+        let template = run.template.as_deref().map(|name| {
+            let id = run.id.clone();
+            div()
+                .debug_selector(move || format!("run-template-{id}"))
+                .min_w_0()
+                .max_w(rems(10.))
+                .truncate()
+                .text_xs()
+                .text_color(ui::muted())
+                .child(literal(name.lines().next().unwrap_or_default()))
+        });
+        // Listed under its optimization, and never waiting for you.
+        let child = run.parent_run_id.is_some();
+        let mark = child.then(|| {
+            let id = run.id.clone();
+            div()
+                .debug_selector(move || format!("run-child-{id}"))
+                .flex_none()
+                .pl_4()
+                .text_color(ui::muted())
+                .child("↳")
+        });
+        let shown = if child && run.status == "waiting_approval" {
+            "running"
+        } else {
+            run.status.as_str()
+        };
+        ui::option_row(("run", i), self.selected.as_ref() == Some(&id))
+            .debug_selector(move || format!("run-{row_id}"))
+            .aria_label(literal(&run.goal))
+            .flex_none()
+            .children(mark)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    // One line, so that every row has the same height.
+                    .child(literal(run.goal.lines().next().unwrap_or_default())),
+            )
+            .children(template)
+            .child(
+                if run.status == "cancelled" && self.optimization.dropped(&run.id) {
+                    dropped_chip(format!("run-dropped-{}", run.id), cx)
+                } else {
+                    status(
+                        shown,
+                        page.detail
+                            .as_ref()
+                            .map(|(s, _)| s)
+                            .filter(|s| s.id == run.id && s.run.status == run.status),
+                        run.node.as_deref(),
+                        cx,
+                    )
+                },
+            )
+            .on_click(cx.listener(move |view, _, _, cx| view.open_run(id.clone(), cx)))
+            .test_support()
+    }
+
+    /// The scrolling area that `reveal` moves.
+    pub(super) fn scroller(&self, content: Vec<Div>) -> Div {
+        div()
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .child(
+                v_flex()
+                    .id("workflows-body")
+                    .debug_selector(|| "workflows-body".into())
+                    .size_full()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.body_scroll)
+                    .children(content)
+                    .child(div().flex_none().h(self.reveal_space)),
+            )
+            .vertical_scrollbar(&self.body_scroll)
+    }
+
+    // Nothing else moves while the service reads the repository.
+    pub(super) fn preparing_bar(&self, cx: &Context<Self>) -> Option<Div> {
+        self.preparing.then(|| {
+            h_flex()
+                .flex_none()
+                .gap_2()
+                .px_4()
+                .py_2()
+                .bg(ui::well())
+                .text_sm()
+                .text_color(ui::fg())
+                .debug_selector(|| "workflow-preparing".into())
+                .child(ui::spinner(gpui_kit::component::Size::Small, ui::info()))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(text(cx, "workflows.implPreparing")),
+                )
+        })
+    }
+}
+
 impl Render for WorkflowsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.session.is_some() {
+            return self.render_session(window, cx).into_any_element();
+        }
         let (backdrop, panel) = ui::workspace_screen(None);
         let header = ui::screen_header()
             .child(
@@ -639,10 +901,13 @@ impl Render for WorkflowsView {
             );
         let panel = panel.w_full().max_w(rems(52.)).h_full().child(header);
         if let Some(editor) = &self.editor {
-            return backdrop.occlude().child(ui::pop_in(
-                "workflows-screen",
-                panel.child(self.editor_body(editor, cx)),
-            ));
+            return backdrop
+                .occlude()
+                .child(ui::pop_in(
+                    "workflows-screen",
+                    panel.child(self.editor_body(editor, cx)),
+                ))
+                .into_any_element();
         }
         let mut detail = None;
         let mut footer = None;
@@ -651,50 +916,10 @@ impl Render for WorkflowsView {
             .gap_3()
             .p_4()
             .text_sm()
-            .text_color(ui::fg());
-        if let Some(error) = self.failure.as_ref().map(|f| &f.1).or_else(|| {
-            self.poll_error.as_ref().filter(|_| {
-                !self
-                    .page
-                    .as_ref()
-                    .and_then(|p| p.detail.as_ref())
-                    .is_some_and(|(s, _)| self.selected.as_ref() == Some(&s.id))
-            })
-        }) {
-            let retry = ActionButton::new("retry")
-                .small()
-                .label(text(cx, "workflows.retry"))
-                .on_click(cx.listener(|view, event: &ClickEvent, window, cx| {
-                    if event.click_count() > 1 {
-                        return;
-                    }
-                    view.send(None, window, cx);
-                }));
-            body = body
-                .child(message(error, cx))
-                .child(
-                    h_flex()
-                        .gap_2()
-                        .child(retry)
-                        .when(self.failure.is_some(), |row| {
-                            row.child(
-                                ActionButton::new("dismiss")
-                                    .small()
-                                    .label(text(cx, "workflows.dismiss"))
-                                    .on_click(cx.listener(|view, _, _, cx| {
-                                        view.failure = None;
-                                        cx.notify();
-                                    })),
-                            )
-                        }),
-                );
-        }
-        self.prepare_implementation_launcher(window, cx);
-        self.prepare_optimization_launcher(window, cx);
+            .text_color(ui::fg())
+            .children(self.trouble(cx));
+        self.prepare_launchers(window, cx);
         if let Some(page) = &self.page {
-            self.forms
-                .entry(page.form_key())
-                .or_insert_with(|| form::Form::new(&page.template, &self.workspace, window, cx));
             let active = !page.runs.is_empty()
                 && page.detail.as_ref().is_some_and(|(s, _)| {
                     matches!(
@@ -747,67 +972,7 @@ impl Render for WorkflowsView {
                 .overflow_y_scroll()
                 .track_scroll(&self.runs_scroll);
             for (i, run) in page.runs.iter().enumerate() {
-                let id = run.id.clone();
-                let row_id = run.id.clone();
-                let template = run.template.as_deref().map(|name| {
-                    let id = run.id.clone();
-                    div()
-                        .debug_selector(move || format!("run-template-{id}"))
-                        .min_w_0()
-                        .max_w(rems(10.))
-                        .truncate()
-                        .text_xs()
-                        .text_color(ui::muted())
-                        .child(literal(name.lines().next().unwrap_or_default()))
-                });
-                // Listed under its optimization, and never waiting for you.
-                let child = run.parent_run_id.is_some();
-                let mark = child.then(|| {
-                    let id = run.id.clone();
-                    div()
-                        .debug_selector(move || format!("run-child-{id}"))
-                        .flex_none()
-                        .pl_4()
-                        .text_color(ui::muted())
-                        .child("↳")
-                });
-                let shown = if child && run.status == "waiting_approval" {
-                    "running"
-                } else {
-                    run.status.as_str()
-                };
-                let row = ui::option_row(("run", i), self.selected.as_ref() == Some(&id))
-                    .debug_selector(move || format!("run-{row_id}"))
-                    .aria_label(literal(&run.goal))
-                    .flex_none()
-                    .children(mark)
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            // One line, so that every row has the same height.
-                            .child(literal(run.goal.lines().next().unwrap_or_default())),
-                    )
-                    .children(template)
-                    .child(
-                        if run.status == "cancelled" && self.optimization.dropped(&run.id) {
-                            dropped_chip(format!("run-dropped-{}", run.id), cx)
-                        } else {
-                            status(
-                                shown,
-                                page.detail
-                                    .as_ref()
-                                    .map(|(s, _)| s)
-                                    .filter(|s| s.id == run.id && s.run.status == run.status),
-                                run.node.as_deref(),
-                                cx,
-                            )
-                        },
-                    )
-                    .on_click(cx.listener(move |view, _, _, cx| view.open_run(id.clone(), cx)))
-                    .test_support();
-                runs = runs.child(row);
+                runs = runs.child(self.run_row(page, i, run, cx));
             }
             body = body.child(
                 div()
@@ -819,137 +984,34 @@ impl Render for WorkflowsView {
             if page.runs.is_empty() {
                 body = body.child(text(cx, "workflows.empty"));
             }
-            if let Some((snapshot, events)) = &page.detail
-                && self.selected.as_ref() == Some(&snapshot.id)
-            {
-                // Keep selection and scroll across polls, even when the sequence advances.
-                let run = &snapshot.run;
-                let changed = self.last_run.as_ref().is_some_and(|(id, status, node)| {
-                    id == &snapshot.id && (status != &run.status || node != &run.node)
-                });
-                if changed || self.reveal_detail {
-                    self.reveal_space = px(0.);
-                }
-                self.last_run = Some((snapshot.id.clone(), run.status.clone(), run.node.clone()));
-                let form = &self.forms[&page.form_key()];
-                let typing = self.goal.read(cx).focus_handle(cx).is_focused(window)
-                    || form
-                        .repository
-                        .iter()
-                        .chain(&form.base)
-                        .chain(&form.branch)
-                        .chain(&form.fields)
-                        .any(|f| f.read(cx).focus_handle(cx).is_focused(window))
-                    || self
-                        .planning
-                        .fields
-                        .iter()
-                        .any(|(f, _)| f.read(cx).focus_handle(cx).is_focused(window))
-                    || self.implementation.typing(
-                        snapshot.offer().is_some() || snapshot.question().is_some(),
-                        window,
-                        cx,
-                    )
-                    || self.optimization.typing(
-                        snapshot.pick_list().is_some()
-                            || snapshot.opt_offer().is_some()
-                            || snapshot.opt_question().is_some_and(|q| q.kind == "unclean"),
-                        window,
-                        cx,
-                    )
-                    || self.pr.fix.as_ref().is_some_and(|f| {
-                        [&f.checks, &f.setup]
-                            .iter()
-                            .any(|f| f.read(cx).focus_handle(cx).is_focused(window))
-                            || f.place.host.read(cx).focus_handle(cx).is_focused(window)
-                    });
-                let reveal_now = changed
-                    && !typing
-                    && !self.reveal_detail
-                    && (matches!(run.status.as_str(), "waiting_approval" | "paused")
-                        // A finished Implementation run, benchmark run or
-                        // Local review opens with its result.
-                        || run.status == "completed"
-                            && (!snapshot.implementation.is_null()
-                                || !snapshot.optimization.is_null()
-                                || snapshot.local()));
-                self.pr.prepare(snapshot, window, cx);
-                self.planning.prepare(snapshot, window, cx);
-                self.implementation.prepare(snapshot, window, cx);
-                self.optimization.prepare(snapshot, window, cx);
-                let drafts = if snapshot.reviewing() {
-                    Default::default()
-                } else {
-                    publication::drafts(snapshot, cx)
-                };
-                self.artifacts.retain(|name, state| {
-                    drafts
-                        .get(name)
-                        .is_some_and(|body| state.read(cx).text() == body.as_str())
-                });
-                for (name, body) in &drafts {
-                    self.artifacts.entry(name.clone()).or_insert_with(|| {
-                        cx.new(|cx| {
-                            TextareaState::new(window, cx)
-                                .auto_grow(1, 10)
-                                .default_value(body.clone())
-                        })
-                    });
-                }
-                detail = Some(
-                    div()
-                        .flex_none()
-                        .min_h(relative(1.))
-                        .px_4()
-                        .pb_4()
-                        .text_sm()
-                        .text_color(ui::fg())
-                        .child(self.detail(snapshot, events, reveal_now, cx)),
-                );
-                footer = Some(self.footer(snapshot, cx));
-            }
         } else if self.poll_error.is_none() {
             body = body.child(text(cx, "workflows.loading"));
         }
-        let content = div()
-            .relative()
-            .flex_1()
-            .min_h_0()
-            .child(
-                v_flex()
-                    .id("workflows-body")
-                    .debug_selector(|| "workflows-body".into())
-                    .size_full()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.body_scroll)
-                    .child(body)
-                    .children(detail)
-                    .child(div().flex_none().h(self.reveal_space)),
-            )
-            .vertical_scrollbar(&self.body_scroll);
-        // Nothing else moves while the service reads the repository.
-        let preparing = self.preparing.then(|| {
-            h_flex()
-                .flex_none()
-                .gap_2()
-                .px_4()
-                .py_2()
-                .bg(ui::well())
-                .text_sm()
-                .text_color(ui::fg())
-                .debug_selector(|| "workflow-preparing".into())
-                .child(ui::spinner(gpui_kit::component::Size::Small, ui::info()))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .child(text(cx, "workflows.implPreparing")),
-                )
-        });
-        let panel = panel.children(preparing).child(content).children(footer);
+        if let Some(reveal_now) = self.prepare_detail(window, cx)
+            && let Some(page) = &self.page
+            && let Some((snapshot, events)) = &page.detail
+        {
+            detail = Some(
+                div()
+                    .flex_none()
+                    .min_h(relative(1.))
+                    .px_4()
+                    .pb_4()
+                    .text_sm()
+                    .text_color(ui::fg())
+                    .child(self.detail(snapshot, events, reveal_now, cx)),
+            );
+            footer = Some(self.footer(snapshot, cx));
+        }
+        let content = self.scroller([body].into_iter().chain(detail).collect());
+        let panel = panel
+            .children(self.preparing_bar(cx))
+            .child(content)
+            .children(footer);
         backdrop
             .occlude()
             .child(ui::pop_in("workflows-screen", panel))
+            .into_any_element()
     }
 }
 
@@ -960,6 +1022,10 @@ mod tests {
 
     mod review_tests {
         include!("review_tests.rs");
+    }
+
+    mod session_tests {
+        include!("session_tests.rs");
     }
 
     mod implementation_tests {

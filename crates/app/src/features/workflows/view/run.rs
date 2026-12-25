@@ -3,12 +3,17 @@ use gentle_core::workflows::name_runs;
 use gentle_core::workflows::{field, list};
 
 /// Implementation and benchmark runs have their own progress and questions.
-fn drives_itself(s: &Snapshot) -> bool {
+pub(in crate::features::workflows) fn drives_itself(s: &Snapshot) -> bool {
     !s.implementation.is_null() || !s.optimization.is_null()
 }
 
 impl WorkflowsView {
-    fn progress(&self, s: &Snapshot, events: &[Event], cx: &App) -> Div {
+    pub(in crate::features::workflows) fn progress(
+        &self,
+        s: &Snapshot,
+        events: &[Event],
+        cx: &App,
+    ) -> Div {
         let done = s.done(events);
         let mut row = h_flex()
             .flex_wrap()
@@ -70,17 +75,40 @@ impl WorkflowsView {
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(literal(&s.run.goal)),
                     )
-                    .child(
-                        if s.run.status == "cancelled" && self.optimization.dropped(&s.id) {
-                            dropped_chip("workflow-dropped".into(), cx)
-                        } else {
-                            status(&s.run.status, Some(s), None, cx)
-                        },
-                    ),
+                    .child(self.run_chip(s, cx)),
             )
             .when(!drives_itself(s), |header| {
                 header.child(self.progress(s, events, cx))
             });
+        ui::card()
+            .debug_selector(|| "workflow-detail".into())
+            .p_3()
+            .gap_3()
+            .flex_none()
+            .min_w_0()
+            .relative()
+            .when(self.reveal_detail, |card| card.child(self.reveal(None, cx)))
+            .child(header)
+            .child(self.now_card(s, reveal_now, cx))
+            .child(self.results(s, cx))
+            .children(self.details_block(s, events, cx))
+    }
+
+    pub(in crate::features::workflows) fn run_chip(&self, s: &Snapshot, cx: &App) -> Div {
+        if s.run.status == "cancelled" && self.optimization.dropped(&s.id) {
+            dropped_chip("workflow-dropped".into(), cx)
+        } else {
+            status(&s.run.status, Some(s), None, cx)
+        }
+    }
+
+    /// What the run does or asks now.
+    pub(in crate::features::workflows) fn now_card(
+        &self,
+        s: &Snapshot,
+        reveal_now: bool,
+        cx: &Context<Self>,
+    ) -> Div {
         let mut now = v_flex()
             .gap_2()
             .min_w_0()
@@ -203,11 +231,26 @@ impl WorkflowsView {
         if !s.optimization.is_null() {
             now = now.child(self.optimization_card(s, cx));
         }
+        now
+    }
+
+    /// What the steps produced.
+    pub(in crate::features::workflows) fn results(&self, s: &Snapshot, cx: &Context<Self>) -> Div {
         let mut results = self.proposal(v_flex().min_w_0().gap_2(), s, cx);
         if !s.run.template.planning {
             results = self.drafts(results, s);
         }
-        let details = ActionButton::new("workflow-details")
+        results
+    }
+
+    /// The collapsed history, attempts and events: its toggle, then them.
+    pub(in crate::features::workflows) fn details_block(
+        &self,
+        s: &Snapshot,
+        events: &[Event],
+        cx: &Context<Self>,
+    ) -> Vec<Div> {
+        let toggle = ActionButton::new("workflow-details")
             .small()
             .ghost()
             .debug_selector(|| "workflow-details".into())
@@ -221,21 +264,11 @@ impl WorkflowsView {
                 v.details_open = !v.details_open;
                 cx.notify();
             }));
-        ui::card()
-            .debug_selector(|| "workflow-detail".into())
-            .p_3()
-            .gap_3()
-            .flex_none()
-            .min_w_0()
-            .relative()
-            .when(self.reveal_detail, |card| card.child(self.reveal(None, cx)))
-            .child(header)
-            .child(now)
-            .child(results)
-            .child(h_flex().child(details))
-            .when(self.details_open, |card| {
-                card.child(self.details(s, events, cx))
-            })
+        let mut block = vec![h_flex().child(toggle)];
+        if self.details_open {
+            block.push(self.details(s, events, cx));
+        }
+        block
     }
 
     fn drafts(&self, mut card: Div, s: &Snapshot) -> Div {

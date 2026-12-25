@@ -1172,6 +1172,8 @@ impl Workspace {
             agent,
             terminal,
             resume,
+            // Workflows run on this computer only.
+            workflows: None,
         };
         self.open_add_menu(ADD_MENU, position, actions, window, cx);
         self.machine_spaces.add_menu = Some((machine.to_owned(), root.to_owned()));

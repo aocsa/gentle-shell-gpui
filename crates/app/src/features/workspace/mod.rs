@@ -37,6 +37,7 @@ use crate::features::settings::{SettingsEvent, SettingsView};
 use crate::features::tower::TowerView;
 use crate::features::usage::{UsageEvent, UsageView};
 use crate::features::welcome::{WelcomeEvent, WelcomeView};
+use crate::features::workflows::{Changed, WorkflowsView};
 use crate::features::workspaces::{
     self, Badge, LayoutPreset, LayoutProfiles, LayoutTool, SavedPane, SavedState, SavedTab,
     SavedWorkspace, TabLayout, ToolPlacement,
@@ -80,6 +81,9 @@ mod view;
 mod which_key;
 #[cfg(test)]
 pub(crate) use view::tests::isolated as isolate_test_homes;
+#[cfg(test)]
+#[path = "tests/workflow_sessions.rs"]
+mod workflow_session_tests;
 #[cfg(all(test, unix))]
 pub(crate) use view::tests::{isolated_with_shell, settings_capture_window};
 
@@ -196,7 +200,7 @@ enum Overlay {
     Docs(Entity<DocsView>),
     Settings(Entity<SettingsView>),
     Profiles(Entity<ProfilesView>),
-    Workflows(Entity<crate::features::workflows::WorkflowsView>),
+    Workflows(Entity<WorkflowsView>),
     Review(Entity<ReviewView>),
     Onboarding(Entity<OnboardingView>),
     Welcome(Entity<WelcomeView>),
@@ -238,6 +242,12 @@ struct Pane {
 }
 
 impl Pane {
+    fn workflow_view(&self) -> Option<Entity<WorkflowsView>> {
+        (self.item.kind == PaneKind::Workflow)
+            .then(|| self.item.view.clone().downcast().ok())
+            .flatten()
+    }
+
     fn terminal_view(&self) -> Option<Entity<crate::features::terminal::TerminalView>> {
         (self.item.kind == PaneKind::Terminal)
             .then(|| self.item.view.clone().downcast().ok())
@@ -269,10 +279,14 @@ impl Pane {
     /// Re-read the title and activity; whether any changed.
     fn sync_chrome(&mut self, cx: &App) -> bool {
         let title = (self.item.title)(cx);
-        let (running, needs_you, todo) = self.session.as_ref().map_or((false, false, None), |s| {
-            let s = s.read(cx);
-            (s.is_running(), s.needs_you(), s.todo_brief(cx))
-        });
+        let (mut running, mut needs_you, todo) =
+            self.session.as_ref().map_or((false, false, None), |s| {
+                let s = s.read(cx);
+                (s.is_running(), s.needs_you(), s.todo_brief(cx))
+            });
+        if let Some(workflow) = self.workflow_view() {
+            (running, needs_you) = workflow.read(cx).session_state();
+        }
         let changed = title != self.title
             || running != self.running
             || needs_you != self.needs_you

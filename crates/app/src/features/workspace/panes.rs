@@ -408,6 +408,44 @@ impl Workspace {
         }
     }
 
+    /// A workflow session of the folder `cwd`, bound to `run` when it was
+    /// saved with one. `resume` lists runs instead of starting one.
+    pub(super) fn new_workflow_pane(
+        &mut self,
+        cwd: PathBuf,
+        run: Option<String>,
+        title: Option<String>,
+        resume: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> PaneId {
+        let root = cwd.to_str().unwrap_or_default().to_owned();
+        let view = cx.new(|cx| {
+            let mut view = WorkflowsView::session(root, run, resume, window, cx);
+            view.set_saved_title(title);
+            view
+        });
+        // The run it is bound to is saved as soon as the person picks it.
+        let bound = cx.subscribe(&view, |this, _, _: &Changed, cx| {
+            this.refresh_titles(cx);
+            this.schedule_save(cx);
+        });
+        let focus = view.focus_handle(cx);
+        let title_view = view.clone();
+        let item = PaneItem {
+            kind: PaneKind::Workflow,
+            view: view.into(),
+            focus,
+            title: Rc::new(move |cx: &App| title_view.read(cx).session_title(cx).into()),
+            unsaved: None,
+        };
+        let id = self.register_built_pane(item, cwd, None, cx);
+        if let Some(pane) = self.panes.get_mut(&id) {
+            pane._subscriptions.push(bound);
+        }
+        id
+    }
+
     /// A terminal or history (`target` = folder), file (`target` = file) or
     /// canvas (`target` = its file, or a folder for a new one) pane from the
     /// registered factory; a notice when there is none.
@@ -437,7 +475,7 @@ impl Workspace {
             PaneKind::History => factories.history,
             PaneKind::Canvas => factories.canvas,
             PaneKind::Tower => factories.tower,
-            PaneKind::Agent | PaneKind::Browser => None,
+            PaneKind::Agent | PaneKind::Browser | PaneKind::Workflow => None,
         };
         let Some(factory) = factory else {
             window.push_notification(
@@ -849,6 +887,9 @@ impl Workspace {
             // starts shown agents after the new tab has been inserted.
             PaneKind::Agent => Some(self.new_agent_pane(target, prompt, resume, false, window, cx)),
             PaneKind::Browser => None, // Only an existing stage can become a browser pane.
+            PaneKind::Workflow => {
+                Some(self.new_workflow_pane(target, None, None, false, window, cx))
+            }
             PaneKind::Terminal
             | PaneKind::File
             | PaneKind::History
@@ -903,6 +944,18 @@ impl Workspace {
         };
         let id = match saved.kind {
             PaneKind::Browser => return None,
+            // Its folder and run stay as saved: no other one stands in.
+            PaneKind::Workflow => {
+                let (run, title) = (saved.run.clone(), saved.title.clone());
+                return Some(self.new_workflow_pane(
+                    saved.cwd.clone(),
+                    run,
+                    title,
+                    false,
+                    window,
+                    cx,
+                ));
+            }
             PaneKind::Agent => {
                 let resume = saved.session.clone().filter(|path| {
                     // WSL reports a distro path, not a path Windows can check.
@@ -1735,6 +1788,8 @@ impl Workspace {
             .into_iter()
             .filter_map(|id| self.panes.get(&id))
             .filter(|p| p.running || p.needs_you)
+            // Closing a workflow session never stops its run.
+            .filter(|p| p.item.kind != PaneKind::Workflow)
             .filter(|p| {
                 p.session
                     .as_ref()
@@ -2588,6 +2643,7 @@ mod tests {
                     session: None,
                     title: None,
                     served: None,
+                    run: None,
                 }),
                 pinned: false,
                 focused: 0,
@@ -2851,6 +2907,7 @@ mod tests {
             session: Some(conversation),
             title: Some("Saved conversation".into()),
             served: None,
+            run: None,
         };
         let space = Space::new("shop".into(), std::env::temp_dir());
         with_workspace(cx, vec![space], 0, move |workspace, window, cx| {
@@ -2878,6 +2935,7 @@ mod tests {
             session: Some(conversation),
             served: None,
             title: None,
+            run: None,
         };
         let space = Space::new("shop".into(), root.clone());
         with_workspace(cx, vec![space], 0, move |workspace, window, cx| {
