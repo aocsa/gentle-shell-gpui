@@ -548,7 +548,7 @@ fn a_waiting_run_is_listed_first_and_selected_on_opening(cx: &mut TestAppContext
     ]);
     let (view, cx) = open(cx);
     assert_eq!(selected(&view, cx), "w");
-    let tops = ["run-w", "run-v", "run-r", "run-c", "run-p"].map(|id| bounds(cx, id).top());
+    let tops = ["run-w", "run-v", "run-p", "run-r", "run-c"].map(|id| bounds(cx, id).top());
     assert!(tops.windows(2).all(|pair| pair[0] < pair[1]), "{tops:?}");
 }
 
