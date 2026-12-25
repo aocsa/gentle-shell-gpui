@@ -448,3 +448,81 @@ fn a_failing_ssh_never_reaches_this_machines_service() {
     );
     assert_eq!(asked.get(), 1);
 }
+
+fn run(bridges: &Bridges, target: &Target, method: &str, run: &str) -> Result<Value, CallError> {
+    bridges.call_on(target, method, json!({"id":run}))
+}
+
+/// Larger than a pipe holds, so writing it blocks on a silent bridge.
+fn big(bridges: &Bridges, target: &Target) -> Result<Value, CallError> {
+    bridges.call_on(
+        target,
+        "templates.publish",
+        json!({"x":"a".repeat(400 * 1024)}),
+    )
+}
+
+#[test]
+fn an_answer_after_the_timeout_reaches_nobody_else() {
+    let fake = Fake::new(
+        r#"hello; next; a=$id; echo noise; sleep 1.5; answer "$a" '"result":"late-a"'; next; answer "$id" '"result":"b"'; next"#,
+    );
+    let bridges = fake.bridges(|l| l.answer = Duration::from_secs(1));
+    let target = host("box");
+    assert_eq!(
+        run(&bridges, &target, "runs.resume", "a"),
+        remote(Failure::Lost)
+    );
+    assert_eq!(run(&bridges, &target, "runs.get", "b"), Ok(json!("b")));
+    assert_eq!((fake.pids().len(), fake.requests()), (1, 2));
+}
+
+#[test]
+fn a_blocked_write_is_lost_and_the_queued_one_is_not_sent() {
+    let fake = Fake::new("hello; exec sleep 30");
+    let bridges = fake.bridges(|l| l.answer = Duration::from_secs(2));
+    let target = host("box");
+    std::thread::scope(|scope| {
+        let a = scope.spawn(|| big(&bridges, &target));
+        std::thread::sleep(Duration::from_millis(400));
+        let b = scope.spawn(|| run(&bridges, &target, "runs.get", "b"));
+        assert_eq!(a.join().unwrap(), remote(Failure::Lost));
+        assert_eq!(
+            b.join().unwrap(),
+            remote(Failure::Unreachable(String::new()))
+        );
+    });
+    assert_eq!(fake.pids().len(), 1);
+    until("stuck ssh ended", || gone(fake.pids()[0]));
+}
+
+#[test]
+fn closing_during_a_blocked_write_does_not_deadlock() {
+    let fake = Fake::new("hello; exec sleep 30");
+    let bridges = fake.bridges(|_| {});
+    let target = host("box");
+    let start = Instant::now();
+    std::thread::scope(|scope| {
+        let a = scope.spawn(|| big(&bridges, &target));
+        std::thread::sleep(Duration::from_millis(400));
+        let b = scope.spawn(|| run(&bridges, &target, "implementation.approve", "b"));
+        std::thread::sleep(Duration::from_millis(400));
+        bridges.close();
+        assert_eq!(a.join().unwrap(), remote(Failure::Lost));
+        assert_eq!(
+            b.join().unwrap(),
+            remote(Failure::Unreachable(String::new()))
+        );
+    });
+    assert!(start.elapsed() < Duration::from_secs(4));
+    assert!(gone(fake.pids()[0]));
+}
+
+#[test]
+fn a_partial_write_is_lost_and_not_resent() {
+    let fake = Fake::new(r#"hello; head -c 10 > "$dir/partial"; exit 255"#);
+    let bridges = fake.bridges(|_| {});
+    assert_eq!(big(&bridges, &host("box")), remote(Failure::Lost));
+    std::thread::sleep(Duration::from_millis(700));
+    assert_eq!(fake.pids().len(), 1);
+}
