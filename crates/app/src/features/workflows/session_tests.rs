@@ -1,6 +1,8 @@
 use super::{Error, WorkflowsView, json};
 use crate::platform::workflows::fake;
-use gpui_kit::{Entity, Modifiers, TestAppContext, VisualTestContext, px, size};
+use gpui_kit::{
+    AppContext as _, Entity, Focusable as _, Modifiers, TestAppContext, VisualTestContext, px, size,
+};
 use serde_json::Value;
 use std::{cell::RefCell, rc::Rc, time::Duration};
 
@@ -278,7 +280,9 @@ fn a_new_workflow_session_starts_only_in_its_own_workspace(cx: &mut TestAppConte
     type_in(cx, other.0.to_str().unwrap().into());
     click(cx, "start-ready");
     assert!(service.borrow().created.is_empty());
-    assert!(cx.debug_bounds("session-elsewhere").is_some());
+    let refused = cx.debug_bounds("session-elsewhere").expect("the refusal");
+    let icon = cx.debug_bounds("notice-icon-warning").expect("its icon");
+    assert!(refused.contains(&icon.center()), "{refused:?} {icon:?}");
     assert_eq!(bound(&view, cx), None);
 
     type_in(cx, root.clone());
@@ -418,4 +422,59 @@ fn a_narrow_header_keeps_the_progress_toggle_at_a_large_interface(cx: &mut TestA
         assert!(title.size.width >= px(rem * 4.), "{rem} {width}: {title:?}");
         assert!(title.right() <= px(width), "{rem} {width}: {title:?}");
     }
+}
+
+#[gpui_kit::test]
+fn new_and_resume_are_chosen_from_the_keyboard(cx: &mut TestAppContext) {
+    let dir = crate::TestDir::new();
+    let root = dir.0.to_str().unwrap().to_owned();
+    let service = serve(vec![run("a", Some(&root))]);
+    cx.update(gpui_kit::init);
+    let built = Rc::new(RefCell::new(None));
+    let slot = built.clone();
+    let opening = cx.update(|cx| {
+        gpui_kit::open_window(gpui_kit::WindowOptions::default(), cx, move |window, cx| {
+            let view =
+                cx.new(|cx| WorkflowsView::session(root.clone(), None, false, window, cx));
+            *slot.borrow_mut() = Some(view.clone());
+            view
+        })
+    });
+    let (handle, _) = cx.foreground_executor().block_test(opening).unwrap();
+    let view: Entity<WorkflowsView> = built.borrow().clone().unwrap();
+    let mut cx = VisualTestContext::from_window(handle, cx);
+    let cx = &mut cx;
+    cx.simulate_resize(size(px(1200.), px(1400.)));
+    settle(cx);
+    cx.update(|window, cx| view.focus_handle(cx).focus(window, cx));
+    settle(cx);
+    let title = |cx: &mut VisualTestContext| view.read_with(cx, |v, cx| v.session_title(cx));
+    let (new, resume) = cx.update(|_, cx| {
+        let text = crate::shared::language::text;
+        (
+            text(cx, "workflows.session.new"),
+            text(cx, "workflows.session.resume"),
+        )
+    });
+    assert_eq!(title(cx), new);
+
+    // Tab reaches the control, and → chooses Resume.
+    for _ in 0..4 {
+        cx.simulate_keystrokes("tab");
+        settle(cx);
+        cx.simulate_keystrokes("right");
+        settle(cx);
+        if title(cx) == resume {
+            break;
+        }
+    }
+    assert_eq!(title(cx), resume);
+    cx.simulate_keystrokes("right");
+    settle(cx);
+    assert_eq!(title(cx), resume);
+    cx.simulate_keystrokes("left");
+    settle(cx);
+    assert_eq!(title(cx), new);
+    assert_eq!(bound(&view, cx), None);
+    only_reads(&service);
 }

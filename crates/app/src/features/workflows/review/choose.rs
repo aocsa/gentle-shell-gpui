@@ -1,22 +1,6 @@
 use super::super::session::{Choice, choice_card, choose_all};
 use super::*;
 
-/// An empty box shows that several rows can be picked.
-pub(in crate::features::workflows) fn pick_box(selected: bool) -> Div {
-    h_flex()
-        .size(rems(1.))
-        .flex_none()
-        .justify_center()
-        .rounded_sm()
-        .border_1()
-        .border_color(ui::muted())
-        .when(selected, |d| {
-            d.child(gpui_kit::component::Icon::new(
-                gpui_kit::assets::IconName::Check,
-            ))
-        })
-}
-
 impl Review {
     /// Pull requests withhold possible secrets; a Local review also withholds
     /// what agents cannot read as text.
@@ -85,7 +69,7 @@ impl Review {
         let row = ui::option_row(SharedString::from(id.clone()), selected)
             .debug_selector(move || id)
             .aria_label(format!("{label} · {focus}"))
-            .child(pick_box(selected))
+            .child(ui::checkbox_box(selected))
             .child(
                 v_flex()
                     .flex_1()

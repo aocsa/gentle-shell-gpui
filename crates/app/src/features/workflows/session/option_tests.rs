@@ -188,6 +188,8 @@ fn the_notice_about_commands_is_in_the_dock(cx: &mut TestAppContext) {
     let dock = cx.debug_bounds("session-dock").unwrap();
     let notice = cx.debug_bounds("session-notice").expect("the notice");
     assert!(dock.contains(&notice.center()), "{dock:?} {notice:?}");
+    let icon = cx.debug_bounds("notice-icon-warning").expect("its icon");
+    assert!(notice.contains(&icon.center()), "{notice:?} {icon:?}");
     hidden(cx, &["opt-access"]);
     // Also while there is nothing to decide, and not once it ended.
     service.borrow_mut().run = edit(optimization("running", "build", json!({})), |run| {
@@ -752,4 +754,18 @@ fn the_reviewers_step_is_headed_in_words(cx: &mut TestAppContext) {
     assert_eq!(heading(gate()).as_deref(), Some("Check"));
     assert_eq!(heading(picking()), None);
     drop(service);
+}
+
+#[gpui_kit::test]
+fn a_choice_uses_the_apps_checkbox(cx: &mut TestAppContext) {
+    let service = serve(picking());
+    let (_, cx) = open(cx);
+    let card = bounds(cx, "opt-proposal-p1");
+    let empty = bounds(cx, "checkbox-off");
+    hidden(cx, &["checkbox-on"]);
+    assert_eq!(empty.size, size(px(16.), px(16.)));
+    click(cx, "opt-proposal-p1");
+    let checked = bounds(cx, "checkbox-on");
+    assert!(card.contains(&checked.center()), "{card:?} {checked:?}");
+    assert!(sent(&service).is_empty());
 }

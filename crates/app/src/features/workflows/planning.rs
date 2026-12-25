@@ -349,7 +349,7 @@ impl WorkflowsView {
                             .w_full(),
                     ),
                 );
-            let level = ui::tab_stop(ui::segmented(
+            let level = ui::segmented_keys(
                 "topic-level",
                 fill(cx, "workflows.session.levelOf", &n),
                 &[text(cx, "workflows.simple"), text(cx, "workflows.complex")],
@@ -361,16 +361,7 @@ impl WorkflowsView {
                         _ = weak.update(cx, |view, cx| view.set_level(i, complex, cx));
                     }
                 },
-            ))
-            .on_key_down(cx.listener(move |view, event: &KeyDownEvent, _, cx| {
-                let complex = match event.keystroke.key.as_str() {
-                    "left" => false,
-                    "right" => true,
-                    _ => return,
-                };
-                view.set_level(i, complex, cx);
-                cx.stop_propagation();
-            }));
+            );
             // One row; in a narrow pane the level goes under the name.
             let row = h_flex()
                 .flex_wrap()

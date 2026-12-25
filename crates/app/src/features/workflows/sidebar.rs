@@ -7,7 +7,6 @@ use super::*;
 use crate::shared::{button::ActionButton, language::text, ui};
 use gentle_core::workflows::{field, list, literal, review::comments, sidebar::*};
 use gpui_kit::assets::IconName;
-use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{Icon, Selectable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 
@@ -473,7 +472,12 @@ impl WorkflowsView {
             .relative()
             .debug_selector(|| "session-rail".into())
             .child(panel)
-            .vertical_scrollbar(&self.sidebar.scroll)
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .child(ui::scrollbar(&self.sidebar.scroll)),
+            )
     }
 
     fn sidebar_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {

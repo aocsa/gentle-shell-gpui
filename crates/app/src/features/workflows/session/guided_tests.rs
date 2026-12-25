@@ -1045,3 +1045,16 @@ fn the_dock_says_what_an_answer_does_only_where_the_run_does(cx: &mut TestAppCon
     );
     drop(service);
 }
+
+#[gpui_kit::test]
+fn a_lost_connection_is_a_warning_with_its_icon(cx: &mut TestAppContext) {
+    let service = serve(gate());
+    let (_, cx) = open(cx);
+    hidden(cx, &["notice-icon-warning"]);
+    service.borrow_mut().offline = true;
+    settle(cx);
+    let notice = cx.debug_bounds("workflow-connection").expect("the notice");
+    let icon = cx.debug_bounds("notice-icon-warning").expect("its icon");
+    assert!(notice.contains(&icon.center()), "{notice:?} {icon:?}");
+    assert!(sent(&service).is_empty());
+}

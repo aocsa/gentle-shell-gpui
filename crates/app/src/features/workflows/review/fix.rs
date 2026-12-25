@@ -1,7 +1,6 @@
 //! Fix rounds in a Local review: the form that starts one, and what the
 //! service says about each. Nothing here claims more than that.
 use super::super::session::{Choice, Look, Reader, choice_card, choose_all, code};
-use super::choose::pick_box;
 use super::*;
 use crate::features::workflows::implementation::{
     CheckPlace, check_place_field, commands_field, commands_missing, textarea,
@@ -313,7 +312,7 @@ impl WorkflowsView {
                             .when(selected, |mark| {
                                 mark.debug_selector(move || format!("fix-selected-{id}"))
                             })
-                            .child(pick_box(selected)),
+                            .child(ui::checkbox_box(selected)),
                     )
                     .child(div().flex_1().min_w_0().child(title))
                     .on_click(cx.listener(move |v, event: &ClickEvent, _, cx| {

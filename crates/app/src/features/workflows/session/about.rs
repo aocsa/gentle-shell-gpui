@@ -6,7 +6,7 @@ use crate::shared::{button::ActionButton, language::text, ui};
 use gentle_core::workflows::{list, literal, sidebar::result_key};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::notification::Notification;
-use gpui_kit::component::{Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::{Icon, WindowExt as _, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 
 /// One labelled fact of a run.
@@ -136,34 +136,7 @@ impl WorkflowsView {
             .as_ref()
             .is_some_and(|session| session.thread.open("about", false));
         let title = text(cx, "workflows.session.about");
-        let fold = ui::tab_stop(h_flex().id("about-fold"))
-            .debug_selector(|| "about-fold".into())
-            .role(Role::Button)
-            .aria_label(title.clone())
-            .aria_expanded(open)
-            .gap_1()
-            .rounded_md()
-            .border_1()
-            .border_color(transparent_black())
-            .cursor_pointer()
-            .text_color(ui::muted())
-            .hover(|s| s.bg(ui::surface_hover()))
-            .child(
-                Icon::new(if open {
-                    IconName::ChevronDown
-                } else {
-                    IconName::ChevronRight
-                })
-                .xsmall(),
-            )
-            .child(title)
-            .on_click(cx.listener(|view, _, _, cx| {
-                if let Some(session) = &mut view.session {
-                    session.thread.toggle("about");
-                    cx.notify();
-                }
-            }))
-            .test_support();
+        let fold = self.fold_line("about-fold".into(), "about".into(), title, open, cx);
         v_flex()
             .flex_none()
             .min_w_0()

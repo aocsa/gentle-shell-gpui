@@ -19,7 +19,6 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::activity::{ChipPopoverOptions, chip_popover};
-use super::dialogs::checkbox_box;
 use super::session_details::{DetailsText, context_metrics, render_session_details};
 use super::{COMPOSER_MAX, FileStrip, NARROW, TINY, file_tile, image_tile, number_badge};
 use crate::features::session::attachments::{self, PastedText};
@@ -308,7 +307,7 @@ impl SessionView {
                     .text_size(rems(12. / 16.))
                     .text_color(ui::fg())
                     .when(auto.is_none() || !ready, |d| d.opacity(0.5))
-                    .child(checkbox_box(auto.unwrap_or(false)))
+                    .child(ui::checkbox_box(auto.unwrap_or(false)))
                     .child(auto_compact)
                     .when_some(auto.filter(|_| ready), |d, enabled| {
                         d.on_click(move |_, _, cx| {

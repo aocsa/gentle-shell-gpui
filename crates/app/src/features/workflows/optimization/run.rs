@@ -760,7 +760,7 @@ impl WorkflowsView {
                 div()
                     .flex_none()
                     .when(selected, |d| d.debug_selector(move || mark))
-                    .child(super::super::review::pick_box(selected)),
+                    .child(ui::checkbox_box(selected)),
             )
             .child(
                 v_flex()

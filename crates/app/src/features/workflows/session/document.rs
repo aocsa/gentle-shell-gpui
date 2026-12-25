@@ -122,7 +122,19 @@ impl Reader {
             .style(style(cx))
             .list_style(ui::prose_list_style())
             .image_source(|_| no_image())
-            .on_link_click(open_link);
+            .on_link_click(open_link)
+            .code_block_actions(move |block, _, cx| {
+                let header = ui::native_code_header(block, cx);
+                if look != Look::Row {
+                    return header.into_any_element();
+                }
+                // Copying inside a row that is pressed to choose it presses nothing.
+                div()
+                    .id("code-actions")
+                    .on_click(|_, _, cx| cx.stop_propagation())
+                    .child(header)
+                    .into_any_element()
+            });
         let more = made.head.as_ref().map(|(_, left)| {
             let label = if all {
                 text(cx, "workflows.session.showLess")

@@ -13,6 +13,7 @@ use crate::platform::workflows::call;
 use crate::shared::{button::ActionButton, language::text, ui};
 pub(super) use dock::Note;
 pub(super) use document::{Look, Reader};
+use gentle_core::transcript::NoticeLevel;
 use gentle_core::workflows::{RAIL_REMS, Summary, literal, rail_fits};
 use gpui_kit::component::{Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -301,12 +302,10 @@ impl WorkflowsView {
             return body
                 .child(div().text_color(ui::muted()).child(which))
                 .children(self.trouble(cx))
-                .when(self.poll_error.is_none(), |b| {
-                    b.child(text(cx, "workflows.loading"))
-                });
+                .when(self.poll_error.is_none(), |b| b.child(loading(cx)));
         }
         let weak = cx.entity().downgrade();
-        let mode = ui::segmented(
+        let mode = ui::segmented_keys(
             "session-mode",
             text(cx, "workflows.session.mode"),
             &[
@@ -333,16 +332,15 @@ impl WorkflowsView {
             .children(self.trouble(cx))
             .when(session.elsewhere, |b| {
                 b.child(
-                    div()
-                        .debug_selector(|| "session-elsewhere".into())
-                        .text_color(ui::warning())
-                        .child(text(cx, "workflows.session.elsewhere")),
+                    ui::notice_card(
+                        NoticeLevel::Warning,
+                        &text(cx, "workflows.session.elsewhere"),
+                    )
+                    .debug_selector(|| "session-elsewhere".into()),
                 )
             });
         let Some(page) = &self.page else {
-            return body.when(self.poll_error.is_none(), |b| {
-                b.child(text(cx, "workflows.loading"))
-            });
+            return body.when(self.poll_error.is_none(), |b| b.child(loading(cx)));
         };
         if !session.resume {
             return body.child(self.launcher(page, cx).min_w_0());
@@ -388,6 +386,14 @@ impl WorkflowsView {
                 )
             })
     }
+}
+
+/// The run, or the runs, are still being read.
+fn loading(cx: &App) -> Div {
+    h_flex()
+        .gap_2()
+        .child(ui::spinner(gpui_kit::component::Size::Small, ui::muted()))
+        .child(text(cx, "workflows.loading"))
 }
 
 #[cfg(test)]

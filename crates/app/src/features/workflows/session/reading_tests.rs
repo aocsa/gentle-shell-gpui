@@ -809,3 +809,39 @@ fn a_result_opens_the_group_and_its_row(cx: &mut TestAppContext) {
     shown(cx, &["session-answer"]);
     assert!(sent(&service).is_empty());
 }
+
+/// The text a press on the code block's Copy puts on the clipboard.
+fn copy_code(cx: &mut VisualTestContext) -> Option<String> {
+    cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string("before".into()));
+    let at = cx
+        .debug_bounds("code-copy")
+        .expect("its copy button")
+        .center();
+    cx.simulate_click(at, Modifiers::none());
+    settle(cx);
+    cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()))
+}
+
+#[gpui_kit::test]
+fn a_documents_code_block_is_copied_as_it_is_shown(cx: &mut TestAppContext) {
+    let service = serve(planned("# Run\n\n```sh\ncargo te\u{202e}st\n```\n"));
+    let (_, mut cx) = open_window(cx);
+    shown(&mut cx, &["output-doc-plan"]);
+    assert_eq!(copy_code(&mut cx).as_deref(), Some("cargo te\u{fffd}st"));
+    assert!(sent(&service).is_empty());
+}
+
+#[gpui_kit::test]
+fn copying_code_inside_a_choice_ticks_nothing(cx: &mut TestAppContext) {
+    let service = serve(optimization(
+        "picking",
+        "pick",
+        json!({"list":"l","proposals":[{"id":"p1","title":"Cache","files":["src/a"],
+            "mechanism":"Run:\n\n```sh\nmake bench\n```"}]}),
+    ));
+    let (_, mut cx) = open_window(cx);
+    assert_eq!(copy_code(&mut cx).as_deref(), Some("make bench"));
+    hidden(&mut cx, &["opt-picked-p1"]);
+    shown(&mut cx, &["opt-pick-disabled"]);
+    assert!(sent(&service).is_empty());
+}

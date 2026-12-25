@@ -340,6 +340,12 @@ Surface order, back to front: window (`window_bg`) → `panel` → `card` (`surf
 | `section_label(text)` | 10 px `SEMIBOLD` in `faint`, uppercase | Heading of a group. |
 | `field()` | 34 px row, `well`, `border_strong` border | Frame for `Input::new(..).appearance(false)`, with an optional icon on the left. |
 | `segmented(id, labels, selected, on_select)` | Text options inside a `well` | Two- or three-option toggles ("This project / All projects"). |
+| `segmented_keys(id, label, labels, selected, on_select)` | `segmented` that Tab reaches (`tab_stop`), ← / → choosing the option before or after the chosen one | A choice the keyboard changes: a workflow session's New / Resume and a Planning topic's level. Plain `segmented` takes no keys. |
+| `checkbox_box(checked)` | 16 px `rounded_md` box: empty on `well` with a `border_strong` border, or filled `accent` with a check | The mark inside a row that takes the press and carries the state: an agent's multi-select question, the composer's auto-compaction, a workflow session's choices. |
+| `notice_card(level, text)` | A card with the severity's icon (`Info`, `TriangleAlert`, `CircleX`) beside 12 px words; warnings and errors are edged and written in their color | A notice in the flow: conversation notices and answer errors; a workflow session's lost connection, refused folder and access warning. |
+| `native_code_header(block, cx)` | A fenced block's language and Copy (copies the block's code, then says "Copied") | A `TextView`'s `code_block_actions` under `prose_style()`, which leaves it room: conversations and a workflow session's documents. Inside a row that is pressed, wrap it so the click stops there. |
+| `scrollbar(handle)` | The conversation's thumb, shown while the mouse is over the area | Laid over the area it scrolls (`absolute().inset_0()` in a `relative()` parent): chip cards, activity lists, the workflow sidebar. |
+| `spinner(size, color)` | The `Loader` icon turning on the app's shared clock | Work that can stay on screen: helpers and jobs, a workflow session reading its run. |
 | `island(cx)` | Opaque floating card, radius 18, `border_strong().opacity(0.8)` border, shadow with `backdrop()` | Composer menus, chip cards, task island, onboarding groups. |
 | `screen(width)` + `screen_header()` | Veil + centered panel; header row | Every overlay screen (see Patterns). |
 

@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{OnceLock, RwLock};
 use std::time::Duration;
 
+use gentle_core::transcript::NoticeLevel;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::kbd::Kbd;
@@ -18,9 +19,9 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    Animation, AnimationElement, AnimationExt as _, App, AsKeystroke as _, BoxShadow, Div,
-    ElementId, EntityId, FontWeight, Hsla, InteractiveElement as _, IntoElement, KeyContext,
-    ParentElement as _, Pixels, Rems, Role, SharedString, Stateful,
+    Animation, AnimationElement, AnimationExt as _, App, AsKeystroke as _, BoxShadow,
+    ClipboardItem, Div, ElementId, EntityId, FontWeight, Hsla, InteractiveElement as _,
+    IntoElement, KeyContext, ParentElement as _, Pixels, Rems, Role, SharedString, Stateful,
     StatefulInteractiveElement as _, Styled, TestSupportExt as _, Window, canvas, div,
     ease_out_quint, point, px, rems, rgb,
 };
@@ -658,6 +659,113 @@ pub fn chip(text: impl Into<SharedString>, color: Hsla) -> Div {
         .border_1()
         .border_color(color.opacity(0.22))
         .child(text.into())
+}
+
+/// A checkbox drawn inside a row that takes the press and carries its
+/// state: agent questions, the composer and workflow choices.
+pub fn checkbox_box(checked: bool) -> Div {
+    div()
+        .size(rems(1.))
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_md()
+        .border_1()
+        .debug_selector(move || {
+            let state = if checked { "on" } else { "off" };
+            format!("checkbox-{state}")
+        })
+        .map(|this| {
+            if checked {
+                this.bg(accent())
+                    .border_color(accent())
+                    .child(Icon::new(IconName::Check).xsmall().text_color(well()))
+            } else {
+                this.border_color(border_strong()).bg(well())
+            }
+        })
+}
+
+/// A notice in the flow: its severity's icon beside the words, edged in the
+/// severity's color when it is a warning or an error.
+pub fn notice_card(level: NoticeLevel, text: &str) -> Div {
+    let (icon, color) = match level {
+        NoticeLevel::Info => (IconName::Info, muted()),
+        NoticeLevel::Warning => (IconName::TriangleAlert, warning()),
+        NoticeLevel::Error => (IconName::CircleX, danger()),
+    };
+    card()
+        .flex_row()
+        .w_full()
+        .items_start()
+        .gap_2()
+        .px_3()
+        .py_2()
+        .when(level != NoticeLevel::Info, |this| {
+            this.border_color(color.opacity(0.35))
+        })
+        .child(
+            div()
+                .pt(px(2.))
+                .debug_selector(move || {
+                    let level = match level {
+                        NoticeLevel::Info => "info",
+                        NoticeLevel::Warning => "warning",
+                        NoticeLevel::Error => "error",
+                    };
+                    format!("notice-icon-{level}")
+                })
+                .child(Icon::new(icon).xsmall().text_color(color)),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_size(rems(12. / 16.))
+                .text_color(if level == NoticeLevel::Info {
+                    muted()
+                } else {
+                    color
+                })
+                .whitespace_normal()
+                .child(text.to_string()),
+        )
+}
+
+/// A fenced code block's header: its language, and Copy, which puts the
+/// block's code on the clipboard and says so. Give it to a `TextView`'s
+/// `code_block_actions`; [`prose_style`] leaves it room.
+pub fn native_code_header(block: &gpui_kit::base::text::CodeBlock, cx: &App) -> Div {
+    use gpui_kit::component::WindowExt as _;
+    let code = block.code();
+    h_flex()
+        .gap_3()
+        .px_1()
+        .font_family(cx.theme().font_family.clone())
+        .text_size(rems(12. / 16.))
+        .text_color(muted())
+        .children(block.lang().filter(|lang| !lang.is_empty()))
+        .child(
+            div()
+                .id("copy")
+                .debug_selector(|| "code-copy".into())
+                .role(Role::Button)
+                .aria_label(crate::shared::language::text(cx, "session.view.copy"))
+                .cursor_pointer()
+                .hover(|s| s.text_color(fg()))
+                .child(crate::shared::language::text(cx, "session.view.copy"))
+                .on_click(move |_, window, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(code.to_string()));
+                    window.push_notification(
+                        gpui_kit::component::notification::Notification::success(
+                            crate::shared::language::text(cx, "session.view.copied"),
+                        ),
+                        cx,
+                    );
+                })
+                .test_support(),
+        )
 }
 
 /// The scroll thumb's width: the conversation's rail and [`scrollbar`].
@@ -1374,6 +1482,39 @@ pub fn segmented(
         selected,
         on_select,
     )
+}
+
+/// [`segmented`] for a choice the keyboard changes: Tab reaches it
+/// ([`tab_stop`]), and ← / → choose the option before or after the chosen
+/// one, as a click does.
+pub fn segmented_keys(
+    id: &'static str,
+    label: impl Into<SharedString>,
+    labels: &[impl Into<SharedString> + Clone],
+    selected: Option<usize>,
+    on_select: impl Fn(&usize, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    use gpui_kit::InteractiveElement as _;
+    let on_select = std::rc::Rc::new(on_select);
+    let clicked = on_select.clone();
+    let chosen = selected.unwrap_or(0);
+    let last = labels.len().saturating_sub(1);
+    tab_stop(segmented(
+        id,
+        label,
+        labels,
+        selected,
+        move |i, window, cx| clicked(i, window, cx),
+    ))
+    .on_key_down(move |event: &gpui_kit::KeyDownEvent, window, cx| {
+        let to = match event.keystroke.key.as_str() {
+            "left" => chosen.saturating_sub(1),
+            "right" => (chosen + 1).min(last),
+            _ => return,
+        };
+        on_select(&to, window, cx);
+        cx.stop_propagation();
+    })
 }
 
 /// [`segmented`] with an icon before each label ("📁 This project",

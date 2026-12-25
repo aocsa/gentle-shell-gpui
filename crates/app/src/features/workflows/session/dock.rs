@@ -5,6 +5,7 @@ use super::super::view::{drives_itself, fill, message};
 use super::thread::READABLE_REMS;
 use super::*;
 use crate::shared::{button::ActionButton, language::text, ui};
+use gentle_core::transcript::NoticeLevel;
 use gentle_core::workflows::{field, list, literal, sidebar::*};
 use gpui_kit::component::{h_flex, input::Textarea, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -378,10 +379,8 @@ impl WorkflowsView {
         let mut row = h_flex().flex_wrap().gap_2();
         let (ask, does) = if let Some(error) = &self.poll_error {
             info.push(
-                div()
-                    .debug_selector(|| "workflow-connection".into())
-                    .text_color(ui::warning())
-                    .child(message(error, cx)),
+                ui::notice_card(NoticeLevel::Warning, &message(error, cx))
+                    .debug_selector(|| "workflow-connection".into()),
             );
             // Only reads again: nothing that failed is sent from here.
             row = row.child(
@@ -481,12 +480,9 @@ impl WorkflowsView {
             }))
             // What running these changes may do, at the moment of deciding.
             .children((!s.optimization.is_null() && !s.ended()).then(|| {
-                div()
+                ui::notice_card(NoticeLevel::Warning, &text(cx, "workflows.optAccess"))
+                    .flex_none()
                     .debug_selector(|| "session-notice".into())
-                    .min_w_0()
-                    .text_xs()
-                    .text_color(ui::warning())
-                    .child(text(cx, "workflows.optAccess"))
             }))
             .when(!info.is_empty(), |card| {
                 // What is written or explained scrolls; the buttons stay.

@@ -1,7 +1,6 @@
 //! The card of one option a step lets the person pick: a checkbox and title
 //! that toggle it, what it does, the value to compare by, then labelled facts
 //! and folds. Only the first part toggles, and nothing is sent from here.
-use super::super::review::pick_box;
 use super::super::view::fill;
 use super::document::Look;
 use super::*;
@@ -126,7 +125,7 @@ pub(in crate::features::workflows) fn tick(
         .child(
             div()
                 .when(checked, |d| d.debug_selector(move || mark))
-                .child(pick_box(checked)),
+                .child(ui::checkbox_box(checked)),
         )
         .on_click(cx.listener(move |view, event: &ClickEvent, window, cx| {
             if event.click_count() <= 1 {
@@ -223,7 +222,7 @@ pub(in crate::features::workflows) fn choice_card(
                 .flex_none()
                 .pt(px(2.))
                 .when(checked, |d| d.debug_selector(move || ticked))
-                .child(pick_box(checked)),
+                .child(ui::checkbox_box(checked)),
         )
         .child(
             h_flex()
@@ -329,22 +328,17 @@ pub(in crate::features::workflows) fn choose_all(
 }
 
 impl WorkflowsView {
-    /// A closed part of a card, or of the thread's group.
-    pub(in crate::features::workflows) fn detail_fold(
+    /// The line that opens and closes a part of the session: `key` is what
+    /// the thread remembers it by.
+    pub(super) fn fold_line(
         &self,
-        id: String,
+        selector: String,
+        key: String,
         label: String,
-        body: impl FnOnce() -> Div,
+        open: bool,
         cx: &Context<Self>,
-    ) -> Div {
-        let open = self
-            .session
-            .as_ref()
-            .is_some_and(|s| s.thread.open(&id, false));
-        let selector = format!("detail-{}", id.replace(':', "-"));
-        let inside = format!("{selector}-body");
-        let fold = id.clone();
-        let line = ui::tab_stop(h_flex().id(SharedString::from(selector.clone())))
+    ) -> impl IntoElement + use<> {
+        ui::tab_stop(h_flex().id(SharedString::from(selector.clone())))
             .debug_selector(move || selector)
             .role(Role::Button)
             .aria_label(label.clone())
@@ -367,11 +361,28 @@ impl WorkflowsView {
             .child(label)
             .on_click(cx.listener(move |view, _, _, cx| {
                 if let Some(session) = &mut view.session {
-                    session.thread.toggle(&fold);
+                    session.thread.toggle(&key);
                     cx.notify();
                 }
             }))
-            .test_support();
+            .test_support()
+    }
+
+    /// A closed part of a card, or of the thread's group.
+    pub(in crate::features::workflows) fn detail_fold(
+        &self,
+        id: String,
+        label: String,
+        body: impl FnOnce() -> Div,
+        cx: &Context<Self>,
+    ) -> Div {
+        let open = self
+            .session
+            .as_ref()
+            .is_some_and(|s| s.thread.open(&id, false));
+        let selector = format!("detail-{}", id.replace(':', "-"));
+        let inside = format!("{selector}-body");
+        let line = self.fold_line(selector, id, label, open, cx);
         v_flex()
             .min_w_0()
             .items_start()

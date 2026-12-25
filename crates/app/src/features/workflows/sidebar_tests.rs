@@ -526,3 +526,23 @@ fn the_current_mark_takes_the_colour_of_the_state_chip(cx: &mut TestAppContext) 
         }
     });
 }
+
+#[gpui_kit::test]
+fn the_sidebar_scrolls_from_its_scrollbar(cx: &mut TestAppContext) {
+    let asked = serve(building());
+    let (view, mut cx) = open(cx, 1200.);
+    let cx = &mut cx;
+    cx.simulate_resize(size(px(1200.), px(300.)));
+    settle(cx);
+    let offset =
+        |cx: &mut VisualTestContext| view.read_with(cx, |v, _| v.sidebar.scroll.offset().y);
+    assert_eq!(offset(cx), px(0.));
+    let rail = cx.debug_bounds("session-rail").expect("the sidebar");
+    let at = gpui_kit::point(rail.right() - px(6.), rail.bottom() - px(8.));
+    cx.simulate_mouse_move(at, None, Default::default());
+    settle(cx);
+    cx.simulate_mouse_down(at, gpui_kit::MouseButton::Left, Default::default());
+    settle(cx);
+    assert!(offset(cx) < px(0.), "{:?}", offset(cx));
+    only_reads(&asked);
+}
