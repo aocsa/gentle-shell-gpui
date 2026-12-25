@@ -57,8 +57,12 @@ impl Page {
         } else {
             None
         };
-        let service =
-            implementation::Service::load(&catalog, detail.as_ref().map(|(s, _)| s), seen);
+        let service = implementation::Service::load(
+            &catalog,
+            &template,
+            detail.as_ref().map(|(s, _)| s),
+            seen,
+        );
         Ok(Self {
             catalog,
             revision,
@@ -86,7 +90,9 @@ impl Request {
     /// Answered only once the service has read the repository, which takes
     /// minutes.
     fn reads_repository(&self) -> bool {
-        self.method == "implementation.create" || self.creates() && self.params["base"].is_string()
+        self.method == "implementation.create"
+            || self.creates()
+                && (self.params["base"].is_string() || self.params["baseCommit"].is_string())
     }
 
     fn new(action: &str, mut params: Value) -> Self {
@@ -236,6 +242,19 @@ impl WorkflowsView {
             });
         })
         .detach();
+    }
+
+    /// Show another run: a row of the list, or a link between two runs.
+    fn open_run(&mut self, id: String, cx: &mut Context<Self>) {
+        self.queue_preview(None);
+        self.reveal_detail = true;
+        self.launcher_open = false;
+        self.pr.invalidate();
+        self.selected = Some(id);
+        self.generation += 1;
+        self.confirm = None;
+        self.refresh(cx);
+        cx.notify();
     }
 
     fn queue_preview(&mut self, ticket: Option<Ticket>) {

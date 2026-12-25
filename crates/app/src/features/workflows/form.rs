@@ -17,6 +17,8 @@ pub(super) struct Form {
     pub(super) repository: Option<Entity<InputState>>,
     /// The base branch of a Local review.
     pub(super) base: Option<Entity<InputState>>,
+    /// The branch a Local review looks at; empty for the checked-out one.
+    pub(super) branch: Option<Entity<InputState>>,
     pub(super) fields: Vec<Entity<InputState>>,
 }
 
@@ -27,6 +29,7 @@ impl Form {
         window: &mut Window,
         cx: &mut Context<WorkflowsView>,
     ) -> Self {
+        let hint = text(cx, "workflows.localBranchHint");
         let mut field = |value: String, label: String| {
             let input = cx.new(|cx| {
                 InputState::new(window, cx)
@@ -38,6 +41,7 @@ impl Form {
             input
         };
         Self {
+            branch: t.local_review().then(|| field(String::new(), hint)),
             base: t
                 .local_review()
                 .then(|| field("main".into(), String::new())),
@@ -89,6 +93,15 @@ impl Form {
             }
             args["base"] = name.into();
         }
+        // An older service would ignore the branch and review the checked-out one.
+        if page.service.fixes
+            && let Some(input) = &self.branch
+        {
+            let name = input.read(cx).value().trim().to_string();
+            if !name.is_empty() {
+                args["branch"] = name.into();
+            }
+        }
         if let Some(specs) = &page.template.params {
             let mut values = json!({});
             for (p, input) in specs.iter().zip(&self.fields) {
@@ -105,7 +118,7 @@ impl Form {
         Some(args)
     }
 
-    pub(super) fn render(&self, t: &Template, cx: &Context<WorkflowsView>) -> Div {
+    pub(super) fn render(&self, t: &Template, branches: bool, cx: &Context<WorkflowsView>) -> Div {
         let mut column = v_flex().gap_2();
         if let Some(repo) = &self.repository {
             column = column.child(repository_field(repo, cx));
@@ -118,6 +131,16 @@ impl Form {
                     .aria_label(label)
                     .debug_selector(|| "workflow-base".into())
                     .child(Input::new(base)),
+            );
+        }
+        if branches && let Some(branch) = &self.branch {
+            let label = text(cx, "workflows.localBranch");
+            column = column.child(label.clone()).child(
+                div()
+                    .id("workflow-branch")
+                    .aria_label(label)
+                    .debug_selector(|| "workflow-branch".into())
+                    .child(Input::new(branch)),
             );
         }
         for (i, (p, input)) in t.params.iter().flatten().zip(&self.fields).enumerate() {

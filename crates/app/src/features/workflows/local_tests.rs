@@ -312,7 +312,7 @@ fn the_comments_are_copied_and_saved_as_review_md(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn only_the_display_puts_the_worst_draft_first(cx: &mut TestAppContext) {
+fn the_worst_draft_comes_first_on_screen_and_in_the_report(cx: &mut TestAppContext) {
     let service = serve(vec![local("review", "waiting_approval")]);
     {
         let mut s = service.borrow_mut();
@@ -322,11 +322,11 @@ fn only_the_display_puts_the_worst_draft_first(cx: &mut TestAppContext) {
     }
     let (_, cx) = open(cx);
     assert!(bounds(cx, "pr-card-2").top() < bounds(cx, "pr-card-1").top());
-    // The report keeps the service's order.
+    // As the command line writes it since it sorts too, with the ids.
     click(cx, "local-copy");
     let copied = cx.read_from_clipboard().and_then(|c| c.text()).unwrap();
-    assert!(copied.contains("### 1. minor: Subtracts"), "{copied}");
-    assert!(copied.contains("### 2. blocking: Gone"), "{copied}");
+    assert!(copied.contains("### 1. blocking: Gone (comment 2)"), "{copied}");
+    assert!(copied.contains("### 2. minor: Subtracts (comment 1)"), "{copied}");
 }
 
 #[gpui_kit::test]

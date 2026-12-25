@@ -163,7 +163,7 @@ impl WorkflowsView {
             .child(div().text_color(ui::muted()).child(literal(&phases)))
             .when(
                 page.template.needs_repository() || page.template.params.is_some(),
-                |card| card.child(form.render(&page.template, cx)),
+                |card| card.child(form.render(&page.template, page.service.fixes, cx)),
             )
             .child(ui::section_label(text(
                 cx,
@@ -635,17 +635,7 @@ impl Render for WorkflowsView {
                         run.node.as_deref(),
                         cx,
                     ))
-                    .on_click(cx.listener(move |view, _, _, cx| {
-                        view.queue_preview(None);
-                        view.reveal_detail = true;
-                        view.launcher_open = false;
-                        view.pr.invalidate();
-                        view.selected = Some(id.clone());
-                        view.generation += 1;
-                        view.confirm = None;
-                        view.refresh(cx);
-                        cx.notify();
-                    }))
+                    .on_click(cx.listener(move |view, _, _, cx| view.open_run(id.clone(), cx)))
                     .test_support();
                 runs = runs.child(row);
             }
@@ -677,6 +667,7 @@ impl Render for WorkflowsView {
                         .repository
                         .iter()
                         .chain(&form.base)
+                        .chain(&form.branch)
                         .chain(&form.fields)
                         .any(|f| f.read(cx).focus_handle(cx).is_focused(window))
                     || self
@@ -688,7 +679,12 @@ impl Render for WorkflowsView {
                         snapshot.offer().is_some() || snapshot.question().is_some(),
                         window,
                         cx,
-                    );
+                    )
+                    || self.pr.fix.as_ref().is_some_and(|f| {
+                        [&f.checks, &f.setup]
+                            .iter()
+                            .any(|f| f.read(cx).focus_handle(cx).is_focused(window))
+                    });
                 let reveal_now = changed
                     && !typing
                     && !self.reveal_detail
@@ -791,6 +787,10 @@ mod tests {
 
     mod local_tests {
         include!("local_tests.rs");
+    }
+
+    mod fix_tests {
+        include!("fix_tests.rs");
     }
 
     #[gpui_kit::test]

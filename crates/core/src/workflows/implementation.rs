@@ -37,6 +37,35 @@ pub fn commands(text: &str) -> Vec<Value> {
         .collect()
 }
 
+/// The check and setup lines, or `None` while the service would refuse them.
+pub(super) fn command_lists(checks: &str, setup: &str) -> Option<(Vec<Value>, Vec<Value>)> {
+    let (checks, setup) = (commands(checks), commands(setup));
+    let fits = |command: &Value| {
+        let line = field(command, "command");
+        length(line) <= 8192 && !line.contains('\0')
+    };
+    let usable = !checks.is_empty()
+        && checks.len() + setup.len() <= 32
+        && checks.iter().chain(&setup).all(fits);
+    usable.then_some((checks, setup))
+}
+
+/// Adds the optional parts of `implementation.create`.
+pub(super) fn with_options(
+    mut params: Value,
+    setup: Vec<Value>,
+    template: Option<(&str, u64)>,
+) -> Value {
+    if !setup.is_empty() {
+        params["setup"] = Value::Array(setup);
+    }
+    if let Some((slug, version)) = template {
+        params["template"] = slug.into();
+        params["version"] = version.into();
+    }
+    params
+}
+
 /// `implementation.create` without its request key, or `None` while the service
 /// would refuse it. `template` is an imported revision; else the built-in graph.
 pub fn create_params(
@@ -47,32 +76,18 @@ pub fn create_params(
     planning: Option<&str>,
     template: Option<(&str, u64)>,
 ) -> Option<Value> {
-    let (checks, setup) = (commands(checks), commands(setup));
-    let fits = |command: &Value| {
-        let line = field(command, "command");
-        length(line) <= 8192 && !line.contains('\0')
-    };
+    let (checks, setup) = command_lists(checks, setup)?;
     if goal.trim().is_empty()
         || length(goal) > 32_768
         || !std::path::Path::new(repository).is_absolute()
-        || checks.is_empty()
-        || checks.len() + setup.len() > 32
-        || !checks.iter().chain(&setup).all(fits)
     {
         return None;
     }
     let mut params = json!({"goal":goal,"repository":repository,"checks":checks});
-    if !setup.is_empty() {
-        params["setup"] = Value::Array(setup);
-    }
     if let Some(planning) = planning {
         params["planning"] = planning.into();
     }
-    if let Some((slug, version)) = template {
-        params["template"] = slug.into();
-        params["version"] = version.into();
-    }
-    Some(params)
+    Some(with_options(params, setup, template))
 }
 
 /// Text the service accepts as send-back comments or retry feedback.

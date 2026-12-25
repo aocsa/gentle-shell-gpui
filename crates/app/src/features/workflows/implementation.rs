@@ -1,7 +1,7 @@
 //! Implementation runs: the launcher, what is read beside the snapshot, and
 //! the requests a person's decisions become.
 use super::*;
-use crate::platform::workflows::offers_implementation;
+use crate::platform::workflows::{offers_fixes, offers_implementation};
 use crate::shared::{button::ActionButton, language::text, ui};
 use gentle_core::workflows::{field, implementation::*, list, literal};
 use gpui_kit::component::{Selectable as _, h_flex, input::Textarea, v_flex};
@@ -46,18 +46,32 @@ impl Turns {
     }
 }
 
+/// What a custom template revision is for.
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Implementation,
+    LocalReview,
+    Other,
+}
+
 /// What a page needs from the service beyond the snapshot.
 #[derive(Clone, Default)]
 pub(super) struct Service {
     pub implementation: bool,
+    /// Fix rounds, review branches and base commits.
+    pub fixes: bool,
     pub turns: Option<Turns>,
-    /// Custom revisions already read, which never change: whether each is an
-    /// Implementation template.
-    templates: BTreeMap<(String, u64), bool>,
+    /// Custom revisions already read, which never change.
+    templates: BTreeMap<(String, u64), Kind>,
 }
 
 impl Service {
-    pub fn load(catalog: &[Revision], detail: Option<&Snapshot>, seen: Service) -> Self {
+    pub fn load(
+        catalog: &[Revision],
+        template: &Template,
+        detail: Option<&Snapshot>,
+        seen: Service,
+    ) -> Self {
         let implementation = offers_implementation();
         let mut templates = seen.templates;
         for revision in catalog.iter().filter(|r| implementation && !r.builtin) {
@@ -66,11 +80,24 @@ impl Service {
             if !templates.contains_key(&key)
                 && let Ok(template) = call::<Template>("templates.get", json!(revision))
             {
-                templates.insert(key, template.implementation == true);
+                let kind = if template.implementation == true {
+                    Kind::Implementation
+                } else if template.local_review() {
+                    Kind::LocalReview
+                } else {
+                    Kind::Other
+                };
+                templates.insert(key, kind);
             }
         }
+        // Asked only where it matters; a fix run on screen is its own proof.
+        let fixes = detail.is_some_and(|s| s.fix_of().is_some())
+            || implementation
+                && (template.local_review() || detail.is_some_and(Snapshot::local))
+                && offers_fixes();
         Self {
             implementation,
+            fixes,
             turns: detail
                 .filter(|s| s.implementation.is_object())
                 .and_then(|s| Turns::read(&s.id, seen.turns).ok()),
@@ -78,12 +105,32 @@ impl Service {
         }
     }
 
+    fn of_kind<'a>(
+        &'a self,
+        catalog: &'a [Revision],
+        kind: Kind,
+    ) -> impl Iterator<Item = &'a Revision> {
+        catalog
+            .iter()
+            .filter(move |r| self.templates.get(&(r.slug.clone(), r.version)) == Some(&kind))
+    }
+
+    /// The imported Implementation template, which stands for the built-in one.
+    pub fn imported<'a>(&'a self, catalog: &'a [Revision]) -> Option<&'a Revision> {
+        self.of_kind(catalog, Kind::Implementation).next()
+    }
+
+    /// The Local review template, the one under its own name first.
+    pub fn local_review<'a>(&'a self, catalog: &'a [Revision]) -> Option<&'a Revision> {
+        let mut found = self.of_kind(catalog, Kind::LocalReview);
+        self.of_kind(catalog, Kind::LocalReview)
+            .find(|r| r.slug == "local-review")
+            .or_else(|| found.next())
+    }
+
     /// The built-in graph is offered while no imported template stands for it.
     pub fn builtin(&self, catalog: &[Revision]) -> bool {
-        self.implementation
-            && !catalog
-                .iter()
-                .any(|r| self.templates.get(&(r.slug.clone(), r.version)) == Some(&true))
+        self.implementation && self.imported(catalog).is_none()
     }
 }
 
@@ -137,11 +184,13 @@ pub(super) struct Implementation {
     run: String,
     pub comment: Option<Entity<TextareaState>>,
     question: String,
+    /// The goal of the Local review of a fix run's result, while confirming it.
+    result: Option<Entity<gpui_kit::component::input::InputState>>,
     diff: Merged,
     open: BTreeSet<usize>,
 }
 
-fn textarea(
+pub(super) fn textarea(
     rows: usize,
     window: &mut Window,
     cx: &mut Context<WorkflowsView>,
@@ -222,6 +271,7 @@ impl Implementation {
             self.question.clear();
             self.diff = Merged::default();
             self.open.clear();
+            self.result = None;
         }
         if !s.implementation.is_object() {
             return;
@@ -278,11 +328,15 @@ impl Implementation {
                 || [&f.checks, &f.setup]
                     .iter()
                     .any(|f| f.read(cx).focus_handle(cx).is_focused(window))
-        }) || answering
-            && self
-                .comment
-                .as_ref()
-                .is_some_and(|c| c.read(cx).focus_handle(cx).is_focused(window))
+        }) || self
+            .result
+            .as_ref()
+            .is_some_and(|goal| goal.read(cx).focus_handle(cx).is_focused(window))
+            || answering
+                && self
+                    .comment
+                    .as_ref()
+                    .is_some_and(|c| c.read(cx).focus_handle(cx).is_focused(window))
     }
 
     fn comment_text(&self, cx: &App) -> String {
@@ -375,21 +429,6 @@ impl WorkflowsView {
         let Some(form) = &self.implementation.form else {
             return card;
         };
-        let commands = |id: &'static str, key, state: &Entity<TextareaState>| {
-            let label = text(cx, key);
-            v_flex()
-                .gap_1()
-                .min_w_0()
-                .child(ui::section_label(label.clone()))
-                .child(
-                    div()
-                        .id(id)
-                        .aria_label(label)
-                        .debug_selector(move || id.into())
-                        .font_family(ui::mono())
-                        .child(Textarea::new(state).w_full()),
-                )
-        };
         let mut plans = h_flex().flex_wrap().gap_2().child(
             ActionButton::new("impl-plan-none")
                 .small()
@@ -468,10 +507,11 @@ impl WorkflowsView {
         card.child(form::repository_field(&form.repository, cx))
             .child(ui::section_label(text(cx, "workflows.goal")))
             .child(Textarea::new(&self.goal).h(rems(6.)))
-            .child(commands(
+            .child(commands_field(
                 "impl-checks",
                 "workflows.implChecks",
                 &form.checks,
+                cx,
             ))
             .when(need_check, |card| {
                 card.child(
@@ -481,7 +521,12 @@ impl WorkflowsView {
                         .child(text(cx, "workflows.implNeedCheck")),
                 )
             })
-            .child(commands("impl-setup", "workflows.implSetup", &form.setup))
+            .child(commands_field(
+                "impl-setup",
+                "workflows.implSetup",
+                &form.setup,
+                cx,
+            ))
             .child(ui::section_label(text(cx, "workflows.implPlanning")))
             .child(plans)
             .child(
@@ -558,7 +603,29 @@ impl WorkflowsView {
     }
 }
 
-fn commands_missing(
+/// Command lines, one per row.
+pub(super) fn commands_field(
+    id: &'static str,
+    key: &'static str,
+    state: &Entity<TextareaState>,
+    cx: &App,
+) -> Div {
+    let label = text(cx, key);
+    v_flex()
+        .gap_1()
+        .min_w_0()
+        .child(ui::section_label(label.clone()))
+        .child(
+            div()
+                .id(id)
+                .aria_label(label)
+                .debug_selector(move || id.into())
+                .font_family(ui::mono())
+                .child(Textarea::new(state).w_full()),
+        )
+}
+
+pub(super) fn commands_missing(
     checks: &Entity<TextareaState>,
     setup: &Entity<TextareaState>,
     cx: &App,

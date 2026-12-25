@@ -1,4 +1,7 @@
 //! Local workflow service v1.
+pub mod fix;
+#[cfg(test)]
+mod fix_tests;
 pub mod implementation;
 #[cfg(test)]
 mod implementation_tests;
@@ -222,6 +225,9 @@ pub struct Snapshot {
     /// The pinned branch of a Local review.
     #[serde(default)]
     pub local_review: Value,
+    /// The fix runs of a Local review, oldest first.
+    #[serde(default)]
+    pub fixes: Value,
     #[serde(default)]
     pub pull_request: Value,
     #[serde(default)]
@@ -519,6 +525,10 @@ impl Snapshot {
         }
         if self.review["batch"].as_u64().is_some_and(|n| n > 0) {
             done.insert("choose");
+        }
+        // A review only completes through its gate, by finishing or posting.
+        if self.reviewing() && self.run.status == "completed" {
+            done.insert("review");
         }
         done.remove(self.run.node.as_str());
         done

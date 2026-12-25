@@ -105,12 +105,30 @@ impl WorkflowsView {
                 },
             )
             .children(s.retry_reason.as_deref().map(literal));
-        if let Some(reason) = s.reason.as_ref().filter(|_| s.implementation.is_null()) {
-            now = now.child(format!(
-                "{}: {}",
-                text(cx, "workflows.stopped"),
-                literal(reason)
-            ));
+        if s.posted() {
+            // Public, not stopped. The reason says what to know about it.
+            now = now
+                .child(
+                    div()
+                        .debug_selector(|| "pr-posted".into())
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(text(cx, "workflows.public")),
+                )
+                .children(
+                    s.reason
+                        .as_deref()
+                        .map(|reason| div().text_color(ui::muted()).child(literal(reason))),
+                );
+        } else if let Some(reason) = s.reason.as_ref().filter(|_| s.implementation.is_null()) {
+            now = now.child(
+                div()
+                    .debug_selector(|| "workflow-stopped".into())
+                    .child(format!(
+                        "{}: {}",
+                        text(cx, "workflows.stopped"),
+                        literal(reason)
+                    )),
+            );
         }
         if s.run.status == "waiting_approval" && !s.reviewing() && s.implementation.is_null() {
             if s.current().is_some_and(|n| n.r#type == "loop") {

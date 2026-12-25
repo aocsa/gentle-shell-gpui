@@ -57,6 +57,74 @@ fn visible(text: &str) -> String {
     out
 }
 
+/// The command line's order: severity, then file (general comments last),
+/// line and ID. It compares file names as JavaScript does.
+fn report_order(a: &Value, b: &Value) -> std::cmp::Ordering {
+    let rank = |c: &Value| {
+        ["blocking", "major", "minor", "nit"]
+            .iter()
+            .position(|known| c["severity"] == *known)
+            .unwrap_or(4)
+    };
+    let (file_a, file_b) = (
+        field(&a["placement"], "file"),
+        field(&b["placement"], "file"),
+    );
+    rank(a)
+        .cmp(&rank(b))
+        .then_with(|| file_a.is_empty().cmp(&file_b.is_empty()))
+        .then_with(|| file_a.encode_utf16().cmp(file_b.encode_utf16()))
+        .then_with(|| {
+            let line = |c: &Value| c["placement"]["line"].as_u64().unwrap_or(0);
+            line(a).cmp(&line(b))
+        })
+        .then_with(|| a["id"].as_u64().cmp(&b["id"].as_u64()))
+}
+
+/// The report's account of each fix run.
+fn fix_rounds(fixes: &Value) -> Option<Vec<String>> {
+    if fixes.is_null() {
+        return Some(vec![]);
+    }
+    let mut out = vec![];
+    for round in fixes.as_array()? {
+        let delivered = match round["commit"].as_str() {
+            Some(commit) if !commit.is_empty() => {
+                format!(
+                    ", delivered on {} as `{commit}`",
+                    name(round["branch"].as_str()?)
+                )
+            }
+            _ => String::new(),
+        };
+        out.push(format!(
+            "Run {}: {}{delivered}, from `{}`.",
+            round["run"].as_str()?,
+            round["status"].as_str()?,
+            round["base"].as_str()?
+        ));
+        let mut rows = vec![];
+        for (key, detail, prefix) in [
+            ("comments", "text", ""),
+            ("leftOut", "reason", "left out, "),
+        ] {
+            for comment in round[key].as_array()? {
+                rows.push(format!(
+                    "comment {}, {}: {prefix}{}",
+                    comment["id"].as_u64()?,
+                    comment["title"].as_str()?,
+                    comment[detail].as_str()?
+                ));
+            }
+        }
+        out.push(bullets(rows));
+    }
+    if !out.is_empty() {
+        out.insert(0, "## Fix rounds".into());
+    }
+    Some(out)
+}
+
 fn plural(n: u64, word: &str) -> String {
     format!("{n} {word}{}", if n == 1 { "" } else { "s" })
 }
@@ -72,8 +140,8 @@ impl Snapshot {
     }
 
     /// The `review.md` that `gw save` writes, from the active `comments.list`
-    /// rows and `review.coverage`. `None` when either cannot be read: a partial
-    /// report would pass for the whole one.
+    /// rows and `review.coverage`. `None` when either cannot be read, or the
+    /// fix rounds: a partial report would pass for the whole one.
     pub fn local_report(&self, comments: &Value, coverage: &Value) -> Option<String> {
         let r = &self.local_review;
         let number = |key: &str| r[key].as_u64();
@@ -149,11 +217,14 @@ impl Snapshot {
                 }
             ));
         }
+        out.extend(fix_rounds(&self.fixes)?);
         out.push(format!("## Comments ({})", comments.len()));
         if comments.is_empty() {
             out.push("None.".into());
         }
-        for (i, comment) in comments.iter().enumerate() {
+        let mut ordered: Vec<&Value> = comments.iter().collect();
+        ordered.sort_by(|a, b| report_order(a, b));
+        for (i, comment) in ordered.into_iter().enumerate() {
             let place = &comment["placement"];
             let mut at = match place["kind"].as_str()? {
                 "general" => "General".into(),
@@ -180,10 +251,11 @@ impl Snapshot {
                 format!("Reviewer: {}", labels.collect::<Vec<_>>().join(", "))
             };
             out.push(format!(
-                "### {}. {}: {}",
+                "### {}. {}: {} (comment {})",
                 i + 1,
                 comment["severity"].as_str()?,
-                comment["title"].as_str()?
+                comment["title"].as_str()?,
+                comment["id"].as_u64()?
             ));
             out.push(format!("{at}\n{by}"));
             out.push(comment["body"].as_str()?.into());

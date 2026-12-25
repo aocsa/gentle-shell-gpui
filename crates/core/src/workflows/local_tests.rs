@@ -49,14 +49,14 @@ fn a_local_review_uses_the_review_gates_and_can_never_be_posted() {
 
 fn comments() -> Value {
     json!([
-        {"severity":"major","title":"Subtracts","body":"add() subtracts.\u{1b}[2J","user":false,
+        {"severity":"major","id":8,"title":"Subtracts","body":"add() subtracts.\u{1b}[2J","user":false,
          "roles":["reviewer_tests","reviewer_design"],
          "placement":{"kind":"line","file":"src/app.py","side":"RIGHT","line":2,"start_line":2}},
-        {"severity":"nit","title":"Range","body":"Two\nlines\u{202e}","user":true,"roles":["user"],
+        {"severity":"nit","id":3,"title":"Range","body":"Two\nlines\u{202e}","user":true,"roles":["user"],
          "placement":{"kind":"line","file":"a\nb","side":"LEFT","line":5,"start_line":3}},
-        {"severity":"minor","title":"File","body":"c","user":false,"roles":["reviewer_design"],
+        {"severity":"minor","id":5,"title":"File","body":"c","user":false,"roles":["reviewer_design"],
          "placement":{"kind":"file","file":"x"}},
-        {"severity":"minor","title":"Whole","body":"d","user":false,"roles":["reviewer_design"],
+        {"severity":"minor","id":4,"title":"Whole","body":"d","user":false,"roles":["reviewer_design"],
          "placement":{"kind":"general"}}
     ])
 }
@@ -85,14 +85,14 @@ fn the_report_is_the_command_line_review_md() {
          - reviewer_design, section 1: 0 findings in `x`\n\n\
          Accounted for by no reviewer: `docs/notes.md`, `y`.\n\n\
          ## Comments (4)\n\n\
-         ### 1. major: Subtracts\n\n\
+         ### 1. major: Subtracts (comment 8)\n\n\
          `src/app.py`, RIGHT line 2\nReviewer: Tests + CI, reviewer_design\n\n\
          add() subtracts.\\u001b[2J\n\n\
-         ### 2. nit: Range\n\n\
+         ### 2. minor: File (comment 5)\n\n`x`\nReviewer: reviewer_design\n\nc\n\n\
+         ### 3. minor: Whole (comment 4)\n\nGeneral\nReviewer: reviewer_design\n\nd\n\n\
+         ### 4. nit: Range (comment 3)\n\n\
          `\"a\\nb\"`, LEFT lines 3–5\nAdded or edited by you\n\n\
-         Two\nlines\\u202e\n\n\
-         ### 3. minor: File\n\n`x`\nReviewer: reviewer_design\n\nc\n\n\
-         ### 4. minor: Whole\n\nGeneral\nReviewer: reviewer_design\n\nd\n"
+         Two\nlines\\u202e\n"
     );
     assert_eq!(
         run(|_| {}).local_report(&comments(), &coverage).unwrap(),
@@ -155,15 +155,15 @@ fn real_comments() -> Value {
 }
 
 #[test]
-fn a_real_run_is_shown_worst_first_while_its_report_keeps_the_service_order() {
+fn a_real_run_is_shown_worst_first() {
     let rows = real_comments();
     let ids = |rows: Vec<&Value>| {
         rows.iter()
             .map(|c| c["id"].as_u64().unwrap())
             .collect::<Vec<_>>()
     };
-    // Blocking, major, then the two minor ones by line. The service order,
-    // which the report test above pins, is 5, 6, 7, 11.
+    // Blocking, major, then the two minor ones by line. The service order of
+    // the rows is 5, 6, 7, 11.
     assert_eq!(ids(super::review::comments(&rows, false)), [5, 11, 7, 6]);
 }
 

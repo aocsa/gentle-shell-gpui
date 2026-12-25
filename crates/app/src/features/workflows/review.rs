@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 mod choose;
 mod comments;
+mod fix;
 mod local;
 mod post;
 
@@ -22,6 +23,8 @@ pub(super) struct Review {
     /// A Local review: no pull request behind these screens.
     pub local: bool,
     export: Option<local::Export>,
+    /// The "Fix with agents" form, while open.
+    pub fix: Option<fix::FixForm>,
     pub catalog: Value,
     pub paths: Vec<String>,
     pub selected: BTreeSet<String>,
@@ -301,7 +304,7 @@ impl WorkflowsView {
             .min_w_0()
             .debug_selector(move || if local { "local-review" } else { "pr-header" }.into());
         if local {
-            d = d.child(local::header(s, cx));
+            d = d.child(local::header(s, cx)).children(fix::rounds(s, cx));
         } else if p.is_null() {
             return d
                 .child(text(cx, "workflows.noTurn"))
@@ -398,7 +401,9 @@ impl WorkflowsView {
         }
         if drafts_shown(s) {
             if local {
-                d = d.child(self.local_result(cx));
+                d = d
+                    .child(self.local_result(cx))
+                    .children(self.fix_panel(s, cx));
             }
             d = d.child(self.pr.comments(s, cx));
         }

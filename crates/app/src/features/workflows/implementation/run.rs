@@ -85,6 +85,7 @@ impl WorkflowsView {
         if finished {
             card = implementation_branch(card, s, cx);
         }
+        card = card.children(self.fix_of(s, cx));
         let phases = list(&i["phases"]);
         if let Some(index) = i["phase"].as_u64()
             && let Some(phase) = phases.get(index as usize)
@@ -527,6 +528,140 @@ impl WorkflowsView {
         }
     }
 
+    /// `runs.create` for a Local review of what a fix run delivered.
+    fn result_request(&self, cx: &App) -> Option<Value> {
+        let page = self.page.as_ref()?;
+        let (s, _) = page.detail.as_ref()?;
+        let (root, branch, base) = s.result_review()?;
+        let template = page.service.local_review(&page.catalog)?;
+        let goal = self.implementation.result.as_ref()?.read(cx).value();
+        if self.selected.as_ref() != Some(&s.id) || goal.trim().is_empty() {
+            return None;
+        }
+        Some(
+            json!({"template":template.slug,"version":template.version,"goal":goal.as_ref(),
+            "repository":root,"baseCommit":base,"branch":branch}),
+        )
+    }
+
+    /// A fix run: the review it works for, and the way to look at its result.
+    fn fix_of(&self, s: &Snapshot, cx: &Context<Self>) -> Option<Div> {
+        let review = s.fix_of()?.to_owned();
+        let of = &s.implementation["review"];
+        let ids = list(&of["comments"])
+            .iter()
+            .filter_map(Value::as_u64)
+            .map(|id| id.to_string())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let mut block = v_flex()
+            .gap_1()
+            .min_w_0()
+            .debug_selector(|| "fix-of".into())
+            .child(fill(cx, "workflows.fixesOf", &[("{ids}", ids)]));
+        for left in list(&of["leftOut"]) {
+            let id = count(&left["id"]).to_string();
+            block = block.child(
+                line(
+                    format!("fix-left-{id}"),
+                    fill(
+                        cx,
+                        "workflows.fixesLeftComment",
+                        &[("{id}", id), ("{reason}", literal(field(left, "reason")))],
+                    ),
+                )
+                .text_color(ui::muted()),
+            );
+        }
+        let button = |id: &'static str, key: &'static str| {
+            ActionButton::new(id)
+                .small()
+                .debug_selector(move || id.into())
+                .label(text(cx, key))
+        };
+        let mut row =
+            h_flex()
+                .flex_wrap()
+                .gap_2()
+                .child(
+                    button("fix-back", "workflows.fixesBack").on_click(cx.listener(
+                        move |view, _, _, cx| {
+                            view.open_run(review.clone(), cx);
+                        },
+                    )),
+                );
+        let offered = self
+            .page
+            .as_ref()
+            .is_some_and(|p| p.service.local_review(&p.catalog).is_some());
+        let Some((root, branch, base)) = s.result_review().filter(|_| offered) else {
+            return Some(block.child(row));
+        };
+        let Some(goal) = &self.implementation.result else {
+            let prefill = fill(cx, "workflows.fixesGoal", &[("{branch}", literal(branch))]);
+            row = row.child(
+                button("fix-result", "workflows.fixesResult")
+                    .primary()
+                    .on_click(cx.listener(move |view, _, window, cx| {
+                        let goal = cx.new(|cx| {
+                            gpui_kit::component::input::InputState::new(window, cx)
+                                .default_value(prefill.clone())
+                        });
+                        cx.subscribe(&goal, |_, _, _: &InputEvent, cx| cx.notify())
+                            .detach();
+                        view.implementation.result = Some(goal);
+                        cx.notify();
+                    })),
+            );
+            return Some(block.child(row));
+        };
+        let about = fill(
+            cx,
+            "workflows.fixesResultAbout",
+            &[
+                ("{branch}", literal(branch)),
+                ("{commit}", format!("{:.12}", literal(base))),
+            ],
+        );
+        let ready = !self.sending
+            && self.failure.is_none()
+            && self.poll_error.is_none()
+            && self.result_request(cx).is_some();
+        let start = button("result-start", "workflows.start")
+            .primary()
+            .disabled(!ready)
+            .on_click(cx.listener(|view, event: &ClickEvent, window, cx| {
+                if event.click_count() <= 1
+                    && view.failure.is_none()
+                    && let Some(params) = view.result_request(cx)
+                {
+                    view.send(Some(Request::new("runs.create", params)), window, cx);
+                }
+            }));
+        let cancel =
+            button("result-cancel", "workflows.back").on_click(cx.listener(|view, _, _, cx| {
+                view.implementation.result = None;
+                cx.notify();
+            }));
+        let confirm = v_flex()
+            .gap_1()
+            .min_w_0()
+            .p_2()
+            .rounded_md()
+            .bg(ui::well())
+            .debug_selector(|| "result-review".into())
+            .child(about)
+            .child(div().min_w_0().child(literal(root)))
+            .child(heading(cx, "workflows.goal"))
+            .child(
+                div()
+                    .debug_selector(|| "result-goal".into())
+                    .child(gpui_kit::component::input::Input::new(goal)),
+            )
+            .child(h_flex().flex_wrap().gap_2().child(start).child(cancel));
+        Some(block.child(row).child(confirm))
+    }
+
     /// The decisions the run is waiting for, kept in the footer.
     pub(in crate::features::workflows) fn implementation_bar(
         &self,
@@ -639,13 +774,17 @@ fn implementation_branch(card: Div, s: &Snapshot, cx: &App) -> Div {
     let i = &s.implementation;
     let branch = literal(field(i, "branch"));
     let approvals = list(&i["approvals"]);
+    let delivered = s.delivered();
     // The branch exists only once something was approved and delivered.
-    if branch.is_empty() || s.run.status != "completed" && approvals.is_empty() {
+    if branch.is_empty()
+        || s.run.status != "completed" && approvals.is_empty() && delivered.is_none()
+    {
         return card;
     }
-    let commit = match approvals.last() {
-        Some(approval) => field(approval, "commit"),
-        None => field(i, "approved"),
+    let commit = match (delivered, approvals.last()) {
+        (Some(commit), _) => commit,
+        (None, Some(approval)) => field(approval, "commit"),
+        (None, None) => field(i, "approved"),
     };
     let command = format!("git log -p {branch}");
     let mut result = v_flex()
@@ -654,11 +793,23 @@ fn implementation_branch(card: Div, s: &Snapshot, cx: &App) -> Div {
         .p_2()
         .rounded_md()
         .bg(ui::surface())
-        .debug_selector(|| "impl-result".into())
-        .child(line(
+        .debug_selector(|| "impl-result".into());
+    result = result.child(match delivered {
+        // Cancelled too late to stop the delivery.
+        Some(commit) => line(
+            "impl-delivered",
+            fill(
+                cx,
+                "workflows.implDelivered",
+                &[("{branch}", branch), ("{commit}", literal(commit))],
+            ),
+        )
+        .text_color(ui::warning()),
+        None => line(
             "impl-branch",
             fill(cx, "workflows.implBranch", &[("{branch}", branch)]),
-        ));
+        ),
+    });
     if !commit.is_empty() {
         result = result.child(line(
             "impl-result-commit",

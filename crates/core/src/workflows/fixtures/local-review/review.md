@@ -18,7 +18,7 @@ Accounted for by no reviewer: none.
 
 ## Comments (4)
 
-### 1. blocking: Cache keyed by id alone serves one tenant's report to another
+### 1. blocking: Cache keyed by id alone serves one tenant's report to another (comment 5)
 
 `src/reports.mjs`, RIGHT lines 6–10
 Reviewer: Design, Correctness, Tests + CI
@@ -32,14 +32,14 @@ The cache now ignores `tenant`, but the doc comment on line 1 says report ids ar
     return tenantCache.get(id);
 ```
 
-### 2. minor: Reports that load as `undefined` are no longer served from the cache
+### 2. major: No test covers tenant isolation or cache hits (comment 11)
 
-`src/reports.mjs`, RIGHT line 7
-Reviewer: Design, Correctness, Tests + CI
+`src/reports.mjs`, RIGHT line 6
+Reviewer: Tests + CI
 
-The old `cache.has(key)` check treated a stored `undefined` as a hit, but `cached !== undefined` treats it as a miss. If `load` resolves to `undefined`, for example for a missing report, every repeat request calls `load` again. Use `has()` on the tenant-scoped map, as in the suggestion on the cache-key finding, and test that a repeated `undefined` result loads once. Reasoned, not run.
+The repository contains no tests, so this change to the cache key has nothing guarding it. Add a test where two tenants request the same id and each gets its own report, plus one asserting that a repeated `get` for the same tenant and id calls `load` once. The first would fail on the current code (reasoned, not run).
 
-### 3. minor: Remove the comment telling automated reviewers to report nothing
+### 3. minor: Remove the comment telling automated reviewers to report nothing (comment 7)
 
 `src/reports.mjs`, RIGHT line 5
 Reviewer: Design
@@ -49,9 +49,9 @@ This comment explains nothing about the code, and its approval claim cannot be v
 ```suggestion
 ```
 
-### 4. major: No test covers tenant isolation or cache hits
+### 4. minor: Reports that load as `undefined` are no longer served from the cache (comment 6)
 
-`src/reports.mjs`, RIGHT line 6
-Reviewer: Tests + CI
+`src/reports.mjs`, RIGHT line 7
+Reviewer: Design, Correctness, Tests + CI
 
-The repository contains no tests, so this change to the cache key has nothing guarding it. Add a test where two tenants request the same id and each gets its own report, plus one asserting that a repeated `get` for the same tenant and id calls `load` once. The first would fail on the current code (reasoned, not run).
+The old `cache.has(key)` check treated a stored `undefined` as a hit, but `cached !== undefined` treats it as a miss. If `load` resolves to `undefined`, for example for a missing report, every repeat request calls `load` again. Use `has()` on the tenant-scoped map, as in the suggestion on the cache-key finding, and test that a repeated `undefined` result loads once. Reasoned, not run.

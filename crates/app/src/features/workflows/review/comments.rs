@@ -353,7 +353,8 @@ impl Review {
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(line(c, "title")),
                 )
-                .child(draft_body(c, &self.diff, cx));
+                .child(draft_body(c, &self.diff, cx))
+                .children(fix::comment_line(s, c, cx));
             let history = list(&c["history"]);
             let show = self.history == id;
             for h in history.iter().rev().take(if show {

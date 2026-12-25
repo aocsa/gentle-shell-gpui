@@ -42,6 +42,42 @@ pub mod fake {
     }
 }
 
+/// Fix rounds, review branches and base commits came together. A service that
+/// has them refuses this keyless request for its key; an older one does not
+/// know its `review` field, or the method. Without a key nothing is created.
+pub fn offers_fixes() -> bool {
+    match call::<Value>("implementation.create", serde_json::json!({"review":""})) {
+        #[cfg(unix)]
+        Err(Error::Service(message)) => {
+            message != "unknown method" && !message.starts_with("Unexpected field")
+        }
+        _ => false,
+    }
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn fix_rounds_are_offered_only_by_services_that_know_them() {
+    for (reply, offered) in [
+        ("Expected a request key", true),
+        (
+            "Unexpected field \"review\" in implementation.create",
+            false,
+        ),
+        ("unknown method", false),
+    ] {
+        fake::set(move |method, params| {
+            // Without a request key nothing can be created.
+            assert_eq!(method, "implementation.create");
+            assert_eq!(params, &serde_json::json!({"review":""}));
+            Err(Error::Service(reply.into()))
+        });
+        assert_eq!(offers_fixes(), offered, "{reply}");
+    }
+    fake::set(|_, _| Err(Error::Offline));
+    assert!(!offers_fixes());
+}
+
 /// Older services answer every `implementation.*` method with "unknown method".
 pub fn offers_implementation() -> bool {
     match call::<Value>("implementation.diff", serde_json::json!({})) {
@@ -90,10 +126,11 @@ mod unix {
     }
 
     /// Creating an Implementation run reads the whole commit before it answers,
-    /// and a Local review (named by its base branch) its whole branch.
+    /// and a Local review (named by its base branch or commit) its whole branch.
     fn patience(method: &str, params: &Value) -> Duration {
         let reads = method == "implementation.create"
-            || method == "runs.create" && params["base"].is_string();
+            || method == "runs.create"
+                && (params["base"].is_string() || params["baseCommit"].is_string());
         Duration::from_secs(if reads { 190 } else { 15 })
     }
 
@@ -153,9 +190,11 @@ mod unix {
         fn only_creations_that_read_a_repository_wait_long() {
             let none = json!({});
             assert_eq!(patience("implementation.create", &none).as_secs(), 190);
-            // A base branch means a Local review.
+            // A base branch or commit means a Local review.
             let local = json!({"base":"main"});
             assert_eq!(patience("runs.create", &local).as_secs(), 190);
+            let commit = json!({"baseCommit":"abc"});
+            assert_eq!(patience("runs.create", &commit).as_secs(), 190);
             for (method, params) in [
                 ("runs.create", &none),
                 ("runs.get", &local),
