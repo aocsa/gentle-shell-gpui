@@ -824,3 +824,40 @@ fn a_run_says_which_host_its_checks_run_on(cx: &mut TestAppContext) {
     poll(&view, cx);
     hidden(cx, &["impl-check-host"]);
 }
+
+#[gpui_kit::test]
+fn a_branch_that_has_not_moved_is_not_said_to_hold_the_approval(cx: &mut TestAppContext) {
+    let (base, next) = ("b".repeat(40), "f".repeat(40));
+    let mut moving = working();
+    moving["implementation"]["stage"] = json!("advance");
+    moving["implementation"]["approved"] = json!(base);
+    moving["implementation"]["approvals"] = json!([{"phase":"core","commit":COMMIT}]);
+    let service = serve(vec![moving.clone()]);
+    let (view, cx) = open(cx);
+    hidden(cx, &["impl-result", "impl-branch", "impl-copy"]);
+    // Cancelled while the branch was moving, and it never did.
+    let mut cancelled = moving.clone();
+    cancelled["seq"] = json!(8);
+    cancelled["run"]["status"] = json!("cancelled");
+    cancelled["implementation"]["status"] = json!("cancelled");
+    service.borrow_mut().runs[0] = cancelled;
+    poll(&view, cx);
+    hidden(cx, &["impl-result", "impl-branch", "impl-delivered"]);
+    // An earlier phase is on the branch already, while the next one moves it.
+    let mut second = moving.clone();
+    second["seq"] = json!(9);
+    second["implementation"]["approved"] = json!(COMMIT);
+    second["implementation"]["approvals"] =
+        json!([{"phase":"core","commit":COMMIT},{"phase":"more","commit":next}]);
+    service.borrow_mut().runs[0] = second;
+    poll(&view, cx);
+    shown(cx, &["impl-branch", "impl-result-commit"]);
+    // Once it has moved, the branch holds it.
+    let mut done = moving;
+    done["seq"] = json!(10);
+    done["implementation"]["stage"] = json!("work");
+    done["implementation"]["approved"] = json!(COMMIT);
+    service.borrow_mut().runs[0] = done;
+    poll(&view, cx);
+    shown(cx, &["impl-branch"]);
+}

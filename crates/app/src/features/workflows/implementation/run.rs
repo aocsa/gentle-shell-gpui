@@ -702,8 +702,14 @@ impl WorkflowsView {
 fn implementation_branch(card: Div, s: &Snapshot, cx: &App) -> Div {
     let i = &s.implementation;
     let branch = literal(field(i, "branch"));
-    let approvals = list(&i["approvals"]);
+    let mut approvals = list(&i["approvals"]);
     let delivered = s.delivered();
+    // An approval is recorded before the branch moves to it: `approved` names
+    // the commit it was really moved to, also after a cancel.
+    let at = field(i, "approved");
+    if !at.is_empty() && approvals.last().is_some_and(|a| field(a, "commit") != at) {
+        approvals = &approvals[..approvals.len() - 1];
+    }
     // The branch exists only once something was approved and delivered.
     if branch.is_empty()
         || s.run.status != "completed" && approvals.is_empty() && delivered.is_none()

@@ -74,7 +74,7 @@ pub(super) fn header(s: &Snapshot, cx: &Cx) -> Div {
     if withheld.is_empty() {
         return card;
     }
-    let mut warning = v_flex()
+    let warning = v_flex()
         .gap_1()
         .min_w_0()
         .p_2()
@@ -85,15 +85,23 @@ pub(super) fn header(s: &Snapshot, cx: &Cx) -> Div {
         .child(div().font_weight(FontWeight::SEMIBOLD).child(
             text(cx, "workflows.localWithheld").replace("{n}", &withheld.len().to_string()),
         ));
+    // Many files scroll here, so that they do not push the next step away.
+    let mut files = v_flex()
+        .id("local-withheld-files")
+        .debug_selector(|| "local-withheld-files".into())
+        .gap_1()
+        .min_w_0()
+        .max_h(rems(12.))
+        .overflow_y_scroll();
     for file in withheld {
         let mut row = line(file, "path");
         if !field(file, "oldPath").is_empty() {
             let was = text(cx, "workflows.localWas").replace("{path}", &line(file, "oldPath"));
             row.push_str(&format!(" ({was})"));
         }
-        warning = warning.child(format!("{row} · {}", line(file, "reason")));
+        files = files.child(format!("{row} · {}", line(file, "reason")));
     }
-    card.child(warning)
+    card.child(warning.child(files))
 }
 
 impl WorkflowsView {

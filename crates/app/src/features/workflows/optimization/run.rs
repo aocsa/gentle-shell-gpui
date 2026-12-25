@@ -380,7 +380,12 @@ impl WorkflowsView {
             // What is measured.
             let command = command_text(&o["benchmark"]);
             if !command.is_empty() {
-                card = card.child(line("opt-benchmark", literal(&command)).font_family(ui::mono()));
+                let said = fill(
+                    cx,
+                    "workflows.optBenchCommand",
+                    &[("{command}", literal(&command))],
+                );
+                card = card.child(line("opt-benchmark", said));
             }
         }
         if o["round"].is_u64() && o["maxRounds"].is_u64() {
@@ -695,7 +700,17 @@ impl WorkflowsView {
             literal(field(change, "id")),
             literal(field(change, "title"))
         );
-        let mut card = boxed();
+        // A unit without numbers keeps the others' columns, empty, so that
+        // the rows of one change stay aligned.
+        let numbers = rows
+            .iter()
+            .any(|u| u.is_some_and(|u| u["diffPct"].is_number()));
+        let spreads = rows
+            .iter()
+            .any(|u| u.is_some_and(|u| u["noisePct"].is_number()));
+        let gap = |width: f32| div().flex_none().w(rems(width)).max_w_full();
+        // Rows stand further apart than a wrapped line of one row does.
+        let mut card = boxed().gap_3();
         for unit in rows {
             let n = *rows_above;
             // A column with nothing to show is left out, not dashed.
@@ -716,7 +731,8 @@ impl WorkflowsView {
             let row = h_flex()
                 .flex_wrap()
                 .items_start()
-                .gap_2()
+                .gap_x_2()
+                .gap_y_1()
                 .w_full()
                 .debug_selector(move || format!("{prefix}-result-{n}"))
                 .child(
@@ -753,6 +769,9 @@ impl WorkflowsView {
                             ),
                         )
                 })
+                .when(measured.is_none() && numbers, |row| {
+                    row.child(gap(4.5)).child(gap(4.5)).child(gap(6.))
+                })
                 .when_some(noise, |row, pct| {
                     row.child(
                         cell(cx, "workflows.optColNoise", 3.).child(
@@ -762,6 +781,7 @@ impl WorkflowsView {
                         ),
                     )
                 })
+                .when(noise.is_none() && spreads, |row| row.child(gap(3.)))
                 .child(
                     cell(cx, "workflows.optColDecision", 6.)
                         // Takes what is left, so it stays on the row.
@@ -1157,12 +1177,30 @@ impl WorkflowsView {
         }
         if let Some(question) = s.opt_question() {
             // The whole reason is in the run; the footer keeps a bounded copy.
+            // Objections are laid out above, one by one: the footer only says
+            // what each choice does.
+            let current = &s.optimization["current"];
+            let objections = list(&current["unclean"]["findings"]).len();
+            let asked = if question.kind == "unclean" && objections > 0 {
+                let said = fill(
+                    cx,
+                    "workflows.optAskObjections",
+                    &[
+                        ("{id}", literal(field(current, "id"))),
+                        ("{n}", objections.to_string()),
+                    ],
+                );
+                line("opt-asked-objections", said)
+            } else {
+                div().child(literal(&question.reason))
+            };
             bar = bar.child(
                 div()
                     .id("opt-asked")
+                    .debug_selector(|| "opt-asked".into())
                     .max_h(rems(4.))
                     .overflow_y_scroll()
-                    .child(literal(&question.reason)),
+                    .child(asked),
             );
             // Objections take another round, or are left behind; never kept.
             if question.kind == "unclean" {

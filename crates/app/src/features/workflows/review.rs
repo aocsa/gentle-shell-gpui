@@ -419,6 +419,17 @@ impl WorkflowsView {
             }
             d = d.child(self.pr.comments(s, cx));
         }
+        // A review that stopped early has a report too, which says so.
+        if local && !drafts_shown(s) && matches!(s.run.status.as_str(), "cancelled" | "paused") {
+            d = d
+                .child(
+                    div()
+                        .debug_selector(|| "local-unfinished".into())
+                        .text_color(ui::warning())
+                        .child(text(cx, "workflows.localUnfinished")),
+                )
+                .child(self.local_result(cx));
+        }
         if s.gate("review") && !local {
             d = d.child(self.post_form(s, cx));
         }

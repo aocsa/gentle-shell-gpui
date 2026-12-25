@@ -15,6 +15,8 @@ struct Service {
     named: bool,
     /// A folder took the name of a proposed file.
     folder: bool,
+    /// How many binary files the reviewer choice also withholds.
+    binaries: usize,
     /// What the next launch meets.
     lose: Option<Error>,
     previews: Vec<Value>,
@@ -59,6 +61,7 @@ fn serve(runs: Vec<Value>) -> Rc<RefCell<Service>> {
         batches: false,
         named: false,
         folder: false,
+        binaries: 0,
         lose: None,
         previews: vec![],
         sent: vec![],
@@ -75,9 +78,15 @@ fn serve(runs: Vec<Value>) -> Rc<RefCell<Service>> {
             "runs.events" => json!([]),
             "optimization.diff" => return Err(Error::Invalid),
             "implementation.diff" => return Err(Error::Invalid),
-            "review.catalog" => json!({"reviewers":[{"key":"tests","label":"Reviewer: Tests",
-                "focus":"Tests","model":"a/model","effort":"medium"}],
-                "exclude":["gen.lock"],"withheld":[{"path":".env","reason":"looks like a secret"}]}),
+            "review.catalog" => {
+                let mut withheld = vec![json!({"path":".env","reason":"looks like a secret"})];
+                withheld.extend((0..s.binaries).map(
+                    |i| json!({"path":format!("assets/icon-{i}.png"),"reason":"binary"}),
+                ));
+                json!({"reviewers":[{"key":"tests","label":"Reviewer: Tests",
+                    "focus":"Tests","model":"a/model","effort":"medium"}],
+                    "exclude":["gen.lock"],"withheld":withheld})
+            }
             // The probe: older services ignore the field and miss the reviewers.
             #[cfg(unix)]
             "review.preview" if params["userExclude"] == "" => {
@@ -522,4 +531,103 @@ fn a_file_under_an_excluded_name_is_shown_as_excluded_with_it(cx: &mut TestAppCo
     choose(cx, "pr-file-1");
     shown(cx, &["pr-file-2"]);
     hidden(cx, &["pr-covered-2"]);
+}
+
+#[gpui_kit::test]
+fn the_launcher_names_the_workflows_still_to_be_imported(cx: &mut TestAppContext) {
+    let imported = Rc::new(RefCell::new(Vec::<&str>::new()));
+    let catalog = imported.clone();
+    let service = serve(vec![]);
+    let (view, cx) = open(cx);
+    fake::set(move |method, params| {
+        Ok(match method {
+            "templates.catalog" => {
+                let mut all = vec![json!({"slug":"standard","version":1,"builtin":true})];
+                all.extend(catalog.borrow().iter().map(
+                    |slug| json!({"slug":slug,"version":1,"builtin":false}),
+                ));
+                json!(all)
+            }
+            "templates.get" => {
+                let mut t = template();
+                t["review"] = Value::Null;
+                t["repository"] = json!(false);
+                match params["slug"].as_str().unwrap() {
+                    "planning" => t["planning"] = json!(true),
+                    "local-review" => t = template(),
+                    "pr-review" => t["repository"] = json!("pull-request"),
+                    "push-pr" => {
+                        t["repository"] = json!(true);
+                        t["nodes"] = json!([{"id":"publish","type":"publish","next":{"success":"done"}}]);
+                    }
+                    _ => {}
+                }
+                t
+            }
+            "runs.list" => json!([]),
+            // Present in every service that runs these workflows.
+            "implementation.diff" => json!({}),
+            _ => return Err(Error::Invalid),
+        })
+    });
+    drop(service);
+    view.update(cx, |v, _| {
+        v.choice = None;
+        v.generation += 1;
+    });
+    poll(&view, cx);
+    let missing = [
+        "import-missing-planning",
+        "import-missing-local-review",
+        "import-missing-pr-review",
+        "import-missing-push-pr",
+    ];
+    shown(cx, &["workflow-import-hint"]);
+    shown(cx, &missing);
+    imported.borrow_mut().push("local-review");
+    poll(&view, cx);
+    shown(cx, &["workflow-import-hint", missing[0], missing[2], missing[3]]);
+    hidden(cx, &[missing[1]]);
+    imported.borrow_mut().extend(["planning", "pr-review", "push-pr"]);
+    poll(&view, cx);
+    hidden(cx, &["workflow-import-hint"]);
+    hidden(cx, &missing);
+}
+
+#[gpui_kit::test]
+fn many_withheld_files_do_not_push_the_next_step_away(cx: &mut TestAppContext) {
+    let mut run = local("choose", "waiting_approval");
+    run["localReview"]["withheld"] = (0..40)
+        .map(|i| json!({"path":format!("assets/icon-{i}.png"),"reason":"binary"}))
+        .collect();
+    serve(vec![run]).borrow_mut().binaries = 40;
+    let (_, cx) = open(cx);
+    // The same in the reviewer choice, which lists them again.
+    assert!(bounds(cx, "pr-withheld-files").size.height <= px(200.));
+    // All forty are in a list of its own height, which scrolls.
+    assert!(bounds(cx, "local-withheld").size.height <= px(260.));
+    assert!(bounds(cx, "local-withheld-files").size.height <= px(200.));
+}
+
+#[gpui_kit::test]
+fn the_review_gate_looks_unavailable_while_the_service_does_not_answer(cx: &mut TestAppContext) {
+    serve(vec![local("review", "waiting_approval")]);
+    let (view, cx) = open(cx);
+    shown(cx, &["review.choose", "review.finish"]);
+    fake::set(|_, _| Err(Error::Invalid));
+    poll(&view, cx);
+    shown(cx, &["review.choose-disabled", "review.finish-disabled"]);
+}
+
+#[gpui_kit::test]
+fn an_unfinished_review_can_still_be_copied_and_says_it_is_not_complete(cx: &mut TestAppContext) {
+    let service = serve(vec![local("reviewers", "cancelled")]);
+    service.borrow_mut().batches = true;
+    let (_, cx) = open(cx);
+    shown(cx, &["local-unfinished", "local-result", "local-copy", "local-save"]);
+    // The drafts are still for a finished round only.
+    hidden(cx, &["pr-card-1", "local-fix"]);
+    click(cx, "local-copy");
+    let copied = cx.read_from_clipboard().and_then(|c| c.text()).unwrap();
+    assert!(copied.contains("**Not complete: the run was cancelled.**"), "{copied}");
 }

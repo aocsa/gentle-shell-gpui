@@ -210,8 +210,16 @@ impl Review {
                     .child(text(cx, "workflows.splitHint")),
             );
         let withheld = list(&self.catalog["withheld"]);
+        // Many files scroll here, so that they do not push the next step away.
+        let mut files = v_flex()
+            .id("pr-withheld-files")
+            .debug_selector(|| "pr-withheld-files".into())
+            .gap_1()
+            .min_w_0()
+            .max_h(rems(12.))
+            .overflow_y_scroll();
         for f in withheld {
-            d = d.child(
+            files = files.child(
                 div()
                     .debug_selector(|| "pr-withheld".into())
                     .text_color(ui::warning())
@@ -222,6 +230,9 @@ impl Review {
                         line(f, "reason")
                     )),
             );
+        }
+        if !withheld.is_empty() {
+            d = d.child(files);
         }
         let hidden: BTreeSet<_> = withheld.iter().map(|f| field(f, "path")).collect();
         let suggested: BTreeSet<_> = list(&self.catalog["exclude"])

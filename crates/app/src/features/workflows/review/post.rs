@@ -282,13 +282,20 @@ impl WorkflowsView {
             ("review.finish", finish),
         ] {
             let args = args.clone();
-            row = row.child(button(cx, id, text(cx, label), move |v, w, cx| {
+            let gate = button(cx, id, text(cx, label), move |v, w, cx| {
                 if id == "review.finish" && !finishing {
                     v.confirm = Some((v.pr.key.1, id.into()));
                 } else {
                     v.send(Some(Request::new(id, args.clone())), w, cx);
                 }
-            }));
+            });
+            // A click is ignored while the service does not answer: say so.
+            row = row.child(if self.poll_error.is_some() {
+                gate.debug_selector(move || format!("{id}-disabled"))
+                    .disabled(true)
+            } else {
+                gate
+            });
         }
         row
     }

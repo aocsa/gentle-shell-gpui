@@ -82,8 +82,35 @@ enum Kind {
     Implementation,
     LocalReview,
     Optimization,
+    Planning,
+    PullRequest,
+    Publish,
     Other,
 }
+
+/// The workflows with no built-in template: what a new service lacks.
+const IMPORTS: [(Kind, &str, &str); 4] = [
+    (
+        Kind::Planning,
+        "import-missing-planning",
+        "workflows.importPlanning",
+    ),
+    (
+        Kind::LocalReview,
+        "import-missing-local-review",
+        "workflows.importLocal",
+    ),
+    (
+        Kind::PullRequest,
+        "import-missing-pr-review",
+        "workflows.importPr",
+    ),
+    (
+        Kind::Publish,
+        "import-missing-push-pr",
+        "workflows.importPush",
+    ),
+];
 
 /// What a page needs from the service beyond the snapshot.
 #[derive(Clone, Default)]
@@ -127,6 +154,12 @@ impl Service {
                     Kind::LocalReview
                 } else if template.optimization == true {
                     Kind::Optimization
+                } else if template.planning {
+                    Kind::Planning
+                } else if template.repository == "pull-request" {
+                    Kind::PullRequest
+                } else if template.nodes.iter().any(|n| n.r#type == "publish") {
+                    Kind::Publish
                 } else {
                     Kind::Other
                 };
@@ -189,6 +222,21 @@ impl Service {
         self.of_kind(catalog, Kind::LocalReview)
             .find(|r| r.slug == "local-review")
             .or_else(|| found.next())
+    }
+
+    /// The workflows still to be imported, as (test id, name). Empty while
+    /// some revision has not been read, so nothing is called missing by guess.
+    pub fn missing_imports(&self, catalog: &[Revision]) -> Vec<(&'static str, &'static str)> {
+        let read =
+            |r: &Revision| r.builtin || self.templates.contains_key(&(r.slug.clone(), r.version));
+        if !self.implementation || !catalog.iter().all(read) {
+            return Vec::new();
+        }
+        IMPORTS
+            .iter()
+            .filter(|(kind, ..)| self.of_kind(catalog, *kind).next().is_none())
+            .map(|(_, id, name)| (*id, *name))
+            .collect()
     }
 
     /// The built-in graph is offered while no imported template stands for it.

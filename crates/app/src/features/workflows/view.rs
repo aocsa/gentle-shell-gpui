@@ -87,6 +87,36 @@ pub(super) fn left_behind(prefix: &'static str, value: &Value, cx: &App) -> Opti
     }))
 }
 
+/// Which workflows this service does not have yet, and the command that adds one.
+fn import_hint(page: &Page, cx: &App) -> Option<Div> {
+    let missing = page.service.missing_imports(&page.catalog);
+    let last = missing.len().checked_sub(1)?;
+    let names = missing.iter().enumerate().map(|(i, (id, key))| {
+        let end = if i == last { "." } else { "," };
+        line(*id, format!("{}{end}", text(cx, key)))
+    });
+    Some(
+        v_flex()
+            .min_w_0()
+            .debug_selector(|| "workflow-import-hint".into())
+            .text_color(ui::muted())
+            .child(
+                h_flex()
+                    .flex_wrap()
+                    .gap_x_1()
+                    .child(text(cx, "workflows.importMissing"))
+                    .children(names),
+            )
+            .child(div().min_w_0().child(text(cx, "workflows.importHow")))
+            .child(
+                div()
+                    .min_w_0()
+                    .font_family(ui::mono())
+                    .child(text(cx, "workflows.importCommand")),
+            ),
+    )
+}
+
 /// About six and a half rows, so that a cut row says there are more.
 const RUNS_HEIGHT: f32 = 15.;
 
@@ -153,6 +183,9 @@ impl WorkflowsView {
         }
         if page.service.builtin_optimization(&page.catalog) {
             options = options.child(self.optimization_option(cx));
+        }
+        if let Some(hint) = import_hint(page, cx) {
+            options = v_flex().gap_2().min_w_0().child(options).child(hint);
         }
         if self.implementing(page) {
             return self.implementation_launcher(page, options, cx);

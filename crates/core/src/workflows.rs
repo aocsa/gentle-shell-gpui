@@ -73,6 +73,17 @@ pub fn names_parents(runs: &[Summary]) -> bool {
     runs.iter().any(|run| run.parent_run_id.is_some())
 }
 
+/// The service names the run it waits for by its ID, which tells a person
+/// nothing: say the goal of the listed run instead.
+pub fn name_runs(what: &str, runs: &[Summary]) -> String {
+    runs.iter()
+        .filter(|run| !run.id.is_empty())
+        .fold(what.to_owned(), |said, run| {
+            let goal = run.goal.lines().next().unwrap_or_default();
+            said.replace(&run.id, &format!("\u{201c}{goal}\u{201d}"))
+        })
+}
+
 impl Summary {
     /// The run that builds a change of an optimization run: it says so, or an
     /// older service gave it such a goal.
@@ -363,9 +374,16 @@ impl Template {
             }
             path.push(node.name());
             let Some(next) = node.body.as_ref().or_else(|| {
-                ["success", "approved", "confirmed", "clean", "publish"]
-                    .iter()
-                    .find_map(|key| node.next.get(*key))
+                [
+                    "success",
+                    "approved",
+                    "confirmed",
+                    "clean",
+                    "publish",
+                    "launch",
+                ]
+                .iter()
+                .find_map(|key| node.next.get(*key))
             }) else {
                 break;
             };
@@ -610,6 +628,23 @@ impl Snapshot {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_wait_names_the_run_it_waits_for_by_its_goal() {
+        let runs: Vec<Summary> = serde_json::from_value(serde_json::json!([
+            {"id":"94057d6f-23c7","goal":"Sum in one pass\nsecond line","status":"running"},
+            {"id":"","goal":"No id","status":"running"}]))
+        .unwrap();
+        assert_eq!(
+            name_runs(
+                "waits: agent turn of run 94057d6f-23c7 runs there (and 3 more)",
+                &runs
+            ),
+            "waits: agent turn of run \u{201c}Sum in one pass\u{201d} runs there (and 3 more)"
+        );
+        // A run that is not listed keeps what the service wrote.
+        assert_eq!(name_runs("turn of run ffff", &runs), "turn of run ffff");
+    }
     use serde_json::json;
 
     #[test]
@@ -733,6 +768,18 @@ mod tests {
             }}
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn a_review_path_goes_past_the_gate_that_launches_the_reviewers() {
+        let t: Template = serde_json::from_value(serde_json::json!({"entry":"choose",
+            "limits":{"maxAttemptsPerNode":1},"nodes":[
+            {"id":"choose","type":"review-gate","next":{"launch":"reviewers"}},
+            {"id":"reviewers","type":"fanout","next":{"success":"review"}},
+            {"id":"review","type":"review-gate","next":{"choose":"choose","finish":"finish"}},
+            {"id":"finish","type":"terminal"}]}))
+        .unwrap();
+        assert_eq!(t.main_path(), ["choose", "reviewers", "review"]);
     }
 
     #[test]

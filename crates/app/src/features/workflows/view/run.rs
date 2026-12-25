@@ -1,4 +1,5 @@
 use super::*;
+use gentle_core::workflows::name_runs;
 use gentle_core::workflows::{field, list};
 
 /// Implementation and benchmark runs have their own progress and questions.
@@ -116,12 +117,17 @@ impl WorkflowsView {
                 },
             )
             .children(s.retry_reason.as_deref().map(literal));
+        let runs = self.page.as_ref().map_or(&[][..], |p| &p.runs);
         for (i, what) in list(&s.waiting)
             .iter()
             .filter_map(Value::as_str)
             .enumerate()
         {
-            let said = fill(cx, "workflows.optWaiting", &[("{what}", literal(what))]);
+            let said = fill(
+                cx,
+                "workflows.optWaiting",
+                &[("{what}", literal(&name_runs(what, runs)))],
+            );
             now = now.child(line(format!("workflow-waiting-{i}"), said).text_color(ui::info()));
         }
         now = now.children(left_behind("workflow", &s.leftovers, cx));

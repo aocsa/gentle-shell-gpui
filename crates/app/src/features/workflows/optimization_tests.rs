@@ -1082,3 +1082,63 @@ fn a_unit_that_won_in_an_unresolved_change_is_faster_but_not_counted(cx: &mut Te
     hidden(cx, &["opt-difference-0-noise", "opt-verdict-0-close", "opt-verdict-0-faster",
         "opt-verdict-1-close"]);
 }
+
+#[gpui_kit::test]
+fn the_columns_of_a_unit_without_numbers_stay_under_the_others(cx: &mut TestAppContext) {
+    let mut s = offered();
+    s["optimization"]["changes"] = json!([{"id":"p1","title":"Vectorise","checks":"passed",
+        "decision":"won","kept":true,"changed":[],"reason":"better beyond noise",
+        "units":[{"name":"groups16","before":100,"after":80,"diffPct":20,"noisePct":0,
+            "decision":"won","control":[100],"candidate":[80]},
+            {"name":"flaky","noisePct":66.7,"decision":"high_variance","control":[1,2],
+            "candidate":[1,2]}]}]);
+    serve(vec![s]);
+    let (_, cx) = open(cx);
+    for width in [900., 780.] {
+        cx.simulate_resize(size(px(width), px(4000.)));
+        settle(cx);
+        assert_eq!(
+            bounds(cx, "opt-noise-0").left(),
+            bounds(cx, "opt-noise-1").left(),
+            "at {width}"
+        );
+        assert_eq!(
+            bounds(cx, "opt-verdict-0-faster").left(),
+            bounds(cx, "opt-verdict-1-noisy").left(),
+            "at {width}"
+        );
+    }
+    // Still nothing made up where there is no number.
+    hidden(cx, &["opt-before-1", "opt-after-1"]);
+}
+
+#[gpui_kit::test]
+fn the_footer_of_an_objected_win_points_at_the_findings_instead_of_repeating_them(
+    cx: &mut TestAppContext,
+) {
+    let mut s = unclean();
+    let long = "frugality: src/speed:1: The shared buffer is not cleared between calls.; ".repeat(12);
+    s["optimization"]["question"]["reason"] = json!(long);
+    serve(vec![s]);
+    let (_, cx) = open(cx);
+    shown(cx, &["opt-asked-objections", "opt-question", "opt-retry", "opt-skip"]);
+    // Two lines at most, however long the service's reason is.
+    assert!(bounds(cx, "opt-asked").size.height <= px(48.));
+}
+
+#[gpui_kit::test]
+fn a_decision_that_wraps_stays_closer_to_its_own_row_than_to_the_next(cx: &mut TestAppContext) {
+    let mut run = offered();
+    let mut two = change("p1", "won", "passed", 100, 80, 20.);
+    let second = two["units"][0].clone();
+    two["units"].as_array_mut().unwrap().push(second);
+    run["optimization"]["changes"] = json!([two]);
+    serve(vec![run]);
+    let (_, cx) = open(cx);
+    cx.simulate_resize(size(px(600.), px(4000.)));
+    settle(cx);
+    let (first, next) = (bounds(cx, "opt-result-0"), bounds(cx, "opt-result-1"));
+    // It does wrap here, or this would show nothing.
+    assert!(bounds(cx, "opt-verdict-0-faster").top() > bounds(cx, "opt-before-0").top());
+    assert!(next.top() - first.bottom() >= px(12.));
+}
