@@ -3755,7 +3755,7 @@
   "workflows.optNothing": "Ningún cambio ganó; no se entrega nada.",
   "workflows.optCancelled": "Cancelada; no se entregó nada.",
   "workflows.optCancelledDelivered": "Cancelada durante la entrega: la rama {branch} se creó.",
-  "workflows.optLeftover": "Aún sin eliminar en {host}: {path}. El servicio lo intenta de nuevo al arrancar.",
+  "workflows.optLeftovers": "Sin limpiar:",
   "workflows.optChild": "Esta ejecución construye un cambio para una optimización, que la dirige: aquí no hay nada que decidir.",
   "workflows.optParent": "Abrir la optimización",
   "workflows.optDiffFaster": "{n} más rápido",

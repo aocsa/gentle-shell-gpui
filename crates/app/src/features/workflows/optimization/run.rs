@@ -1,20 +1,21 @@
 //! One benchmark optimization run: progress, the proposed changes, what was
 //! measured and how it ended. No number is worded as more than it showed.
 use super::super::diff::mono;
-use super::super::view::{fill, line};
+use super::super::view::{fill, left_behind, line};
 use super::*;
 use gentle_core::workflows::optimization::{
-    Direction, Verdict, difference, number, timed, unknown_fields, verdict,
+    Direction, Machine, Verdict, difference, measured_on, number, timed, unknown_fields, verdict,
 };
 
 /// Snapshot fields this screen has a place for.
-const KNOWN: [&str; 27] = [
+const KNOWN: [&str; 28] = [
     "status",
     "stage",
     "round",
     "maxRounds",
     "feedback",
     "target",
+    "host",
     "metric",
     "runs",
     "maxNoisePct",
@@ -96,11 +97,15 @@ fn command_text(command: &Value) -> String {
     )
 }
 
-fn target(cx: &App, o: &Value) -> String {
-    match field(o, "target") {
-        "local" => here(cx),
-        "" => text(cx, "workflows.implUnknown"),
-        host => fill(cx, "workflows.optSsh", &[("{host}", literal(host))]),
+/// Where the run measures, in words, and the selector's word for it.
+fn target(cx: &App, o: &Value) -> (&'static str, String) {
+    match measured_on(o) {
+        Machine::Here => ("here", here(cx)),
+        Machine::Ssh(host) => {
+            let host = literal(host);
+            ("ssh", fill(cx, "workflows.optSsh", &[("{host}", host)]))
+        }
+        Machine::Unknown => ("unknown", text(cx, "workflows.implUnknown")),
     }
 }
 
@@ -277,7 +282,7 @@ impl WorkflowsView {
         let mut card = block();
         if !over {
             let current = field(&o["current"], "id");
-            let place = target(cx, o);
+            let place = target(cx, o).1;
             let measuring = match field(o, "stage") {
                 "baseline" => Some(fill(
                     cx,
@@ -337,10 +342,16 @@ impl WorkflowsView {
             other => literal(other),
         };
         card = card
-            .child(line(
-                "opt-target",
-                fill(cx, "workflows.optTarget", &[("{where}", target(cx, o))]),
-            ))
+            .child({
+                let (kind, place) = target(cx, o);
+                div()
+                    .min_w_0()
+                    .debug_selector(move || format!("opt-target-{kind}"))
+                    .child(line(
+                        "opt-target",
+                        fill(cx, "workflows.optTarget", &[("{where}", place)]),
+                    ))
+            })
             .child(line(
                 "opt-metric",
                 fill(
@@ -385,7 +396,7 @@ impl WorkflowsView {
             .map(|command| literal(field(command, "name")))
             .collect::<Vec<_>>()
             .join(", ");
-        if field(o, "target") != "local" && !kept_here.is_empty() {
+        if measured_on(o) != Machine::Here && !kept_here.is_empty() {
             card = card.child(line(
                 "opt-checks-local",
                 fill(
@@ -605,10 +616,14 @@ impl WorkflowsView {
         let mut n = 0;
         for (i, change) in list(&o["changes"]).iter().enumerate() {
             let units = list(&change["units"]);
-            let rows: Vec<Option<&Value>> = if units.is_empty() {
+            // Nothing is compared once the output differs: its reason stands
+            // where numbers would.
+            let differs = verdict(change, None) == Verdict::OutputDiffers;
+            let measured_units = if differs { &[] } else { units };
+            let rows: Vec<Option<&Value>> = if measured_units.is_empty() {
                 vec![None]
             } else {
-                units.iter().map(Some).collect()
+                measured_units.iter().map(Some).collect()
             };
             let name = format!(
                 "{} {}",
@@ -652,17 +667,19 @@ impl WorkflowsView {
                         cell(cx, "workflows.optColChecks", 4.5)
                             .child(checks(cx, field(change, "checks"))),
                     )
-                    .child(cell(cx, "workflows.optColBefore", 5.).child(value("before")))
-                    .child(cell(cx, "workflows.optColAfter", 5.).child(value("after")))
-                    .child(
-                        cell(cx, "workflows.optColDiff", 6.5).child(
-                            div()
-                                .min_w_0()
-                                .debug_selector(move || said)
-                                .child(difference),
-                        ),
-                    )
-                    .child(cell(cx, "workflows.optColNoise", 4.).child(noise))
+                    .when(!differs, |row| {
+                        row.child(cell(cx, "workflows.optColBefore", 5.).child(value("before")))
+                            .child(cell(cx, "workflows.optColAfter", 5.).child(value("after")))
+                            .child(
+                                cell(cx, "workflows.optColDiff", 6.5).child(
+                                    div()
+                                        .min_w_0()
+                                        .debug_selector(move || said)
+                                        .child(difference),
+                                ),
+                            )
+                            .child(cell(cx, "workflows.optColNoise", 4.).child(noise))
+                    })
                     .child(
                         cell(cx, "workflows.optColDecision", 8.).child(
                             div()
@@ -674,6 +691,10 @@ impl WorkflowsView {
                     );
                 card = card.child(row);
                 n += 1;
+            }
+            let reason = field(change, "reason");
+            if differs && !reason.is_empty() {
+                card = card.child(line(format!("opt-output-reason-{i}"), literal(reason)));
             }
             if let Some(output) = change["output"].as_str() {
                 let said = match output {
@@ -772,24 +793,7 @@ impl WorkflowsView {
     ) -> Div {
         let o = &s.optimization;
         let mut card = block().gap_2().debug_selector(|| "opt-card".into());
-        for (i, left) in list(&o["leftovers"])
-            .iter()
-            .filter_map(Value::as_str)
-            .enumerate()
-        {
-            let (host, path) = left.split_once(':').unwrap_or(("", left));
-            card = card.child(
-                line(
-                    format!("opt-leftover-{i}"),
-                    fill(
-                        cx,
-                        "workflows.optLeftover",
-                        &[("{host}", literal(host)), ("{path}", literal(path))],
-                    ),
-                )
-                .text_color(ui::warning()),
-            );
-        }
+        card = card.children(left_behind("opt", &o["leftovers"], cx));
         if matches!(s.run.status.as_str(), "completed" | "cancelled") {
             card = card.child(self.opt_outcome(s, cx));
         }

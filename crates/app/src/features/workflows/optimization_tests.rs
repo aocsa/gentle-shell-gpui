@@ -539,7 +539,7 @@ fn the_end_shows_the_branch_or_that_nothing_won_and_what_was_left_behind(cx: &mu
     delivered["optimization"]["leftovers"] = json!(["box:/tmp/gw-bench-1"]);
     let service = serve(vec![delivered]);
     let (view, cx) = open(cx);
-    shown(cx, &["opt-outcome", "opt-branch", "opt-copy", "opt-leftover-0"]);
+    shown(cx, &["opt-outcome", "opt-branch", "opt-copy", "opt-leftovers", "opt-leftover-0"]);
     hidden(cx, &["opt-nothing", "opt-access", "runs.cancel"]);
     assert!(bounds(cx, "opt-outcome").bottom() <= bounds(cx, "opt-unit-0").top());
     click(&view, cx, "opt-copy");
@@ -691,19 +691,46 @@ fn files_that_must_not_change_are_sent_and_newer_fields_wait_for_the_service(cx:
 fn a_run_says_what_it_protects_compares_and_where_its_checks_run(cx: &mut TestAppContext) {
     let mut s = offered();
     let o = &mut s["optimization"];
-    o["target"] = json!("box");
+    o["target"] = json!("ssh");
+    o["host"] = json!("box");
     o["protect"] = json!(["bench"]);
     o["sameOutput"] = json!({"name":"same output","command":"make checksum"});
     o["commands"] = json!([{"name":"check-1","command":"make test","local":true},{"name":"check-2","command":"x"}]);
     o["changes"][1]["decision"] = json!("no_number");
     o["changes"][1]["output"] = json!("different");
     o["changes"][1]["units"] = json!([]);
+    o["changes"][1]["reason"] = json!("the same-output command printed other bytes than the kept commit \
+        (12 bytes, kept 12)");
     o["changes"][0]["output"] = json!("identical");
     serve(vec![s]);
-    let (_, cx) = open(cx);
+    let (view, cx) = open(cx);
     shown(cx, &["opt-protected", "opt-same-command", "opt-checks-local", "opt-output-0", "opt-output-1",
-        "opt-verdict-1-output"]);
-    hidden(cx, &["opt-output-2", "opt-other-sameOutput"]);
+        "opt-verdict-1-output", "opt-output-reason-1", "opt-difference-0-faster", "opt-target-ssh"]);
+    // Nothing was measured, so no empty number columns; its reason stands there.
+    hidden(cx, &["opt-output-2", "opt-other-sameOutput", "opt-other-host", "opt-difference-1-none",
+        "opt-output-reason-0", "opt-target-here"]);
+    cx.simulate_resize(size(px(420.), px(9000.)));
+    settle(cx);
+    let at = bounds(cx, "opt-output-reason-1");
+    assert!(at.left() >= px(0.) && at.right() <= px(420.), "{at:?}");
+    drop(view);
+}
+
+#[gpui_kit::test]
+fn an_ssh_alias_named_local_is_not_this_machine(cx: &mut TestAppContext) {
+    let mut s = offered();
+    s["optimization"]["target"] = json!("ssh");
+    s["optimization"]["host"] = json!("local");
+    let service = serve(vec![s]);
+    let (view, cx) = open(cx);
+    shown(cx, &["opt-target-ssh"]);
+    hidden(cx, &["opt-target-here", "opt-other-host"]);
+    let mut here = offered();
+    here["seq"] = json!(7);
+    service.borrow_mut().runs[0] = here;
+    poll(&view, cx);
+    shown(cx, &["opt-target-here"]);
+    hidden(cx, &["opt-target-ssh"]);
 }
 
 #[gpui_kit::test]
@@ -712,12 +739,23 @@ fn any_run_says_what_it_waits_for_and_what_it_left_behind(cx: &mut TestAppContex
     waiting["run"]["status"] = json!("running");
     waiting["waiting"] = json!(["agent turn waits for this machine: measurement of run ID runs there"]);
     waiting["leftovers"] = json!(["box:/tmp/gw-bench-9"]);
+    waiting["leftovers"] = json!([
+        "box:/tmp/gw-bench-9",
+        format!("box:/tmp/gw-bench-9 may remain: {}", "denied ".repeat(30)),
+        format!("Folder /work/{} could not be removed", "long/".repeat(30))]);
     let service = serve(vec![waiting]);
     let (view, cx) = open(cx);
-    shown(cx, &["workflow-waiting-0", "workflow-leftover-0"]);
+    shown(cx, &["workflow-waiting-0", "workflow-leftovers", "workflow-leftover-0",
+        "workflow-leftover-2"]);
+    cx.simulate_resize(size(px(420.), px(9000.)));
+    settle(cx);
+    for id in ["workflow-leftovers", "workflow-leftover-1", "workflow-leftover-2"] {
+        let at = bounds(cx, id);
+        assert!(at.left() >= px(0.) && at.right() <= px(420.), "{id}: {at:?}");
+    }
     // It changes without a new sequence number.
     service.borrow_mut().runs[0]["waiting"] = json!("odd");
     service.borrow_mut().runs[0]["leftovers"] = Value::Null;
     poll(&view, cx);
-    hidden(cx, &["workflow-waiting-0", "workflow-leftover-0"]);
+    hidden(cx, &["workflow-waiting-0", "workflow-leftovers", "workflow-leftover-0"]);
 }

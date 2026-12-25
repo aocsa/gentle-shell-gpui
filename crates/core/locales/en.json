@@ -3755,7 +3755,7 @@
   "workflows.optNothing": "No change won; nothing is delivered.",
   "workflows.optCancelled": "Cancelled; nothing was delivered.",
   "workflows.optCancelledDelivered": "Cancelled during delivery: branch {branch} was made.",
-  "workflows.optLeftover": "Not yet removed on {host}: {path}. The service tries again when it starts.",
+  "workflows.optLeftovers": "Not cleaned up:",
   "workflows.optChild": "This run builds one change for a benchmark optimization run, which drives it: there is nothing to decide here.",
   "workflows.optParent": "Open the optimization",
   "workflows.optDiffFaster": "{n} faster",

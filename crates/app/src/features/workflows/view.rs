@@ -3,7 +3,7 @@ mod proposal;
 mod publication;
 mod run;
 use crate::shared::{button::ActionButton, language::text, ui};
-use gentle_core::workflows::literal;
+use gentle_core::workflows::{literal, optimization::leftovers};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{Icon, Selectable as _, Sizable as _, h_flex, input::Textarea, v_flex};
@@ -59,6 +59,22 @@ pub(super) fn fill(cx: &App, key: &'static str, values: &[(&str, String)]) -> St
 pub(super) fn line(selector: impl Into<String>, content: String) -> Div {
     let selector = selector.into();
     div().min_w_0().debug_selector(|| selector).child(content)
+}
+
+/// What cleanup left behind, each entry shown as the service wrote it.
+pub(super) fn left_behind(prefix: &'static str, value: &Value, cx: &App) -> Option<Div> {
+    let entries = leftovers(value);
+    if entries.is_empty() {
+        return None;
+    }
+    let title = line(
+        format!("{prefix}-leftovers"),
+        text(cx, "workflows.optLeftovers"),
+    );
+    let block = v_flex().min_w_0().text_color(ui::warning()).child(title);
+    Some(entries.iter().enumerate().fold(block, |block, (i, left)| {
+        block.child(line(format!("{prefix}-leftover-{i}"), literal(left)))
+    }))
 }
 
 /// About six and a half rows, so that a cut row says there are more.

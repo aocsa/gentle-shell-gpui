@@ -581,3 +581,67 @@ fn other_output_bytes_are_named_as_such() {
     differs["output"] = json!("identical");
     assert_eq!(verdict(&differs, None), Verdict::NoNumber);
 }
+
+#[test]
+fn other_output_is_never_a_gain_whatever_else_the_change_says() {
+    // The engine sends `no_number`; no decision or unit beside it may win over `output`.
+    for decision in ["no_number", "won", "lost", "unresolved"] {
+        let mut differs = change("p", decision, "passed", json!(20));
+        differs["output"] = json!("different");
+        let unit = &differs["units"][0];
+        assert_eq!(
+            verdict(&differs, None),
+            Verdict::OutputDiffers,
+            "{decision}"
+        );
+        assert_eq!(
+            verdict(&differs, Some(unit)),
+            Verdict::OutputDiffers,
+            "{decision}"
+        );
+        assert_eq!(
+            difference("ms", "lower", &differs, unit),
+            None,
+            "{decision}"
+        );
+    }
+    let kept = run(|v| v["optimization"]["changes"][0]["output"] = json!("different"));
+    assert_eq!(kept.opt_approvable(), None);
+    assert!(kept.opt_offer().is_some());
+    let same = run(|v| v["optimization"]["changes"][0]["output"] = json!("identical"));
+    assert!(same.opt_approvable().is_some());
+}
+
+#[test]
+fn the_target_alone_says_whether_it_is_this_machine() {
+    for (o, expected) in [
+        (json!({"target":"local"}), Machine::Here),
+        (
+            json!({"target":"ssh","host":"gpu-box"}),
+            Machine::Ssh("gpu-box"),
+        ),
+        // An alias may be any name.
+        (
+            json!({"target":"ssh","host":"local"}),
+            Machine::Ssh("local"),
+        ),
+        // The earlier shape held the alias in `target`.
+        (json!({"target":"gpu-box"}), Machine::Ssh("gpu-box")),
+        (json!({"target":"ssh"}), Machine::Ssh("ssh")),
+        (json!({}), Machine::Unknown),
+    ] {
+        assert_eq!(measured_on(&o), expected, "{o}");
+    }
+}
+
+#[test]
+fn leftovers_are_read_as_the_service_wrote_them() {
+    let written = [
+        "gpu-box:/tmp/gw-bench-1a2b",
+        "gpu-box:/tmp/gw-bench-1a2b may remain: permission denied: locked",
+        "Folder /home/me/.gentle-workflows/work/x could not be removed: busy",
+    ];
+    assert_eq!(leftovers(&json!(written)), written);
+    assert_eq!(leftovers(&json!(null)), Vec::<String>::new());
+    assert_eq!(leftovers(&json!(["a", 1])), ["a"]);
+}

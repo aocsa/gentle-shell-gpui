@@ -25,6 +25,11 @@ pub enum Verdict {
 
 /// The verdict of a change, or of one of its units.
 pub fn verdict(change: &Value, unit: Option<&Value>) -> Verdict {
+    // Other bytes than the kept commit's: no decision or number beside that
+    // makes it a gain.
+    if change["output"] == "different" {
+        return Verdict::OutputDiffers;
+    }
     // Units speak only for a change that was won or lost on its measurement.
     let unit = unit.filter(|_| matches!(field(change, "decision"), "won" | "lost"));
     match field(unit.unwrap_or(change), "decision") {
@@ -50,7 +55,6 @@ pub fn verdict(change: &Value, unit: Option<&Value>) -> Verdict {
         "unresolved" => Verdict::TooClose,
         "high_variance" => Verdict::TooNoisy,
         "no_number" if unit.is_none() && change["checks"] == "failed" => Verdict::FailedChecks,
-        "no_number" if unit.is_none() && change["output"] == "different" => Verdict::OutputDiffers,
         "no_number" => Verdict::NoNumber,
         "not_built" => Verdict::NotBuilt,
         other => Verdict::Other(other.into()),
@@ -104,6 +108,9 @@ pub fn difference(
     row: &Value,
 ) -> Option<(String, Direction)> {
     let pct = row["diffPct"].as_f64()?;
+    if verdict(change, None) == Verdict::OutputDiffers {
+        return None;
+    }
     let rounded = (pct.abs() * 10.).round() / 10.;
     let size = format!("{rounded:.1}");
     let size = format!("{}%", size.strip_suffix(".0").unwrap_or(&size));
@@ -318,6 +325,7 @@ impl Snapshot {
                     && c["decision"] == "won"
                     && c["kept"] == true
                     && c["checks"] == "passed"
+                    && c["output"] != "different"
             })
         };
         if o["kept"] != o["offer"]["commit"] || kept.is_empty() || !kept.iter().all(won) {
@@ -383,4 +391,33 @@ pub(super) fn host_alias(host: &str) -> bool {
         && host
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
+}
+
+/// Where a run measures.
+#[derive(Debug, PartialEq)]
+pub enum Machine<'a> {
+    Here,
+    /// The ssh host's alias.
+    Ssh(&'a str),
+    Unknown,
+}
+
+/// `target` alone says whether it is this machine: it is `local` or `ssh`, with
+/// the alias in `host`. Earlier services put the alias itself in `target`.
+pub fn measured_on(optimization: &Value) -> Machine<'_> {
+    match field(optimization, "target") {
+        "local" => Machine::Here,
+        "" => Machine::Unknown,
+        target => match field(optimization, "host") {
+            "" => Machine::Ssh(target),
+            host => Machine::Ssh(host),
+        },
+    }
+}
+
+/// What cleanup left behind, each entry as the service wrote it: a folder on a
+/// host, or a sentence saying what may remain and why.
+pub fn leftovers(value: &Value) -> Vec<String> {
+    let entries = list(value).iter().filter_map(Value::as_str);
+    entries.map(str::to_owned).collect()
 }
