@@ -1,7 +1,9 @@
+use super::super::session::Look;
 use super::*;
-use gentle_core::workflows::{activity, field, list};
+use gentle_core::workflows::{activity, field, list, recent_calls};
 
-fn progress(calls: &Value, cx: &App) -> Option<Div> {
+/// The last call and how much was read, in one line.
+pub(in crate::features::workflows) fn activity_line(calls: &Value, cx: &App) -> Option<String> {
     let (name, path, reads, searches) = activity(calls)?;
     let verb = match name {
         "repo_read" => text(cx, "workflows.reading"),
@@ -26,15 +28,104 @@ fn progress(calls: &Value, cx: &App) -> Option<Div> {
         },
     );
     let counts = format!("{reads} {files} · {searches} {queries}");
-    Some(
+    Some(format!("{verb} {} · {counts}", literal(path)))
+}
+
+fn progress(calls: &Value, cx: &App) -> Option<Div> {
+    activity_line(calls, cx).map(|line| {
         div()
             .debug_selector(|| "workflow-activity".into())
             .text_color(ui::muted())
-            .child(format!("{verb} {} · {counts}", literal(path))),
+            .child(line)
+    })
+}
+
+/// A parallel task's name and state; `details` adds its attempts.
+pub(in crate::features::workflows) fn job_title(job: &Value, details: bool, cx: &App) -> String {
+    let state = match field(job, "status") {
+        "pending" => text(cx, "workflows.queued"),
+        "running" => text(cx, "workflows.working"),
+        "done" => text(cx, "workflows.done"),
+        "failed" => text(cx, "workflows.failed"),
+        other => literal(other),
+    };
+    let mut title = format!("{} · {state}", literal(field(job, "name")));
+    if details {
+        title.push_str(&format!(
+            " · {}: {}",
+            text(cx, "workflows.attempts"),
+            job["attempts"]
+        ));
+    }
+    title
+}
+
+/// The latest calls as a session lists them: what is read or searched now,
+/// then what was, with no times and nothing inferred. A `stale` state says
+/// only what was.
+fn feed(calls: &Value, stale: bool, cx: &App) -> Option<Div> {
+    let (_, _, reads, searches) = activity(calls)?;
+    let recent = recent_calls(calls, 6);
+    if recent.is_empty() {
+        return None;
+    }
+    let lines = recent.into_iter().enumerate().map(|(i, (name, what))| {
+        let now = i == 0 && !stale;
+        let key = match (name, if now { 0 } else { 1 }) {
+            ("repo_read", 0) => "workflows.reading",
+            ("repo_list", 0) => "workflows.listing",
+            ("repo_search", 0) => "workflows.searching",
+            ("repo_read", _) => "workflows.session.read",
+            ("repo_list", _) => "workflows.session.listed",
+            ("repo_search", _) => "workflows.session.searched",
+            _ => "",
+        };
+        let verb = if key.is_empty() {
+            literal(name)
+        } else {
+            text(cx, key)
+        };
+        let mark = if now { "●" } else { "✓" };
+        h_flex()
+            .debug_selector(move || format!("activity-{i}"))
+            .items_start()
+            .gap_2()
+            .min_w_0()
+            .child(div().flex_none().w(rems(1.)).child(mark))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .when(now, |d| d.text_color(ui::fg()))
+                    .child(format!("{verb} {}", literal(what))),
+            )
+    });
+    let count = |n: usize, one, many| format!("{n} {}", text(cx, if n == 1 { one } else { many }));
+    let counts = [
+        count(reads, "workflows.file", "workflows.files"),
+        count(searches, "workflows.search", "workflows.searches"),
+    ]
+    .join(" · ");
+    Some(
+        v_flex()
+            .debug_selector(|| "workflow-activity".into())
+            .min_w_0()
+            .gap_1()
+            .text_color(ui::muted())
+            .children(lines)
+            .child(div().text_xs().child(counts)),
     )
 }
 
 impl WorkflowsView {
+    fn live(&self, calls: &Value, cx: &App) -> Option<Div> {
+        if self.session.is_some() {
+            feed(calls, self.poll_error.is_some(), cx)
+        } else {
+            progress(calls, cx)
+        }
+    }
+
     pub(super) fn activity_card(&self, mut card: Div, s: &Snapshot, cx: &Context<Self>) -> Div {
         if s.automatic || s.pausing {
             card = card.child(text(
@@ -46,8 +137,10 @@ impl WorkflowsView {
                 },
             ));
         }
-        if !self.planning.fields.is_empty() || s.actions().contains(&"confirmed") {
-            card = card.child(self.planning.form(s, cx));
+        // In a session the note for a send-back is written in the dock.
+        let large = self.session.is_none() || !s.questions.is_empty();
+        if s.actions().contains(&"confirmed") || large && !self.planning.fields.is_empty() {
+            card = card.child(self.planning.form(s, self.reader(), cx));
         }
         if let Some(note) = &s.feedback {
             card = card
@@ -57,16 +150,18 @@ impl WorkflowsView {
         if s.attempt.is_some()
             && let Some(calls) = s.activity.get(&s.run.node)
         {
-            card = card.children(progress(calls, cx));
+            card = card.children(self.live(calls, cx));
         }
-        self.jobs(card, s, false, cx)
+        self.jobs(card, s, false, None, cx)
     }
 
-    pub(super) fn jobs(
+    /// Parallel tasks: all of them in `details`, of the `only` step when named.
+    pub(in crate::features::workflows) fn jobs(
         &self,
         mut card: Div,
         s: &Snapshot,
         details: bool,
+        only: Option<&str>,
         cx: &Context<Self>,
     ) -> Div {
         let review = !s.review.is_null();
@@ -75,6 +170,9 @@ impl WorkflowsView {
             groups.sort_by_key(|(id, _)| s.run.template.nodes.iter().position(|n| &n.id == *id));
         }
         for (node, group) in groups {
+            if only.is_some_and(|only| only != node) {
+                continue;
+            }
             for job in list(&group["items"]) {
                 let live = (node == &s.run.node
                     && matches!(field(job, "status"), "running" | "pending"))
@@ -82,36 +180,27 @@ impl WorkflowsView {
                 if !(details || live || review && s.run.status == "running") {
                     continue;
                 }
-                let state = match field(job, "status") {
-                    "pending" => text(cx, "workflows.queued"),
-                    "running" => text(cx, "workflows.working"),
-                    "done" => text(cx, "workflows.done"),
-                    "failed" => text(cx, "workflows.failed"),
-                    other => literal(other),
-                };
                 let reason = job["reason"].as_str().or(job["retryReason"].as_str());
-                let mut title = format!("{} · {state}", literal(field(job, "name")));
-                if details {
-                    title.push_str(&format!(
-                        " · {}: {}",
-                        text(cx, "workflows.attempts"),
-                        job["attempts"]
-                    ));
-                }
+                let title = job_title(job, details, cx);
                 card = card.child(
                     v_flex()
                         .min_w_0()
                         .debug_selector(|| "workflow-job".into())
                         .child(title)
                         .children(reason.map(literal))
-                        .children(progress(&job["activity"], cx)),
+                        .children(self.live(&job["activity"], cx)),
                 );
             }
         }
         card
     }
 
-    pub(super) fn proposal(&self, mut card: Div, s: &Snapshot, cx: &Context<Self>) -> Div {
+    pub(in crate::features::workflows) fn proposal(
+        &self,
+        mut card: Div,
+        s: &Snapshot,
+        cx: &Context<Self>,
+    ) -> Div {
         if !s.run.template.planning {
             return card;
         }
@@ -141,37 +230,48 @@ impl WorkflowsView {
             if s.sections()[section]["executed"] == false {
                 card = card.child(text(cx, "workflows.notRun"));
             }
-            card = card.child(
-                div()
-                    .debug_selector(|| "workflow-section-body".into())
-                    .min_w_0()
-                    .max_h(rems(18.))
-                    .child(
-                        Textarea::new(body)
-                            .readonly(true)
-                            .appearance(false)
-                            .w_full()
-                            .min_w_0(),
-                    ),
-            );
+            let name = format!(":section{section}");
+            let source = body.read(cx).value();
+            let place = ("output", name.clone());
+            let document = self
+                .reader()
+                .and_then(|r| r.show(place, &name, &source, Look::Document, cx));
+            let block = div()
+                .debug_selector(|| "workflow-section-body".into())
+                .min_w_0();
+            card = card.child(match document {
+                Some(document) => block.child(document),
+                None => block.max_h(rems(18.)).child(
+                    Textarea::new(body)
+                        .readonly(true)
+                        .appearance(false)
+                        .w_full()
+                        .min_w_0(),
+                ),
+            });
         }
-        for phase in list(&s.structured["proposal"]["phases"]) {
+        for (i, phase) in list(&s.structured["proposal"]["phases"]).iter().enumerate() {
             let deps = list(&phase["depends_on"])
                 .iter()
                 .filter_map(Value::as_str)
                 .collect::<Vec<_>>()
                 .join(", ");
-            card = card.child(literal(&format!(
-                "{} · {}\n{}",
-                field(phase, "id"),
-                field(phase, "title"),
-                field(phase, "goal")
-            )));
-            for item in list(&phase["deliverables"])
+            let deliverables: Vec<_> = list(&phase["deliverables"])
                 .iter()
                 .filter_map(Value::as_str)
-            {
-                card = card.child(format!("• {}", literal(item)));
+                .collect();
+            let heading = format!("{} · {}", field(phase, "id"), field(phase, "title"));
+            // A session reads the goal and what it delivers as one document.
+            let listed: Vec<_> = deliverables.iter().map(|d| format!("- {d}")).collect();
+            let body = format!("{}\n\n{}", field(phase, "goal"), listed.join("\n"));
+            match self.prose("phase", i, &body, cx) {
+                Some(document) => card = card.child(literal(&heading)).child(document),
+                None => {
+                    card = card.child(literal(&format!("{heading}\n{}", field(phase, "goal"))));
+                    for item in deliverables {
+                        card = card.child(format!("• {}", literal(item)));
+                    }
+                }
             }
             if !deps.is_empty() {
                 card = card.child(format!(

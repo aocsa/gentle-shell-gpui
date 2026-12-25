@@ -109,6 +109,9 @@ impl WorkflowsView {
         reveal_now: bool,
         cx: &Context<Self>,
     ) -> Div {
+        let session = self.session.is_some();
+        // What a session says once its service stops answering is not now.
+        let stale = session && self.poll_error.is_some();
         let mut now = v_flex()
             .gap_2()
             .min_w_0()
@@ -116,14 +119,23 @@ impl WorkflowsView {
             .debug_selector(|| "workflow-now".into())
             .when(
                 s.publication.is_none()
-                    && (s.attempt.is_some()
-                        || s.reason.is_some()
-                        || s.run.status == "waiting_approval"),
+                    && if session {
+                        // Only around what it holds: the dock asks.
+                        s.attempt.is_some() && !stale
+                            || s.reason.is_some() && !drives_itself(s)
+                            || !s.questions.is_empty()
+                            || s.actions().contains(&"confirmed")
+                    } else {
+                        s.attempt.is_some()
+                            || s.reason.is_some()
+                            || s.run.status == "waiting_approval"
+                    },
                 |now| now.p_3().rounded_lg().bg(ui::well()),
             )
             .when(reveal_now, |row| row.child(self.reveal(None, cx)))
             .when(
                 s.attempt.is_some()
+                    && !stale
                     && s.posting.is_null()
                     && !s.current().is_some_and(|n| n.r#type == "pull-request"),
                 |card| {
@@ -143,6 +155,14 @@ impl WorkflowsView {
                             }),
                     )
                 },
+            )
+            .children(
+                s.progress
+                    .as_deref()
+                    .filter(|_| session && !stale && s.attempt.is_some() && !s.reviewing())
+                    .map(|progress| {
+                        line("session-progress-note", literal(progress)).text_color(ui::muted())
+                    }),
             )
             .children(s.retry_reason.as_deref().map(literal));
         let runs = self.page.as_ref().map_or(&[][..], |p| &p.runs);
@@ -185,9 +205,10 @@ impl WorkflowsView {
             );
         }
         if s.run.status == "waiting_approval" && !s.reviewing() && !drives_itself(s) {
-            if s.current().is_some_and(|n| n.r#type == "loop") {
+            // A session's dock asks, and says what a loop's rounds cost.
+            if !session && s.current().is_some_and(|n| n.r#type == "loop") {
                 now = now.child(text(cx, "workflows.exhausted"));
-            } else if self.planning.fields.is_empty() && s.publication.is_none() {
+            } else if !session && self.planning.fields.is_empty() && s.publication.is_none() {
                 now = now.child(text(cx, "workflows.review"));
             }
             for (group, jobs) in &s.fanouts {
@@ -280,22 +301,28 @@ impl WorkflowsView {
             .collect::<Vec<_>>();
         artifacts.sort_by_key(|(name, _)| Some(*name) != input);
         for (name, _) in artifacts {
-            card = card.child(ui::section_label(literal(name))).child(
-                div()
-                    .debug_selector(|| "workflow-artifact".into())
-                    .w_full()
-                    .min_w_0()
-                    .max_h(rems(18.))
-                    .child(
-                        Textarea::new(&self.artifacts[name])
-                            .readonly(true)
-                            .appearance(false)
-                            .w_full()
-                            .min_w_0(),
-                    ),
-            );
+            card = card.children(self.output(name));
         }
         card
+    }
+
+    /// One output's name, then its text.
+    pub(in crate::features::workflows) fn output(&self, name: &str) -> [Div; 2] {
+        [
+            ui::section_label(literal(name)),
+            div()
+                .debug_selector(|| "workflow-artifact".into())
+                .w_full()
+                .min_w_0()
+                .max_h(rems(18.))
+                .child(
+                    Textarea::new(&self.artifacts[name])
+                        .readonly(true)
+                        .appearance(false)
+                        .w_full()
+                        .min_w_0(),
+                ),
+        ]
     }
 
     fn details(&self, s: &Snapshot, events: &[Event], cx: &Context<Self>) -> Div {
@@ -350,7 +377,7 @@ impl WorkflowsView {
             }
         }
 
-        card = self.jobs(card, s, true, cx);
+        card = self.jobs(card, s, true, None, cx);
         if !s.history.is_empty() || !s.notes.is_empty() {
             card = card.child(ui::section_label(text(cx, "workflows.history")));
             for pair in &s.history {

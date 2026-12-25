@@ -183,7 +183,7 @@ fn resume_workflow_offers_this_workspaces_runs_and_binds_the_chosen_one(cx: &mut
     click(cx, "run-a");
     assert_eq!(bound(&view, cx).as_deref(), Some("a"));
     assert_eq!(*changes.borrow(), 1);
-    assert!(cx.debug_bounds("session-input").is_some());
+    assert!(cx.debug_bounds("fold-goal").is_some());
     assert!(cx.debug_bounds("run-a").is_none());
     only_reads(&service);
 }
@@ -204,7 +204,7 @@ fn a_session_keeps_its_run_through_errors_and_retries(cx: &mut TestAppContext) {
     only_reads(&service);
     service.borrow_mut().runs.push(run("gone", Some(&root)));
     settle(cx);
-    assert!(cx.debug_bounds("session-input").is_some());
+    assert!(cx.debug_bounds("fold-goal").is_some());
     assert_eq!(bound(&view, cx).as_deref(), Some("gone"));
 }
 
@@ -214,6 +214,7 @@ fn the_session_is_a_conversation_with_a_rail_that_yields(cx: &mut TestAppContext
     let root = dir.0.to_str().unwrap().to_owned();
     let service = serve(vec![run("a", Some(&root))]);
     let (_, cx) = open(cx, &root, Some("a"), false);
+    click(cx, "fold-goal");
     let y = |cx: &mut VisualTestContext, id: &'static str| {
         cx.debug_bounds(id)
             .unwrap_or_else(|| panic!("missing {id}"))
@@ -225,13 +226,14 @@ fn the_session_is_a_conversation_with_a_rail_that_yields(cx: &mut TestAppContext
     let now = y(cx, "workflow-now");
     assert!(input < answer && answer < output && output < now);
     let actions = cx.debug_bounds("workflow-actions").unwrap();
-    for id in ["approved", "rejected", "runs.pause", "runs.cancel"] {
+    assert!(cx.debug_bounds("session-more").is_some());
+    for id in ["approved", "rejected"] {
         let button = cx.debug_bounds(id).unwrap_or_else(|| panic!("{id}"));
         assert!(actions.contains(&button.center()), "{id}");
     }
     let rail = cx.debug_bounds("session-rail").unwrap();
     assert!(rail.left() >= cx.debug_bounds("workflows-body").unwrap().right());
-    assert!(cx.debug_bounds("session-cost").is_some());
+    assert!(cx.debug_bounds("session-cost").is_none());
     // The sidebar collapses at every width.
     assert!(cx.debug_bounds("session-progress-toggle").is_some());
 
@@ -284,7 +286,7 @@ fn a_new_workflow_session_starts_only_in_its_own_workspace(cx: &mut TestAppConte
     assert_eq!(service.borrow().created.len(), 1);
     assert_eq!(service.borrow().created[0]["repository"], root.as_str());
     assert_eq!(bound(&view, cx).as_deref(), Some("new"));
-    assert!(cx.debug_bounds("session-input").is_some());
+    assert!(cx.debug_bounds("fold-goal").is_some());
     assert!(cx.debug_bounds("session-elsewhere").is_none());
 }
 
@@ -387,14 +389,14 @@ fn the_rail_names_only_the_agents_the_service_reports(cx: &mut TestAppContext) {
     assert_eq!(says(cx, &building), ["2 running"]);
     let mut idle = building.clone();
     idle["implementation"]["agents"] = json!([]);
-    assert_eq!(says(cx, &idle), ["None running"]);
+    assert!(says(cx, &idle).is_empty());
     // An optimization's agents work in change runs its state does not name.
     let mut optimizing = run("o", Some(&root));
     optimizing["run"]["status"] = json!("running");
     optimizing["optimization"] = json!({"stage":"build"});
-    assert_eq!(says(cx, &optimizing), ["Not reported by the workflow service"]);
+    assert!(says(cx, &optimizing).is_empty());
     optimizing["run"]["status"] = json!("completed");
-    assert_eq!(says(cx, &optimizing), ["None running"]);
+    assert!(says(cx, &optimizing).is_empty());
     assert!(service.borrow().created.is_empty());
 }
 

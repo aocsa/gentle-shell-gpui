@@ -469,6 +469,7 @@ impl WorkflowsView {
                 {
                     comment.update(cx, |s, cx| s.set_value("", window, cx));
                 }
+                self.close_note();
                 self.reveal_detail = request.creates();
                 if self.reveal_detail {
                     self.launcher_open = false;

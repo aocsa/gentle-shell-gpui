@@ -1,16 +1,23 @@
 //! A workflow session: the pane of a workspace that drives one run as a
-//! conversation. It never attaches, replaces or closes a run by itself.
+//! guided thread. It never attaches, replaces or closes a run by itself.
 use super::view::fill;
 use super::*;
+mod about;
+mod dock;
+mod document;
+mod header;
+mod thread;
 use crate::features::workspaces::root_key;
 use crate::platform::workflows::call;
 use crate::shared::{button::ActionButton, language::text, ui};
-use gentle_core::workflows::{RAIL_REMS, Summary, field, literal, rail_fits};
-use gpui_kit::assets::IconName;
-use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
+pub(super) use dock::Note;
+pub(super) use document::{Look, Reader};
+use gentle_core::workflows::{RAIL_REMS, Summary, literal, rail_fits};
+use gpui_kit::component::{Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+pub(super) use thread::Target;
 
 /// Where a listed run works, as far as its pinned repository says.
 #[derive(Clone, Copy, PartialEq)]
@@ -67,6 +74,12 @@ pub(super) struct Session {
     width: Option<Pixels>,
     /// The title it was saved with, shown until its run is read.
     saved_title: Option<String>,
+    /// What the person opened in the thread.
+    thread: thread::Thread,
+    /// The agents' prose, as rendered.
+    reader: document::Reader,
+    /// The gate whose note field is open in the dock.
+    noting: Option<String>,
 }
 
 impl Session {
@@ -114,6 +127,9 @@ impl WorkflowsView {
             elsewhere: false,
             width: None,
             saved_title: None,
+            thread: Default::default(),
+            reader: Default::default(),
+            noting: None,
         });
         view
     }
@@ -122,6 +138,11 @@ impl WorkflowsView {
     pub(super) fn bind(&mut self, id: String, cx: &mut Context<Self>) {
         if self.selected.as_ref() != Some(&id) {
             self.selected = Some(id);
+            if let Some(session) = &mut self.session {
+                session.thread = Default::default();
+                session.reader = Default::default();
+                session.noting = None;
+            }
             // The saved title named the run it was bound to before.
             self.set_saved_title(None);
             cx.emit(Changed);
@@ -181,6 +202,12 @@ impl WorkflowsView {
     pub(super) fn render_session(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         self.prepare_launchers(window, cx);
         let reveal_now = self.prepare_detail(window, cx);
+        // A run that newly waits, stops or ends shows its current step.
+        if reveal_now == Some(true)
+            && let Some(session) = &mut self.session
+        {
+            session.thread.show_current();
+        }
         let width = self.session.as_ref().and_then(|s| s.width);
         let wide = width.is_some_and(|w| rail_fits(f32::from(w), f32::from(window.rem_size())));
         let weak = cx.entity().downgrade();
@@ -212,34 +239,12 @@ impl WorkflowsView {
             .as_ref()
             .and_then(|p| p.detail.as_ref())
             .filter(|_| reveal_now.is_some());
-        let title = self.session_title(cx);
         let shown = run.is_some() && self.sidebar.follow(wide, window, cx);
-        // In a narrow pane the state and Progress take another row.
-        let header = ui::screen_header()
-            .flex_wrap()
-            .child(
-                Icon::new(IconName::Workflow)
-                    .small()
-                    .text_color(ui::muted()),
-            )
-            .child(
-                div()
-                    .debug_selector(|| "session-title".into())
-                    .flex_1()
-                    .min_w(rems(8.))
-                    .truncate()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(ui::fg())
-                    .child(title),
-            )
-            .children(run.map(|(s, _)| self.run_chip(s, cx).flex_none()))
-            .children(run.map(|_| self.sidebar_toggle(shown, cx)));
-        let conversation = match (run, reveal_now) {
-            (Some((s, events)), Some(reveal_now)) => self.conversation(s, events, reveal_now, cx),
-            _ => self.unbound(cx),
+        let header = self.header(run.map(|(s, _)| s), shown, cx);
+        let conversation = match run {
+            Some((s, events)) => self.conversation(s, events, cx),
+            None => self.unbound(cx),
         };
-        // A side prompt belongs under these actions, and must never feed them.
-        let actions = run.map(|(s, _)| self.footer(s, cx));
         let column = v_flex()
             .flex_1()
             .min_w_0()
@@ -247,13 +252,13 @@ impl WorkflowsView {
             .children(self.preparing_bar(cx))
             .children(run.filter(|_| !wide && shown).map(|(s, events)| {
                 self.sidebar(s, events, cx)
-                    .flex_none()
+                    .min_h_0()
                     // The conversation keeps the other half.
                     .max_h(relative(0.5))
                     .w_full()
             }))
-            .child(self.scroller(vec![conversation]))
-            .children(actions);
+            .child(self.scroller(vec![conversation]).min_h(rems(5.)))
+            .children(run.map(|(s, events)| self.dock(s, events, cx)));
         // Reversed: the sidebar is drawn on the right, and Tab reaches it
         // straight from its toggle, as in a narrow pane.
         root.child(header).child(
@@ -273,56 +278,6 @@ impl WorkflowsView {
                 }))
                 .child(column),
         )
-    }
-
-    /// The run's inputs, outputs and open questions, oldest first.
-    fn conversation(
-        &self,
-        s: &Snapshot,
-        events: &[Event],
-        reveal_now: bool,
-        cx: &Context<Self>,
-    ) -> Div {
-        let said = |selector: &'static str, body: &str| {
-            v_flex()
-                .debug_selector(move || selector.into())
-                .min_w_0()
-                .p_3()
-                .gap_1()
-                .rounded_lg()
-                .bg(ui::raised())
-                .child(ui::section_label(text(cx, "workflows.session.you")))
-                .child(div().min_w_0().child(literal(body)))
-        };
-        let history = s.history.iter().flat_map(|pair| {
-            [
-                div()
-                    .min_w_0()
-                    .text_color(ui::muted())
-                    .child(literal(field(pair, "question"))),
-                said("session-answer", field(pair, "answer")),
-            ]
-        });
-        let notes = s
-            .notes
-            .iter()
-            .map(|note| said("session-note", field(note, "note")));
-        v_flex()
-            .flex_none()
-            .min_w_0()
-            .relative()
-            .gap_3()
-            .p_4()
-            .text_sm()
-            .text_color(ui::fg())
-            .when(self.reveal_detail, |c| c.child(self.reveal(None, cx)))
-            .child(said("session-input", &s.run.goal))
-            .children(history)
-            .children(notes)
-            .child(self.results(s, cx))
-            .children(self.trouble(cx))
-            .child(self.now_card(s, reveal_now, cx))
-            .children(self.details_block(s, events, cx))
     }
 
     /// Before a run is bound: start one, or choose one to resume.
@@ -431,3 +386,7 @@ impl WorkflowsView {
             })
     }
 }
+
+#[cfg(test)]
+#[path = "session/guided_tests.rs"]
+mod guided_tests;

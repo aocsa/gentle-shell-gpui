@@ -417,7 +417,7 @@ impl WorkflowsView {
                     .child(self.local_result(cx))
                     .children(self.fix_panel(s, cx));
             }
-            d = d.child(self.pr.comments(s, cx));
+            d = d.child(self.pr.comments(s, self.reader(), cx));
         }
         // A review that stopped early has a report too, which says so.
         if local && !drafts_shown(s) && matches!(s.run.status.as_str(), "cancelled" | "paused") {

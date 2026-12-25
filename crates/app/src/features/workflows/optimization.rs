@@ -69,7 +69,7 @@ pub(super) struct Optimization {
     pub comment: Option<Entity<TextareaState>>,
     /// The list the choice below belongs to.
     list: String,
-    picked: BTreeSet<String>,
+    pub(super) picked: BTreeSet<String>,
     confirm_none: bool,
     /// The question on screen, so that what was said to one does not answer
     /// the next.

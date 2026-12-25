@@ -1,3 +1,4 @@
+use super::session::{Look, Reader};
 use super::*;
 use crate::shared::{button::ActionButton, language::text, ui};
 use gentle_core::workflows::{complete, field, list, literal, valid_topics};
@@ -122,7 +123,8 @@ impl Planning {
         Some(params)
     }
 
-    pub fn form(&self, s: &Snapshot, cx: &Context<WorkflowsView>) -> Div {
+    /// `reader` renders a session's questions; the Workflows screen has none.
+    pub fn form(&self, s: &Snapshot, reader: Option<&Reader>, cx: &Context<WorkflowsView>) -> Div {
         let max = s.current().and_then(|n| n.max.as_u64()).unwrap_or(0) as usize;
         let topics = s.actions().contains(&"confirmed");
         let mut card = v_flex().gap_2().min_w_0();
@@ -206,7 +208,14 @@ impl Planning {
                         ),
                 );
             } else {
-                card = card.child(label).child(entry);
+                let rendered = reader.zip(s.questions.get(i)).and_then(|(reader, q)| {
+                    reader.show(("question", i.to_string()), "", q, Look::Prose, cx)
+                });
+                card = match rendered {
+                    Some(question) => card.child(question),
+                    None => card.child(label),
+                }
+                .child(entry);
             }
         }
         if topics {

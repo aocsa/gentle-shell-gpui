@@ -1,8 +1,10 @@
 //! One benchmark optimization run: progress, the proposed changes, what was
 //! measured and how it ended. No number is worded as more than it showed.
 use super::super::diff::mono;
+use super::super::session::{Look, Note, Reader};
 use super::super::view::{fill, left_behind, line};
 use super::*;
+use gentle_core::workflows::document::is_markdown;
 use gentle_core::workflows::optimization::{
     Direction, Machine, Standing, Verdict, current_standing, difference, measured_on, number,
     timed, unknown_fields, verdict,
@@ -86,23 +88,39 @@ fn why_nothing(card: Div, o: &Value, cx: &App) -> Div {
 }
 
 /// What reviewers still object to, one block each.
-fn findings(prefix: &str, i: usize, value: &Value, cx: &App) -> Option<Div> {
+fn findings(
+    prefix: &str,
+    i: usize,
+    value: &Value,
+    reader: Option<&Reader>,
+    cx: &Context<WorkflowsView>,
+) -> Option<Div> {
     let found = list(value);
     if found.is_empty() {
         return None;
     }
     let each = found.iter().enumerate().map(|(j, finding)| {
         let selector = format!("{prefix}-finding-{i}-{j}");
-        let fix = literal(field(finding, "fix"));
-        block()
-            .debug_selector(move || selector)
-            .child(div().text_color(ui::muted()).child(format!(
-                "{} · {}",
-                literal(field(finding, "reviewer")),
-                literal(field(finding, "where"))
-            )))
-            .child(literal(field(finding, "problem")))
-            .child(fill(cx, "workflows.optFix", &[("{fix}", fix)]))
+        let (problem, mend) = (field(finding, "problem"), field(finding, "fix"));
+        let fixed = |fix: String| fill(cx, "workflows.optFix", &[("{fix}", fix)]);
+        let marked = is_markdown("", problem) || is_markdown("", mend);
+        let body = format!("{problem}\n\n{}", fixed(mend.to_owned()));
+        let place = ("opt-finding", format!("{prefix}-{i}-{j}"));
+        let document = reader
+            .filter(|_| marked)
+            .and_then(|r| r.show(place, "finding.md", &body, Look::Prose, cx));
+        let found =
+            block()
+                .debug_selector(move || selector)
+                .child(div().text_color(ui::muted()).child(format!(
+                    "{} · {}",
+                    literal(field(finding, "reviewer")),
+                    literal(field(finding, "where"))
+                )));
+        match document {
+            Some(document) => found.child(document),
+            None => found.child(literal(problem)).child(fixed(literal(mend))),
+        }
     });
     Some(block().gap_2().children(each))
 }
@@ -329,6 +347,9 @@ impl WorkflowsView {
     fn opt_progress(&self, s: &Snapshot, cx: &Context<Self>) -> Div {
         let o = &s.optimization;
         let over = matches!(s.run.status.as_str(), "completed" | "cancelled");
+        // A session leaves out a line whose facts the run does not have.
+        let told = |known: bool| self.session.is_none() || known;
+        let placed = measured_on(o) != Machine::Unknown;
         let mut card = block();
         if !over {
             let current = field(&o["current"], "id");
@@ -354,18 +375,18 @@ impl WorkflowsView {
                 )),
                 _ => None,
             };
-            card = card
-                .child(
-                    line(
-                        "opt-stage",
-                        format!(
-                            "{}: {}",
-                            text(cx, "workflows.implStage"),
-                            stage(cx, field(o, "stage"))
-                        ),
-                    )
-                    .font_weight(FontWeight::SEMIBOLD),
+            let sent = field(o, "stage");
+            let now = told(!sent.is_empty()).then(|| {
+                line(
+                    "opt-stage",
+                    format!("{}: {}", text(cx, "workflows.implStage"), stage(cx, sent)),
                 )
+                .font_weight(FontWeight::SEMIBOLD)
+            });
+            // Only building says nothing of where it happens.
+            let measuring = measuring.filter(|_| told(placed || sent == "build"));
+            card = card
+                .children(now)
                 .children(measuring.map(|what| line("opt-measuring", what)));
             // What is measured.
             let command = command_text(&o["benchmark"]);
@@ -396,30 +417,38 @@ impl WorkflowsView {
             "higher" => text(cx, "workflows.optBetterHigher"),
             other => literal(other),
         };
-        card = card
-            .child({
-                let (kind, place) = target(cx, o);
-                div()
-                    .min_w_0()
-                    .debug_selector(move || format!("opt-target-{kind}"))
-                    .child(line(
-                        "opt-target",
-                        fill(cx, "workflows.optTarget", &[("{where}", place)]),
-                    ))
-            })
-            .child(line(
+        let metric = &o["metric"];
+        let measure = told(
+            !field(metric, "unit").is_empty()
+                && !field(metric, "better").is_empty()
+                && o["runs"].is_number()
+                && o["maxNoisePct"].is_number(),
+        );
+        let place = told(placed).then(|| {
+            let (kind, place) = target(cx, o);
+            div()
+                .min_w_0()
+                .debug_selector(move || format!("opt-target-{kind}"))
+                .child(line(
+                    "opt-target",
+                    fill(cx, "workflows.optTarget", &[("{where}", place)]),
+                ))
+        });
+        card = card.children(place).children(measure.then(|| {
+            line(
                 "opt-metric",
                 fill(
                     cx,
                     "workflows.optMetric",
                     &[
-                        ("{unit}", literal(field(&o["metric"], "unit"))),
+                        ("{unit}", literal(field(metric, "unit"))),
                         ("{better}", better),
                         ("{runs}", shown(&o["runs"])),
                         ("{noise}", shown(&o["maxNoisePct"])),
                     ],
                 ),
-            ));
+            )
+        }));
         if !over {
             card = card.child(
                 line("opt-access", text(cx, "workflows.optAccess"))
@@ -462,17 +491,17 @@ impl WorkflowsView {
             ));
         }
         let turns = self.page.as_ref().and_then(|p| p.service.agent_turns);
-        card = card.child(
-            line(
-                "opt-turns",
-                match turns {
-                    Some(n) => fill(cx, "workflows.implTurns", &[("{n}", n.to_string())]),
-                    None => text(cx, "workflows.implTurnsUnknown"),
-                },
-            )
-            .text_size(rems(1.15))
-            .font_weight(FontWeight::BOLD),
-        );
+        let used = match turns {
+            Some(n) => fill(cx, "workflows.implTurns", &[("{n}", n.to_string())]),
+            None => text(cx, "workflows.implTurnsUnknown"),
+        };
+        card = card.child(line("opt-turns", used).map(|turns| {
+            if self.session.is_some() {
+                turns.text_xs().text_color(ui::muted())
+            } else {
+                turns.text_size(rems(1.15)).font_weight(FontWeight::BOLD)
+            }
+        }));
         // The run building a change can be watched; it is driven from here.
         let building = field(&o["current"], "run");
         if !over && !building.is_empty() {
@@ -553,20 +582,23 @@ impl WorkflowsView {
         if !rejected.is_empty() {
             card = card.child(heading(cx, "workflows.optRejected"));
             for (i, item) in rejected.iter().enumerate() {
-                card = card.child(
-                    line(
-                        format!("opt-rejected-{i}"),
-                        format!(
-                            "{} · {}",
-                            literal(field(item, "title")),
-                            literal(field(item, "reason"))
-                        ),
+                let selector = format!("opt-rejected-{i}");
+                let (title, reason) = (field(item, "title"), field(item, "reason"));
+                card = card.child(match self.prose("opt-rejected", i, reason, cx) {
+                    Some(document) => block()
+                        .debug_selector(move || selector)
+                        .text_color(ui::muted())
+                        .child(literal(title))
+                        .child(document),
+                    None => line(
+                        selector,
+                        format!("{} · {}", literal(title), literal(reason)),
                     )
                     .text_color(ui::muted()),
-                );
+                });
             }
         }
-        if s.pick_list().is_some() {
+        if s.pick_list().is_some() && self.session.is_none() {
             card = card.child(self.opt_comment("workflows.optListHint", cx));
         }
         card
@@ -581,6 +613,17 @@ impl WorkflowsView {
                 .min_w_0()
                 .child(format!("{}: {content}", text(cx, key)))
         };
+        // A session renders what reads as prose; a press still picks the row.
+        let said = |key: &'static str, kind: &'static str, source: &str, plain: String| {
+            let place = (kind, id.clone());
+            let document = self
+                .reader()
+                .and_then(|r| r.show(place, "", source, Look::Row, cx));
+            match document {
+                Some(document) => block().child(format!("{}:", text(cx, key))).child(document),
+                None => part(key, plain),
+            }
+        };
         let criteria = &proposal["killCriteria"];
         let mut fails = literal(field(criteria, "text"));
         if criteria["minSpeedupPct"].is_number() {
@@ -591,7 +634,8 @@ impl WorkflowsView {
             );
             fails.push_str(&format!(" ({bar})"));
         }
-        let why = list(&proposal["findings"])
+        let claims = list(&proposal["findings"]);
+        let why = claims
             .iter()
             .map(|finding| {
                 format!(
@@ -602,6 +646,19 @@ impl WorkflowsView {
             })
             .collect::<Vec<_>>()
             .join("; ");
+        let listed = claims.iter().map(|f| {
+            format!(
+                "- {} — `{}`",
+                field(f, "claim"),
+                field(f, "citation").replace('`', "")
+            )
+        });
+        // Empty keeps the joined line: no claim has a mark.
+        let claimed = if claims.iter().any(|f| is_markdown("", field(f, "claim"))) {
+            listed.collect::<Vec<_>>().join("\n")
+        } else {
+            String::new()
+        };
         let selector = format!("opt-proposal-{id}");
         let mark = format!("opt-picked-{id}");
         let element = SharedString::from(selector.clone());
@@ -621,17 +678,24 @@ impl WorkflowsView {
                     .min_w_0()
                     .gap_1()
                     .child(div().font_weight(FontWeight::BOLD).child(name))
-                    .child(part(
+                    .child(said(
                         "workflows.optWhat",
+                        "opt-mechanism",
+                        field(proposal, "mechanism"),
                         literal(field(proposal, "mechanism")),
                     ))
-                    .child(part("workflows.optWhy", why))
+                    .child(said("workflows.optWhy", "opt-why", &claimed, why))
                     .child(part(
                         "workflows.optGain",
                         literal(field(proposal, "predictedGain")),
                     ))
                     .child(part("workflows.optFiles", names(&proposal["files"])))
-                    .child(part("workflows.optFail", fails)),
+                    .child(said(
+                        "workflows.optFail",
+                        "opt-fail",
+                        field(criteria, "text"),
+                        fails,
+                    )),
             )
             .on_click(cx.listener(move |view, event: &ClickEvent, _, cx| {
                 if event.click_count() <= 1 && !view.sending {
@@ -645,7 +709,11 @@ impl WorkflowsView {
             .test_support()
     }
 
-    fn opt_comment(&self, key: &'static str, cx: &Context<Self>) -> Div {
+    pub(in crate::features::workflows) fn opt_comment(
+        &self,
+        key: &'static str,
+        cx: &Context<Self>,
+    ) -> Div {
         let label = text(cx, key);
         block().child(label.clone()).when_some(
             self.optimization.comment.as_ref(),
@@ -790,7 +858,15 @@ impl WorkflowsView {
         }
         let reason = field(change, "reason");
         if !reason.is_empty() {
-            card = card.child(line(format!("{prefix}-reason-{i}"), literal(reason)));
+            let selector = format!("{prefix}-reason-{i}");
+            let said = self.prose("opt-reason", format!("{prefix}-{i}"), reason, cx);
+            card = card.child(match said {
+                Some(document) => div()
+                    .min_w_0()
+                    .debug_selector(move || selector)
+                    .child(document),
+                None => line(selector, literal(reason)),
+            });
         }
         if !list(&change["changed"]).is_empty() {
             let files = format!(
@@ -815,7 +891,7 @@ impl WorkflowsView {
             card =
                 card.child(notes(&change["touchesChecksNotes"]).fold(warned, ParentElement::child));
         }
-        card = card.children(findings(prefix, i, &change["findings"], cx));
+        card = card.children(findings(prefix, i, &change["findings"], self.reader(), cx));
         // A newer service may say more about a change.
         for (key, value) in unknown_fields(change, &[&KNOWN_CHANGE[..], &["units"]].concat()) {
             let said = format!("{}: {}", literal(&key), literal(&value));
@@ -915,7 +991,8 @@ impl WorkflowsView {
                 fill(cx, "workflows.optMeasuredCommit", &[("{commit}", commit)]),
             ));
         if standing == Standing::Objected {
-            card = card.children(findings("opt-now", 0, &current["unclean"]["findings"], cx));
+            let objected = &current["unclean"]["findings"];
+            card = card.children(findings("opt-now", 0, objected, self.reader(), cx));
         }
         let comment = field(current, "comment");
         if !comment.is_empty() && standing != Standing::Skipped {
@@ -965,7 +1042,7 @@ impl WorkflowsView {
             .child(self.opt_results(s, cx))
             .child(heading(cx, "workflows.optDiff"));
         card = self.optimization.diff.show(card, &DIFF, cx);
-        if more_rounds(o) {
+        if more_rounds(o) && self.session.is_none() {
             card = card.child(self.opt_comment("workflows.optAnotherHint", cx));
         }
         card
@@ -1007,8 +1084,8 @@ impl WorkflowsView {
                         .text_color(ui::warning())
                         .child(text(cx, "workflows.implQuestion")),
                 )
-                .child(literal(&question.reason));
-            if question.kind == "unclean" {
+                .child(self.prose_or("opt-question", 0, &question.reason, cx));
+            if question.kind == "unclean" && self.session.is_none() {
                 asked = asked.child(self.opt_comment("workflows.optRetryHint", cx));
             }
             card = card.child(asked);
@@ -1025,10 +1102,11 @@ impl WorkflowsView {
         card
     }
 
-    /// The decisions the run is waiting for, kept in the footer.
+    /// The decisions the run is waiting for, kept in the footer or the dock.
     pub(in crate::features::workflows) fn optimization_bar(
         &self,
         s: &Snapshot,
+        note: Note,
         cx: &Context<Self>,
     ) -> Div {
         let mut bar = block();
@@ -1078,13 +1156,22 @@ impl WorkflowsView {
                 .iter()
                 .filter(|p| self.optimization.picked.contains(field(p, "id")))
                 .count();
+            // With nothing ticked, the main button shows what it waits for.
+            if note != Note::Inline && picked == 0 && !list(&s.optimization["proposals"]).is_empty()
+            {
+                let label = fill(cx, "workflows.optPickSelected", &[("{n}", "0".to_owned())]);
+                row = row.child(plain("opt-pick-disabled", label).primary().disabled(true));
+            }
             row = if picked > 0 {
                 let label = fill(
                     cx,
                     "workflows.optPickSelected",
                     &[("{n}", picked.to_string())],
                 );
-                row.child(send("opt-pick", label, "optimization.pick").primary())
+                row.child(
+                    send("opt-pick", label, "optimization.pick")
+                        .when(note != Note::Open, |b| b.primary()),
+                )
             } else if self.optimization.confirm_none {
                 let label = text(cx, "workflows.optConfirmNone");
                 row.child(send("opt-pick-none", label, "optimization.pick"))
@@ -1099,11 +1186,15 @@ impl WorkflowsView {
                         })),
                 )
             };
-            row = row.child(send(
-                "opt-send-back",
-                text(cx, "workflows.implSendBack"),
-                "optimization.send_back",
-            ));
+            row = row.child(match note {
+                Note::Closed => self.note_opener(s, "workflows.implSendBack", cx),
+                _ => send(
+                    "opt-send-back",
+                    text(cx, "workflows.implSendBack"),
+                    "optimization.send_back",
+                )
+                .when(note == Note::Open, |b| b.primary()),
+            });
         }
         if let Some(ticket) = s.opt_offer() {
             let noted = &s.optimization["offer"]["touchesChecksNotes"];
@@ -1115,7 +1206,10 @@ impl WorkflowsView {
                         "workflows.implApprove",
                         &[("{commit}", format!("{commit:.12}"))],
                     );
-                    row = row.child(send("opt-approve", label, "optimization.approve").primary());
+                    row = row.child(
+                        send("opt-approve", label, "optimization.approve")
+                            .when(note != Note::Open, |b| b.primary()),
+                    );
                     // A warning to read, not a block on approval.
                     if notes(noted).next().is_some() {
                         let title = line("opt-look-title", text(cx, "workflows.optLookBefore"))
@@ -1137,14 +1231,19 @@ impl WorkflowsView {
                     }
                 }
                 if more_rounds(&s.optimization) {
-                    row = row.child(send(
-                        "opt-another",
-                        text(cx, "workflows.optAnother"),
-                        "optimization.round",
-                    ));
+                    row = row.child(match note {
+                        Note::Closed => self.note_opener(s, "workflows.optAnother", cx),
+                        _ => send(
+                            "opt-another",
+                            text(cx, "workflows.optAnother"),
+                            "optimization.round",
+                        )
+                        .when(note == Note::Open, |b| b.primary()),
+                    });
                 }
                 row = row.child(plain("opt-back", text(cx, "workflows.back")).on_click(
                     cx.listener(|view, _, _, cx| {
+                        view.close_note();
                         view.queue_preview(None);
                         cx.notify();
                     }),
@@ -1182,7 +1281,7 @@ impl WorkflowsView {
                 );
                 line("opt-asked-objections", said)
             } else {
-                div().child(literal(&question.reason))
+                div().child(self.prose_or("opt-asked", 0, &question.reason, cx))
             };
             bar = bar.child(
                 div()

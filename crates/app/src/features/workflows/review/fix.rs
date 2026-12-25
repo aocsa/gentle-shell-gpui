@@ -1,5 +1,6 @@
 //! Fix rounds in a Local review: the form that starts one, and what the
 //! service says about each. Nothing here claims more than that.
+use super::super::session::{Look, Reader};
 use super::choose::pick_box;
 use super::*;
 use crate::features::workflows::implementation::{
@@ -109,7 +110,12 @@ pub(super) fn rounds(s: &Snapshot, cx: &Cx) -> Option<Div> {
 }
 
 /// What the latest round that took a comment says about it.
-pub(super) fn comment_line(s: &Snapshot, c: &Value, cx: &Cx) -> Option<Div> {
+pub(super) fn comment_line(
+    s: &Snapshot,
+    c: &Value,
+    reader: Option<&Reader>,
+    cx: &Cx,
+) -> Option<Div> {
     let (round, fix) = s.comment_fix(&c["id"])?;
     let id = c["id"].clone();
     let state = field(fix, "state");
@@ -131,7 +137,12 @@ pub(super) fn comment_line(s: &Snapshot, c: &Value, cx: &Cx) -> Option<Div> {
     }
     let reason = field(fix, "text");
     if matches!(state, "not_addressed" | "not_delivered") && !reason.is_empty() {
-        lines = lines.child(row("reason", literal(reason)).text_color(ui::muted()));
+        let place = ("fix-reason", id.to_string());
+        let document = reader.and_then(|r| r.show(place, "", reason, Look::Prose, cx));
+        lines = lines.child(match document {
+            Some(document) => div().min_w_0().child(document),
+            None => row("reason", literal(reason)).text_color(ui::muted()),
+        });
     }
     if let (Some(now), Some(then)) = (c["revision"].as_u64(), fix["revision"].as_u64())
         && now != then
@@ -353,7 +364,11 @@ impl WorkflowsView {
                     .child(view::message(error, cx)),
             );
         }
-        let ready = !self.sending && self.failure.is_none() && self.fix_request(cx).is_some();
+        // A session disables deciding while its service does not answer.
+        let ready = !self.sending
+            && self.failure.is_none()
+            && !(self.session.is_some() && self.poll_error.is_some())
+            && self.fix_request(cx).is_some();
         let start = button(
             cx,
             "fix-start",
