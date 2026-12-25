@@ -1,0 +1,895 @@
+//! One benchmark optimization run: progress, the proposed changes, what was
+//! measured and how it ended. No number is worded as more than it showed.
+use super::super::diff::mono;
+use super::super::view::{fill, line};
+use super::*;
+use gentle_core::workflows::optimization::{
+    Verdict, number, percent_change, unknown_fields, value_change, verdict,
+};
+
+/// Snapshot fields this screen has a place for.
+const KNOWN: [&str; 26] = [
+    "status",
+    "stage",
+    "round",
+    "maxRounds",
+    "feedback",
+    "target",
+    "metric",
+    "runs",
+    "maxNoisePct",
+    "benchmark",
+    "commands",
+    "protect",
+    "branch",
+    "base",
+    "kept",
+    "baseline",
+    "list",
+    "proposals",
+    "rejected",
+    "queue",
+    "current",
+    "changes",
+    "offer",
+    "question",
+    "outcome",
+    "leftovers",
+];
+const KNOWN_CHANGE: [&str; 12] = [
+    "id",
+    "title",
+    "mechanismKey",
+    "round",
+    "files",
+    "run",
+    "commit",
+    "changed",
+    "checks",
+    "decision",
+    "reason",
+    "kept",
+];
+
+fn heading(cx: &App, key: &'static str) -> Div {
+    ui::section_label(text(cx, key))
+}
+
+fn block() -> Div {
+    v_flex().gap_1().min_w_0()
+}
+
+fn boxed() -> Div {
+    block().p_2().rounded_md().bg(ui::surface())
+}
+
+fn shown(value: &Value) -> String {
+    value.as_f64().map_or_else(|| "–".into(), number)
+}
+
+fn samples(values: &Value) -> String {
+    list(values).iter().map(shown).collect::<Vec<_>>().join(" ")
+}
+
+fn names(values: &Value) -> String {
+    list(values)
+        .iter()
+        .filter_map(Value::as_str)
+        .map(literal)
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn target(cx: &App, o: &Value) -> String {
+    match field(o, "target") {
+        "local" => here(cx),
+        "" => text(cx, "workflows.implUnknown"),
+        host => fill(cx, "workflows.optSsh", &[("{host}", literal(host))]),
+    }
+}
+
+fn stage(cx: &App, stage: &str) -> String {
+    let key = match stage {
+        "baseline" => "workflows.optStageBaseline",
+        "analysis" => "workflows.optStageAnalysis",
+        "pick" => "workflows.optStagePick",
+        "build" => "workflows.optStageBuild",
+        "measure" => "workflows.optStageMeasure",
+        "approval" => "workflows.implStageApproval",
+        "deliver" => "workflows.optStageDeliver",
+        "" => "workflows.implUnknown",
+        _ => return literal(stage),
+    };
+    text(cx, key)
+}
+
+/// "id title" of a change, from the proposals or the results.
+fn title(o: &Value, id: &str) -> String {
+    let found = list(&o["proposals"])
+        .iter()
+        .chain(list(&o["changes"]))
+        .find(|change| change["id"] == id)
+        .map_or("", |change| field(change, "title"));
+    format!("{} {}", literal(id), literal(found))
+        .trim()
+        .to_owned()
+}
+
+fn checks(cx: &App, state: &str) -> String {
+    let key = match state {
+        "passed" => "workflows.optChecksPassed",
+        "failed" => "workflows.optChecksFailed",
+        "not run" => "workflows.optChecksNotRun",
+        other => return literal(other),
+    };
+    text(cx, key)
+}
+
+/// The decision in words, its selector and its colour. Only a measured win of
+/// a kept change is coloured as a gain.
+fn decision(cx: &App, change: &Value, unit: Option<&Value>) -> (&'static str, String, Hsla) {
+    let kept = change["decision"] == "won" && change["kept"] == true;
+    let (tag, key, color) = match verdict(change, unit) {
+        Verdict::Faster if kept => ("faster", "workflows.optFaster", ui::success()),
+        Verdict::Faster => ("faster", "workflows.optFasterNotKept", ui::muted()),
+        Verdict::Slower => ("slower", "workflows.optSlower", ui::danger()),
+        Verdict::BelowBar => ("below", "workflows.optBelowBar", ui::warning()),
+        Verdict::TooClose => ("close", "workflows.optClose", ui::muted()),
+        Verdict::TooNoisy => ("noisy", "workflows.optNoisy", ui::muted()),
+        Verdict::FailedChecks => ("checks", "workflows.optFailedChecks", ui::danger()),
+        Verdict::NotBuilt => ("unbuilt", "workflows.optNotBuilt", ui::warning()),
+        Verdict::NoNumber => ("nonumber", "workflows.optNoNumber", ui::muted()),
+        Verdict::Other(word) => return ("other", literal(&word), ui::muted()),
+    };
+    (tag, text(cx, key), color)
+}
+
+/// A table column that keeps its width, and wraps to a new line when narrow.
+fn cell(cx: &App, key: &'static str, width: f32) -> Div {
+    v_flex()
+        .flex_none()
+        .w(rems(width))
+        .max_w_full()
+        .min_w_0()
+        .child(div().text_xs().text_color(ui::muted()).child(text(cx, key)))
+}
+
+impl WorkflowsView {
+    fn opt_toggle(&self, selector: String, key: String, cx: &Context<Self>) -> Div {
+        let open = self.optimization.open.contains(&key);
+        let label = text(
+            cx,
+            if open {
+                "workflows.optHideRuns"
+            } else {
+                "workflows.optShowRuns"
+            },
+        );
+        h_flex().child(
+            ActionButton::new(SharedString::from(selector.clone()))
+                .small()
+                .ghost()
+                .debug_selector(move || selector)
+                .label(label)
+                .on_click(cx.listener(move |view, _, _, cx| {
+                    let open = &mut view.optimization.open;
+                    if !open.remove(&key) {
+                        open.insert(key.clone());
+                    }
+                    cx.notify();
+                })),
+        )
+    }
+
+    /// How a run ended: the branch, or plainly that there is none.
+    fn opt_outcome(&self, s: &Snapshot, cx: &Context<Self>) -> Div {
+        let o = &s.optimization;
+        let branch = literal(field(o, "branch"));
+        let cancelled = s.run.status == "cancelled";
+        let card = boxed().debug_selector(|| "opt-outcome".into());
+        match field(o, "outcome") {
+            "delivered" if !branch.is_empty() => {
+                let command = format!("git log -p {branch}");
+                let key = if cancelled {
+                    "workflows.optCancelledDelivered"
+                } else {
+                    "workflows.optDelivered"
+                };
+                card.child(line("opt-branch", fill(cx, key, &[("{branch}", branch)])))
+                    .child(fill(
+                        cx,
+                        "workflows.optCommitKept",
+                        &[("{commit}", literal(field(o, "kept")))],
+                    ))
+                    .child(text(cx, "workflows.implLook"))
+                    .child(mono().child(command.clone()))
+                    .child(
+                        h_flex().child(
+                            ActionButton::new("opt-copy")
+                                .small()
+                                .debug_selector(|| "opt-copy".into())
+                                .label(text(cx, "workflows.implCopy"))
+                                .on_click(move |_, _, cx| {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(
+                                        command.clone(),
+                                    ))
+                                }),
+                        ),
+                    )
+            }
+            "nothing_won" => card.child(line("opt-nothing", text(cx, "workflows.optNothing"))),
+            "" if cancelled => card.child(text(cx, "workflows.optCancelled")),
+            other => card.child(literal(other)),
+        }
+    }
+
+    fn opt_progress(&self, s: &Snapshot, cx: &Context<Self>) -> Div {
+        let o = &s.optimization;
+        let over = matches!(s.run.status.as_str(), "completed" | "cancelled");
+        let mut card = block();
+        if !over {
+            let current = field(&o["current"], "id");
+            let place = target(cx, o);
+            let measuring = match field(o, "stage") {
+                "baseline" => Some(fill(
+                    cx,
+                    "workflows.optMeasuringBaseline",
+                    &[
+                        ("{commit}", format!("{:.12}", literal(field(o, "kept")))),
+                        ("{where}", place.clone()),
+                    ],
+                )),
+                "build" if !current.is_empty() => Some(fill(
+                    cx,
+                    "workflows.optBuildingChange",
+                    &[("{change}", title(o, current))],
+                )),
+                "measure" if !current.is_empty() => Some(fill(
+                    cx,
+                    "workflows.optMeasuringChange",
+                    &[("{change}", title(o, current)), ("{where}", place.clone())],
+                )),
+                _ => None,
+            };
+            card = card
+                .child(
+                    line(
+                        "opt-stage",
+                        format!(
+                            "{}: {}",
+                            text(cx, "workflows.implStage"),
+                            stage(cx, field(o, "stage"))
+                        ),
+                    )
+                    .font_weight(FontWeight::SEMIBOLD),
+                )
+                .children(measuring.map(|what| line("opt-measuring", what)));
+            // What is measured: the command, as a line or as arguments.
+            let benchmark = &o["benchmark"];
+            let command = benchmark["command"].as_str().map_or_else(
+                || {
+                    list(&benchmark["argv"])
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                },
+                str::to_owned,
+            );
+            if !command.is_empty() {
+                card = card.child(line("opt-benchmark", literal(&command)).font_family(ui::mono()));
+            }
+        }
+        if o["round"].is_u64() && o["maxRounds"].is_u64() {
+            card = card.child(line(
+                "opt-round",
+                fill(
+                    cx,
+                    "workflows.optRound",
+                    &[
+                        ("{x}", o["round"].to_string()),
+                        ("{y}", o["maxRounds"].to_string()),
+                    ],
+                ),
+            ));
+        }
+        let better = match field(&o["metric"], "better") {
+            "lower" => text(cx, "workflows.optBetterLower"),
+            "higher" => text(cx, "workflows.optBetterHigher"),
+            other => literal(other),
+        };
+        card = card
+            .child(line(
+                "opt-target",
+                fill(cx, "workflows.optTarget", &[("{where}", target(cx, o))]),
+            ))
+            .child(line(
+                "opt-metric",
+                fill(
+                    cx,
+                    "workflows.optMetric",
+                    &[
+                        ("{unit}", literal(field(&o["metric"], "unit"))),
+                        ("{better}", better),
+                        ("{runs}", shown(&o["runs"])),
+                        ("{noise}", shown(&o["maxNoisePct"])),
+                    ],
+                ),
+            ));
+        if !over {
+            card = card.child(
+                line("opt-access", text(cx, "workflows.optAccess"))
+                    .text_xs()
+                    .text_color(ui::warning()),
+            );
+        }
+        let turns = self.page.as_ref().and_then(|p| p.service.agent_turns);
+        card = card.child(
+            line(
+                "opt-turns",
+                match turns {
+                    Some(n) => fill(cx, "workflows.implTurns", &[("{n}", n.to_string())]),
+                    None => text(cx, "workflows.implTurnsUnknown"),
+                },
+            )
+            .text_size(rems(1.15))
+            .font_weight(FontWeight::BOLD),
+        );
+        // The run building a change can be watched; it is driven from here.
+        let building = field(&o["current"], "run");
+        if !over && !building.is_empty() {
+            let run = building.to_owned();
+            card = card.child(
+                h_flex().child(
+                    ActionButton::new("opt-open-build")
+                        .small()
+                        .debug_selector(|| "opt-open-build".into())
+                        .label(text(cx, "workflows.optOpenBuild"))
+                        .on_click(
+                            cx.listener(move |view, _, _, cx| view.open_run(run.clone(), cx)),
+                        ),
+                ),
+            );
+        }
+        card
+    }
+
+    fn opt_baseline(&self, s: &Snapshot, cx: &Context<Self>) -> Option<Div> {
+        let o = &s.optimization;
+        let units = list(&o["baseline"]["units"]);
+        if units.is_empty() {
+            return None;
+        }
+        let mut card = block().child(heading(cx, "workflows.optBaseline"));
+        for (i, unit) in units.iter().enumerate() {
+            let mut row = fill(
+                cx,
+                "workflows.optUnitLine",
+                &[
+                    ("{name}", literal(field(unit, "name"))),
+                    ("{median}", shown(&unit["median"])),
+                    ("{unit}", literal(field(&o["metric"], "unit"))),
+                    (
+                        "{spread}",
+                        format!("{:.1}", unit["noisePct"].as_f64().unwrap_or_default()),
+                    ),
+                ],
+            );
+            if unit["noisy"] == true {
+                row.push_str(&format!(" · {}", text(cx, "workflows.optTooNoisy")));
+            }
+            card = card.child(line(format!("opt-unit-{i}"), row));
+        }
+        card = card.child(self.opt_toggle("opt-baseline-runs".into(), "baseline".into(), cx));
+        if self.optimization.open.contains("baseline") {
+            let mut raw = mono()
+                .flex()
+                .flex_col()
+                .debug_selector(|| "opt-baseline-raw".into());
+            for unit in units {
+                raw = raw.child(format!(
+                    "{}: {}",
+                    literal(field(unit, "name")),
+                    samples(&unit["runs"])
+                ));
+            }
+            card = card.child(raw);
+        }
+        Some(card)
+    }
+
+    /// The proposed changes to choose from, and those not offered.
+    fn opt_proposals(&self, s: &Snapshot, cx: &Context<Self>) -> Div {
+        let o = &s.optimization;
+        let mut card = block().gap_2();
+        if s.pick_list().is_some() {
+            card = card.child(heading(cx, "workflows.optProposals"));
+            if list(&o["proposals"]).is_empty() {
+                card = card.child(text(cx, "workflows.optNoProposals"));
+            }
+            for proposal in list(&o["proposals"]) {
+                card = card.child(self.opt_proposal(proposal, cx));
+            }
+        }
+        let rejected = list(&o["rejected"]);
+        if !rejected.is_empty() {
+            card = card.child(heading(cx, "workflows.optRejected"));
+            for (i, item) in rejected.iter().enumerate() {
+                card = card.child(
+                    line(
+                        format!("opt-rejected-{i}"),
+                        format!(
+                            "{} · {}",
+                            literal(field(item, "title")),
+                            literal(field(item, "reason"))
+                        ),
+                    )
+                    .text_color(ui::muted()),
+                );
+            }
+        }
+        if s.pick_list().is_some() {
+            card = card.child(self.opt_comment("workflows.optListHint", cx));
+        }
+        card
+    }
+
+    fn opt_proposal(&self, proposal: &Value, cx: &Context<Self>) -> impl IntoElement {
+        let id = field(proposal, "id").to_owned();
+        let selected = self.optimization.picked.contains(&id);
+        let name = format!("{} {}", literal(&id), literal(field(proposal, "title")));
+        let part = |key: &'static str, content: String| {
+            div()
+                .min_w_0()
+                .child(format!("{}: {content}", text(cx, key)))
+        };
+        let criteria = &proposal["killCriteria"];
+        let mut fails = literal(field(criteria, "text"));
+        if criteria["minSpeedupPct"].is_number() {
+            let bar = fill(
+                cx,
+                "workflows.optBar",
+                &[("{n}", shown(&criteria["minSpeedupPct"]))],
+            );
+            fails.push_str(&format!(" ({bar})"));
+        }
+        let why = list(&proposal["findings"])
+            .iter()
+            .map(|finding| {
+                format!(
+                    "{} — {}",
+                    literal(field(finding, "claim")),
+                    literal(field(finding, "citation"))
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("; ");
+        let selector = format!("opt-proposal-{id}");
+        let mark = format!("opt-picked-{id}");
+        let element = SharedString::from(selector.clone());
+        ui::option_row(element, selected)
+            .debug_selector(move || selector)
+            .items_start()
+            .aria_label(name.clone())
+            .child(
+                div()
+                    .flex_none()
+                    .when(selected, |d| d.debug_selector(move || mark))
+                    .child(super::super::review::pick_box(selected)),
+            )
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap_1()
+                    .child(div().font_weight(FontWeight::BOLD).child(name))
+                    .child(part(
+                        "workflows.optWhat",
+                        literal(field(proposal, "mechanism")),
+                    ))
+                    .child(part("workflows.optWhy", why))
+                    .child(part(
+                        "workflows.optGain",
+                        literal(field(proposal, "predictedGain")),
+                    ))
+                    .child(part("workflows.optFiles", names(&proposal["files"])))
+                    .child(part("workflows.optFail", fails)),
+            )
+            .on_click(cx.listener(move |view, event: &ClickEvent, _, cx| {
+                if event.click_count() <= 1 && !view.sending {
+                    if !view.optimization.picked.remove(&id) {
+                        view.optimization.picked.insert(id.clone());
+                    }
+                    view.optimization.confirm_none = false;
+                    cx.notify();
+                }
+            }))
+            .test_support()
+    }
+
+    fn opt_comment(&self, key: &'static str, cx: &Context<Self>) -> Div {
+        let label = text(cx, key);
+        block().child(label.clone()).when_some(
+            self.optimization.comment.as_ref(),
+            |column, state| {
+                column.child(
+                    div()
+                        .id("opt-comment")
+                        .aria_label(label)
+                        .debug_selector(|| "opt-comment".into())
+                        .min_w_0()
+                        .child(Textarea::new(state).w_full()),
+                )
+            },
+        )
+    }
+
+    /// One row per measured unit of every change tried.
+    fn opt_results(&self, s: &Snapshot, cx: &Context<Self>) -> Div {
+        let o = &s.optimization;
+        let better = field(&o["metric"], "better");
+        let mut table = block().gap_2().child(heading(cx, "workflows.optResults"));
+        let mut n = 0;
+        for (i, change) in list(&o["changes"]).iter().enumerate() {
+            let units = list(&change["units"]);
+            let rows: Vec<Option<&Value>> = if units.is_empty() {
+                vec![None]
+            } else {
+                units.iter().map(Some).collect()
+            };
+            let name = format!(
+                "{} {}",
+                literal(field(change, "id")),
+                literal(field(change, "title"))
+            );
+            let mut card = boxed();
+            for unit in rows {
+                let measured = unit.filter(|u| u["diffPct"].is_number());
+                let value = |key: &str| measured.map_or_else(|| "–".into(), |u| shown(&u[key]));
+                // The measured value's own change; the decision says what it means.
+                let difference = measured.map_or_else(
+                    || "–".into(),
+                    |u| {
+                        let pct = u["diffPct"].as_f64().unwrap_or_default();
+                        percent_change(value_change(better, pct))
+                    },
+                );
+                let noise = unit
+                    .and_then(|u| u["noisePct"].as_f64())
+                    .map_or_else(|| "–".into(), |pct| format!("{pct:.1}%"));
+                let what = match unit {
+                    Some(unit) => format!("{name} · {}", literal(field(unit, "name"))),
+                    None => name.clone(),
+                };
+                let (tag, word, color) = decision(cx, change, unit);
+                let selector = format!("opt-verdict-{n}-{tag}");
+                let row = h_flex()
+                    .flex_wrap()
+                    .items_start()
+                    .gap_2()
+                    .w_full()
+                    .debug_selector(move || format!("opt-result-{n}"))
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w(rems(9.))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(ui::muted())
+                                    .child(text(cx, "workflows.optColChange")),
+                            )
+                            .child(div().min_w_0().child(what)),
+                    )
+                    .child(
+                        cell(cx, "workflows.optColChecks", 4.5)
+                            .child(checks(cx, field(change, "checks"))),
+                    )
+                    .child(cell(cx, "workflows.optColBefore", 5.).child(value("before")))
+                    .child(cell(cx, "workflows.optColAfter", 5.).child(value("after")))
+                    .child(cell(cx, "workflows.optColDiff", 5.).child(difference))
+                    .child(cell(cx, "workflows.optColNoise", 4.).child(noise))
+                    .child(
+                        cell(cx, "workflows.optColDecision", 8.).child(
+                            div()
+                                .min_w_0()
+                                .debug_selector(move || selector)
+                                .text_color(color)
+                                .child(word),
+                        ),
+                    );
+                card = card.child(row);
+                n += 1;
+            }
+            // A newer service may say more about a change.
+            for (key, value) in unknown_fields(change, &[&KNOWN_CHANGE[..], &["units"]].concat()) {
+                card = card.child(div().min_w_0().text_color(ui::muted()).child(format!(
+                    "{}: {}",
+                    literal(&key),
+                    literal(&value)
+                )));
+            }
+            let key = format!("change:{}", field(change, "id"));
+            card = card.child(self.opt_toggle(format!("opt-raw-toggle-{i}"), key.clone(), cx));
+            if self.optimization.open.contains(&key) {
+                let mut raw = block()
+                    .debug_selector(move || format!("opt-raw-{i}"))
+                    .child(literal(field(change, "reason")));
+                for unit in units {
+                    raw = raw.child(mono().child(fill(
+                        cx,
+                        "workflows.optRunsLine",
+                        &[
+                            ("{name}", literal(field(unit, "name"))),
+                            ("{before}", samples(&unit["control"])),
+                            ("{after}", samples(&unit["candidate"])),
+                        ],
+                    )));
+                }
+                if !list(&change["changed"]).is_empty() {
+                    raw = raw.child(format!(
+                        "{}: {}",
+                        text(cx, "workflows.optChanged"),
+                        names(&change["changed"])
+                    ));
+                }
+                card = card.child(raw);
+            }
+            table = table.child(card);
+        }
+        table
+    }
+
+    /// The offered commit with its results and diff.
+    fn opt_offer_card(&self, s: &Snapshot, cx: &Context<Self>) -> Div {
+        let o = &s.optimization;
+        let ticket = s.opt_offer();
+        let mut card = ui::card()
+            .relative()
+            .debug_selector(|| "opt-offer".into())
+            .p_3()
+            .gap_2()
+            .min_w_0()
+            .child(heading(cx, "workflows.implOffer"))
+            .when(ticket.is_some() && self.review == ticket, |card| {
+                card.child(self.reveal(ticket.clone(), cx))
+            })
+            .child(line(
+                "opt-commit",
+                format!(
+                    "{}: {}",
+                    text(cx, "workflows.implCommit"),
+                    literal(field(&o["offer"], "commit"))
+                ),
+            ))
+            .child(fill(
+                cx,
+                "workflows.optKeeps",
+                &[("{ids}", names(&o["offer"]["changes"]))],
+            ));
+        if s.opt_approvable().is_none() {
+            card = card.child(
+                line("opt-cannot-approve", text(cx, "workflows.optCannotApprove"))
+                    .text_color(ui::danger()),
+            );
+        }
+        card = card
+            .child(self.opt_results(s, cx))
+            .child(heading(cx, "workflows.optDiff"));
+        card = self.optimization.diff.show(card, &DIFF, cx);
+        if more_rounds(o) {
+            card = card.child(self.opt_comment("workflows.optAnotherHint", cx));
+        }
+        card
+    }
+
+    pub(in crate::features::workflows) fn optimization_card(
+        &self,
+        s: &Snapshot,
+        cx: &Context<Self>,
+    ) -> Div {
+        let o = &s.optimization;
+        let mut card = block().gap_2().debug_selector(|| "opt-card".into());
+        for (i, left) in list(&o["leftovers"])
+            .iter()
+            .filter_map(Value::as_str)
+            .enumerate()
+        {
+            let (host, path) = left.split_once(':').unwrap_or(("", left));
+            card = card.child(
+                line(
+                    format!("opt-leftover-{i}"),
+                    fill(
+                        cx,
+                        "workflows.optLeftover",
+                        &[("{host}", literal(host)), ("{path}", literal(path))],
+                    ),
+                )
+                .text_color(ui::warning()),
+            );
+        }
+        if matches!(s.run.status.as_str(), "completed" | "cancelled") {
+            card = card.child(self.opt_outcome(s, cx));
+        }
+        card = card
+            .child(self.opt_progress(s, cx))
+            .children(self.opt_baseline(s, cx));
+        let comments = list(&o["feedback"]);
+        if !comments.is_empty() {
+            card = card.child(heading(cx, "workflows.implComments"));
+            for comment in comments.iter().filter_map(Value::as_str) {
+                card = card.child(literal(comment));
+            }
+        }
+        card = card.child(self.opt_proposals(s, cx));
+        if s.opt_offer().is_some() {
+            card = card.child(self.opt_offer_card(s, cx));
+        } else if !list(&o["changes"]).is_empty() {
+            card = card.child(self.opt_results(s, cx));
+        }
+        if let Some(question) = s.opt_question() {
+            card = card.child(
+                block()
+                    .debug_selector(|| "opt-question".into())
+                    .child(
+                        div()
+                            .text_color(ui::warning())
+                            .child(text(cx, "workflows.implQuestion")),
+                    )
+                    .child(literal(&question.reason)),
+            );
+        }
+        // Room for what a newer service adds: where checks run, what a queue
+        // waits for, and whatever else.
+        for (key, value) in unknown_fields(o, &KNOWN) {
+            let selector = format!("opt-other-{key}");
+            card = card.child(
+                line(selector, format!("{}: {}", literal(&key), literal(&value)))
+                    .text_color(ui::muted()),
+            );
+        }
+        card
+    }
+
+    /// The decisions the run is waiting for, kept in the footer.
+    pub(in crate::features::workflows) fn optimization_bar(
+        &self,
+        s: &Snapshot,
+        cx: &Context<Self>,
+    ) -> Div {
+        let mut bar = block();
+        let mut row = h_flex().flex_wrap().gap_2();
+        let idle = !self.sending && self.failure.is_none() && self.poll_error.is_none();
+        let asked = |s: &Snapshot| {
+            (
+                s.pick_list().map(str::to_owned),
+                s.opt_offer(),
+                s.opt_question(),
+            )
+        };
+        let send = |id: &'static str, label: String, method: &'static str| {
+            let ready = idle && self.optimization_decision(method, cx).is_some();
+            let rendered = asked(s);
+            ActionButton::new(id)
+                .small()
+                .debug_selector(move || {
+                    if ready {
+                        id.into()
+                    } else {
+                        format!("{id}-disabled")
+                    }
+                })
+                .label(label)
+                .disabled(!ready)
+                .on_click(cx.listener(move |view, event: &ClickEvent, window, cx| {
+                    let current = view.page.as_ref().and_then(|p| p.detail.as_ref());
+                    // Never decide something other than what this button showed.
+                    if event.click_count() > 1 || current.is_none_or(|(s, _)| asked(s) != rendered)
+                    {
+                        return;
+                    }
+                    if let Some(request) = view.optimization_decision(method, cx) {
+                        view.send(Some(request), window, cx);
+                    }
+                }))
+        };
+        let plain = |id: &'static str, label: String| {
+            ActionButton::new(id)
+                .small()
+                .debug_selector(move || id.into())
+                .label(label)
+        };
+        if s.pick_list().is_some() {
+            let picked = list(&s.optimization["proposals"])
+                .iter()
+                .filter(|p| self.optimization.picked.contains(field(p, "id")))
+                .count();
+            row = if picked > 0 {
+                let label = fill(
+                    cx,
+                    "workflows.optPickSelected",
+                    &[("{n}", picked.to_string())],
+                );
+                row.child(send("opt-pick", label, "optimization.pick").primary())
+            } else if self.optimization.confirm_none {
+                let label = text(cx, "workflows.optConfirmNone");
+                row.child(send("opt-pick-none", label, "optimization.pick"))
+            } else {
+                // Trying nothing ends the round, so it is asked twice.
+                row.child(
+                    plain("opt-pick-none", text(cx, "workflows.optPickNone"))
+                        .disabled(!idle)
+                        .on_click(cx.listener(|view, _, _, cx| {
+                            view.optimization.confirm_none = true;
+                            cx.notify();
+                        })),
+                )
+            };
+            row = row.child(send(
+                "opt-send-back",
+                text(cx, "workflows.implSendBack"),
+                "optimization.send_back",
+            ));
+        }
+        if let Some(ticket) = s.opt_offer() {
+            if self.pending.as_ref() == Some(&ticket) && self.poll_error.is_none() {
+                let commit = field(&s.optimization["offer"], "commit");
+                if s.opt_approvable().is_some() && self.optimization.diff.has(&s.id, commit) {
+                    let label = fill(
+                        cx,
+                        "workflows.implApprove",
+                        &[("{commit}", format!("{commit:.12}"))],
+                    );
+                    row = row.child(send("opt-approve", label, "optimization.approve").primary());
+                }
+                if more_rounds(&s.optimization) {
+                    row = row.child(send(
+                        "opt-another",
+                        text(cx, "workflows.optAnother"),
+                        "optimization.round",
+                    ));
+                }
+                row = row.child(plain("opt-back", text(cx, "workflows.back")).on_click(
+                    cx.listener(|view, _, _, cx| {
+                        view.queue_preview(None);
+                        cx.notify();
+                    }),
+                ));
+            } else {
+                let reading = self.optimization.diff.text.is_none();
+                row = row.child(
+                    plain("opt-review-offer", text(cx, "workflows.implReviewOffer"))
+                        .primary()
+                        .disabled(!idle || reading)
+                        .on_click(cx.listener(move |view, _, _, cx| {
+                            let current = view.page.as_ref().and_then(|p| p.detail.as_ref());
+                            if current.and_then(|(s, _)| s.opt_offer()).as_ref() == Some(&ticket) {
+                                view.queue_preview(Some(ticket.clone()));
+                                cx.notify();
+                            }
+                        })),
+                );
+            }
+        }
+        if let Some(question) = s.opt_question() {
+            // The whole reason is in the run; the footer keeps a bounded copy.
+            bar = bar.child(
+                div()
+                    .id("opt-asked")
+                    .max_h(rems(4.))
+                    .overflow_y_scroll()
+                    .child(literal(&question.reason)),
+            );
+            row = row.child(
+                send(
+                    "opt-retry",
+                    text(cx, "workflows.implRetry"),
+                    "optimization.retry",
+                )
+                .primary(),
+            );
+        }
+        let asks = s.pick_list().is_some() || s.opt_offer().is_some() || s.opt_question().is_some();
+        bar.when(asks, |bar| bar.child(row))
+    }
+}

@@ -31,6 +31,7 @@ fn status(value: &str, snapshot: Option<&Snapshot>, node: Option<&str>, cx: &App
             Some("topics-confirm") => "workflows.waitTopics",
             Some("accept" | "choose" | "review" | "implement") => "workflows.waitDecision",
             Some("open-pr") => "workflows.waitPublish",
+            Some("optimize") => "workflows.waitDecision",
             Some("clarify" | "architect") => "workflows.waitAnswers",
             _ => "workflows.waiting",
         });
@@ -45,6 +46,19 @@ fn status(value: &str, snapshot: Option<&Snapshot>, node: Option<&str>, cx: &App
         _ => return ui::chip(literal(value), ui::muted()),
     };
     ui::chip(text(cx, key), color)
+}
+
+/// Replace `{name}` placeholders of a catalog text.
+pub(super) fn fill(cx: &App, key: &'static str, values: &[(&str, String)]) -> String {
+    values
+        .iter()
+        .fold(text(cx, key), |out, (name, value)| out.replace(name, value))
+}
+
+/// A wrapping line of text, found by tests under `selector`.
+pub(super) fn line(selector: impl Into<String>, content: String) -> Div {
+    let selector = selector.into();
+    div().min_w_0().debug_selector(|| selector).child(content)
 }
 
 /// About six and a half rows, so that a cut row says there are more.
@@ -64,10 +78,15 @@ impl WorkflowsView {
                 ActionButton::new(("template", i))
                     .small()
                     .debug_selector(move || format!("template-{slug}"))
-                    .selected(item == &page.revision && !self.builtin_chosen(page))
+                    .selected(
+                        item == &page.revision
+                            && !self.builtin_chosen(page)
+                            && !self.bench_chosen(page),
+                    )
                     .label(format!("{} · #{}", literal(&item.slug), item.version))
                     .on_click(cx.listener(move |view, _, _, cx| {
                         view.implementation.chosen = false;
+                        view.optimization.chosen = false;
                         view.choice = Some(revision.clone());
                         view.generation += 1;
                         view.refresh(cx);
@@ -100,15 +119,26 @@ impl WorkflowsView {
                 v.send(Some(request), window, cx);
             }));
         // The built-in Implementation graph is not a template of the catalog.
-        if !self.builtin_chosen(page) {
+        if !self.builtin_chosen(page) && !self.bench_chosen(page) {
             options = options.child(edit);
         }
         if page.service.builtin(&page.catalog) {
             options = options.child(self.implementation_option(cx));
         }
+        if page.service.builtin_optimization(&page.catalog) {
+            options = options.child(self.optimization_option(cx));
+        }
         if self.implementing(page) {
             return self.implementation_launcher(page, options, cx);
         }
+        if self.optimizing(page) {
+            return self.optimization_launcher(page, options, cx);
+        }
+        // The built-in template of this name measures nothing: say so where
+        // measured optimization could be meant.
+        let drafts_only = page.service.optimization
+            && page.revision.builtin
+            && page.revision.slug == "optimization";
         let phases = page.template.main_path().join(" → ");
         let form = &self.forms[&page.form_key()];
         let pull = page.template.repository == "pull-request";
@@ -161,6 +191,14 @@ impl WorkflowsView {
             .child(ui::section_label(text(cx, "workflows.template")))
             .child(options)
             .child(div().text_color(ui::muted()).child(literal(&phases)))
+            .when(drafts_only, |card| {
+                card.child(
+                    div()
+                        .debug_selector(|| "opt-draft-note".into())
+                        .text_color(ui::warning())
+                        .child(text(cx, "workflows.optDraftNote")),
+                )
+            })
             .when(
                 page.template.needs_repository() || page.template.params.is_some(),
                 |card| card.child(form.render(&page.template, page.service.fixes, cx)),
@@ -442,8 +480,11 @@ impl WorkflowsView {
                     .child(message(error, cx)),
             );
         }
-        if !s.implementation.is_null() {
+        if !s.implementation.is_null() && !s.builds_change() {
             bar = bar.child(self.implementation_bar(s, cx));
+        }
+        if !s.optimization.is_null() {
+            bar = bar.child(self.optimization_bar(s, cx));
         }
         if self.pending.is_some()
             && let Some(p) = &s.publication
@@ -544,6 +585,7 @@ impl Render for WorkflowsView {
                 );
         }
         self.prepare_implementation_launcher(window, cx);
+        self.prepare_optimization_launcher(window, cx);
         if let Some(page) = &self.page {
             self.forms
                 .entry(page.form_key())
@@ -680,6 +722,11 @@ impl Render for WorkflowsView {
                         window,
                         cx,
                     )
+                    || self.optimization.typing(
+                        snapshot.pick_list().is_some() || snapshot.opt_offer().is_some(),
+                        window,
+                        cx,
+                    )
                     || self.pr.fix.as_ref().is_some_and(|f| {
                         [&f.checks, &f.setup]
                             .iter()
@@ -689,13 +736,16 @@ impl Render for WorkflowsView {
                     && !typing
                     && !self.reveal_detail
                     && (matches!(run.status.as_str(), "waiting_approval" | "paused")
-                        // A finished Implementation run or Local review
-                        // opens with its result.
+                        // A finished Implementation run, benchmark run or
+                        // Local review opens with its result.
                         || run.status == "completed"
-                            && (!snapshot.implementation.is_null() || snapshot.local()));
+                            && (!snapshot.implementation.is_null()
+                                || !snapshot.optimization.is_null()
+                                || snapshot.local()));
                 self.pr.prepare(snapshot, window, cx);
                 self.planning.prepare(snapshot, window, cx);
                 self.implementation.prepare(snapshot, window, cx);
+                self.optimization.prepare(snapshot, window, cx);
                 let drafts = if snapshot.reviewing() {
                     Default::default()
                 } else {
@@ -791,6 +841,10 @@ mod tests {
 
     mod fix_tests {
         include!("fix_tests.rs");
+    }
+
+    mod optimization_tests {
+        include!("optimization_tests.rs");
     }
 
     #[gpui_kit::test]

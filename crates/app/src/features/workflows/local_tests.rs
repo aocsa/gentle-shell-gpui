@@ -59,6 +59,7 @@ fn serve(runs: Vec<Value>) -> Rc<RefCell<Service>> {
                 "status":r["run"]["status"]})).collect::<Vec<_>>()),
             "runs.get" => s.runs.iter().find(|r| r["id"] == params["id"]).cloned().ok_or(Error::Invalid)?,
             "runs.events" => json!([]),
+            "optimization.diff" => return Err(Error::Invalid),
             "implementation.diff" => return Err(Error::Invalid),
             "review.catalog" => json!({"reviewers":[{"key":"tests","label":"Reviewer: Tests",
                 "focus":"Tests","model":"a/model","effort":"medium"}],

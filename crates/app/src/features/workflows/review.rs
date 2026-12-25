@@ -6,6 +6,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use std::collections::{BTreeMap, BTreeSet};
 
 mod choose;
+pub(super) use choose::pick_box;
 mod comments;
 mod fix;
 mod local;

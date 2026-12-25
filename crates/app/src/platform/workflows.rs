@@ -78,6 +78,31 @@ fn fix_rounds_are_offered_only_by_services_that_know_them() {
     assert!(!offers_fixes());
 }
 
+/// Benchmark optimization: an older service does not know its methods.
+pub fn offers_optimization() -> bool {
+    match call::<Value>("optimization.diff", serde_json::json!({})) {
+        Ok(_) => true,
+        #[cfg(unix)]
+        Err(Error::Service(message)) => message != "unknown method",
+        Err(_) => false,
+    }
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn benchmark_optimization_is_offered_only_by_services_that_answer_for_it() {
+    for (reply, offered) in [("Expected run ID", true), ("unknown method", false)] {
+        fake::set(move |method, params| {
+            assert_eq!(method, "optimization.diff");
+            assert_eq!(params, &serde_json::json!({}));
+            Err(Error::Service(reply.into()))
+        });
+        assert_eq!(offers_optimization(), offered, "{reply}");
+    }
+    fake::set(|_, _| Err(Error::Offline));
+    assert!(!offers_optimization());
+}
+
 /// Older services answer every `implementation.*` method with "unknown method".
 pub fn offers_implementation() -> bool {
     match call::<Value>("implementation.diff", serde_json::json!({})) {
@@ -129,6 +154,7 @@ mod unix {
     /// and a Local review (named by its base branch or commit) its whole branch.
     fn patience(method: &str, params: &Value) -> Duration {
         let reads = method == "implementation.create"
+            || method == "optimization.create"
             || method == "runs.create"
                 && (params["base"].is_string() || params["baseCommit"].is_string());
         Duration::from_secs(if reads { 190 } else { 15 })
@@ -190,6 +216,7 @@ mod unix {
         fn only_creations_that_read_a_repository_wait_long() {
             let none = json!({});
             assert_eq!(patience("implementation.create", &none).as_secs(), 190);
+            assert_eq!(patience("optimization.create", &none).as_secs(), 190);
             // A base branch or commit means a Local review.
             let local = json!({"base":"main"});
             assert_eq!(patience("runs.create", &local).as_secs(), 190);

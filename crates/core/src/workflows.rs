@@ -8,6 +8,9 @@ mod implementation_tests;
 mod local;
 #[cfg(test)]
 mod local_tests;
+pub mod optimization;
+#[cfg(test)]
+mod optimization_tests;
 mod planning;
 #[cfg(test)]
 mod planning_tests;
@@ -62,11 +65,24 @@ pub struct Summary {
     pub template: Option<String>,
 }
 
+impl Summary {
+    /// The run that builds a change of an optimization run.
+    fn builds_change(&self) -> bool {
+        self.template.as_deref() == Some("Implementation") && optimization::built_change(&self.goal)
+    }
+
+    /// Waiting for the user: a run another run drives never is.
+    fn waits(&self) -> bool {
+        self.status == "waiting_approval" && !self.builds_change()
+    }
+}
+
 /// The run to show on opening: one that waits for the user, else the newest,
 /// which the service lists first.
 pub fn default_run(runs: &[Summary]) -> Option<&Summary> {
     runs.iter()
-        .find(|run| run.status == "waiting_approval")
+        .find(|run| run.waits())
+        .or_else(|| runs.iter().find(|run| !run.builds_change()))
         .or_else(|| runs.first())
 }
 
@@ -74,7 +90,8 @@ pub fn default_run(runs: &[Summary]) -> Option<&Summary> {
 /// order holds inside each group.
 pub fn order_runs(runs: &mut [Summary]) {
     runs.sort_by_key(|run| match run.status.as_str() {
-        "waiting_approval" => 0,
+        "waiting_approval" if run.waits() => 0,
+        "waiting_approval" => 2,
         "paused" => 1,
         "running" => 2,
         _ => 3,
@@ -102,6 +119,9 @@ pub struct Template {
     /// Set on the closed Implementation graph. Loose, so unknown shapes load.
     #[serde(default)]
     pub implementation: Value,
+    /// Set on the closed benchmark optimization graph.
+    #[serde(default)]
+    pub optimization: Value,
     /// Set on draft reviews.
     #[serde(default)]
     pub review: Value,
@@ -222,6 +242,9 @@ pub struct Snapshot {
     /// Public state of an Implementation run, read field by field.
     #[serde(default)]
     pub implementation: Value,
+    /// Public state of a benchmark optimization run, read field by field.
+    #[serde(default)]
+    pub optimization: Value,
     /// The pinned branch of a Local review.
     #[serde(default)]
     pub local_review: Value,
@@ -359,6 +382,12 @@ impl Snapshot {
     }
 
     pub fn waiting_label(&self) -> &'static str {
+        if self.builds_change() {
+            return "workflows.optChildWaiting";
+        }
+        if !self.optimization.is_null() {
+            return self.optimization_waiting_label();
+        }
         if !self.implementation.is_null() {
             return self.implementation_waiting_label();
         }
@@ -379,7 +408,12 @@ impl Snapshot {
     }
 
     pub fn actions(&self) -> Vec<&str> {
-        if !self.implementation.is_null() {
+        // Only the optimization run that owns it may drive it.
+        if self.builds_change() {
+            return vec![];
+        }
+        // Both drive themselves: only pause, resume and cancel.
+        if !self.implementation.is_null() || !self.optimization.is_null() {
             return self.implementation_actions();
         }
         let mut actions = Vec::new();

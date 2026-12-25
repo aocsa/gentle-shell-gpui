@@ -1,6 +1,11 @@
 use super::*;
 use gentle_core::workflows::{field, list};
 
+/// Implementation and benchmark runs have their own progress and questions.
+fn drives_itself(s: &Snapshot) -> bool {
+    !s.implementation.is_null() || !s.optimization.is_null()
+}
+
 impl WorkflowsView {
     fn progress(&self, s: &Snapshot, events: &[Event], cx: &App) -> Div {
         let done = s.done(events);
@@ -66,7 +71,7 @@ impl WorkflowsView {
                     )
                     .child(status(&s.run.status, Some(s), None, cx)),
             )
-            .when(s.implementation.is_null(), |header| {
+            .when(!drives_itself(s), |header| {
                 header.child(self.progress(s, events, cx))
             });
         let mut now = v_flex()
@@ -119,7 +124,7 @@ impl WorkflowsView {
                         .as_deref()
                         .map(|reason| div().text_color(ui::muted()).child(literal(reason))),
                 );
-        } else if let Some(reason) = s.reason.as_ref().filter(|_| s.implementation.is_null()) {
+        } else if let Some(reason) = s.reason.as_ref().filter(|_| !drives_itself(s)) {
             now = now.child(
                 div()
                     .debug_selector(|| "workflow-stopped".into())
@@ -130,7 +135,7 @@ impl WorkflowsView {
                     )),
             );
         }
-        if s.run.status == "waiting_approval" && !s.reviewing() && s.implementation.is_null() {
+        if s.run.status == "waiting_approval" && !s.reviewing() && !drives_itself(s) {
             if s.current().is_some_and(|n| n.r#type == "loop") {
                 now = now.child(text(cx, "workflows.exhausted"));
             } else if self.planning.fields.is_empty() && s.publication.is_none() {
@@ -173,6 +178,9 @@ impl WorkflowsView {
         now = self.publication(now, s, cx);
         if !s.implementation.is_null() {
             now = now.child(self.implementation_card(s, cx));
+        }
+        if !s.optimization.is_null() {
+            now = now.child(self.optimization_card(s, cx));
         }
         let mut results = self.proposal(v_flex().min_w_0().gap_2(), s, cx);
         if !s.run.template.planning {
@@ -247,7 +255,7 @@ impl WorkflowsView {
         if let Some(repo) = &s.run.repository {
             card = card.child(literal(&repo.root));
             let mut summary = format!("{} · {:.12}", repo.branch, repo.head);
-            if !s.implementation.is_null() {
+            if drives_itself(s) {
                 card = card.child(text(cx, "workflows.implPinned"));
             } else if s.local() {
                 card = card.child(text(cx, "workflows.localNote"));

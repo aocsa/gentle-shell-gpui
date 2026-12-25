@@ -105,6 +105,7 @@ fn serve(runs: Vec<Value>) -> Rc<RefCell<Service>> {
                 #[cfg(not(unix))]
                 return Err(Error::Invalid);
             }
+            "optimization.diff" => return Err(Error::Invalid),
             "implementation.diff" => {
                 if params["id"].is_null() {
                     #[cfg(unix)]

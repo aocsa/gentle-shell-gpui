@@ -109,6 +109,7 @@ fn serve(runs: Vec<Value>) -> Rc<RefCell<Service>> {
             "runs.get" => s.runs.iter().find(|r| r["id"] == params["id"]).cloned().ok_or(Error::Invalid)?,
             "runs.events" => json!([]),
             "implementation.diff" if params["id"].is_null() => return refused("Expected run ID"),
+            "optimization.diff" => return Err(Error::Invalid),
             "implementation.records" => json!({"records":[],"next":null}),
             // The probe: a request without a key is refused for what it lacks.
             "implementation.create" if params["key"].is_null() => {

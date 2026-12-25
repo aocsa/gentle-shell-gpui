@@ -1,0 +1,574 @@
+use super::{Error, Request, WorkflowsView, json};
+use crate::platform::workflows::fake;
+use gpui_kit::{Bounds, Entity, Modifiers, Pixels, Task, TestAppContext, VisualTestContext, px, size};
+use serde_json::Value;
+use std::{cell::RefCell, rc::Rc};
+
+const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
+
+struct Service {
+    offers: bool,
+    /// The catalog also holds an imported benchmark optimization template.
+    imported: bool,
+    runs: Vec<Value>,
+    diff: Result<String, ()>,
+    sent: Vec<(String, Value)>,
+}
+
+fn draft_template() -> Value {
+    json!({"entry":"a","limits":{"maxAttemptsPerNode":2},"nodes":[{"id":"a","next":{"success":"end"}}]})
+}
+
+fn bench_template() -> Value {
+    json!({"optimization":true,"repository":"read","entry":"optimize","params":[],"limits":{"maxAttemptsPerNode":1},
+        "nodes":[{"id":"optimize","type":"optimization","next":{"success":"done"}},{"id":"done","type":"terminal"}]})
+}
+
+fn change(id: &str, decision: &str, checks: &str, before: u64, after: u64, diff: f64) -> Value {
+    let units = if checks == "passed" {
+        json!([{"name":"latency","before":before,"after":after,"diffPct":diff,"noisePct":2,"decision":decision,
+            "control":[before,before,before],"candidate":[after,after,after]}])
+    } else {
+        json!([])
+    };
+    json!({"id":id,"title":format!("change {id}"),"checks":checks,"decision":decision,"kept":decision == "won",
+        "reason":"measured","changed":["src/speed"],"units":units,"run":format!("c-{id}")})
+}
+
+fn optimization(status: &str, stage: &str) -> Value {
+    let shown = if matches!(status, "picking" | "awaiting_approval" | "asking") {
+        "waiting_approval"
+    } else {
+        status
+    };
+    json!({"id":"o","seq":6,"attempts":{},"artifacts":{},
+    "run":{"goal":"Make it faster","status":shown,"node":"optimize","template":bench_template(),
+        "repository":{"root":"/work","head":"b".repeat(40),"branch":"main"}},
+    "optimization":{"status":status,"stage":stage,"round":1,"maxRounds":3,"feedback":[],"target":"local",
+        "metric":{"unit":"ms","better":"lower"},"runs":3,"maxNoisePct":20,"branch":"gw/o","base":"b".repeat(40),
+        "kept":"b".repeat(40),"proposals":[],"rejected":[],"queue":[],"changes":[],
+        "baseline":{"commit":"b".repeat(40),"units":[{"name":"latency","median":100,"noisePct":1.5,"noisy":false,
+            "runs":[100,100,101]}]}}})
+}
+
+fn picking() -> Value {
+    let mut s = optimization("picking", "pick");
+    let o = &mut s["optimization"];
+    o["list"] = json!("list-1");
+    o["proposals"] = json!([
+        {"id":"p1","title":"Cache the parse","mechanism":"keeps the tree","predictedGain":"20%",
+            "killCriteria":{"text":"no gain","minSpeedupPct":5},"files":["src/parse"],
+            "findings":[{"citation":"src/parse:12","claim":"parsed twice"}]},
+        {"id":"p2","title":"Drop a copy","mechanism":"borrows","predictedGain":"5%",
+            "killCriteria":{"text":"no gain","minSpeedupPct":null},"files":["src/copy"],"findings":[]}]);
+    o["rejected"] = json!([{"title":"Rewrite it","reason":"no finding with a citation that exists confirms its premise"}]);
+    s
+}
+
+fn offered() -> Value {
+    let mut s = optimization("awaiting_approval", "approval");
+    let o = &mut s["optimization"];
+    o["kept"] = json!(COMMIT);
+    o["offer"] = json!({"commit":COMMIT,"checks":"digest","changes":["p1"]});
+    o["changes"] = json!([
+        change("p1", "won", "passed", 100, 80, 20.),
+        change("p2", "lost", "passed", 80, 90, -12.5),
+        change("p3", "unresolved", "passed", 80, 79, 1.25),
+        change("p4", "not_built", "failed", 0, 0, 0.)]);
+    s
+}
+
+fn child() -> Value {
+    json!({"id":"c-p1","seq":3,"attempts":{},"artifacts":{},
+    "run":{"goal":"Optimization change p1: Cache the parse","status":"waiting_approval","node":"implement",
+        "template":{"implementation":true,"entry":"implement","limits":{"maxAttemptsPerNode":1},
+            "nodes":[{"id":"implement","type":"implementation","next":{"success":"done"}},{"id":"done","type":"terminal"}]}},
+    "implementation":{"status":"awaiting_approval","stage":"approval","phase":0,"phases":[{"id":"change","title":"Cache"}],
+        "commands":[{"name":"check-1","command":"true"}],
+        "offer":{"commit":COMMIT,"checks":"c","omits":[],"results":[{"name":"check-1","code":0,"stopped":null}]}}})
+}
+
+fn serve(runs: Vec<Value>) -> Rc<RefCell<Service>> {
+    let service = Rc::new(RefCell::new(Service {
+        offers: true,
+        imported: false,
+        runs,
+        diff: Ok("diff --git a/src/speed b/src/speed\n-100\n+80\n".into()),
+        sent: vec![],
+    }));
+    let shared = service.clone();
+    fake::set(move |method, params| {
+        let mut s = shared.borrow_mut();
+        let refused = |message: &str| -> Result<Value, Error> {
+            #[cfg(unix)]
+            return Err(Error::Service(message.into()));
+            #[cfg(not(unix))]
+            {
+                _ = message;
+                Err(Error::Invalid)
+            }
+        };
+        if method.starts_with("optimization.") && !s.offers {
+            return refused("unknown method");
+        }
+        Ok(match method {
+            "templates.catalog" => {
+                let mut catalog = vec![json!({"slug":"optimization","version":1,"builtin":true})];
+                if s.imported {
+                    catalog.push(json!({"slug":"benchmark-optimization","version":1,"builtin":false}));
+                }
+                json!(catalog)
+            }
+            "templates.get" if params["slug"] == "benchmark-optimization" => bench_template(),
+            "templates.get" => draft_template(),
+            "runs.list" => json!(s.runs.iter().map(|r| json!({"id":r["id"],"goal":r["run"]["goal"],
+                "status":r["run"]["status"],
+                "template":if r["implementation"].is_null() { "Benchmark optimization" } else { "Implementation" }}))
+                .collect::<Vec<_>>()),
+            "runs.get" => s.runs.iter().find(|r| r["id"] == params["id"]).cloned().ok_or(Error::Invalid)?,
+            "runs.events" => json!([]),
+            "implementation.diff" if params["id"].is_null() => return refused("Expected run ID"),
+            "optimization.diff" if params["id"].is_null() => return refused("Expected run ID"),
+            "optimization.diff" => {
+                // The method takes no commit.
+                assert!(params.get("commit").is_none());
+                let text = s.diff.clone().map_err(|()| Error::Invalid)?;
+                let commit = s.runs[0]["optimization"]["kept"].clone();
+                json!({"commit":commit,"base":"b","text":text,"next":null,"truncated":false})
+            }
+            "optimization.records" | "implementation.records" => {
+                let count = if method == "optimization.records" { 2 } else { 3 };
+                let after = params["after"].as_u64().unwrap_or(0);
+                let records = (after + 1..=count).map(|n| json!({"n":n,"kind":"turn","data":{}})).collect::<Vec<_>>();
+                json!({"records":records,"next":null})
+            }
+            _ => {
+                s.sent.push((method.into(), params.clone()));
+                if method == "optimization.create" {
+                    s.runs.insert(0, optimization("running", "baseline"));
+                }
+                s.runs[0].clone()
+            }
+        })
+    });
+    service
+}
+
+fn settle(cx: &mut VisualTestContext) {
+    for _ in 0..6 {
+        cx.run_until_parked();
+        cx.update(|w, cx| {
+            _ = w.draw(cx);
+        });
+    }
+}
+
+fn poll(view: &Entity<WorkflowsView>, cx: &mut VisualTestContext) {
+    view.update(cx, |v, cx| v.refresh(cx));
+    settle(cx);
+}
+
+fn open(cx: &mut TestAppContext) -> (Entity<WorkflowsView>, &mut VisualTestContext) {
+    cx.update(gpui_kit::init);
+    let (view, cx) = cx.add_window_view(|w, cx| {
+        let folder = if cfg!(windows) { r"C:\work" } else { "/work" };
+        let mut v = WorkflowsView::new(folder.into(), w, cx);
+        v._poll = Task::ready(());
+        v
+    });
+    cx.simulate_resize(size(px(900.), px(4000.)));
+    poll(&view, cx);
+    (view, cx)
+}
+
+fn bounds(cx: &mut VisualTestContext, id: &'static str) -> Bounds<Pixels> {
+    cx.debug_bounds(id).unwrap_or_else(|| panic!("missing {id}"))
+}
+
+fn click(view: &Entity<WorkflowsView>, cx: &mut VisualTestContext, id: &'static str) {
+    view.update(cx, |v, cx| {
+        v.body_scroll.set_offset(gpui_kit::point(px(0.), px(0.)));
+        cx.notify();
+    });
+    settle(cx);
+    let at = bounds(cx, id).center();
+    cx.simulate_click(at, Modifiers::none());
+    settle(cx);
+}
+
+fn shown(cx: &mut VisualTestContext, ids: &[&'static str]) {
+    for id in ids {
+        assert!(cx.debug_bounds(id).is_some(), "missing {id}");
+    }
+}
+
+fn hidden(cx: &mut VisualTestContext, ids: &[&'static str]) {
+    for id in ids {
+        assert!(cx.debug_bounds(id).is_none(), "unexpected {id}");
+    }
+}
+
+fn sent(service: &Rc<RefCell<Service>>) -> Vec<(String, Value)> {
+    let mut sent = std::mem::take(&mut service.borrow_mut().sent);
+    for (_, params) in &mut sent {
+        assert!(params.as_object_mut().unwrap().remove("key").is_some());
+    }
+    sent
+}
+
+fn type_into(view: &Entity<WorkflowsView>, cx: &mut VisualTestContext, field: &str, value: &str) {
+    cx.update(|w, cx| {
+        view.update(cx, |v, cx| {
+            let value = value.to_owned();
+            if field == "goal" {
+                v.goal.update(cx, |s, cx| s.set_value(value, w, cx));
+            } else if field == "comment" {
+                let input = v.optimization.comment.clone().unwrap();
+                input.update(cx, |s, cx| s.set_value(value, w, cx));
+            } else {
+                let form = v.optimization.form.as_ref().unwrap();
+                let areas = [("checks", &form.checks), ("setup", &form.setup)];
+                if let Some((_, area)) = areas.into_iter().find(|(name, _)| *name == field) {
+                    area.clone().update(cx, |s, cx| s.set_value(value, w, cx));
+                } else {
+                    let input = match field {
+                        "bench" => &form.benchmark,
+                        "unit" => &form.unit,
+                        "runs" => &form.runs,
+                        "noise" => &form.noise,
+                        _ => &form.host,
+                    };
+                    input.clone().update(cx, |s, cx| s.set_value(value, w, cx));
+                }
+            }
+            cx.notify();
+        })
+    });
+    settle(cx);
+}
+
+#[gpui_kit::test]
+fn benchmark_optimization_is_offered_only_by_services_that_have_it(cx: &mut TestAppContext) {
+    let service = serve(vec![]);
+    service.borrow_mut().offers = false;
+    let (view, cx) = open(cx);
+    hidden(cx, &["workflow-optimization", "opt-form", "opt-draft-note"]);
+    shown(cx, &["start-disabled"]);
+    service.borrow_mut().offers = true;
+    poll(&view, cx);
+    // Named apart from the built-in template, which only drafts text.
+    shown(cx, &["workflow-optimization", "template-optimization", "opt-draft-note"]);
+    hidden(cx, &["opt-form"]);
+    click(&view, cx, "workflow-optimization");
+    shown(cx, &["opt-form"]);
+    hidden(cx, &["opt-draft-note", "workflow-edit"]);
+}
+
+#[cfg(unix)]
+#[gpui_kit::test]
+fn starting_says_what_runs_where_and_sends_what_was_filled_in(cx: &mut TestAppContext) {
+    let service = serve(vec![]);
+    let (view, cx) = open(cx);
+    click(&view, cx, "workflow-optimization");
+    shown(cx, &["opt-format", "opt-example", "opt-access", "opt-checks", "opt-setup", "opt-bench", "opt-unit",
+        "opt-lower", "opt-higher", "opt-runs", "opt-noise", "opt-local", "opt-remote", "start-disabled"]);
+    hidden(cx, &["opt-host", "opt-remote-note"]);
+    for (field, value) in [("goal", "Make it faster"), ("checks", "make test"), ("setup", "make deps")] {
+        type_into(&view, cx, field, value);
+    }
+    shown(cx, &["start-disabled"]);
+    type_into(&view, cx, "bench", "make bench");
+    shown(cx, &["start-ready"]);
+    type_into(&view, cx, "runs", "2");
+    shown(cx, &["start-disabled", "opt-invalid"]);
+    type_into(&view, cx, "runs", "5");
+    click(&view, cx, "start-ready");
+    let base = json!({"goal":"Make it faster","repository":"/work","checks":[{"command":"make test"}],
+        "setup":[{"command":"make deps"}],"benchmark":{"command":"make bench"},
+        "metric":{"unit":"ms","better":"lower"},"runs":5,"maxNoisePct":20.0});
+    assert_eq!(sent(&service), [("optimization.create".to_string(), base.clone())]);
+    view.read_with(cx, |v, _| assert_eq!(v.selected.as_deref(), Some("o")));
+    // The same again over ssh, for a metric where more is better.
+    click(&view, cx, "workflow-new");
+    click(&view, cx, "opt-remote");
+    click(&view, cx, "opt-higher");
+    shown(cx, &["opt-host", "opt-remote-note", "start-disabled"]);
+    type_into(&view, cx, "goal", "Make it faster");
+    type_into(&view, cx, "host", "me@box");
+    shown(cx, &["start-disabled"]);
+    type_into(&view, cx, "host", "box");
+    click(&view, cx, "start-ready");
+    let mut remote = base;
+    remote["host"] = json!("box");
+    remote["metric"]["better"] = json!("higher");
+    assert_eq!(sent(&service), [("optimization.create".to_string(), remote)]);
+}
+
+#[cfg(unix)]
+#[gpui_kit::test]
+fn an_imported_template_replaces_the_built_in_entry(cx: &mut TestAppContext) {
+    let service = serve(vec![]);
+    service.borrow_mut().imported = true;
+    let (view, cx) = open(cx);
+    hidden(cx, &["workflow-optimization"]);
+    click(&view, cx, "template-benchmark-optimization");
+    shown(cx, &["opt-form"]);
+    for (field, value) in [("goal", "g"), ("checks", "true"), ("bench", "true")] {
+        type_into(&view, cx, field, value);
+    }
+    click(&view, cx, "start-ready");
+    let sent = sent(&service);
+    assert_eq!((&sent[0].1["template"], &sent[0].1["version"]), (&json!("benchmark-optimization"), &json!(1)));
+}
+
+#[gpui_kit::test]
+fn creating_a_benchmark_run_says_it_is_being_prepared(cx: &mut TestAppContext) {
+    serve(vec![optimization("running", "baseline")]);
+    let (view, cx) = open(cx);
+    view.update(cx, |v, cx| {
+        assert!(v.begin(Some(Request::new("optimization.create", json!({"goal":"g"})))).is_some());
+        cx.notify();
+    });
+    settle(cx);
+    shown(cx, &["workflow-preparing"]);
+}
+
+#[cfg(unix)]
+#[gpui_kit::test]
+fn progress_says_what_is_measured_and_counts_agent_turns(cx: &mut TestAppContext) {
+    let mut building = optimization("running", "build");
+    building["optimization"]["current"] = json!({"id":"p1","run":"c-p1"});
+    building["optimization"]["proposals"] = json!([{"id":"p1","title":"Cache the parse"}]);
+    building["optimization"]["checksOn"] = json!("this machine");
+    building["optimization"]["reason"] = json!("waiting for box");
+    building["optimization"]["benchmark"] = json!({"name":"benchmark","command":"make bench"});
+    let service = serve(vec![building, child()]);
+    let (view, cx) = open(cx);
+    view.update(cx, |v, _| v.selected = Some("o".into()));
+    poll(&view, cx);
+    shown(cx, &["opt-stage", "opt-measuring", "opt-round", "opt-target", "opt-metric", "opt-access", "opt-turns",
+        "opt-unit-0", "opt-open-build", "opt-benchmark", "opt-other-checksOn", "opt-other-reason",
+        "runs.pause", "runs.cancel"]);
+    hidden(cx, &["workflow-progress", "opt-offer", "opt-outcome", "opt-baseline-raw"]);
+    // Two analyst turns and three of the run building the change.
+    view.read_with(cx, |v, _| {
+        assert_eq!(v.page.as_ref().unwrap().service.agent_turns, Some(5));
+    });
+    click(&view, cx, "opt-baseline-runs");
+    shown(cx, &["opt-baseline-raw"]);
+    let mut measuring = optimization("running", "measure");
+    measuring["seq"] = json!(7);
+    measuring["optimization"]["current"] = json!({"id":"p1","run":"c-p1","commit":COMMIT});
+    measuring["optimization"]["proposals"] = json!([{"id":"p1","title":"Cache the parse"}]);
+    service.borrow_mut().runs[0] = measuring;
+    poll(&view, cx);
+    shown(cx, &["opt-measuring"]);
+    click(&view, cx, "runs.cancel");
+    assert!(sent(&service).is_empty(), "cancel needs confirmation");
+    click(&view, cx, "runs.cancel");
+    assert_eq!(sent(&service)[0].0, "runs.cancel");
+}
+
+#[cfg(unix)]
+#[gpui_kit::test]
+fn picking_sends_the_chosen_proposals_of_the_shown_list(cx: &mut TestAppContext) {
+    let service = serve(vec![picking()]);
+    let (view, cx) = open(cx);
+    shown(cx, &["opt-proposal-p1", "opt-proposal-p2", "opt-rejected-0", "opt-pick-none", "opt-send-back-disabled",
+        "opt-comment"]);
+    hidden(cx, &["opt-pick", "opt-picked-p1", "opt-offer"]);
+    click(&view, cx, "opt-proposal-p2");
+    click(&view, cx, "opt-proposal-p1");
+    shown(cx, &["opt-pick", "opt-picked-p1", "opt-picked-p2"]);
+    click(&view, cx, "opt-pick");
+    assert_eq!(
+        sent(&service),
+        [("optimization.pick".to_string(), json!({"id":"o","list":"list-1","proposals":["p1","p2"]}))]
+    );
+    // A new list starts with nothing chosen; trying none is asked twice.
+    let mut next = picking();
+    next["seq"] = json!(8);
+    next["optimization"]["list"] = json!("list-2");
+    service.borrow_mut().runs[0] = next;
+    poll(&view, cx);
+    hidden(cx, &["opt-pick", "opt-picked-p1"]);
+    click(&view, cx, "opt-pick-none");
+    assert!(sent(&service).is_empty());
+    click(&view, cx, "opt-pick-none");
+    assert_eq!(
+        sent(&service),
+        [("optimization.pick".to_string(), json!({"id":"o","list":"list-2","proposals":[]}))]
+    );
+    type_into(&view, cx, "comment", "Look at caching");
+    click(&view, cx, "opt-send-back");
+    assert_eq!(
+        sent(&service),
+        [("optimization.send_back".to_string(), json!({"id":"o","list":"list-2","feedback":"Look at caching"}))]
+    );
+    view.update(cx, |v, _| {
+        let stale = Request::new("optimization.pick", json!({"id":"o","list":"list-1","proposals":[]}));
+        assert!(v.begin(Some(stale)).is_none());
+    });
+}
+
+#[cfg(unix)]
+#[gpui_kit::test]
+fn results_are_a_table_that_claims_only_measured_gains(cx: &mut TestAppContext) {
+    let service = serve(vec![offered()]);
+    let (view, cx) = open(cx);
+    shown(cx, &["opt-result-0", "opt-result-1", "opt-result-2", "opt-result-3", "opt-verdict-0-faster",
+        "opt-verdict-1-slower", "opt-verdict-2-close", "opt-verdict-3-unbuilt"]);
+    hidden(cx, &["opt-verdict-2-faster", "opt-raw-0"]);
+    // Columns line up from row to row.
+    assert_eq!(bounds(cx, "opt-verdict-0-faster").left(), bounds(cx, "opt-verdict-2-close").left());
+    click(&view, cx, "opt-raw-toggle-0");
+    shown(cx, &["opt-raw-0"]);
+    drop(service);
+}
+
+#[cfg(unix)]
+#[gpui_kit::test]
+fn approve_only_the_offer_shown_with_its_results_and_diff(cx: &mut TestAppContext) {
+    let service = serve(vec![offered()]);
+    let (view, cx) = open(cx);
+    shown(cx, &["opt-offer", "opt-commit", "opt-diff", "opt-result-0", "opt-review-offer"]);
+    hidden(cx, &["opt-approve", "opt-another", "opt-cannot-approve"]);
+    click(&view, cx, "opt-review-offer");
+    shown(cx, &["opt-approve", "opt-another"]);
+    assert!(sent(&service).is_empty());
+    // Other results take the consent back.
+    service.borrow_mut().runs[0]["optimization"]["offer"]["checks"] = json!("other");
+    poll(&view, cx);
+    hidden(cx, &["opt-approve"]);
+    click(&view, cx, "opt-review-offer");
+    click(&view, cx, "opt-approve");
+    assert_eq!(
+        sent(&service),
+        [("optimization.approve".to_string(), json!({"id":"o","commit":COMMIT,"checks":"other"}))]
+    );
+    type_into(&view, cx, "comment", "Try the allocator");
+    click(&view, cx, "opt-review-offer");
+    click(&view, cx, "opt-another");
+    assert_eq!(
+        sent(&service),
+        [("optimization.round".to_string(), json!({"id":"o","commit":COMMIT,"checks":"other",
+            "feedback":"Try the allocator"}))]
+    );
+    view.update(cx, |v, _| {
+        let unshown = Request::new("optimization.approve", json!({"id":"o","commit":COMMIT,"checks":"other"}));
+        assert!(v.pending.is_none() && v.begin(Some(unshown)).is_none());
+    });
+}
+
+#[cfg(unix)]
+#[gpui_kit::test]
+fn an_unmeasured_offer_an_unread_diff_or_the_last_round_limit_the_choices(cx: &mut TestAppContext) {
+    let mut doubtful = offered();
+    doubtful["optimization"]["changes"][0]["decision"] = json!("unresolved");
+    doubtful["optimization"]["round"] = json!(3);
+    let service = serve(vec![doubtful]);
+    let (view, cx) = open(cx);
+    shown(cx, &["opt-cannot-approve", "opt-verdict-0-close"]);
+    click(&view, cx, "opt-review-offer");
+    hidden(cx, &["opt-approve", "opt-another", "opt-verdict-0-faster"]);
+    let mut next = offered();
+    next["seq"] = json!(9);
+    next["optimization"]["offer"]["commit"] = json!("f".repeat(40));
+    next["optimization"]["kept"] = json!("f".repeat(40));
+    {
+        let mut s = service.borrow_mut();
+        s.runs[0] = next;
+        s.diff = Err(());
+    }
+    poll(&view, cx);
+    shown(cx, &["opt-diff-error", "opt-diff-retry"]);
+    click(&view, cx, "opt-review-offer");
+    hidden(cx, &["opt-approve", "opt-diff"]);
+    service.borrow_mut().diff = Ok("+80\n".into());
+    click(&view, cx, "opt-diff-retry");
+    click(&view, cx, "opt-review-offer");
+    shown(cx, &["opt-diff", "opt-approve"]);
+}
+
+#[cfg(unix)]
+#[gpui_kit::test]
+fn a_question_is_answered_by_retrying_the_one_shown(cx: &mut TestAppContext) {
+    let mut asking = optimization("asking", "baseline");
+    asking["optimization"]["question"] = json!({"id":"q1","kind":"baseline","reason":"Baseline: too noisy"});
+    let service = serve(vec![asking]);
+    let (view, cx) = open(cx);
+    shown(cx, &["opt-question", "opt-retry"]);
+    hidden(cx, &["opt-offer", "opt-comment", "workflow-stopped"]);
+    click(&view, cx, "opt-retry");
+    assert_eq!(sent(&service), [("optimization.retry".to_string(), json!({"id":"o","question":"q1"}))]);
+    view.update(cx, |v, _| {
+        let stale = Request::new("optimization.retry", json!({"id":"o","question":"q0"}));
+        assert!(v.begin(Some(stale)).is_none());
+    });
+}
+
+#[gpui_kit::test]
+fn the_end_shows_the_branch_or_that_nothing_won_and_what_was_left_behind(cx: &mut TestAppContext) {
+    let mut delivered = optimization("completed", "deliver");
+    delivered["optimization"]["outcome"] = json!("delivered");
+    delivered["optimization"]["kept"] = json!(COMMIT);
+    delivered["optimization"]["leftovers"] = json!(["box:/tmp/gw-bench-1"]);
+    let service = serve(vec![delivered]);
+    let (view, cx) = open(cx);
+    shown(cx, &["opt-outcome", "opt-branch", "opt-copy", "opt-leftover-0"]);
+    hidden(cx, &["opt-nothing", "opt-access", "runs.cancel"]);
+    assert!(bounds(cx, "opt-outcome").bottom() <= bounds(cx, "opt-unit-0").top());
+    click(&view, cx, "opt-copy");
+    assert_eq!(cx.read_from_clipboard().and_then(|c| c.text()), Some("git log -p gw/o".into()));
+    let mut nothing = optimization("completed", "measure");
+    nothing["seq"] = json!(8);
+    nothing["optimization"]["outcome"] = json!("nothing_won");
+    service.borrow_mut().runs[0] = nothing;
+    poll(&view, cx);
+    shown(cx, &["opt-nothing"]);
+    hidden(cx, &["opt-branch", "opt-copy", "opt-leftover-0"]);
+    // An outcome this app does not know promises no branch.
+    let mut unknown = optimization("completed", "deliver");
+    unknown["seq"] = json!(9);
+    unknown["optimization"]["outcome"] = json!("parked");
+    service.borrow_mut().runs[0] = unknown;
+    poll(&view, cx);
+    shown(cx, &["opt-outcome"]);
+    hidden(cx, &["opt-branch", "opt-nothing"]);
+}
+
+#[cfg(unix)]
+#[gpui_kit::test]
+fn a_run_that_builds_a_change_offers_no_decision_and_links_to_its_owner(cx: &mut TestAppContext) {
+    let mut building = optimization("running", "build");
+    building["optimization"]["current"] = json!({"id":"p1","run":"c-p1"});
+    serve(vec![building, child()]);
+    let (view, cx) = open(cx);
+    // The child waits for a moment; it is not what the user is asked to look at.
+    view.read_with(cx, |v, _| assert_eq!(v.selected.as_deref(), Some("o")));
+    click(&view, cx, "opt-open-build");
+    view.read_with(cx, |v, _| assert_eq!(v.selected.as_deref(), Some("c-p1")));
+    shown(cx, &["opt-child-note", "opt-parent", "impl-phase"]);
+    hidden(cx, &["impl-offer", "impl-review-offer", "impl-approve", "runs.pause", "runs.cancel"]);
+    click(&view, cx, "opt-parent");
+    view.read_with(cx, |v, _| assert_eq!(v.selected.as_deref(), Some("o")));
+}
+
+#[cfg(unix)]
+#[gpui_kit::test]
+fn the_benchmark_screens_wrap_in_a_narrow_window(cx: &mut TestAppContext) {
+    let mut s = offered();
+    s["optimization"]["changes"][0]["title"] = json!("a long title ".repeat(12));
+    s["optimization"]["leftovers"] = json!([format!("box:/tmp/gw-bench-{}", "x".repeat(60))]);
+    serve(vec![s]);
+    let (view, cx) = open(cx);
+    cx.simulate_resize(size(px(420.), px(9000.)));
+    settle(cx);
+    click(&view, cx, "opt-review-offer");
+    for id in ["opt-stage", "opt-metric", "opt-turns", "opt-unit-0", "opt-leftover-0", "opt-commit",
+        "opt-result-0", "opt-verdict-0-faster", "opt-diff", "opt-comment", "opt-approve"]
+    {
+        let at = bounds(cx, id);
+        assert!(at.left() >= px(0.) && at.right() <= px(420.), "{id}: {at:?}");
+    }
+}

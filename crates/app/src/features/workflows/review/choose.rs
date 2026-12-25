@@ -1,7 +1,7 @@
 use super::*;
 
 /// An empty box shows that several rows can be picked.
-pub(super) fn pick_box(selected: bool) -> Div {
+pub(in crate::features::workflows) fn pick_box(selected: bool) -> Div {
     h_flex()
         .size(rems(1.))
         .flex_none()

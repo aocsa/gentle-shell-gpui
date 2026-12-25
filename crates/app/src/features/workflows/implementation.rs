@@ -1,7 +1,8 @@
 //! Implementation runs: the launcher, what is read beside the snapshot, and
 //! the requests a person's decisions become.
+use super::diff::{Merged, Source};
 use super::*;
-use crate::platform::workflows::{offers_fixes, offers_implementation};
+use crate::platform::workflows::{offers_fixes, offers_implementation, offers_optimization};
 use crate::shared::{button::ActionButton, language::text, ui};
 use gentle_core::workflows::{field, implementation::*, list, literal};
 use gpui_kit::component::{Selectable as _, h_flex, input::Textarea, v_flex};
@@ -19,7 +20,7 @@ pub(super) struct Turns {
 }
 
 impl Turns {
-    fn read(id: &str, seen: Option<Turns>) -> Result<Self, Error> {
+    fn read(method: &str, id: &str, seen: Option<Turns>) -> Result<Self, Error> {
         let mut turns = seen.filter(|t| t.id == id).unwrap_or(Turns {
             id: id.into(),
             after: 0,
@@ -27,7 +28,7 @@ impl Turns {
         });
         loop {
             let page: Value = call(
-                "implementation.records",
+                method,
                 json!({"id":id,"after":turns.after,"limit":200,"kind":"turn"}),
             )?;
             for record in page["records"].as_array().ok_or(Error::Invalid)? {
@@ -46,11 +47,37 @@ impl Turns {
     }
 }
 
+/// The analysts' turns, and those of every run that builds a change.
+fn optimization_turns(s: &Snapshot, reads: &mut BTreeMap<String, Turns>) -> Result<u64, Error> {
+    let o = &s.optimization;
+    let mut builds: Vec<&str> = list(&o["changes"])
+        .iter()
+        .chain([&o["current"]])
+        .map(|change| field(change, "run"))
+        .filter(|run| !run.is_empty())
+        .collect();
+    builds.sort_unstable();
+    builds.dedup();
+    let runs = std::iter::once(("optimization.records", s.id.as_str())).chain(
+        builds
+            .into_iter()
+            .map(|run| ("implementation.records", run)),
+    );
+    let mut total = 0;
+    for (method, run) in runs {
+        let turns = Turns::read(method, run, reads.get(run).cloned())?;
+        total += turns.count;
+        reads.insert(run.to_owned(), turns);
+    }
+    Ok(total)
+}
+
 /// What a custom template revision is for.
 #[derive(Clone, Copy, PartialEq)]
 enum Kind {
     Implementation,
     LocalReview,
+    Optimization,
     Other,
 }
 
@@ -60,7 +87,13 @@ pub(super) struct Service {
     pub implementation: bool,
     /// Fix rounds, review branches and base commits.
     pub fixes: bool,
+    /// Benchmark optimization runs.
+    pub optimization: bool,
     pub turns: Option<Turns>,
+    /// Turns of a benchmark optimization run and the runs building for it.
+    pub agent_turns: Option<u64>,
+    /// Cursors behind `agent_turns`, one per run.
+    reads: BTreeMap<String, Turns>,
     /// Custom revisions already read, which never change.
     templates: BTreeMap<(String, u64), Kind>,
 }
@@ -84,6 +117,8 @@ impl Service {
                     Kind::Implementation
                 } else if template.local_review() {
                     Kind::LocalReview
+                } else if template.optimization == true {
+                    Kind::Optimization
                 } else {
                     Kind::Other
                 };
@@ -95,12 +130,19 @@ impl Service {
             || implementation
                 && (template.local_review() || detail.is_some_and(Snapshot::local))
                 && offers_fixes();
+        let mut reads = seen.reads;
+        let agent_turns = detail
+            .filter(|s| s.optimization.is_object())
+            .and_then(|s| optimization_turns(s, &mut reads).ok());
         Self {
             implementation,
             fixes,
+            optimization: offers_optimization(),
             turns: detail
                 .filter(|s| s.implementation.is_object())
-                .and_then(|s| Turns::read(&s.id, seen.turns).ok()),
+                .and_then(|s| Turns::read("implementation.records", &s.id, seen.turns).ok()),
+            agent_turns,
+            reads,
             templates,
         }
     }
@@ -118,6 +160,16 @@ impl Service {
     /// The imported Implementation template, which stands for the built-in one.
     pub fn imported<'a>(&'a self, catalog: &'a [Revision]) -> Option<&'a Revision> {
         self.of_kind(catalog, Kind::Implementation).next()
+    }
+
+    /// The imported benchmark optimization template, which stands for the
+    /// built-in graph.
+    pub fn imported_optimization<'a>(&'a self, catalog: &'a [Revision]) -> Option<&'a Revision> {
+        self.of_kind(catalog, Kind::Optimization).next()
+    }
+
+    pub fn builtin_optimization(&self, catalog: &[Revision]) -> bool {
+        self.optimization && self.imported_optimization(catalog).is_none()
     }
 
     /// The Local review template, the one under its own name first.
@@ -140,37 +192,18 @@ pub(super) struct LaunchForm {
     pub setup: Entity<TextareaState>,
 }
 
-/// The merged diff of one offered commit.
-#[derive(Default)]
-struct Merged {
-    key: (String, String),
-    /// The text and whether the service cut it.
-    text: Option<Result<(String, bool), Error>>,
-    page: usize,
-    task: Option<Task<()>>,
-}
-
-fn read_diff(id: &str, commit: &str) -> Result<(String, bool), Error> {
-    let (mut text, mut offset) = (String::new(), 0);
-    loop {
-        let page: Value = call(
-            "implementation.diff",
-            json!({"id":id,"commit":commit,"offset":offset,"limit":524288}),
-        )?;
-        if page["commit"] != commit {
-            return Err(Error::Invalid);
-        }
-        text.push_str(page["text"].as_str().ok_or(Error::Invalid)?);
-        if page["next"].is_null() {
-            return Ok((text, page["truncated"] == true));
-        }
-        // The service cuts at 2 MiB; anything far beyond is not its answer.
-        offset = page["next"]
-            .as_u64()
-            .filter(|next| *next > offset && text.len() <= 16 << 20)
-            .ok_or(Error::Invalid)?;
-    }
-}
+const DIFF: Source = Source {
+    method: "implementation.diff",
+    names_commit: true,
+    slot: |view| &mut view.implementation.diff,
+    ids: [
+        "impl-diff",
+        "impl-diff-prev",
+        "impl-diff-next",
+        "impl-diff-error",
+        "impl-diff-retry",
+    ],
+};
 
 #[derive(Default)]
 pub(super) struct Implementation {
@@ -286,39 +319,18 @@ impl Implementation {
             }
             self.question = question.id;
         }
-        if s.offer().is_some() {
+        if s.offer().is_some() && !s.builds_change() {
             let commit = field(&s.implementation["offer"], "commit");
             if self.diff.key.0 != s.id || self.diff.key.1 != commit {
-                self.load_diff((s.id.clone(), commit.into()), cx);
+                self.diff.load(&DIFF, (s.id.clone(), commit.into()), cx);
             }
         }
     }
 
-    fn load_diff(&mut self, key: (String, String), cx: &mut Context<WorkflowsView>) {
-        let (id, commit) = key.clone();
-        self.diff = Merged {
-            key: key.clone(),
-            ..Default::default()
-        };
-        self.diff.task = Some(cx.spawn(async move |this, cx| {
-            let result = cx
-                .background_executor()
-                .spawn(async move { read_diff(&id, &commit) })
-                .await;
-            _ = this.update(cx, |view, cx| {
-                if view.implementation.diff.key == key {
-                    view.implementation.diff.text = Some(result);
-                    cx.notify();
-                }
-            });
-        }));
-    }
-
     /// The offered commit's diff has been read and is on screen.
     fn diff_read(&self, s: &Snapshot) -> bool {
-        self.diff.key.0 == s.id
-            && self.diff.key.1 == field(&s.implementation["offer"], "commit")
-            && matches!(self.diff.text, Some(Ok(_)))
+        self.diff
+            .has(&s.id, field(&s.implementation["offer"], "commit"))
     }
 
     /// `answering`: the run shown has the comment box.
@@ -354,7 +366,8 @@ impl WorkflowsView {
 
     /// The launcher starts an Implementation run.
     pub(super) fn implementing(&self, page: &Page) -> bool {
-        page.template.implementation == true || self.builtin_chosen(page)
+        self.builtin_chosen(page)
+            || page.template.implementation == true && !self.bench_chosen(page)
     }
 
     pub(super) fn implementation_option(&self, cx: &Context<Self>) -> ActionButton {
@@ -365,6 +378,7 @@ impl WorkflowsView {
             .label(text(cx, "workflows.implName"))
             .on_click(cx.listener(|view, _, _, cx| {
                 view.implementation.chosen = true;
+                view.optimization.chosen = false;
                 cx.notify();
             }))
     }

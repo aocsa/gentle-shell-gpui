@@ -14,6 +14,7 @@ mod diff;
 mod editor;
 mod form;
 mod implementation;
+mod optimization;
 mod planning;
 mod review;
 mod view;
@@ -83,16 +84,18 @@ impl Request {
     fn creates(&self) -> bool {
         matches!(
             self.method.as_str(),
-            "runs.create" | "implementation.create"
+            "runs.create" | "implementation.create" | "optimization.create"
         )
     }
 
     /// Answered only once the service has read the repository, which takes
     /// minutes.
     fn reads_repository(&self) -> bool {
-        self.method == "implementation.create"
-            || self.creates()
-                && (self.params["base"].is_string() || self.params["baseCommit"].is_string())
+        matches!(
+            self.method.as_str(),
+            "implementation.create" | "optimization.create"
+        ) || self.creates()
+            && (self.params["base"].is_string() || self.params["baseCommit"].is_string())
     }
 
     fn new(action: &str, mut params: Value) -> Self {
@@ -106,6 +109,7 @@ impl Request {
         ));
         let method = if action.starts_with("runs.")
             || action.starts_with("implementation.")
+            || action.starts_with("optimization.")
             || action.starts_with("review.")
             || action.starts_with("comments.")
             || action == "answers.submit"
@@ -126,6 +130,7 @@ pub struct WorkflowsView {
     pr: review::Review,
     planning: planning::Planning,
     implementation: implementation::Implementation,
+    optimization: optimization::Optimization,
     workspace: String,
     forms: std::collections::BTreeMap<(String, u64), form::Form>,
     body_scroll: ScrollHandle,
@@ -179,6 +184,7 @@ impl WorkflowsView {
             pr: Default::default(),
             planning: Default::default(),
             implementation: Default::default(),
+            optimization: Default::default(),
             workspace,
             forms: Default::default(),
             body_scroll: ScrollHandle::new(),
@@ -293,6 +299,7 @@ impl WorkflowsView {
             s.ticket()
                 .or_else(|| s.post_ticket(&self.pr.payload, self.pr.event))
                 .or_else(|| s.offer())
+                .or_else(|| s.opt_offer())
         });
         if self
             .review
@@ -340,6 +347,12 @@ impl WorkflowsView {
         if request.method.starts_with("implementation.")
             && request.method != "implementation.create"
             && !self.implementation_current(&request, retry)
+        {
+            return None;
+        }
+        if request.method.starts_with("optimization.")
+            && request.method != "optimization.create"
+            && !self.optimization_current(&request, retry)
         {
             return None;
         }
@@ -397,6 +410,13 @@ impl WorkflowsView {
                     request.method.as_str(),
                     "implementation.send_back" | "implementation.retry"
                 ) && let Some(comment) = &self.implementation.comment
+                {
+                    comment.update(cx, |s, cx| s.set_value("", window, cx));
+                }
+                if matches!(
+                    request.method.as_str(),
+                    "optimization.send_back" | "optimization.round"
+                ) && let Some(comment) = &self.optimization.comment
                 {
                     comment.update(cx, |s, cx| s.set_value("", window, cx));
                 }

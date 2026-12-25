@@ -1,21 +1,7 @@
 //! One Implementation run: progress, the offer, questions and where the work is.
-use super::super::diff::{diff_rows, mono};
+use super::super::diff::mono;
+use super::super::view::{fill, line};
 use super::*;
-
-/// Diff lines drawn at once.
-const LINES: usize = 300;
-
-/// Replace `{name}` placeholders of a catalog text.
-fn fill(cx: &App, key: &'static str, values: &[(&str, String)]) -> String {
-    values
-        .iter()
-        .fold(text(cx, key), |out, (name, value)| out.replace(name, value))
-}
-
-fn line(selector: impl Into<String>, content: String) -> Div {
-    let selector = selector.into();
-    div().min_w_0().debug_selector(|| selector).child(content)
-}
 
 fn heading(cx: &App, key: &'static str) -> Div {
     ui::section_label(text(cx, key))
@@ -85,7 +71,9 @@ impl WorkflowsView {
         if finished {
             card = implementation_branch(card, s, cx);
         }
-        card = card.children(self.fix_of(s, cx));
+        card = card
+            .children(self.fix_of(s, cx))
+            .children(self.child_of(s, cx));
         let phases = list(&i["phases"]);
         if let Some(index) = i["phase"].as_u64()
             && let Some(phase) = phases.get(index as usize)
@@ -209,10 +197,10 @@ impl WorkflowsView {
                 ));
             }
         }
-        if s.offer().is_some() {
+        if s.offer().is_some() && !s.builds_change() {
             card = card.child(self.implementation_offer(s, cx));
         }
-        if let Some(question) = s.question() {
+        if let Some(question) = s.question().filter(|_| !s.builds_change()) {
             let mut asked = v_flex()
                 .gap_2()
                 .min_w_0()
@@ -455,77 +443,10 @@ impl WorkflowsView {
             }
             card = card.child(warning);
         }
-        self.implementation_diff(card.child(heading(cx, "workflows.implDiff")), cx)
+        self.implementation
+            .diff
+            .show(card.child(heading(cx, "workflows.implDiff")), &DIFF, cx)
             .child(self.comment_box("workflows.implSendBackHint", cx))
-    }
-
-    fn implementation_diff(&self, card: Div, cx: &Context<Self>) -> Div {
-        match &self.implementation.diff.text {
-            None => card.child(text(cx, "workflows.implDiffLoading")),
-            Some(Err(error)) => card
-                .child(line("impl-diff-error", view::message(error, cx)).text_color(ui::danger()))
-                .child(
-                    h_flex().child(
-                        ActionButton::new("impl-diff-retry")
-                            .small()
-                            .debug_selector(|| "impl-diff-retry".into())
-                            .label(text(cx, "workflows.again"))
-                            .on_click(cx.listener(|view, _, _, cx| {
-                                // What was read anew has to be reviewed anew.
-                                view.queue_preview(None);
-                                let key = view.implementation.diff.key.clone();
-                                view.implementation.load_diff(key, cx);
-                                cx.notify();
-                            })),
-                    ),
-                ),
-            Some(Ok((diff, truncated))) => {
-                let pages = diff.lines().count().div_ceil(LINES).max(1);
-                let page = self.implementation.diff.page.min(pages - 1);
-                let turn = |id: &'static str, key, to: usize, disabled| {
-                    ActionButton::new(id)
-                        .small()
-                        .debug_selector(move || id.into())
-                        .label(text(cx, key))
-                        .disabled(disabled)
-                        .on_click(cx.listener(move |view, _, _, cx| {
-                            view.implementation.diff.page = to;
-                            cx.notify();
-                        }))
-                };
-                card.child(
-                    diff_rows(diff.lines().skip(page * LINES).take(LINES))
-                        .debug_selector(|| "impl-diff".into()),
-                )
-                .when(pages > 1, |card| {
-                    card.child(
-                        h_flex()
-                            .flex_wrap()
-                            .gap_2()
-                            .child(turn(
-                                "impl-diff-prev",
-                                "workflows.prevPage",
-                                page.saturating_sub(1),
-                                page == 0,
-                            ))
-                            .child(format!("{} / {pages}", page + 1))
-                            .child(turn(
-                                "impl-diff-next",
-                                "workflows.nextPage",
-                                page + 1,
-                                page + 1 >= pages,
-                            )),
-                    )
-                })
-                .when(*truncated, |card| {
-                    card.child(
-                        div()
-                            .text_color(ui::warning())
-                            .child(text(cx, "workflows.implDiffCut")),
-                    )
-                })
-            }
-        }
     }
 
     /// `runs.create` for a Local review of what a fix run delivered.
