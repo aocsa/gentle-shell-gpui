@@ -211,6 +211,12 @@ impl WorkflowsView {
             || self.failure.is_some()
             || self.choice.as_ref() != Some(&page.revision)
             || self.goal.read(cx).value().to_string().trim().is_empty();
+        let text_only = !local
+            && !pull
+            && page.template.repository != "read"
+            && !page.template.needs_repository();
+        let link = gentle_core::workflows::review::pull_link(self.goal.read(cx).value().as_ref())
+            .filter(|_| text_only);
         let revision = page.revision.clone();
         let start = ActionButton::new("workflow-start")
             .primary()
@@ -278,6 +284,9 @@ impl WorkflowsView {
                         .child(text(cx, "workflows.example")),
                 )
             })
+            .when_some(link, |card, link| {
+                card.child(self.pull_hint(page, link, cx))
+            })
             .child(
                 h_flex().gap_2().child(start).child(
                     div()
@@ -300,6 +309,43 @@ impl WorkflowsView {
                         )),
                 ),
             )
+    }
+
+    /// A text-only workflow cannot open a pull request: offer the one that can.
+    fn pull_hint(&self, page: &Page, link: String, cx: &Context<Self>) -> Div {
+        let review = page
+            .catalog
+            .iter()
+            .filter(|r| r.slug == "pr-review")
+            .max_by_key(|r| r.version)
+            .cloned();
+        v_flex()
+            .gap_2()
+            .min_w_0()
+            .debug_selector(|| "pull-hint".into())
+            .child(
+                div()
+                    .text_color(ui::warning())
+                    .child(text(cx, "workflows.pullHint")),
+            )
+            .when_some(review, |hint, review| {
+                hint.child(
+                    h_flex().child(
+                        ActionButton::new("pull-hint-use")
+                            .small()
+                            .debug_selector(|| "pull-hint-use".into())
+                            .label(text(cx, "workflows.pullHintUse"))
+                            .on_click(cx.listener(move |view, _, window, cx| {
+                                view.choice = Some(review.clone());
+                                let link = link.clone();
+                                view.goal.update(cx, |s, cx| s.set_value(link, window, cx));
+                                view.generation += 1;
+                                view.refresh(cx);
+                                cx.notify();
+                            })),
+                    ),
+                )
+            })
     }
 
     fn controls(&self, s: &Snapshot, cx: &Context<Self>) -> Div {

@@ -1,6 +1,17 @@
 use super::*;
 use serde_json::json;
 
+/// The first link to a GitHub pull request in a text, without what follows its number.
+pub fn pull_link(text: &str) -> Option<String> {
+    text.split_whitespace().find_map(|word| {
+        let link = &word[word.find("https://github.com/")?..];
+        let (repo, rest) = link.split_once("/pull/")?;
+        let number: String = rest.chars().take_while(char::is_ascii_digit).collect();
+        let link = format!("{repo}/pull/{number}");
+        valid_pull(&link).then_some(link)
+    })
+}
+
 pub fn valid_pull(raw: &str) -> bool {
     let parts = match raw.strip_prefix("https://github.com/") {
         Some(url) => url.split_once("/pull/"),

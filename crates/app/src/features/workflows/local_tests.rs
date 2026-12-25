@@ -595,6 +595,60 @@ fn the_launcher_names_the_workflows_still_to_be_imported(cx: &mut TestAppContext
 }
 
 #[gpui_kit::test]
+fn a_pull_request_link_in_a_text_only_workflow_offers_pr_review(cx: &mut TestAppContext) {
+    let service = serve(vec![]);
+    let (view, cx) = open(cx);
+    fake::set(move |method, params| {
+        Ok(match method {
+            "templates.catalog" => json!([
+                {"slug":"standard","version":1,"builtin":true},
+                {"slug":"pr-review","version":1,"builtin":false},
+                {"slug":"pr-review","version":2,"builtin":false}]),
+            "templates.get" => {
+                let mut t = template();
+                t["review"] = Value::Null;
+                t["repository"] = json!(false);
+                if params["slug"] == "pr-review" {
+                    t["repository"] = json!("pull-request");
+                }
+                t
+            }
+            "runs.list" => json!([]),
+            _ => return Err(Error::Invalid),
+        })
+    });
+    drop(service);
+    view.update(cx, |v, _| {
+        v.choice = None;
+        v.generation += 1;
+    });
+    poll(&view, cx);
+    let goal = |value: &'static str, cx: &mut VisualTestContext| {
+        cx.update(|w, cx| {
+            view.update(cx, |v, cx| {
+                v.goal.update(cx, |s, cx| s.set_value(value, w, cx));
+                cx.notify();
+            })
+        });
+        poll(&view, cx);
+    };
+    goal("add retries", cx);
+    hidden(cx, &["pull-hint", "pull-hint-use"]);
+    goal("can you review this PR https://github.com/a/b/pull/7?", cx);
+    shown(cx, &["pull-hint", "pull-hint-use"]);
+    let at = bounds(cx, "pull-hint-use").center();
+    cx.simulate_click(at, Modifiers::none());
+    poll(&view, cx);
+    hidden(cx, &["pull-hint"]);
+    shown(cx, &["start-ready"]);
+    view.read_with(cx, |v, cx| {
+        let page = v.page.as_ref().unwrap();
+        assert_eq!((page.revision.slug.as_str(), page.revision.version), ("pr-review", 2));
+        assert_eq!(v.goal.read(cx).value().to_string(), "https://github.com/a/b/pull/7");
+    });
+}
+
+#[gpui_kit::test]
 fn many_withheld_files_do_not_push_the_next_step_away(cx: &mut TestAppContext) {
     let mut run = local("choose", "waiting_approval");
     run["localReview"]["withheld"] = (0..40)

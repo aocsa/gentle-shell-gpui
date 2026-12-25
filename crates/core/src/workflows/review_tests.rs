@@ -252,3 +252,24 @@ fn a_name_excludes_everything_under_it() {
         assert_eq!(covering(&names, path), by, "{path}");
     }
 }
+
+#[test]
+fn a_pull_link_is_found_in_a_sentence() {
+    let link = Some("https://github.com/a/b/pull/7".to_owned());
+    for text in [
+        "https://github.com/a/b/pull/7",
+        "can you review this PR https://github.com/a/b/pull/7?",
+        "see (https://github.com/a/b/pull/7/files#diff-1), please",
+    ] {
+        assert_eq!(super::review::pull_link(text), link, "{text}");
+    }
+    for text in [
+        "",
+        "add retries",
+        "https://github.com/a/b/issues/7",
+        "https://github.com/a/b/pull/x",
+        "https://example.com/a/b/pull/7",
+    ] {
+        assert_eq!(super::review::pull_link(text), None, "{text}");
+    }
+}
