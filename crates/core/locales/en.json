@@ -3746,6 +3746,7 @@
   "workflows.optNoNumber": "No number",
   "workflows.optRunsLine": "{name}: before {before}; after {after}",
   "workflows.optChanged": "Changed",
+  "workflows.optLookBefore": "Look before you approve",
   "workflows.optKeeps": "Keeps: {ids}",
   "workflows.optCannotApprove": "Not everything kept is shown as a measured win. This offer cannot be approved.",
   "workflows.optDiff": "Diff of the kept changes",

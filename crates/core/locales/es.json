@@ -3746,6 +3746,7 @@
   "workflows.optNoNumber": "Sin medición",
   "workflows.optRunsLine": "{name}: antes {before}; después {after}",
   "workflows.optChanged": "Cambiados",
+  "workflows.optLookBefore": "Revisa antes de aprobar",
   "workflows.optKeeps": "Conserva: {ids}",
   "workflows.optCannotApprove": "No todo lo conservado aparece como una mejora medida. Esta propuesta no se puede aprobar.",
   "workflows.optDiff": "Cambios conservados",

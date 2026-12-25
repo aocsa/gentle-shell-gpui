@@ -705,13 +705,13 @@ fn a_run_says_what_it_protects_compares_and_where_its_checks_run(cx: &mut TestAp
     serve(vec![s]);
     let (view, cx) = open(cx);
     shown(cx, &["opt-protected", "opt-same-command", "opt-checks-local", "opt-output-0", "opt-output-1",
-        "opt-verdict-1-output", "opt-output-reason-1", "opt-difference-0-faster", "opt-target-ssh"]);
+        "opt-verdict-1-output", "opt-reason-1", "opt-difference-0-faster", "opt-target-ssh"]);
     // Nothing was measured, so no empty number columns; its reason stands there.
     hidden(cx, &["opt-output-2", "opt-other-sameOutput", "opt-other-host", "opt-difference-1-none",
-        "opt-output-reason-0", "opt-target-here"]);
+        "opt-target-here"]);
     cx.simulate_resize(size(px(420.), px(9000.)));
     settle(cx);
-    let at = bounds(cx, "opt-output-reason-1");
+    let at = bounds(cx, "opt-reason-1");
     assert!(at.left() >= px(0.) && at.right() <= px(420.), "{at:?}");
     drop(view);
 }
@@ -758,4 +758,128 @@ fn any_run_says_what_it_waits_for_and_what_it_left_behind(cx: &mut TestAppContex
     service.borrow_mut().runs[0]["leftovers"] = Value::Null;
     poll(&view, cx);
     hidden(cx, &["workflow-waiting-0", "workflow-leftovers", "workflow-leftover-0"]);
+}
+
+/// A change the run dropped before it could be measured.
+fn unmeasured(id: &str, decision: &str, checks: &str, reason: &str, changed: Value) -> Value {
+    json!({"id":id,"title":format!("change {id}"),"checks":checks,"decision":decision,"kept":false,
+        "reason":reason,"changed":changed,"units":[]})
+}
+
+const FORBIDDEN: &str = "it changes test/test.cpp, which your commands run or you protected";
+const UNBUILT: &str = "could not be built: not clean after 5 review rounds";
+
+fn dropped() -> [Value; 2] {
+    [
+        unmeasured("p2", "no_number", "not run", FORBIDDEN, json!(["test/test.cpp"])),
+        unmeasured("p3", "not_built", "failed", UNBUILT, json!([])),
+    ]
+}
+
+fn narrow(cx: &mut VisualTestContext, ids: &[&'static str]) {
+    cx.simulate_resize(size(px(420.), px(9000.)));
+    settle(cx);
+    for id in ids {
+        let at = bounds(cx, id);
+        assert!(at.left() >= px(0.) && at.right() <= px(420.), "{id}: {at:?}");
+    }
+}
+
+#[gpui_kit::test]
+fn each_change_says_why_and_shows_no_empty_columns(cx: &mut TestAppContext) {
+    let [forbidden, unbuilt] = dropped();
+    // Too noisy: runs and their spread, but no difference.
+    let mut noisy = change("p4", "unresolved", "passed", 80, 79, 1.25);
+    let unit = noisy["units"][0].as_object_mut().unwrap();
+    for key in ["before", "after", "diffPct"] {
+        unit.remove(key);
+    }
+    let mut s = optimization("completed", "measure");
+    s["optimization"]["changes"] =
+        json!([change("p1", "won", "passed", 100, 80, 20.), forbidden, unbuilt, noisy]);
+    serve(vec![s]);
+    let (view, cx) = open(cx);
+    shown(cx, &["opt-reason-0", "opt-reason-1", "opt-reason-2", "opt-reason-3", "opt-changed-0",
+        "opt-changed-1", "opt-before-0", "opt-noise-0", "opt-difference-0-faster", "opt-raw-toggle-0",
+        "opt-noise-3", "opt-raw-toggle-3", "opt-verdict-1-nonumber", "opt-verdict-2-unbuilt"]);
+    hidden(cx, &["opt-changed-2", "opt-before-1", "opt-noise-1", "opt-difference-1-none",
+        "opt-raw-toggle-1", "opt-before-2", "opt-noise-2", "opt-difference-2-none", "opt-raw-toggle-2",
+        "opt-before-3", "opt-difference-3-none"]);
+    click(&view, cx, "opt-raw-toggle-0");
+    shown(cx, &["opt-raw-0"]);
+    narrow(cx, &["opt-reason-1", "opt-reason-2", "opt-changed-1"]);
+}
+
+#[gpui_kit::test]
+fn when_nothing_won_the_ending_says_why_before_the_details(cx: &mut TestAppContext) {
+    let mut s = optimization("completed", "measure");
+    s["optimization"]["outcome"] = json!("nothing_won");
+    s["optimization"]["changes"] = json!(dropped());
+    let service = serve(vec![s]);
+    let (view, cx) = open(cx);
+    shown(cx, &["opt-nothing", "opt-why-0-nonumber", "opt-why-1-unbuilt"]);
+    assert!(bounds(cx, "opt-why-1-unbuilt").bottom() <= bounds(cx, "opt-unit-0").top());
+    narrow(cx, &["opt-why-0-nonumber", "opt-why-1-unbuilt"]);
+    let mut delivered = optimization("completed", "deliver");
+    delivered["seq"] = json!(8);
+    delivered["optimization"]["outcome"] = json!("delivered");
+    delivered["optimization"]["changes"] = json!(dropped());
+    service.borrow_mut().runs[0] = delivered;
+    poll(&view, cx);
+    hidden(cx, &["opt-why-0-nonumber"]);
+}
+
+#[cfg(unix)]
+#[gpui_kit::test]
+fn files_the_commands_name_are_warned_about_without_blocking_approval(cx: &mut TestAppContext) {
+    let note = format!("this change edits files that the check \"lint\" names: src/{}.py", "a".repeat(90));
+    let mut s = offered();
+    let o = &mut s["optimization"];
+    o["changes"][0]["touchesChecks"] = json!(["src/a.py"]);
+    o["changes"][0]["touchesChecksCount"] = json!(1);
+    o["changes"][0]["touchesChecksNotes"] = json!([note]);
+    o["offer"]["touchesChecksNotes"] = json!([format!("p1: {note}")]);
+    let service = serve(vec![s]);
+    let (view, cx) = open(cx);
+    shown(cx, &["opt-touches-0"]);
+    hidden(cx, &["opt-touches-1", "opt-change-other-0-touchesChecks",
+        "opt-change-other-0-touchesChecksCount", "opt-change-other-0-touchesChecksNotes", "opt-look"]);
+    click(&view, cx, "opt-review-offer");
+    shown(cx, &["opt-look", "opt-look-0", "opt-approve"]);
+    narrow(cx, &["opt-touches-0", "opt-look", "opt-look-0", "opt-approve"]);
+    click(&view, cx, "opt-approve");
+    assert_eq!(sent(&service)[0].0, "optimization.approve");
+}
+
+#[cfg(unix)]
+#[gpui_kit::test]
+fn an_offer_without_notes_has_no_warning(cx: &mut TestAppContext) {
+    serve(vec![offered()]);
+    let (view, cx) = open(cx);
+    click(&view, cx, "opt-review-offer");
+    shown(cx, &["opt-approve"]);
+    hidden(cx, &["opt-look", "opt-touches-0"]);
+}
+
+#[gpui_kit::test]
+fn a_decision_this_app_does_not_know_is_neutral_and_never_a_gain(cx: &mut TestAppContext) {
+    let mut s = offered();
+    let o = &mut s["optimization"];
+    o["changes"][0]["decision"] = json!("held_for_review");
+    o["changes"][0]["findings"] = json!(["reviewer: the cache is never cleared"]);
+    let service = serve(vec![s]);
+    let (view, cx) = open(cx);
+    // Its numbers, reason and whatever else it carries stay readable.
+    shown(cx, &["opt-verdict-0-other", "opt-difference-0-unjudged", "opt-before-0", "opt-reason-0",
+        "opt-change-other-0-findings"]);
+    hidden(cx, &["opt-verdict-0-faster"]);
+    click(&view, cx, "opt-review-offer");
+    hidden(cx, &["opt-approve"]);
+    let mut over = optimization("completed", "measure");
+    over["seq"] = json!(8);
+    over["optimization"]["outcome"] = json!("nothing_won");
+    over["optimization"]["changes"] = json!([service.borrow().runs[0]["optimization"]["changes"][0]]);
+    service.borrow_mut().runs[0] = over;
+    poll(&view, cx);
+    shown(cx, &["opt-why-0-other"]);
 }

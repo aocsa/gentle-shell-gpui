@@ -38,7 +38,7 @@ const KNOWN: [&str; 28] = [
     "leftovers",
     "sameOutput",
 ];
-const KNOWN_CHANGE: [&str; 13] = [
+const KNOWN_CHANGE: [&str; 16] = [
     "id",
     "title",
     "mechanismKey",
@@ -52,7 +52,35 @@ const KNOWN_CHANGE: [&str; 13] = [
     "reason",
     "kept",
     "output",
+    "touchesChecks",
+    "touchesChecksCount",
+    "touchesChecksNotes",
 ];
+
+/// The service's sentences about edited files that the run's commands name.
+fn notes(value: &Value) -> impl Iterator<Item = String> + '_ {
+    list(value).iter().filter_map(Value::as_str).map(literal)
+}
+
+/// Why the run ended with nothing: one short line for each change tried.
+fn why_nothing(card: Div, o: &Value, cx: &App) -> Div {
+    let metric = &o["metric"];
+    let time = timed(field(metric, "unit"), field(metric, "better"));
+    let changes = list(&o["changes"]).iter().enumerate();
+    changes.fold(card, |card, (i, change)| {
+        let (tag, word, _) = decision(cx, change, None, time);
+        let mut said = format!(
+            "{} {}: {word}",
+            literal(field(change, "id")),
+            literal(field(change, "title"))
+        );
+        let reason = field(change, "reason");
+        if !reason.is_empty() {
+            said = format!("{said} · {}", literal(reason));
+        }
+        card.child(line(format!("opt-why-{i}-{tag}"), said))
+    })
+}
 
 fn heading(cx: &App, key: &'static str) -> Div {
     ui::section_label(text(cx, key))
@@ -270,7 +298,11 @@ impl WorkflowsView {
                         ),
                     )
             }
-            "nothing_won" => card.child(line("opt-nothing", text(cx, "workflows.optNothing"))),
+            "nothing_won" => why_nothing(
+                card.child(line("opt-nothing", text(cx, "workflows.optNothing"))),
+                o,
+                cx,
+            ),
             "" if cancelled => card.child(text(cx, "workflows.optCancelled")),
             other => card.child(literal(other)),
         }
@@ -632,13 +664,11 @@ impl WorkflowsView {
             );
             let mut card = boxed();
             for unit in rows {
+                // A column with nothing to show is left out, not dashed.
                 let measured = unit.filter(|u| u["diffPct"].is_number());
-                let value = |key: &str| measured.map_or_else(|| "–".into(), |u| shown(&u[key]));
                 let (said, difference) = worded(cx, o, change, unit);
                 let said = format!("opt-difference-{n}-{said}");
-                let noise = unit
-                    .and_then(|u| u["noisePct"].as_f64())
-                    .map_or_else(|| "–".into(), |pct| format!("{pct:.1}%"));
+                let noise = unit.and_then(|u| u["noisePct"].as_f64());
                 let what = match unit {
                     Some(unit) => format!("{name} · {}", literal(field(unit, "name"))),
                     None => name.clone(),
@@ -667,9 +697,15 @@ impl WorkflowsView {
                         cell(cx, "workflows.optColChecks", 4.5)
                             .child(checks(cx, field(change, "checks"))),
                     )
-                    .when(!differs, |row| {
-                        row.child(cell(cx, "workflows.optColBefore", 5.).child(value("before")))
-                            .child(cell(cx, "workflows.optColAfter", 5.).child(value("after")))
+                    .when_some(measured, |row, unit| {
+                        let value = |key: &str, selector: String| {
+                            let value = shown(&unit[key]);
+                            div().debug_selector(move || selector).child(value)
+                        };
+                        let before = value("before", format!("opt-before-{n}"));
+                        let after = value("after", format!("opt-after-{n}"));
+                        row.child(cell(cx, "workflows.optColBefore", 5.).child(before))
+                            .child(cell(cx, "workflows.optColAfter", 5.).child(after))
                             .child(
                                 cell(cx, "workflows.optColDiff", 6.5).child(
                                     div()
@@ -678,7 +714,15 @@ impl WorkflowsView {
                                         .child(difference),
                                 ),
                             )
-                            .child(cell(cx, "workflows.optColNoise", 4.).child(noise))
+                    })
+                    .when_some(noise, |row, pct| {
+                        row.child(
+                            cell(cx, "workflows.optColNoise", 4.).child(
+                                div()
+                                    .debug_selector(move || format!("opt-noise-{n}"))
+                                    .child(format!("{pct:.1}%")),
+                            ),
+                        )
                     })
                     .child(
                         cell(cx, "workflows.optColDecision", 8.).child(
@@ -693,8 +737,16 @@ impl WorkflowsView {
                 n += 1;
             }
             let reason = field(change, "reason");
-            if differs && !reason.is_empty() {
-                card = card.child(line(format!("opt-output-reason-{i}"), literal(reason)));
+            if !reason.is_empty() {
+                card = card.child(line(format!("opt-reason-{i}"), literal(reason)));
+            }
+            if !list(&change["changed"]).is_empty() {
+                let files = format!(
+                    "{}: {}",
+                    text(cx, "workflows.optChanged"),
+                    names(&change["changed"])
+                );
+                card = card.child(line(format!("opt-changed-{i}"), files));
             }
             if let Some(output) = change["output"].as_str() {
                 let said = match output {
@@ -704,20 +756,30 @@ impl WorkflowsView {
                 };
                 card = card.child(line(format!("opt-output-{i}"), said));
             }
+            if notes(&change["touchesChecksNotes"]).next().is_some() {
+                let warned = block()
+                    .text_color(ui::warning())
+                    .debug_selector(move || format!("opt-touches-{i}"));
+                card = card
+                    .child(notes(&change["touchesChecksNotes"]).fold(warned, ParentElement::child));
+            }
             // A newer service may say more about a change.
             for (key, value) in unknown_fields(change, &[&KNOWN_CHANGE[..], &["units"]].concat()) {
-                card = card.child(div().min_w_0().text_color(ui::muted()).child(format!(
-                    "{}: {}",
-                    literal(&key),
-                    literal(&value)
-                )));
+                let said = format!("{}: {}", literal(&key), literal(&value));
+                let selector = format!("opt-change-other-{i}-{key}");
+                card = card.child(line(selector, said).text_color(ui::muted()));
             }
+            // Runs that never happened are not offered.
+            let ran = !differs
+                && units
+                    .iter()
+                    .any(|u| !list(&u["control"]).is_empty() || !list(&u["candidate"]).is_empty());
             let key = format!("change:{}", field(change, "id"));
-            card = card.child(self.opt_toggle(format!("opt-raw-toggle-{i}"), key.clone(), cx));
-            if self.optimization.open.contains(&key) {
-                let mut raw = block()
-                    .debug_selector(move || format!("opt-raw-{i}"))
-                    .child(literal(field(change, "reason")));
+            if ran {
+                card = card.child(self.opt_toggle(format!("opt-raw-toggle-{i}"), key.clone(), cx));
+            }
+            if ran && self.optimization.open.contains(&key) {
+                let mut raw = block().debug_selector(move || format!("opt-raw-{i}"));
                 for unit in units {
                     raw = raw.child(mono().child(fill(
                         cx,
@@ -728,13 +790,6 @@ impl WorkflowsView {
                             ("{after}", samples(&unit["candidate"])),
                         ],
                     )));
-                }
-                if !list(&change["changed"]).is_empty() {
-                    raw = raw.child(format!(
-                        "{}: {}",
-                        text(cx, "workflows.optChanged"),
-                        names(&change["changed"])
-                    ));
                 }
                 card = card.child(raw);
             }
@@ -918,6 +973,7 @@ impl WorkflowsView {
             ));
         }
         if let Some(ticket) = s.opt_offer() {
+            let noted = &s.optimization["offer"]["touchesChecksNotes"];
             if self.pending.as_ref() == Some(&ticket) && self.poll_error.is_none() {
                 let commit = field(&s.optimization["offer"], "commit");
                 if s.opt_approvable().is_some() && self.optimization.diff.has(&s.id, commit) {
@@ -927,6 +983,25 @@ impl WorkflowsView {
                         &[("{commit}", format!("{commit:.12}"))],
                     );
                     row = row.child(send("opt-approve", label, "optimization.approve").primary());
+                    // A warning to read, not a block on approval.
+                    if notes(noted).next().is_some() {
+                        let title = line("opt-look-title", text(cx, "workflows.optLookBefore"))
+                            .font_weight(FontWeight::SEMIBOLD);
+                        let said = notes(noted)
+                            .enumerate()
+                            .map(|(i, note)| line(format!("opt-look-{i}"), note));
+                        bar = bar.child(
+                            div()
+                                .id("opt-look")
+                                .debug_selector(|| "opt-look".into())
+                                .min_w_0()
+                                .max_h(rems(8.))
+                                .overflow_y_scroll()
+                                .text_color(ui::warning())
+                                .child(title)
+                                .children(said),
+                        );
+                    }
                 }
                 if more_rounds(&s.optimization) {
                     row = row.child(send(
