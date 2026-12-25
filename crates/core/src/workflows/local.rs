@@ -145,16 +145,46 @@ impl Snapshot {
     pub fn local_report(&self, comments: &Value, coverage: &Value) -> Option<String> {
         let r = &self.local_review;
         let number = |key: &str| r[key].as_u64();
-        let (comments, items) = (comments.as_array()?, coverage["items"].as_array()?);
+        let comments = comments.as_array()?;
+        // Older services report the latest batch alone, and no excluded files.
+        let over_batches = !coverage["batches"].is_null();
+        let mut items: Vec<(Option<u64>, &Value)> = vec![];
+        let mut excluded: &[Value] = &[];
+        let mut launched = true;
+        if over_batches {
+            let batches = coverage["batches"].as_array()?;
+            coverage["unaccounted"].as_array()?;
+            excluded = coverage["excluded"].as_array()?;
+            launched = !batches.is_empty();
+            for batch in batches {
+                let number = batch["batch"].as_u64()?;
+                let number = (batches.len() > 1).then_some(number);
+                items.extend(batch["items"].as_array()?.iter().map(|item| (number, item)));
+            }
+        } else {
+            let latest = coverage["items"].as_array()?;
+            items.extend(latest.iter().map(|item| (None, item)));
+        }
         // JavaScript's \s, which the command line collapses in the goal.
         let space = |c: char| c.is_whitespace() && c != '\u{85}' || c == '\u{feff}';
-        let goal = self
-            .run
-            .goal
-            .split(space)
-            .filter(|word| !word.is_empty())
-            .collect::<Vec<_>>()
-            .join(" ");
+        let one_line = |text: &str| {
+            let words = text.split(space).filter(|word| !word.is_empty());
+            words.collect::<Vec<_>>().join(" ")
+        };
+        let goal = one_line(&self.run.goal);
+        // The review gate is where reviewers have finished; only then, or after
+        // it, is a report complete.
+        let done = self.run.status == "completed"
+            || self.run.status == "waiting_approval" && self.run.node == "review";
+        let unfinished = (over_batches && !done).then(|| match self.run.status.as_str() {
+            "cancelled" => "the run was cancelled".to_owned(),
+            "paused" => match self.reason.as_deref() {
+                Some(why) if !why.is_empty() => format!("the run is paused ({})", one_line(why)),
+                _ => "the run is paused".to_owned(),
+            },
+            _ => "the review is not finished".to_owned(),
+        });
+        let withheld = r["withheld"].as_array()?;
         let base = r["baseRef"].as_str()?;
         let mut out = vec![
             format!("# Local review: {goal}"),
@@ -170,28 +200,36 @@ impl Snapshot {
                 number("additions")?,
                 number("deletions")?,
             ),
-            "## Not shown to reviewers".into(),
-            bullets(
-                r["withheld"]
-                    .as_array()?
-                    .iter()
-                    .map(|w| {
-                        let old = match field(w, "oldPath") {
-                            "" => String::new(),
-                            old => format!(" (was {})", name(old)),
-                        };
-                        format!("{}{old} — {}", name(field(w, "path")), field(w, "reason"))
-                    })
-                    .collect(),
-            ),
-            "## Coverage".into(),
         ];
+        if let Some(why) = unfinished {
+            out.push(format!("**Not complete: {why}.**"));
+        }
+        out.push("## Not shown to reviewers".into());
+        out.push(bullets(
+            withheld
+                .iter()
+                .chain(excluded)
+                .map(|left| {
+                    let old = match field(left, "oldPath") {
+                        "" => String::new(),
+                        old => format!(" (was {})", name(old)),
+                    };
+                    let path = name(field(left, "path"));
+                    format!("{path}{old} — {}", field(left, "reason"))
+                })
+                .collect(),
+        ));
+        if !launched {
+            out.push("No reviewers ran, so no file was shown.".into());
+        }
+        out.push("## Coverage".into());
         if items.is_empty() {
             out.push("No reviewers ran.".into());
         } else {
-            let rows = items.iter().map(|item| {
+            let rows = items.iter().map(|(batch, item)| {
+                let batch = batch.map_or_else(String::new, |n| format!("batch {n}, "));
                 let mut row = format!(
-                    "{}, section {}: {} findings in {}",
+                    "{batch}{}, section {}: {} findings in {}",
                     field(item, "role"),
                     item["section"],
                     item["count"],
@@ -207,15 +245,22 @@ impl Snapshot {
                 row
             });
             out.push(bullets(rows.collect()));
+        }
+        // An older service counts nothing when nobody ran.
+        if over_batches || !items.is_empty() {
             let unaccounted = names(&coverage["unaccounted"]).join(", ");
-            out.push(format!(
+            let mut line = format!(
                 "Accounted for by no reviewer: {}.",
                 if unaccounted.is_empty() {
                     "none"
                 } else {
                     &unaccounted
                 }
-            ));
+            );
+            if over_batches && !withheld.is_empty() {
+                line.push_str(" Withheld files are not counted here; they are listed above.");
+            }
+            out.push(line);
         }
         out.extend(fix_rounds(&self.fixes)?);
         out.push(format!("## Comments ({})", comments.len()));

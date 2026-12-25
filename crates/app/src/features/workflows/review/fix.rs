@@ -2,12 +2,15 @@
 //! service says about each. Nothing here claims more than that.
 use super::choose::pick_box;
 use super::*;
-use crate::features::workflows::implementation::{commands_field, commands_missing, textarea};
-use gentle_core::workflows::fix::{fix_counts, fix_params};
+use crate::features::workflows::implementation::{
+    CheckPlace, check_place_field, commands_field, commands_missing, textarea,
+};
+use gentle_core::workflows::fix::{fix_counts, fix_params, with_check_host};
 
 pub(in crate::features::workflows) struct FixForm {
     pub checks: Entity<TextareaState>,
     pub setup: Entity<TextareaState>,
+    pub place: CheckPlace,
     /// Comments the user took out; every other fixable one goes.
     excluded: BTreeSet<u64>,
 }
@@ -19,6 +22,7 @@ fn state_label(cx: &App, state: &str) -> String {
         "addressed_by_agents" => "workflows.fixesStateAddressed",
         "not_addressed" => "workflows.fixesStateNot",
         "not_delivered" => "workflows.fixesStateUndelivered",
+        "changed" => "workflows.fixesStateChanged",
         other => return literal(other),
     };
     text(cx, key)
@@ -110,7 +114,7 @@ pub(super) fn comment_line(s: &Snapshot, c: &Value, cx: &Cx) -> Option<Div> {
     let id = c["id"].clone();
     let state = field(fix, "state");
     let color = match state {
-        "not_addressed" | "not_delivered" => ui::warning(),
+        "not_addressed" | "not_delivered" | "changed" => ui::warning(),
         "open" => ui::info(),
         _ => ui::fg(),
     };
@@ -131,6 +135,8 @@ pub(super) fn comment_line(s: &Snapshot, c: &Value, cx: &Cx) -> Option<Div> {
     }
     if let (Some(now), Some(then)) = (c["revision"].as_u64(), fix["revision"].as_u64())
         && now != then
+        // The state itself already says so.
+        && state != "changed"
     {
         lines = lines.child(row("earlier", text(cx, "workflows.fixesEarlier")));
     }
@@ -166,13 +172,15 @@ impl WorkflowsView {
             .filter(|id| !form.excluded.contains(id))
             .collect();
         let template = page.service.imported(&page.catalog);
-        fix_params(
+        let params = fix_params(
             &s.id,
             &chosen,
             &form.checks.read(cx).value(),
             &form.setup.read(cx).value(),
             template.map(|r| (r.slug.as_str(), r.version)),
-        )
+        )?;
+        let host = form.place.chosen(page.service.check_host, cx);
+        with_check_host(params, host.as_deref())
     }
 
     /// "Fix with agents", or why there is no new round to start.
@@ -209,6 +217,7 @@ impl WorkflowsView {
                     v.pr.fix = Some(FixForm {
                         checks: textarea(2, w, cx),
                         setup: textarea(1, w, cx),
+                        place: CheckPlace::new(w, cx),
                         excluded: BTreeSet::new(),
                     });
                 },
@@ -324,6 +333,14 @@ impl WorkflowsView {
                 &form.setup,
                 cx,
             ));
+        if page.service.check_host {
+            card = card.child(check_place_field(
+                "fix",
+                &form.place,
+                |v| v.pr.fix.as_mut().map(|f| &mut f.place),
+                cx,
+            ));
+        }
         // The failure of this request, where it was asked for.
         if let Some((request, error)) = &self.failure
             && request.method == "implementation.create"

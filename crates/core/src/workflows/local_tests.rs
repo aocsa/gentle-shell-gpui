@@ -186,3 +186,232 @@ fn a_real_empty_suggestion_deletes_the_line_it_names() {
     // No replacement is invented for it.
     assert!(excerpt(&diff, comment).unwrap().1.is_empty());
 }
+
+/// A review of the engine's `tests/local-run.test.ts` case, at a given point.
+fn at(status: &str, node: &str, edit: impl FnOnce(&mut Value)) -> Snapshot {
+    run(|v| {
+        v["run"]["goal"] = json!("Review add");
+        v["run"]["status"] = json!(status);
+        v["run"]["node"] = json!(node);
+        v["localReview"]["withheld"] = json!([]);
+        edit(v);
+    })
+}
+
+fn item(files: &[&str], missing: &[&str]) -> Value {
+    json!({"role":"reviewer_correctness","section":1,"files":files,"missing":missing,"problems":[],"count":0})
+}
+
+const ALL: [&str; 5] = [
+    "docs/a.md",
+    "docs/b.md",
+    "src/app.py",
+    "vendor/lib.py",
+    "yarn.lock",
+];
+const VENDORED: &str = "excluded: vendored code (a default exclusion)";
+const LOCK: &str = "excluded: lock or generated file (a default exclusion)";
+
+fn over_batches(batches: Value, excluded: Value, unaccounted: Value) -> Value {
+    let items = batches
+        .as_array()
+        .unwrap()
+        .last()
+        .map_or(json!([]), |batch| batch["items"].clone());
+    json!({"items":items,"batches":batches,"withheld":[],"excluded":excluded,"unaccounted":unaccounted})
+}
+
+fn two_batches() -> Value {
+    over_batches(
+        json!([
+            {"batch":1,"items":[item(&["docs/b.md","src/app.py"], &["docs/b.md"])]},
+            {"batch":2,"items":[item(&["docs/a.md"], &[])]}]),
+        json!([{"path":"vendor/lib.py","reason":VENDORED},{"path":"yarn.lock","reason":LOCK}]),
+        json!(["docs/b.md", "vendor/lib.py", "yarn.lock"]),
+    )
+}
+
+fn report(s: &Snapshot, coverage: &Value) -> String {
+    s.local_report(&json!([]), coverage).unwrap()
+}
+
+/// Everything from `from` up to the comments.
+fn section<'a>(report: &'a str, from: &str) -> &'a str {
+    let start = report
+        .find(from)
+        .unwrap_or_else(|| panic!("{from}: {report}"));
+    &report[start..report.find("## Comments").unwrap()]
+}
+
+#[test]
+fn a_review_with_no_batch_launched_says_nothing_was_shown() {
+    let coverage = over_batches(json!([]), json!([]), json!(ALL));
+    let early = report(&at("waiting_approval", "choose", |_| {}), &coverage);
+    assert!(early.contains(
+        "\n\n**Not complete: the review is not finished.**\n\n## Not shown to reviewers\n\nNone.\n\nNo reviewers ran, so no file was shown.\n\n## Coverage\n\nNo reviewers ran.\n\nAccounted for by no reviewer: `docs/a.md`, `docs/b.md`, `src/app.py`, `vendor/lib.py`, `yarn.lock`.\n"
+    ), "{early}");
+}
+
+#[test]
+fn two_batches_and_their_excluded_files_are_all_reported() {
+    for (status, node) in [("waiting_approval", "review"), ("completed", "finish")] {
+        let text = report(&at(status, node, |_| {}), &two_batches());
+        assert!(!text.contains("Not complete"), "{text}");
+        assert_eq!(
+            section(&text, "## Not shown"),
+            "## Not shown to reviewers\n\n\
+             - `vendor/lib.py` — excluded: vendored code (a default exclusion)\n\
+             - `yarn.lock` — excluded: lock or generated file (a default exclusion)\n\n\
+             ## Coverage\n\n\
+             - batch 1, reviewer_correctness, section 1: 0 findings in `docs/b.md`, `src/app.py`; not accounted for: `docs/b.md`\n\
+             - batch 2, reviewer_correctness, section 1: 0 findings in `docs/a.md`\n\n\
+             Accounted for by no reviewer: `docs/b.md`, `vendor/lib.py`, `yarn.lock`.\n\n"
+        );
+    }
+}
+
+#[test]
+fn an_unfinished_cancelled_or_paused_run_says_why_it_is_not_complete() {
+    let coverage = two_batches();
+    let line = |status: &str, node: &str, reason: Value| {
+        let s = at(status, node, |v| v["reason"] = reason);
+        let text = report(&s, &coverage);
+        let start = text
+            .find("\n\n**Not complete")
+            .unwrap_or_else(|| panic!("{text}"));
+        let end = text.find("\n\n## Not shown to reviewers").unwrap();
+        text[start + 2..end].to_owned()
+    };
+    assert_eq!(
+        line("cancelled", "review", Value::Null),
+        "**Not complete: the run was cancelled.**"
+    );
+    assert_eq!(
+        line("paused", "reviewers", Value::Null),
+        "**Not complete: the run is paused.**"
+    );
+    assert_eq!(
+        line("paused", "reviewers", json!("")),
+        "**Not complete: the run is paused.**"
+    );
+    assert_eq!(
+        line(
+            "paused",
+            "reviewers",
+            json!("  the commits\n can no longer be read\t")
+        ),
+        "**Not complete: the run is paused (the commits can no longer be read).**"
+    );
+    for (status, node) in [
+        ("running", "reviewers"),
+        ("waiting_approval", "choose"),
+        ("running", "review"),
+    ] {
+        assert_eq!(
+            line(status, node, Value::Null),
+            "**Not complete: the review is not finished.**"
+        );
+    }
+}
+
+#[test]
+fn excluded_and_withheld_files_are_listed_together_with_their_old_names() {
+    let done = |withheld: Value, excluded: Value| {
+        let s = at("completed", "finish", |v| {
+            v["localReview"]["withheld"] = withheld
+        });
+        let coverage = over_batches(
+            json!([{"batch":1,"items":[item(&["src/app.py"], &[])]}]),
+            excluded,
+            json!([]),
+        );
+        section(&report(&s, &coverage), "## Not shown").to_owned()
+    };
+    let coverage = "## Coverage\n\n- reviewer_correctness, section 1: 0 findings in `src/app.py`\n\nAccounted for by no reviewer: none.";
+    // Excluded only.
+    assert_eq!(
+        done(
+            json!([]),
+            json!([{"path":"docs/a.md","reason":"excluded by you"}])
+        ),
+        format!("## Not shown to reviewers\n\n- `docs/a.md` — excluded by you\n\n{coverage}\n\n")
+    );
+    // Withheld only: they are not counted among the unaccounted.
+    assert_eq!(
+        done(
+            json!([{"path":".env","reason":"looks like a secret"}]),
+            json!([])
+        ),
+        format!(
+            "## Not shown to reviewers\n\n- `.env` — looks like a secret\n\n{coverage} Withheld files are not counted here; they are listed above.\n\n"
+        )
+    );
+    // Renamed, in either list; withheld files come first.
+    assert_eq!(
+        done(
+            json!([{"path":"moved.txt","oldPath":"keys.txt","reason":"looks like a secret"}]),
+            json!([{"path":"new.lock","oldPath":"old.lock","reason":LOCK}]),
+        ),
+        format!(
+            "## Not shown to reviewers\n\n- `moved.txt` (was `keys.txt`) — looks like a secret\n- `new.lock` (was `old.lock`) — {LOCK}\n\n{coverage} Withheld files are not counted here; they are listed above.\n\n"
+        )
+    );
+}
+
+#[test]
+fn fix_rounds_report_a_changed_comment_and_a_cancel_after_delivery() {
+    let (base, commit) = ("b".repeat(40), "c".repeat(40));
+    let changed = "the comment changed since the fix, which was made for revision 2; that result does not count";
+    let held = format!(
+        "addressed according to the agents, checks passed; the run was cancelled after the delivery: gw/y holds {commit}"
+    );
+    let s = at("completed", "finish", |v| {
+        v["fixes"] = json!([
+            {"run":"x","branch":"gw/x","base":base,"status":"completed","commit":commit,"leftOut":[],
+                "comments":[{"id":1,"title":"No test","state":"changed","text":changed}]},
+            {"run":"y","branch":"gw/y","base":base,"status":"cancelled","commit":commit,"leftOut":[],
+                "comments":[{"id":2,"title":"Subtracts","state":"addressed_by_agents","text":held}]}]);
+    });
+    let text = report(&s, &over_batches(json!([]), json!([]), json!([])));
+    assert_eq!(
+        section(&text, "## Fix rounds"),
+        format!(
+            "## Fix rounds\n\nRun x: completed, delivered on `gw/x` as `{commit}`, from `{base}`.\n\n\
+             - comment 1, No test: {changed}\n\n\
+             Run y: cancelled, delivered on `gw/y` as `{commit}`, from `{base}`.\n\n\
+             - comment 2, Subtracts: {held}\n\n"
+        )
+    );
+}
+
+#[test]
+fn the_real_run_is_the_same_with_coverage_over_batches_and_unreadable_coverage_is_refused() {
+    let s: Snapshot = serde_json::from_str(fixture::SNAPSHOT).unwrap();
+    let comments = serde_json::from_str(fixture::COMMENTS).unwrap();
+    let mut coverage: Value = serde_json::from_str(fixture::COVERAGE).unwrap();
+    let items = coverage["items"].clone();
+    coverage["batches"] = json!([{"batch":1,"items":items}]);
+    coverage["excluded"] = json!([]);
+    assert_eq!(
+        s.local_report(&comments, &coverage).unwrap(),
+        fixture::REPORT
+    );
+    for (key, odd) in [
+        ("batches", json!("x")),
+        ("excluded", Value::Null),
+        ("unaccounted", Value::Null),
+    ] {
+        let mut broken = coverage.clone();
+        broken[key] = odd;
+        assert_eq!(s.local_report(&comments, &broken), None, "{key}");
+    }
+}
+
+#[test]
+fn a_changed_comment_is_said_in_the_requested_words() {
+    let catalog = crate::locale::Catalog::builtin();
+    assert_eq!(
+        catalog.text("en", "workflows.fixesStateChanged"),
+        "The comment changed since this fix was made, so it no longer counts"
+    );
+}

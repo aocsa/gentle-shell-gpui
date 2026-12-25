@@ -16,6 +16,8 @@ struct Service {
     diff: Result<String, ()>,
     records: Vec<Value>,
     sent: Vec<(String, Value)>,
+    /// Takes a check host.
+    hosts: bool,
 }
 
 fn template() -> Value {
@@ -73,6 +75,7 @@ fn serve(runs: Vec<Value>) -> Rc<RefCell<Service>> {
         diff: Ok("diff --git a/src/a b/src/a\n+good\n-bad\n".into()),
         records: vec![],
         sent: vec![],
+        hosts: false,
     }));
     let shared = service.clone();
     fake::set(move |method, params| {
@@ -106,6 +109,17 @@ fn serve(runs: Vec<Value>) -> Rc<RefCell<Service>> {
                 return Err(Error::Invalid);
             }
             "optimization.diff" => return Err(Error::Invalid),
+            // The probe: a request without a key is refused for what it lacks.
+            "implementation.create" if params["key"].is_null() => {
+                #[cfg(unix)]
+                return Err(Error::Service(if s.hosts {
+                    "Expected a request key".into()
+                } else {
+                    "Unexpected field \"checkHost\" in implementation.create".into()
+                }));
+                #[cfg(not(unix))]
+                return Err(Error::Invalid);
+            }
             "implementation.diff" => {
                 if params["id"].is_null() {
                     #[cfg(unix)]
@@ -729,4 +743,84 @@ fn creating_an_implementation_run_says_it_is_being_prepared(cx: &mut TestAppCont
         settle(cx);
         hidden(cx, &["workflow-preparing"]);
     }
+}
+
+fn set_host(view: &gpui_kit::Entity<WorkflowsView>, cx: &mut VisualTestContext, host: &str) {
+    cx.update(|w, cx| {
+        view.update(cx, |v, cx| {
+            let input = v.implementation.form.as_ref().unwrap().place.host.clone();
+            input.update(cx, |s, cx| s.set_value(host.to_owned(), w, cx));
+            cx.notify();
+        })
+    });
+    settle(cx);
+}
+
+#[cfg(unix)]
+#[gpui_kit::test]
+fn checks_can_run_on_an_ssh_host_where_the_service_takes_it(cx: &mut TestAppContext) {
+    let service = serve(vec![]);
+    service.borrow_mut().template = implementation()["run"]["template"].clone();
+    let (view, cx) = open(cx);
+    shown(cx, &["impl-form"]);
+    hidden(cx, &["impl-where-here", "impl-where-ssh"]);
+    service.borrow_mut().hosts = true;
+    poll(&view, cx);
+    shown(cx, &["impl-where-here", "impl-where-ssh"]);
+    hidden(cx, &["impl-where-host"]);
+    type_into(&view, cx, "goal", "Goal");
+    type_into(&view, cx, "checks", "true");
+    shown(cx, &["start-ready"]);
+    click(cx, "impl-where-ssh");
+    shown(cx, &["impl-where-host", "impl-where-note", "start-disabled"]);
+    hidden(cx, &["impl-where-invalid"]);
+    set_host(&view, cx, "me@box");
+    shown(cx, &["impl-where-invalid", "start-disabled"]);
+    set_host(&view, cx, " gpu-box ");
+    hidden(cx, &["impl-where-invalid"]);
+    cx.simulate_resize(size(px(420.), px(3200.)));
+    settle(cx);
+    for id in ["impl-where-here", "impl-where-ssh", "impl-where-host", "impl-where-note"] {
+        let at = bounds(cx, id);
+        assert!(at.left() >= px(0.) && at.right() <= px(420.), "{id}: {at:?}");
+    }
+    click(cx, "start-ready");
+    assert_eq!(sent(&service)[0].1["checkHost"], "gpu-box");
+}
+
+#[cfg(unix)]
+#[gpui_kit::test]
+fn this_computer_and_older_services_are_sent_no_check_host(cx: &mut TestAppContext) {
+    let service = serve(vec![]);
+    service.borrow_mut().template = implementation()["run"]["template"].clone();
+    service.borrow_mut().hosts = true;
+    let (view, cx) = open(cx);
+    type_into(&view, cx, "goal", "Goal");
+    type_into(&view, cx, "checks", "true");
+    click(cx, "impl-where-ssh");
+    set_host(&view, cx, "gpu-box");
+    click(cx, "impl-where-here");
+    hidden(cx, &["impl-where-host"]);
+    click(cx, "impl-where-ssh");
+    service.borrow_mut().hosts = false;
+    poll(&view, cx);
+    hidden(cx, &["impl-where-ssh", "impl-where-host"]);
+    click(cx, "start-ready");
+    let sent = sent(&service);
+    assert_eq!(sent[0].0, "implementation.create");
+    assert_eq!(sent[0].1.get("checkHost"), None);
+}
+
+#[gpui_kit::test]
+fn a_run_says_which_host_its_checks_run_on(cx: &mut TestAppContext) {
+    let mut remote = implementation();
+    remote["implementation"]["checkHost"] = json!("gpu-box");
+    let service = serve(vec![remote]);
+    let (view, cx) = open(cx);
+    shown(cx, &["impl-check-host"]);
+    let mut here = implementation();
+    here["seq"] = json!(99);
+    service.borrow_mut().runs[0] = here;
+    poll(&view, cx);
+    hidden(cx, &["impl-check-host"]);
 }

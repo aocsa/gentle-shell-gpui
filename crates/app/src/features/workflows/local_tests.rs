@@ -9,6 +9,8 @@ struct Service {
     rows: Value,
     /// Coverage cannot be read.
     broken: bool,
+    /// Answers coverage over all batches.
+    batches: bool,
     sent: Vec<(String, Value)>,
 }
 
@@ -47,6 +49,7 @@ fn serve(runs: Vec<Value>) -> Rc<RefCell<Service>> {
         runs,
         rows: json!([row(1, "draft", "Subtracts"), row(2, "withdrawn", "Gone")]),
         broken: false,
+        batches: false,
         sent: vec![],
     }));
     let shared = service.clone();
@@ -67,6 +70,15 @@ fn serve(runs: Vec<Value>) -> Rc<RefCell<Service>> {
             "review.preview" => json!({"turns":1,"maxFollowing":6,
                 "sections":[{"index":1,"lines":3,"files":[{"path":"src/app.py"}]}]}),
             "review.coverage" if s.broken => return Err(Error::Invalid),
+            "review.coverage" if s.batches => {
+                let mut all = coverage();
+                let items = all["items"].clone();
+                all["batches"] = json!([{"batch":1,"items":items},{"batch":2,"items":items}]);
+                all["excluded"] = json!([{"path":"gen.lock","reason":"excluded by you"},
+                    {"path":"long/".repeat(40),"oldPath":"old.py","reason":"excluded: vendored code ".repeat(6)}]);
+                all["unaccounted"] = json!(["docs/a.md", "docs/b.md"]);
+                all
+            }
             "review.coverage" => coverage(),
             "comments.list" => {
                 let rows = s.rows.as_array().unwrap().iter();
@@ -353,4 +365,28 @@ fn a_finished_review_opens_with_its_result(cx: &mut TestAppContext) {
     poll(&view, cx);
     let (body, result) = (bounds(cx, "workflows-body"), bounds(cx, "local-result"));
     assert!(result.top() >= body.top() && result.bottom() <= body.bottom(), "{result:?} {body:?}");
+}
+
+#[gpui_kit::test]
+fn excluded_and_unaccounted_files_are_shown_over_all_batches(cx: &mut TestAppContext) {
+    let service = serve(vec![local("review", "waiting_approval")]);
+    service.borrow_mut().batches = true;
+    let (_, cx) = open(cx);
+    shown(cx, &["coverage-excluded", "coverage-unaccounted"]);
+    click(cx, "pr-filter-2");
+    shown(cx, &["tab-excluded", "tab-batch-1", "tab-batch-2"]);
+    cx.simulate_resize(size(px(420.), px(6000.)));
+    settle(cx);
+    for id in ["coverage-excluded", "coverage-unaccounted", "tab-excluded", "tab-batch-2"] {
+        let at = bounds(cx, id);
+        assert!(at.left() >= px(0.) && at.right() <= px(420.), "{id}: {at:?}");
+    }
+}
+
+#[gpui_kit::test]
+fn an_older_service_keeps_the_coverage_it_had(cx: &mut TestAppContext) {
+    serve(vec![local("review", "waiting_approval")]);
+    let (_, cx) = open(cx);
+    click(cx, "pr-filter-2");
+    hidden(cx, &["coverage-excluded", "coverage-unaccounted", "tab-excluded", "tab-batch-1"]);
 }

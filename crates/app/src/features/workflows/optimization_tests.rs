@@ -159,6 +159,8 @@ fn serve(runs: Vec<Value>) -> Rc<RefCell<Service>> {
                 let records = (after + 1..=count).map(|n| json!({"n":n,"kind":"turn","data":{}})).collect::<Vec<_>>();
                 json!({"records":records,"next":null})
             }
+            // The check host probe of Implementation: not taken here.
+            "implementation.create" if params["key"].is_null() => return Err(Error::Invalid),
             _ => {
                 s.sent.push((method.into(), params.clone()));
                 if method == "optimization.create" {

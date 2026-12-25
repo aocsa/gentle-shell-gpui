@@ -154,6 +154,13 @@ impl WorkflowsView {
                 .text_color(ui::muted()),
             );
         }
+        if !field(i, "checkHost").is_empty() {
+            let host = literal(field(i, "checkHost"));
+            card = card.child(line(
+                "impl-check-host",
+                fill(cx, "workflows.checksOnUsed", &[("{host}", host)]),
+            ));
+        }
         if let Some(problem) = i["problem"].as_str() {
             card = card.child(div().text_color(ui::warning()).child(format!(
                 "{}: {}",

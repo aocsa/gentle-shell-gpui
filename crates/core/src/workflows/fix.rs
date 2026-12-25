@@ -1,6 +1,7 @@
 //! Fix rounds: agents fix the comments of a Local review in an Implementation
 //! run, and the review says what is known about each.
 use super::implementation::{command_lists, with_options};
+use super::optimization::host_alias;
 use super::*;
 use serde_json::json;
 
@@ -22,12 +23,25 @@ pub fn fix_params(
     Some(with_options(params, setup, template))
 }
 
+/// Where a run's setup and checks go; `None` keeps them on this machine.
+pub fn with_check_host(mut params: Value, host: Option<&str>) -> Option<Value> {
+    if let Some(host) = host {
+        let host = host.trim();
+        if !host_alias(host) {
+            return None;
+        }
+        params["checkHost"] = host.into();
+    }
+    Some(params)
+}
+
 /// How many comments of a round are in each state, known states first.
 pub fn fix_counts(round: &Value) -> Vec<(String, usize)> {
     let mut states: Vec<&str> = vec![
         "addressed_by_agents",
         "not_addressed",
         "not_delivered",
+        "changed",
         "open",
     ];
     let comments = list(&round["comments"]);

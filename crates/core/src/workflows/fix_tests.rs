@@ -285,3 +285,31 @@ fn the_report_tells_the_fix_rounds_before_the_comments() {
     assert_eq!(reported(json!([]), json!("new shape")), None);
     assert_eq!(reported(json!([]), json!([{"status":"open"}])), None);
 }
+
+#[test]
+fn a_changed_comment_is_counted_apart() {
+    let comments =
+        json!([{"state":"changed"},{"state":"open"},{"state":"not_delivered"},{"state":"changed"}]);
+    let count = |state: &str, n| (state.to_string(), n);
+    assert_eq!(
+        fix_counts(&round("x", "completed", comments)),
+        [
+            count("not_delivered", 1),
+            count("changed", 2),
+            count("open", 1)
+        ]
+    );
+}
+
+#[test]
+fn checks_can_be_sent_to_a_host_the_service_would_accept() {
+    let params = json!({"goal":"g"});
+    assert_eq!(with_check_host(params.clone(), None), Some(params.clone()));
+    assert_eq!(
+        with_check_host(params.clone(), Some(" gpu-box ")),
+        Some(json!({"goal":"g","checkHost":"gpu-box"}))
+    );
+    for host in ["", "me@box", "-oProxyCommand=x", "a b", &"h".repeat(65)] {
+        assert_eq!(with_check_host(params.clone(), Some(host)), None, "{host}");
+    }
+}

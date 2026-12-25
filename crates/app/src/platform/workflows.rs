@@ -65,6 +65,31 @@ pub fn offers_bench_extras() -> bool {
     takes("optimization.create", serde_json::json!({"sameOutput":{}}))
 }
 
+/// Implementation and fix rounds that can run their checks on an ssh host.
+pub fn offers_check_host() -> bool {
+    takes("implementation.create", serde_json::json!({"checkHost":""}))
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn a_check_host_is_offered_only_by_services_that_take_it() {
+    for (reply, offered) in [
+        ("Expected a request key", true),
+        (
+            "Unexpected field \"checkHost\" in implementation.create",
+            false,
+        ),
+        ("unknown method", false),
+    ] {
+        fake::set(move |method, params| {
+            assert_eq!(method, "implementation.create");
+            assert_eq!(params, &serde_json::json!({"checkHost":""}));
+            Err(Error::Service(reply.into()))
+        });
+        assert_eq!(offers_check_host(), offered, "{reply}");
+    }
+}
+
 #[cfg(all(test, unix))]
 #[test]
 fn fix_rounds_are_offered_only_by_services_that_know_them() {

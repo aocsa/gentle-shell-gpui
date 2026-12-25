@@ -3,11 +3,13 @@
 use super::diff::{Merged, Source};
 use super::*;
 use crate::platform::workflows::{
-    offers_bench_extras, offers_fixes, offers_implementation, offers_optimization,
+    offers_bench_extras, offers_check_host, offers_fixes, offers_implementation,
+    offers_optimization,
 };
 use crate::shared::{button::ActionButton, language::text, ui};
-use gentle_core::workflows::{field, implementation::*, list, literal};
-use gpui_kit::component::{Selectable as _, h_flex, input::Textarea, v_flex};
+use gentle_core::workflows::{field, fix::with_check_host, implementation::*, list, literal};
+use gpui_kit::component::input::{Input, InputState, Textarea};
+use gpui_kit::component::{Selectable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -89,6 +91,8 @@ pub(super) struct Service {
     pub implementation: bool,
     /// Fix rounds, review branches and base commits.
     pub fixes: bool,
+    /// Setup and checks on an ssh host.
+    pub check_host: bool,
     /// Benchmark optimization runs.
     pub optimization: bool,
     /// Their same-output command and checks kept on this machine.
@@ -142,6 +146,7 @@ impl Service {
         Self {
             implementation,
             fixes,
+            check_host: implementation && offers_check_host(),
             optimization,
             bench_extras: optimization && offers_bench_extras(),
             turns: detail
@@ -192,7 +197,102 @@ impl Service {
     }
 }
 
+/// Where setup and checks run: here, or on an ssh host.
+pub(super) struct CheckPlace {
+    remote: bool,
+    pub host: Entity<InputState>,
+}
+
+impl CheckPlace {
+    pub fn new(window: &mut Window, cx: &mut Context<WorkflowsView>) -> Self {
+        let host = cx.new(|cx| InputState::new(window, cx));
+        cx.subscribe(&host, |_, _, _: &InputEvent, cx| cx.notify())
+            .detach();
+        Self {
+            remote: false,
+            host,
+        }
+    }
+
+    /// The host to send: `None` for this computer, or for a service that
+    /// takes none, whatever was chosen before.
+    pub fn chosen(&self, offered: bool, cx: &App) -> Option<String> {
+        (offered && self.remote).then(|| self.host.read(cx).value().to_string())
+    }
+}
+
+/// "Run checks on": this computer, or an ssh host.
+pub(super) fn check_place_field(
+    prefix: &'static str,
+    place: &CheckPlace,
+    slot: fn(&mut WorkflowsView) -> Option<&mut CheckPlace>,
+    cx: &Context<WorkflowsView>,
+) -> Div {
+    let choice = |part: &str, label: String, remote: bool| {
+        let id = format!("{prefix}-where-{part}");
+        let selector = id.clone();
+        ActionButton::new(SharedString::from(id))
+            .small()
+            .debug_selector(move || selector.clone())
+            .selected(place.remote == remote)
+            .label(label)
+            .on_click(cx.listener(move |view, _, _, cx| {
+                if let Some(place) = slot(view) {
+                    place.remote = remote;
+                    cx.notify();
+                }
+            }))
+    };
+    let selected = |part: &str| {
+        let selector = format!("{prefix}-where-{part}");
+        div().min_w_0().debug_selector(move || selector.clone())
+    };
+    let here = if cfg!(target_os = "macos") {
+        "workflows.optHereMac"
+    } else {
+        "workflows.optHere"
+    };
+    let block = v_flex()
+        .gap_1()
+        .min_w_0()
+        .child(ui::section_label(text(cx, "workflows.checksOn")))
+        .child(
+            h_flex()
+                .flex_wrap()
+                .gap_2()
+                .child(choice("here", text(cx, here), false))
+                .child(choice("ssh", text(cx, "workflows.optRemote"), true)),
+        );
+    if !place.remote {
+        return block;
+    }
+    let label = text(cx, "workflows.optHost");
+    let typed = place.host.read(cx).value();
+    let invalid = !typed.trim().is_empty() && with_check_host(json!({}), Some(&typed)).is_none();
+    block
+        .child(ui::section_label(label.clone()))
+        .child(
+            selected("host")
+                .id(SharedString::from(format!("{prefix}-where-host")))
+                .aria_label(label)
+                .child(Input::new(&place.host)),
+        )
+        .when(invalid, |block| {
+            block.child(
+                selected("invalid")
+                    .text_color(ui::warning())
+                    .child(text(cx, "workflows.checksOnInvalid")),
+            )
+        })
+        .child(
+            selected("note")
+                .text_color(ui::warning())
+                .child(text(cx, "workflows.checksOnNote")),
+        )
+}
+
 pub(super) struct LaunchForm {
+    pub place: CheckPlace,
     pub repository: Entity<gpui_kit::component::input::InputState>,
     pub checks: Entity<TextareaState>,
     pub setup: Entity<TextareaState>,
@@ -253,16 +353,15 @@ impl Implementation {
         cx: &mut Context<WorkflowsView>,
     ) {
         if self.form.is_none() {
-            let repository = cx.new(|cx| {
-                gpui_kit::component::input::InputState::new(window, cx)
-                    .default_value(literal(workspace))
-            });
+            let repository =
+                cx.new(|cx| InputState::new(window, cx).default_value(literal(workspace)));
             cx.subscribe(&repository, |_, _, _: &InputEvent, cx| cx.notify())
                 .detach();
             self.form = Some(LaunchForm {
                 repository,
                 checks: textarea(2, window, cx),
                 setup: textarea(1, window, cx),
+                place: CheckPlace::new(window, cx),
             });
         }
         let unknown: Vec<String> = runs
@@ -346,6 +445,7 @@ impl Implementation {
                 || [&f.checks, &f.setup]
                     .iter()
                     .any(|f| f.read(cx).focus_handle(cx).is_focused(window))
+                || f.place.host.read(cx).focus_handle(cx).is_focused(window)
         }) || self
             .result
             .as_ref()
@@ -412,14 +512,16 @@ impl WorkflowsView {
             .filter(|id| page.runs.iter().any(|r| r.id == *id));
         let imported = (page.template.implementation == true && !self.builtin_chosen(page))
             .then_some((page.revision.slug.as_str(), page.revision.version));
-        create_params(
+        let params = create_params(
             &self.goal.read(cx).value(),
             &form.repository.read(cx).value(),
             &form.checks.read(cx).value(),
             &form.setup.read(cx).value(),
             planning,
             imported,
-        )
+        )?;
+        let host = form.place.chosen(page.service.check_host, cx);
+        with_check_host(params, host.as_deref())
     }
 
     pub(super) fn implementation_launcher(
@@ -547,6 +649,14 @@ impl WorkflowsView {
                 &form.setup,
                 cx,
             ))
+            .when(page.service.check_host, |card| {
+                card.child(check_place_field(
+                    "impl",
+                    &form.place,
+                    |v| v.implementation.form.as_mut().map(|f| &mut f.place),
+                    cx,
+                ))
+            })
             .child(ui::section_label(text(cx, "workflows.implPlanning")))
             .child(plans)
             .child(

@@ -383,6 +383,7 @@ impl WorkflowsView {
                 d = d.child(self.post_status(s, cx));
             }
         }
+        d = d.children(self.pr.gaps(s, cx));
         let skipped = list(&s.review["skipped"]).len();
         if skipped > 0 {
             d = d.child(

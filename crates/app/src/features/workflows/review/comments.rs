@@ -91,6 +91,34 @@ fn note(s: &Snapshot, raw: &str) -> String {
     }
     result
 }
+/// Files listed under the overview before pointing at the full list.
+const SHOWN: usize = 20;
+
+fn more(list: Div, total: usize, shown: usize, cx: &Cx) -> Div {
+    if total <= shown {
+        return list;
+    }
+    let rest = text(cx, "workflows.coverageMore").replace("{n}", &(total - shown).to_string());
+    list.child(div().text_color(ui::muted()).child(rest))
+}
+
+/// The files given to no reviewer, each with why.
+fn left_out(selector: SharedString, files: &[Value], shown: usize, cx: &Cx) -> Div {
+    let title = text(cx, "workflows.coverageExcluded").replace("{n}", &files.len().to_string());
+    let mut column = v_flex()
+        .min_w_0()
+        .debug_selector(move || selector.to_string())
+        .child(div().font_weight(FontWeight::SEMIBOLD).child(title));
+    for file in files.iter().take(shown) {
+        let mut row = line(file, "path");
+        if !field(file, "oldPath").is_empty() {
+            let was = text(cx, "workflows.localWas").replace("{path}", &line(file, "oldPath"));
+            row.push_str(&format!(" ({was})"));
+        }
+        column = column.child(format!("{row} · {}", line(file, "reason")));
+    }
+    more(column, files.len(), shown, cx)
+}
 impl Review {
     pub fn edit(&mut self, c: &Value, w: &mut Window, cx: &mut Cx) {
         self.editing = Some(c.clone());
@@ -198,6 +226,8 @@ impl Review {
         let mut d = v_flex()
             .gap_2()
             .child(note(s, &names(&s.review["problems"])));
+        // Older services report the latest batch alone, and no excluded files.
+        let batches = self.coverage["batches"].as_array();
         for f in list(&self.coverage["withheld"]) {
             d = d.child(format!(
                 "{}: {} · {}",
@@ -206,12 +236,41 @@ impl Review {
                 line(f, "reason")
             ));
         }
+        let excluded = list(&self.coverage["excluded"]);
+        if batches.is_some() && !excluded.is_empty() {
+            d = d.child(left_out(
+                "tab-excluded".into(),
+                excluded,
+                excluded.len(),
+                cx,
+            ));
+        }
         d = d.child(format!(
             "{}: {}",
             text(cx, "workflows.unaccounted"),
             names(&self.coverage["unaccounted"])
         ));
-        for item in list(&self.coverage["items"]) {
+        let Some(batches) = batches else {
+            return self.items(d, s, list(&self.coverage["items"]), cx);
+        };
+        for batch in batches {
+            if batches.len() > 1 {
+                let n = batch["batch"].to_string();
+                let title = text(cx, "workflows.coverageBatch").replace("{n}", &n);
+                d = d.child(
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .debug_selector(move || format!("tab-batch-{n}"))
+                        .child(title),
+                );
+            }
+            d = self.items(d, s, list(&batch["items"]), cx);
+        }
+        d
+    }
+
+    fn items(&self, mut d: Div, s: &Snapshot, items: &[Value], cx: &Cx) -> Div {
+        for item in items {
             d = d.child(format!(
                 "{} #{} · {}",
                 role_label(&s.run.template.roles, field(item, "role")),
@@ -227,6 +286,37 @@ impl Review {
         }
         d
     }
+
+    /// Under the overview: what no reviewer was given or accounted for, over
+    /// every batch.
+    pub(super) fn gaps(&self, s: &Snapshot, cx: &Cx) -> Option<Div> {
+        if self.key.0 != s.id || !drafts_shown(s) || !self.coverage["batches"].is_array() {
+            return None;
+        }
+        let excluded = list(&self.coverage["excluded"]);
+        let unaccounted = list(&self.coverage["unaccounted"]);
+        if excluded.is_empty() && unaccounted.is_empty() {
+            return None;
+        }
+        let mut block = v_flex().gap_2().min_w_0();
+        if !excluded.is_empty() {
+            block = block.child(left_out("coverage-excluded".into(), excluded, SHOWN, cx));
+        }
+        if !unaccounted.is_empty() {
+            let title = text(cx, "workflows.coverageUnaccounted")
+                .replace("{n}", &unaccounted.len().to_string());
+            let mut files = v_flex()
+                .min_w_0()
+                .debug_selector(|| "coverage-unaccounted".into())
+                .child(div().text_color(ui::warning()).child(title));
+            for file in unaccounted.iter().take(SHOWN).filter_map(Value::as_str) {
+                files = files.child(literal(file));
+            }
+            block = block.child(more(files, unaccounted.len(), SHOWN, cx));
+        }
+        Some(block)
+    }
+
     pub(super) fn comments(&self, s: &Snapshot, cx: &Cx) -> Div {
         let editable = s.gate("review") && self.editing.is_none();
         let mut row = h_flex().gap_2().flex_wrap();

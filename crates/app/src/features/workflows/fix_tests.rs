@@ -15,6 +15,8 @@ struct Service {
     busy: bool,
     runs: Vec<Value>,
     sent: Vec<(String, Value)>,
+    /// Takes a check host.
+    hosts: bool,
 }
 
 fn local_template() -> Value {
@@ -78,6 +80,7 @@ fn serve(runs: Vec<Value>) -> Rc<RefCell<Service>> {
         busy: false,
         runs,
         sent: vec![],
+        hosts: false,
     }));
     let shared = service.clone();
     fake::set(move |method, params| {
@@ -112,6 +115,13 @@ fn serve(runs: Vec<Value>) -> Rc<RefCell<Service>> {
             "optimization.diff" => return Err(Error::Invalid),
             "implementation.records" => json!({"records":[],"next":null}),
             // The probe: a request without a key is refused for what it lacks.
+            "implementation.create" if params["key"].is_null() && !params["checkHost"].is_null() => {
+                return refused(if s.hosts {
+                    "Expected a request key"
+                } else {
+                    "Unexpected field \"checkHost\" in implementation.create"
+                });
+            }
             "implementation.create" if params["key"].is_null() => {
                 return refused(if s.fixes {
                     "Expected a request key"
@@ -476,4 +486,45 @@ fn the_fix_screens_wrap_in_a_narrow_window(cx: &mut TestAppContext) {
         let at = bounds(cx, id);
         assert!(at.left() >= px(0.) && at.right() <= px(420.), "{id}: {at:?}");
     }
+}
+
+#[cfg(unix)]
+#[gpui_kit::test]
+fn a_fix_can_run_its_checks_on_an_ssh_host(cx: &mut TestAppContext) {
+    let service = serve(vec![review()]);
+    let (view, cx) = open(cx);
+    click(&view, cx, "fix-open");
+    hidden(cx, &["fix-where-here", "fix-where-ssh"]);
+    service.borrow_mut().hosts = true;
+    poll(&view, cx);
+    set_commands(&view, cx, "true", "");
+    click(&view, cx, "fix-where-ssh");
+    shown(cx, &["fix-where-host", "fix-where-note", "fix-start-disabled"]);
+    cx.update(|w, cx| {
+        view.update(cx, |v, cx| {
+            let input = v.pr.fix.as_ref().unwrap().place.host.clone();
+            input.update(cx, |s, cx| s.set_value("gpu-box".to_owned(), w, cx));
+            cx.notify();
+        })
+    });
+    settle(cx);
+    click(&view, cx, "fix-start");
+    assert_eq!(sent(&service)[0].1["checkHost"], "gpu-box");
+}
+
+#[cfg(unix)]
+#[gpui_kit::test]
+fn a_changed_comment_drops_its_result_and_a_cancelled_delivery_shows(cx: &mut TestAppContext) {
+    let mut fixed = review();
+    fixed["fixes"] = json!([round("cancelled", json!([
+        {"id":1,"revision":1,"state":"changed",
+            "text":"the comment changed since the fix, which was made for revision 1; that result does not count"},
+        {"id":3,"revision":2,"state":"addressed_by_agents","text":"addressed; cancelled after the delivery"}]))]);
+    fixed["fixes"][0]["commit"] = json!("c".repeat(40));
+    serve(vec![fixed]);
+    let (view, cx) = open(cx);
+    view.update(cx, |v, _| v.selected = Some("r".into()));
+    poll(&view, cx);
+    shown(cx, &["fix-round-0", "fix-delivered-0", "fix-counts-0", "fix-state-1", "fix-state-3"]);
+    hidden(cx, &["fix-earlier-1", "fix-reason-1", "fix-unchanged-1"]);
 }

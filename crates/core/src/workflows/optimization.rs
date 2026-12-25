@@ -265,12 +265,7 @@ impl Bench<'_> {
         let mut setup = setup;
         if let Some(host) = self.host {
             let host = host.trim();
-            let alias = host.len() <= 64
-                && host.starts_with(|c: char| c.is_ascii_alphanumeric())
-                && host
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c));
-            if !alias {
+            if !host_alias(host) {
                 return None;
             }
             params["host"] = host.into();
@@ -379,4 +374,13 @@ impl Snapshot {
             "workflows.waitDecision"
         }
     }
+}
+
+/// An ssh host alias as the service accepts it: no user and no options.
+pub(super) fn host_alias(host: &str) -> bool {
+    host.len() <= 64
+        && host.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && host
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
 }

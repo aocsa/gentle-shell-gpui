@@ -748,6 +748,7 @@ impl Render for WorkflowsView {
                         [&f.checks, &f.setup]
                             .iter()
                             .any(|f| f.read(cx).focus_handle(cx).is_focused(window))
+                            || f.place.host.read(cx).focus_handle(cx).is_focused(window)
                     });
                 let reveal_now = changed
                     && !typing
