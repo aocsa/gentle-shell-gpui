@@ -19,6 +19,7 @@ pub enum Verdict {
     /// The same-output command printed other bytes.
     OutputDiffers,
     NotClean,
+    Uncounted,
     NoNumber,
     /// A decision this app does not know, as sent.
     Other(String),
@@ -31,9 +32,15 @@ pub fn verdict(change: &Value, unit: Option<&Value>) -> Verdict {
     if change["output"] == "different" {
         return Verdict::OutputDiffers;
     }
-    // Units speak only for a change that was won or lost on its measurement.
-    let unit = unit.filter(|_| matches!(field(change, "decision"), "won" | "lost"));
+    // Each unit of a measured change is worded by its own decision. A change
+    // decided otherwise, or in a way this app does not know, lends none.
+    let decided = field(change, "decision");
+    let measured = matches!(decided, "won" | "lost" | "unresolved" | "won_not_clean");
+    let unit = unit.filter(|_| measured);
     match field(unit.unwrap_or(change), "decision") {
+        // Faster, in a change that nothing keeps.
+        "won" if decided == "unresolved" => Verdict::Uncounted,
+        "won" if decided == "won_not_clean" => Verdict::NotClean,
         "won" => Verdict::Faster,
         "lost" => {
             let gained = |u: &Value| u["diffPct"].as_f64().is_some_and(|d| d > 0.);
@@ -117,20 +124,18 @@ pub fn difference(
     let rounded = (pct.abs() * 10.).round() / 10.;
     let size = format!("{rounded:.1}");
     let size = format!("{}%", size.strip_suffix(".0").unwrap_or(&size));
-    let mut said = verdict(change, Some(row));
-    // A win that is not kept still words each number as its unit was judged.
-    if said == Verdict::NotClean {
-        said = verdict(row, None);
-    }
-    let direction = match said {
-        Verdict::Faster | Verdict::Slower | Verdict::BelowBar => {
-            match (pct > 0., timed(unit, better)) {
-                (true, true) => Direction::Faster,
-                (true, false) => Direction::Better,
-                (false, true) => Direction::Slower,
-                (false, false) => Direction::Worse,
-            }
-        }
+    let direction = match verdict(change, Some(row)) {
+        // A number of a change that is not kept is still what it is.
+        Verdict::Faster
+        | Verdict::Slower
+        | Verdict::BelowBar
+        | Verdict::NotClean
+        | Verdict::Uncounted => match (pct > 0., timed(unit, better)) {
+            (true, true) => Direction::Faster,
+            (true, false) => Direction::Better,
+            (false, true) => Direction::Slower,
+            (false, false) => Direction::Worse,
+        },
         Verdict::TooClose => Direction::Noise,
         Verdict::TooNoisy => Direction::TooNoisy,
         _ => Direction::Unjudged,

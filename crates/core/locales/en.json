@@ -3737,6 +3737,8 @@
   "workflows.optChecksNotRun": "not run",
   "workflows.optFaster": "Faster",
   "workflows.optFasterNotKept": "Faster · not kept",
+  "workflows.optFasterUncounted": "Faster, not counted",
+  "workflows.optBetterUncounted": "Better, not counted",
   "workflows.optSlower": "Slower",
   "workflows.optBelowBar": "Below the bar",
   "workflows.optClose": "Too close to call",

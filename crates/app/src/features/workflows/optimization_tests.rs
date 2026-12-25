@@ -492,7 +492,7 @@ fn an_unmeasured_offer_an_unread_diff_or_the_last_round_limit_the_choices(cx: &m
     doubtful["optimization"]["round"] = json!(3);
     let service = serve(vec![doubtful]);
     let (view, cx) = open(cx);
-    shown(cx, &["opt-cannot-approve", "opt-verdict-0-close"]);
+    shown(cx, &["opt-cannot-approve", "opt-verdict-0-uncounted"]);
     click(&view, cx, "opt-review-offer");
     hidden(cx, &["opt-approve", "opt-another", "opt-verdict-0-faster"]);
     let mut next = offered();
@@ -1063,4 +1063,22 @@ fn the_decision_stays_on_its_row_at_a_normal_width(cx: &mut TestAppContext) {
         }
     }
     narrow(cx, &["opt-verdict-0-faster", "opt-before-0"]);
+}
+
+#[gpui_kit::test]
+fn a_unit_that_won_in_an_unresolved_change_is_faster_but_not_counted(cx: &mut TestAppContext) {
+    let mut s = optimization("completed", "measure");
+    s["optimization"]["outcome"] = json!("nothing_won");
+    s["optimization"]["changes"] = json!([{"id":"p1","title":"Vectorise","checks":"passed",
+        "decision":"unresolved","kept":false,"changed":[],
+        "reason":"too noisy to judge: groups256 varied by 49%",
+        "units":[{"name":"groups16","before":4.806,"after":0.99,"diffPct":79.4,"noisePct":2,
+            "decision":"won","control":[4.806],"candidate":[0.99]},
+            {"name":"groups256","noisePct":48.5,"decision":"high_variance","control":[1,2],
+            "candidate":[1,2]}]}]);
+    serve(vec![s]);
+    let (_, cx) = open(cx);
+    shown(cx, &["opt-verdict-0-uncounted", "opt-difference-0-faster", "opt-verdict-1-noisy"]);
+    hidden(cx, &["opt-difference-0-noise", "opt-verdict-0-close", "opt-verdict-0-faster",
+        "opt-verdict-1-close"]);
 }

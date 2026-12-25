@@ -224,6 +224,8 @@ fn decision(
         Verdict::NotBuilt => ("unbuilt", "workflows.optNotBuilt", ui::warning()),
         Verdict::NotClean if !timed => ("notclean", "workflows.optNotCleanBetter", ui::muted()),
         Verdict::NotClean => ("notclean", "workflows.optNotClean", ui::muted()),
+        Verdict::Uncounted if !timed => ("uncounted", "workflows.optBetterUncounted", ui::muted()),
+        Verdict::Uncounted => ("uncounted", "workflows.optFasterUncounted", ui::muted()),
         Verdict::OutputDiffers => ("output", "workflows.optOutputDiffers", ui::danger()),
         Verdict::NoNumber => ("nonumber", "workflows.optNoNumber", ui::muted()),
         Verdict::Other(word) => return ("other", literal(&word), ui::muted()),
@@ -1192,6 +1194,35 @@ impl WorkflowsView {
 #[cfg(test)]
 mod tests {
     use super::{decision, ui};
+
+    #[gpui_kit::test]
+    fn only_a_kept_win_is_coloured_as_a_gain(cx: &mut gpui_kit::TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            let unit = |decision: &str| serde_json::json!({"decision":decision,"diffPct":30});
+            let change = |decision: &str| {
+                serde_json::json!({"decision":decision,"kept":decision == "won","units":[]})
+            };
+            for (of_change, of_unit, timed, tag, said, gain) in [
+                ("unresolved", "won", true, "uncounted", "Faster, not counted", false),
+                ("unresolved", "won", false, "uncounted", "Better, not counted", false),
+                ("unresolved", "high_variance", true, "noisy", "Too noisy to judge", false),
+                ("unresolved", "unresolved", true, "close", "Too close to call", false),
+                ("won", "won", true, "faster", "Faster", true),
+                ("won", "unresolved", true, "close", "Too close to call", false),
+                ("lost", "won", true, "faster", "Faster · not kept", false),
+                ("won_not_clean", "high_variance", true, "noisy", "Too noisy to judge", false),
+            ] {
+                let got = decision(cx, &change(of_change), Some(&unit(of_unit)), timed);
+                let colour = if gain { ui::success() } else { ui::muted() };
+                assert_eq!(
+                    (got.0, got.1.as_str(), got.2),
+                    (tag, said, colour),
+                    "{of_change} {of_unit}"
+                );
+            }
+        });
+    }
 
     #[gpui_kit::test]
     fn a_win_that_is_not_clean_is_worded_so_and_coloured_neutrally(

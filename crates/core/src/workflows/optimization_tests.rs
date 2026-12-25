@@ -144,10 +144,6 @@ fn nothing_unresolved_is_ever_called_a_gain() {
     // A change that was not decided on a measurement lends no unit a verdict.
     let won = json!({"decision":"won","diffPct":30});
     assert_eq!(
-        verdict(&change("p", "unresolved", "passed", json!(1)), Some(&won)),
-        Verdict::TooClose
-    );
-    assert_eq!(
         verdict(&change("p", "not_built", "failed", Value::Null), Some(&won)),
         Verdict::NotBuilt
     );
@@ -711,5 +707,57 @@ fn a_measured_win_that_is_not_yet_recorded_is_said_to_be_only_that() {
         ("running", json!({"stage":"build"}), None),
     ] {
         assert_eq!(current_standing(status, &o), expected, "{status} {o}");
+    }
+}
+
+#[test]
+fn each_unit_of_a_change_that_is_not_kept_is_worded_by_its_own_decision() {
+    // A real run: one unit won, the other was too noisy, so nothing was kept.
+    let units = json!([
+        {"name":"groups16","before":4.806,"after":0.99,"diffPct":79.4,"noisePct":2,"decision":"won"},
+        {"name":"groups256","noisePct":48.5,"decision":"high_variance"},
+        {"name":"small","before":100,"after":98.7,"diffPct":1.3,"noisePct":2,"decision":"unresolved"}]);
+    let change = json!({"decision":"unresolved","kept":false,"checks":"passed","units":units});
+    let of = |i: usize| verdict(&change, Some(&change["units"][i]));
+    let said = |i: usize| difference("ms", "lower", &change, &change["units"][i]);
+    assert_eq!(of(0), Verdict::Uncounted);
+    assert_eq!(said(0), Some(("79.4%".into(), Direction::Faster)));
+    assert_eq!((of(1), said(1)), (Verdict::TooNoisy, None));
+    assert_eq!(of(2), Verdict::TooClose);
+    assert_eq!(said(2), Some(("1.3%".into(), Direction::Noise)));
+    // Objections keep their words for what was faster; other units say their own.
+    let mut not_clean = change.clone();
+    not_clean["decision"] = json!("won_not_clean");
+    let of = |i: usize| verdict(&not_clean, Some(&not_clean["units"][i]));
+    assert_eq!(
+        (of(0), of(1), of(2)),
+        (Verdict::NotClean, Verdict::TooNoisy, Verdict::TooClose)
+    );
+    // The change as a whole is still only unresolved.
+    assert_eq!(verdict(&change, None), Verdict::TooClose);
+}
+
+#[test]
+fn an_uncounted_and_a_noisy_unit_are_said_in_both_languages() {
+    let catalog = crate::locale::Catalog::builtin();
+    for (key, english, spanish) in [
+        (
+            "workflows.optFasterUncounted",
+            "Faster, not counted",
+            "Más rápido, no cuenta",
+        ),
+        (
+            "workflows.optBetterUncounted",
+            "Better, not counted",
+            "Mejor, no cuenta",
+        ),
+        (
+            "workflows.optNoisy",
+            "Too noisy to judge",
+            "Demasiado ruido para juzgar",
+        ),
+    ] {
+        assert_eq!(catalog.text("en", key), english);
+        assert_eq!(catalog.text("es", key), spanish);
     }
 }
