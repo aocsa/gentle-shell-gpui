@@ -761,3 +761,17 @@ fn an_uncounted_and_a_noisy_unit_are_said_in_both_languages() {
         assert_eq!(catalog.text("es", key), spanish);
     }
 }
+
+#[test]
+fn only_a_duration_that_should_drop_is_asked_to_be_faster() {
+    for (unit, better, key) in [
+        ("ms", "lower", "workflows.session.barFaster"),
+        ("s", "lower", "workflows.session.barFaster"),
+        ("ms", "higher", "workflows.session.barImprove"),
+        ("MB", "lower", "workflows.session.barImprove"),
+        ("ops", "higher", "workflows.session.barImprove"),
+        ("", "", "workflows.session.barImprove"),
+    ] {
+        assert_eq!(bar_key(unit, better), key, "{unit} {better}");
+    }
+}

@@ -3,6 +3,7 @@
 //! Nothing is sent from here but what the current step's own forms send.
 use super::super::view::{drives_itself, fill};
 use super::document::Look;
+use super::option::cited;
 use super::*;
 use crate::shared::{language::text, ui};
 use gentle_core::workflows::document::{is_markdown, repeats};
@@ -71,6 +72,26 @@ pub(super) struct Layout<'a> {
     rest: Vec<&'a str>,
     /// The step an ended run's final outputs came from, when they lead.
     last: Option<&'a Node>,
+}
+
+/// Whether the goal is one line, which the pane's title then already says.
+fn titled(s: &Snapshot) -> bool {
+    !s.run.goal.trim().contains('\n')
+}
+
+/// A benchmark run whose baseline is measured: it comes before what follows.
+pub(in crate::features::workflows) fn baselined(s: &Snapshot) -> bool {
+    !list(&s.optimization["baseline"]["units"]).is_empty()
+        && field(&s.optimization, "stage") != "baseline"
+}
+
+/// The phases approved before now and, once all are merged, this one's tasks.
+/// A run another run drives shows them where it is.
+fn behind(s: &Snapshot) -> (&[Value], &[Value]) {
+    if s.implementation.is_null() || s.builds_change() {
+        return (&[], &[]);
+    }
+    (s.moved_approvals(), s.merged_tasks())
 }
 
 /// Whether the results without a step start open: when they are all there is to
@@ -172,6 +193,83 @@ fn findings(s: &Snapshot, name: &str, cx: &App) -> Option<String> {
 }
 
 impl WorkflowsView {
+    /// Whether a driving run has something behind it to group.
+    fn has_earlier(&self, s: &Snapshot) -> bool {
+        let (approved, tasks) = behind(s);
+        baselined(s) || !approved.is_empty() || !tasks.is_empty()
+    }
+
+    /// What a driving run did before now: the words for the line, and the rows
+    /// under it.
+    fn earlier(&self, s: &Snapshot, cx: &Context<Self>) -> (Vec<String>, Vec<Div>) {
+        let (mut words, mut rows) = (vec![], vec![]);
+        if baselined(s) {
+            words.push(text(cx, "workflows.session.theBaseline"));
+            let measured = v_flex()
+                .min_w_0()
+                .gap_1()
+                .children(self.opt_measurement(s, cx))
+                .children(self.opt_baseline(s, cx));
+            rows.push(measured);
+            let findings = cited(s);
+            if !findings.is_empty() {
+                words.extend(counted(
+                    cx,
+                    findings.len(),
+                    "workflows.session.finding",
+                    "workflows.session.findings",
+                ));
+                let heading = ui::section_label(text(cx, "workflows.session.analysis"));
+                rows.push(
+                    v_flex()
+                        .min_w_0()
+                        .gap_1()
+                        .child(heading)
+                        .child(self.findings_list("before", &findings, cx)),
+                );
+            }
+        }
+        let (approved, tasks) = behind(s);
+        if !approved.is_empty() {
+            words.extend(counted(
+                cx,
+                approved.len(),
+                "workflows.session.approvedPhaseCount",
+                "workflows.session.approvedPhases",
+            ));
+            let each = approved.iter().enumerate().map(|(n, approval)| {
+                div()
+                    .debug_selector(move || format!("before-approved-{n}"))
+                    .min_w_0()
+                    .child(format!(
+                        "✓ {} · {:.12}",
+                        literal(field(approval, "phase")),
+                        literal(field(approval, "commit"))
+                    ))
+            });
+            let heading = ui::section_label(text(cx, "workflows.implApproved"));
+            rows.push(v_flex().min_w_0().child(heading).children(each));
+        }
+        if !tasks.is_empty() {
+            words.extend(counted(
+                cx,
+                tasks.len(),
+                "workflows.session.mergedTask",
+                "workflows.session.mergedTasks",
+            ));
+            rows.push(self.implementation_tasks(v_flex().min_w_0(), s, cx));
+        }
+        (words, rows)
+    }
+
+    /// Whether the thread itself says the goal anywhere.
+    pub(super) fn says_goal(&self, s: &Snapshot, events: &[Event]) -> bool {
+        !titled(s)
+            || !s.history.is_empty()
+            || !s.notes.is_empty()
+            || !self.layout(s, events).finished.is_empty()
+    }
+
     pub(super) fn layout<'a>(&'a self, s: &'a Snapshot, events: &[Event]) -> Layout<'a> {
         let node = s.current().filter(|_| !s.ended() && !drives_itself(s));
         let done = s.done(events);
@@ -269,12 +367,20 @@ impl WorkflowsView {
         events: &[Event],
     ) -> Target {
         let mut folds = vec![("goal".to_owned(), false)];
-        if !self.layout(s, events).finished.is_empty() {
+        if !self.layout(s, events).finished.is_empty() || self.has_earlier(s) {
             folds.insert(0, ("before".to_owned(), false));
         }
         Target {
             anchor: "goal".into(),
             folds,
+        }
+    }
+
+    /// The group of what came before.
+    pub(in crate::features::workflows) fn before_target() -> Target {
+        Target {
+            anchor: "before".into(),
+            folds: vec![("before".into(), false)],
         }
     }
 
@@ -534,14 +640,25 @@ impl WorkflowsView {
         )
     }
 
-    /// What came before, in words and counts the run holds.
-    fn summary(&self, s: &Snapshot, layout: &Layout, cx: &App) -> String {
+    /// What came before, in words and counts the run holds. `goal` when the
+    /// goal is inside, `earlier` the words of a driving run.
+    fn summary(
+        &self,
+        s: &Snapshot,
+        layout: &Layout,
+        goal: bool,
+        earlier: Vec<String>,
+        cx: &App,
+    ) -> String {
         let outputs = layout.finished.iter().flat_map(|step| &step.outputs);
         let research = outputs
             .clone()
             .filter(|o| o.starts_with("research/"))
             .count();
-        let mut parts = vec![text(cx, "workflows.session.yourGoalPart")];
+        let mut parts: Vec<String> = goal
+            .then(|| text(cx, "workflows.session.yourGoalPart"))
+            .into_iter()
+            .collect();
         parts.extend(counted(
             cx,
             s.history.len(),
@@ -554,6 +671,7 @@ impl WorkflowsView {
             "workflows.session.noteCount",
             "workflows.session.noteCounts",
         ));
+        parts.extend(earlier);
         parts.extend(counted(
             cx,
             research,
@@ -567,7 +685,7 @@ impl WorkflowsView {
             "workflows.session.outputs",
         ));
         // With nothing to count, the steps themselves.
-        if parts.len() == 1 {
+        if parts.len() == 1 && !layout.finished.is_empty() {
             if layout.finished.len() <= 3 {
                 let names = layout.finished.iter().map(|f| literal(f.node.name()));
                 parts.extend(names);
@@ -590,16 +708,38 @@ impl WorkflowsView {
         fill(cx, "workflows.session.before", &[("{list}", list)])
     }
 
-    /// The goal and the finished steps: behind one line once there is a step.
-    fn before(&self, s: &Snapshot, layout: &Layout, cx: &Context<Self>) -> Div {
+    /// What the current step is called, where the run has one to show.
+    pub(super) fn step_heading(&self, s: &Snapshot, cx: &App) -> Option<String> {
+        let node = s.current().filter(|_| !s.ended() && !drives_itself(s))?;
+        // Choosing reviewers is often a step with no name but its id.
+        Some(if node.id == "choose" && node.label.is_none() {
+            text(cx, "workflows.choose")
+        } else {
+            literal(node.name())
+        })
+    }
+
+    /// The goal and what is finished: behind one line once there is something.
+    /// `None` when there is nothing to put above the current step.
+    fn before(
+        &self,
+        s: &Snapshot,
+        events: &[Event],
+        layout: &Layout,
+        cx: &Context<Self>,
+    ) -> Option<Div> {
         let list = v_flex().min_w_0().gap_1();
-        // At the first step there is only the goal, shown as itself.
-        if layout.finished.is_empty() {
-            return if s.history.is_empty() && s.notes.is_empty() {
-                let goal = self.said("session-input", &s.run.goal, cx);
-                list.child(self.anchored("goal", goal, cx))
+        let goal = self.says_goal(s, events);
+        // With nothing behind the run there is only the goal, shown as itself
+        // unless the title already says it.
+        if layout.finished.is_empty() && !self.has_earlier(s) {
+            return if !s.history.is_empty() || !s.notes.is_empty() {
+                Some(list.child(self.goal_fold(s, cx)))
+            } else if goal {
+                let said = self.said("session-input", &s.run.goal, cx);
+                Some(list.child(self.anchored("goal", said, cx)))
             } else {
-                list.child(self.goal_fold(s, cx))
+                None
             };
         }
         let open = self.is_open("before", false);
@@ -608,7 +748,8 @@ impl WorkflowsView {
         } else {
             ("fold-before-show", "workflows.session.show")
         };
-        let summary = self.summary(s, layout, cx);
+        let (words, rows) = self.earlier(s, cx);
+        let summary = self.summary(s, layout, goal, words, cx);
         let line = row(
             "fold-before",
             Line {
@@ -619,7 +760,8 @@ impl WorkflowsView {
             },
         )
         .text_color(ui::muted());
-        list.child(self.pressed("before", open, line, summary, cx))
+        let group = list
+            .child(self.pressed("before", open, line, summary, cx))
             .when(open, |list| {
                 list.child(
                     v_flex()
@@ -628,15 +770,17 @@ impl WorkflowsView {
                         .pl_4()
                         .gap_1()
                         .text_color(ui::fg())
-                        .child(self.goal_fold(s, cx))
+                        .children(goal.then(|| self.goal_fold(s, cx)))
                         .children(
                             layout
                                 .finished
                                 .iter()
                                 .map(|step| self.finished_step(s, step, cx)),
-                        ),
+                        )
+                        .children(rows.into_iter().map(|row| row.px_2())),
                 )
-            })
+            });
+        Some(self.anchored("before", group, cx))
     }
 
     /// The run's inputs, outputs and open questions, oldest first.
@@ -668,25 +812,31 @@ impl WorkflowsView {
                 cx,
             )
         });
-        let heading = s
-            .current()
-            .filter(|_| !s.ended() && !drives_itself(s))
-            .or(layout.last)
-            .map(|node| literal(node.name()));
+        let heading = self
+            .step_heading(s, cx)
+            .or_else(|| layout.last.map(|node| literal(node.name())));
         let step = heading.clone().map(|name| {
             div()
+                .debug_selector(|| "session-step-heading".into())
                 .text_base()
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(name)
         });
-        let proposal = self.proposal(v_flex().min_w_0().gap_2(), s, cx);
+        // Only what has something in it takes room: an empty block would
+        // leave a gap above the step.
+        let proposal = s.run.template.planning.then(|| {
+            let proposal = self.proposal(v_flex().min_w_0().gap_2(), s, cx);
+            self.anchored("proposal", proposal, cx)
+        });
+        let before = self.before(s, events, &layout, cx);
+        let preceded = before.is_some() || rest.is_some();
         let current = v_flex()
             .debug_selector(|| "session-current".into())
             .min_w_0()
             .gap_2()
-            .pt_2()
+            .when(preceded, |c| c.pt_2())
             .children(step)
-            .child(self.anchored("proposal", proposal, cx))
+            .children(proposal)
             .children(self.outputs(s, heading.as_deref(), &layout.current, cx))
             .child(self.anchored("now", self.now_card(s, false, cx), cx));
         let thread = v_flex()
@@ -700,7 +850,7 @@ impl WorkflowsView {
             .text_sm()
             .text_color(ui::fg())
             .when(self.reveal_detail, |c| c.child(self.reveal(None, cx)))
-            .child(self.before(s, &layout, cx))
+            .children(before)
             .children(rest)
             .child(self.anchored("current", current, cx));
         v_flex().flex_none().min_w_0().child(thread)

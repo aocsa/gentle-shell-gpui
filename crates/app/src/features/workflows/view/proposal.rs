@@ -139,7 +139,10 @@ impl WorkflowsView {
         }
         // In a session the note for a send-back is written in the dock.
         let large = self.session.is_none() || !s.questions.is_empty();
-        if s.actions().contains(&"confirmed") || large && !self.planning.fields.is_empty() {
+        let topics = s.actions().contains(&"confirmed");
+        if topics && self.session.is_some() {
+            card = card.child(self.topic_cards(s, cx));
+        } else if topics || large && !self.planning.fields.is_empty() {
             card = card.child(self.planning.form(s, self.reader(), cx));
         }
         if let Some(note) = &s.feedback {

@@ -603,3 +603,31 @@ fn history_names_the_step_of_each_event_it_can_match() {
     // The template's version, only when it says one.
     assert_eq!(s.run.template.version.as_u64(), None);
 }
+
+#[test]
+fn only_moved_approvals_and_merged_tasks_are_behind_an_implementation() {
+    let with = |edit: fn(&mut Value)| {
+        let mut s = implementation("approval");
+        s.implementation["tasks"] = json!([{"id":"a"},{"id":"b"}]);
+        s.implementation["units"] = json!([]);
+        s.implementation["pending"] = json!([]);
+        edit(&mut s.implementation);
+        s
+    };
+    assert_eq!(with(|_| {}).merged_tasks().len(), 2);
+    for edit in [
+        (|i| i["pending"] = json!(["b"])) as fn(&mut Value),
+        |i| i["units"] = json!([{"task":"a","step":"done"}]),
+        |i| i["tasks"] = json!([]),
+        |i| {
+            i.as_object_mut().unwrap().remove("pending");
+        },
+    ] {
+        assert!(with(edit).merged_tasks().is_empty());
+    }
+    let approved = with(|i| {
+        i["approvals"] = json!([{"commit":"a"},{"commit":"b"}]);
+        i["approved"] = json!("a");
+    });
+    assert_eq!(approved.moved_approvals().len(), 1);
+}

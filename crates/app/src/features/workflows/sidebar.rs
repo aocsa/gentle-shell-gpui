@@ -248,6 +248,8 @@ impl WorkflowsView {
                         (found.and_then(|a| named(&a.2)), found.map(|a| a.1.clone()))
                     }
                     Made::Sections(_) => (None, Some(Self::anchor_target("proposal"))),
+                    // Approved phases are with what came before.
+                    Made::Approved(..) if !s.builds_change() => (None, Some(Self::before_target())),
                     _ => (None, Some(now())),
                 };
                 Row {

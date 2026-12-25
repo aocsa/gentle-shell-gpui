@@ -31,6 +31,10 @@ impl WorkflowsView {
                 facts.push(Fact { id, label, lines });
             }
         };
+        // The pane's title says a one-line goal; here it is in full.
+        if !self.says_goal(s, events) {
+            fact("about-goal", "workflows.goal", vec![literal(&s.run.goal)]);
+        }
         if let Some(repo) = &s.run.repository {
             fact(
                 "about-folder",

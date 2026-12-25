@@ -228,7 +228,8 @@ impl WorkflowsView {
             }
         }
         if s.gate("choose") {
-            return (ask("workflows.session.askReviewers"), None);
+            let reason = self.pr.blocked(cx).map(|key| text(cx, key));
+            return (ask("workflows.session.askReviewers"), reason);
         }
         if s.gate("review") {
             let key = if s.local() {
@@ -253,12 +254,20 @@ impl WorkflowsView {
         }
         if s.pick_list().is_some() {
             let proposals = list(&s.optimization["proposals"]);
-            let none = !proposals.is_empty()
-                && !proposals
-                    .iter()
-                    .any(|p| self.optimization.picked.contains(field(p, "id")));
-            let tick = none.then(|| text(cx, "workflows.session.tickOne"));
-            return (ask("workflows.session.askPick"), tick);
+            let picked = proposals
+                .iter()
+                .any(|p| self.optimization.picked.contains(field(p, "id")));
+            let does = (!proposals.is_empty()).then(|| {
+                text(
+                    cx,
+                    if picked {
+                        "workflows.session.pickNext"
+                    } else {
+                        "workflows.session.tickOne"
+                    },
+                )
+            });
+            return (ask("workflows.session.askPick"), does);
         }
         if let Some(ticket) = s.opt_offer() {
             let does = if self.pending.as_ref() == Some(&ticket) {
@@ -272,13 +281,21 @@ impl WorkflowsView {
         if has("answers.submit") {
             (ask("workflows.session.askAnswers"), None)
         } else if has("confirmed") {
-            let does = leads(
-                s,
-                "confirmed",
-                "workflows.session.confirmMoves",
-                "workflows.session.confirmEnds",
-                cx,
-            );
+            // Why the ticked topics cannot be confirmed, or where it leads.
+            let does = if self.planning.ticked(cx).next().is_none() {
+                say("workflows.session.pickTopic")
+            } else if self.planning.params(s, "confirmed", cx).is_none() {
+                let max = s.current().and_then(|n| n.max.as_u64()).unwrap_or(0);
+                Some(text(cx, "workflows.invalidTopics").replace("{n}", &max.to_string()))
+            } else {
+                leads(
+                    s,
+                    "confirmed",
+                    "workflows.session.confirmMoves",
+                    "workflows.session.confirmEnds",
+                    cx,
+                )
+            };
             (ask("workflows.session.askTopics"), does)
         } else if has("approved") {
             let does = leads(
@@ -404,6 +421,9 @@ impl WorkflowsView {
                         continue;
                     }
                     Some(self.note_opener(s, "workflows.rework", cx))
+                } else if *action == "confirmed" {
+                    let label = self.topics_label(cx);
+                    self.action_button(s, action, cx).map(|b| b.label(label))
                 } else {
                     self.action_button(s, action, cx)
                 };
@@ -459,6 +479,15 @@ impl WorkflowsView {
                     .text_color(ui::muted())
                     .child(does)
             }))
+            // What running these changes may do, at the moment of deciding.
+            .children((!s.optimization.is_null() && !s.ended()).then(|| {
+                div()
+                    .debug_selector(|| "session-notice".into())
+                    .min_w_0()
+                    .text_xs()
+                    .text_color(ui::warning())
+                    .child(text(cx, "workflows.optAccess"))
+            }))
             .when(!info.is_empty(), |card| {
                 // What is written or explained scrolls; the buttons stay.
                 card.child(
@@ -476,6 +505,17 @@ impl WorkflowsView {
         // never feed the decision above it.
         // The gap keeps the scrolling thread off the dock.
         div().flex_none().min_w_0().px_4().pt_2().pb_3().child(card)
+    }
+
+    /// "Confirm 2 topics", by the ticked ones.
+    fn topics_label(&self, cx: &App) -> String {
+        let ticked = self.planning.ticked(cx).count();
+        let key = match ticked {
+            0 => "workflows.session.confirmNone",
+            1 => "workflows.session.confirmOne",
+            _ => "workflows.session.confirmMany",
+        };
+        text(cx, key).replace("{n}", &ticked.to_string())
     }
 
     /// The send-back of a gate that requires a note.

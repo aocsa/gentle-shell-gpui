@@ -6,6 +6,7 @@ mod about;
 mod dock;
 mod document;
 mod header;
+mod option;
 mod thread;
 use crate::features::workspaces::root_key;
 use crate::platform::workflows::call;
@@ -15,9 +16,11 @@ pub(super) use document::{Look, Reader};
 use gentle_core::workflows::{RAIL_REMS, Summary, literal, rail_fits};
 use gpui_kit::component::{Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
+pub(super) use option::{Choice, choice_card, choose_all, code, frame, tick};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 pub(super) use thread::Target;
+pub(super) use thread::baselined;
 
 /// Where a listed run works, as far as its pinned repository says.
 #[derive(Clone, Copy, PartialEq)]

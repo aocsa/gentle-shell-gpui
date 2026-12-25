@@ -814,7 +814,26 @@ workflows run on this computer.
   reads (`input`; a loop's, its body's), a Planning proposal, and its forms and
   cards; warnings and anything to act on are here. An ended run with no other
   result leads with its last step's outputs. Lines are at most 48 rem. Opening
-  and folding sends nothing, and polls and resizes leave them as set.
+  and folding sends nothing, and polls and resizes leave them as set. A
+  one-line goal is the pane's title: with no answers, notes or finished steps it
+  is not repeated in the thread, and **Run details** holds it. A benchmark run
+  groups its measurement facts, its baseline and the findings its proposals cite
+  once the baseline is measured; an Implementation groups the approved phases
+  and, once all are merged, this phase's tasks.
+- **Choosing** (`session/option.rs`). Proposals, Planning topics, reviewers,
+  files for reviewers and comments to fix are one card each (a topic is one row:
+  its checkbox, its name to edit, and Simple or Complex): a checkbox and
+  title that toggle it (Tab, then Space or Enter), what it does, the value to
+  compare by, and labelled facts that stack in a narrow pane. Folds, fields and
+  links never toggle it; a ticked card has a heavier border as well as its tick.
+  What an option does not say is left out. A proposal's bar reads "Must be at
+  least n% faster" for a duration where lower is better, else "Must improve by at
+  least n%". **Select all** stays at the right of its row and shows where every
+  option can be picked together (topics up to the step's limit, reviewers up to
+  16, comments up to 512; not files). Unticking a topic leaves it out of the
+  confirmation. The requests are the Workflows screen's. The main button names
+  the count and waits, with its reason, while nothing is ticked. A benchmark
+  run's notice that commands run with your access is in the dock until it ends.
 - **Agent prose** (`session/document.rs`). Outputs, Planning files, proposal
   sections and phases, questions, Implementation's split problem, question and
   findings, Benchmark optimization's proposals, reasons, findings and question,

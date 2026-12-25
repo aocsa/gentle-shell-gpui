@@ -166,7 +166,12 @@ impl WorkflowsView {
                 None => warning.child(format!("{said}: {}", literal(problem))),
             });
         }
-        card = self.implementation_tasks(card, s, cx);
+        // A session keeps merged tasks and approved phases with what came
+        // before.
+        let grouped = self.session.is_some() && !s.builds_change();
+        if !grouped || s.merged_tasks().is_empty() {
+            card = self.implementation_tasks(card, s, cx);
+        }
         for merge in list(&i["merges"]) {
             let refused = &merge["refused"];
             if refused.is_object() {
@@ -192,6 +197,12 @@ impl WorkflowsView {
             }
         }
         let approvals = list(&i["approvals"]);
+        let behind = if grouped {
+            s.moved_approvals().len()
+        } else {
+            0
+        };
+        let approvals = &approvals[behind..];
         if !approvals.is_empty() {
             card = card.child(heading(cx, "workflows.implApproved"));
             for approval in approvals {
@@ -248,7 +259,12 @@ impl WorkflowsView {
         )
     }
 
-    fn implementation_tasks(&self, mut card: Div, s: &Snapshot, cx: &Context<Self>) -> Div {
+    pub(in crate::features::workflows) fn implementation_tasks(
+        &self,
+        mut card: Div,
+        s: &Snapshot,
+        cx: &Context<Self>,
+    ) -> Div {
         let tasks = list(&s.implementation["tasks"]);
         if tasks.is_empty() {
             return card;

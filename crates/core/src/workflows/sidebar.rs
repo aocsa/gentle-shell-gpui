@@ -1,5 +1,6 @@
 //! What a workflow session's sidebar says of a run, as catalog keys and the
 //! snapshot's own names. It only reads: nothing here asks the service.
+use super::implementation::TaskState;
 use super::*;
 
 /// What a template is for.
@@ -496,8 +497,18 @@ impl Snapshot {
         })
     }
 
+    /// The tasks of this phase once every one of them is merged, and so behind
+    /// the run; empty until then.
+    pub fn merged_tasks(&self) -> &[Value] {
+        let tasks = list(&self.implementation["tasks"]);
+        let merged = tasks
+            .iter()
+            .all(|task| self.task_state(field(task, "id")) == TaskState::Merged);
+        if merged { tasks } else { &[] }
+    }
+
     /// Approvals the run branch was really moved to.
-    fn moved_approvals(&self) -> &[Value] {
+    pub fn moved_approvals(&self) -> &[Value] {
         let approvals = list(&self.implementation["approvals"]);
         // An approval is recorded before the branch moves to it: `approved`
         // names the commit it was really moved to, also after a cancel.

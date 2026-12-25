@@ -1,9 +1,11 @@
-use super::session::{Look, Reader};
+use super::session::{Look, Reader, choose_all, frame, tick};
+use super::view::fill;
 use super::*;
 use crate::shared::{button::ActionButton, language::text, ui};
 use gentle_core::workflows::{complete, field, list, literal, valid_topics};
 use gpui_kit::component::{Selectable as _, h_flex, input::Textarea, v_flex};
-use std::collections::BTreeMap;
+use gpui_kit::prelude::FluentBuilder as _;
+use std::collections::{BTreeMap, BTreeSet};
 
 // The workspace drops the overlay on close. Keep only pending answer text in memory,
 // never window-bound input entities. A new question batch has a new history length.
@@ -15,6 +17,8 @@ impl Global for Answers {}
 pub(super) struct Planning {
     key: (String, u64, String),
     pub fields: Vec<(Entity<TextareaState>, bool)>,
+    /// Topics a session unticked: they are not confirmed.
+    left_out: BTreeSet<EntityId>,
     pub section: usize,
     pub saved: Option<bool>,
 }
@@ -46,6 +50,7 @@ impl Planning {
         }
         self.key = key;
         self.fields.clear();
+        self.left_out.clear();
         cx.default_global::<Answers>()
             .0
             .retain(|(id, n, _, _), _| id != &s.id || *n >= s.history.len());
@@ -84,6 +89,14 @@ impl Planning {
         }
     }
 
+    /// Each ticked topic's name and whether it is complex.
+    pub fn ticked<'a>(&'a self, cx: &'a App) -> impl Iterator<Item = (String, bool)> + 'a {
+        self.fields
+            .iter()
+            .filter(|(field, _)| !self.left_out.contains(&field.entity_id()))
+            .map(|(field, complex)| (field.read(cx).value().to_string(), *complex))
+    }
+
     pub fn params(&self, s: &Snapshot, action: &str, cx: &App) -> Option<Value> {
         let mut params = json!({"id":s.id,"seq":s.seq});
         let values = || {
@@ -101,12 +114,13 @@ impl Planning {
                 params["answers"] = json!(answers);
             }
             "confirmed" => {
-                let names = values();
+                let ticked: Vec<_> = self.ticked(cx).collect();
+                let names: Vec<_> = ticked.iter().map(|(name, _)| name.clone()).collect();
                 if !valid_topics(&names, s.current()?.max.as_u64()? as usize) {
                     return None;
                 }
-                let items = names.iter().zip(&self.fields).map(|(name, (_, complex))| {
-                    let complexity = if *complex { "complex" } else { "simple" };
+                let items = ticked.into_iter().map(|(name, complex)| {
+                    let complexity = if complex { "complex" } else { "simple" };
                     json!({"name":name,"complexity":complexity})
                 });
                 params["items"] = Value::Array(items.collect());
@@ -243,5 +257,166 @@ impl Planning {
             }
         }
         card
+    }
+}
+
+impl WorkflowsView {
+    fn set_level(&mut self, i: usize, complex: bool, cx: &mut Context<Self>) {
+        if let Some((_, level)) = self.planning.fields.get_mut(i) {
+            *level = complex;
+        }
+        cx.notify();
+    }
+
+    /// A session's topics: a row each, confirmed while ticked.
+    pub(super) fn topic_cards(&self, s: &Snapshot, cx: &Context<Self>) -> Div {
+        let max = s.current().and_then(|n| n.max.as_u64()).unwrap_or(0) as usize;
+        let fields = &self.planning.fields;
+        let ids: Vec<EntityId> = fields.iter().map(|(f, _)| f.entity_id()).collect();
+        let all = ids.iter().all(|id| !self.planning.left_out.contains(id));
+        // All together only while the step takes that many.
+        let every = (fields.len() <= max && !fields.is_empty()).then(|| {
+            let ids = ids.clone();
+            choose_all(
+                all,
+                move |view, _, _| {
+                    view.planning.left_out = if all {
+                        ids.iter().copied().collect()
+                    } else {
+                        Default::default()
+                    };
+                },
+                cx,
+            )
+        });
+        // Which model each level means, said once for every topic.
+        let models = [
+            ("simple", "workflows.simple"),
+            ("complex", "workflows.complex"),
+        ]
+        .into_iter()
+        .filter_map(|(level, key)| {
+            let model = s.run.template.topic_model(s.current()?, level)?;
+            Some(format!("{}: {}", text(cx, key), literal(model)))
+        })
+        .collect::<Vec<_>>()
+        .join(" · ");
+        let mut list = v_flex().gap_2().min_w_0().child(
+            h_flex()
+                .debug_selector(|| "topic-head".into())
+                .items_start()
+                .gap_3()
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .text_color(ui::muted())
+                        .child(text(cx, "workflows.models"))
+                        .when(!models.is_empty(), |d| {
+                            d.child(div().text_xs().child(models))
+                        }),
+                )
+                .children(every),
+        );
+        for (i, (state, complex)) in fields.iter().enumerate() {
+            let id = state.entity_id();
+            let n = [("{n}", (i + 1).to_string())];
+            let number = format!("{} {}", text(cx, "workflows.topic"), i + 1);
+            let name = literal(&state.read(cx).value());
+            let checked = !self.planning.left_out.contains(&id);
+            // The checkbox goes by the topic's text, or its number while empty.
+            let ticked = tick(
+                format!("topic-{i}"),
+                format!("topic-{i}-picked"),
+                if name.trim().is_empty() { number } else { name },
+                checked,
+                move |view, _, _| {
+                    if !view.planning.left_out.remove(&id) {
+                        view.planning.left_out.insert(id);
+                    }
+                },
+                cx,
+            );
+            let field = div()
+                .debug_selector(move || format!("topic-{i}-name"))
+                .flex_1()
+                .min_w_0()
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(
+                    div().debug_selector(|| "workflow-topic".into()).child(
+                        Textarea::new(state)
+                            .aria_label(fill(cx, "workflows.session.topicNameOf", &n))
+                            .w_full(),
+                    ),
+                );
+            let level = ui::tab_stop(ui::segmented(
+                "topic-level",
+                fill(cx, "workflows.session.levelOf", &n),
+                &[text(cx, "workflows.simple"), text(cx, "workflows.complex")],
+                Some(usize::from(*complex)),
+                {
+                    let weak = cx.entity().downgrade();
+                    move |ix: &usize, _, cx| {
+                        let complex = *ix == 1;
+                        _ = weak.update(cx, |view, cx| view.set_level(i, complex, cx));
+                    }
+                },
+            ))
+            .on_key_down(cx.listener(move |view, event: &KeyDownEvent, _, cx| {
+                let complex = match event.keystroke.key.as_str() {
+                    "left" => false,
+                    "right" => true,
+                    _ => return,
+                };
+                view.set_level(i, complex, cx);
+                cx.stop_propagation();
+            }));
+            // One row; in a narrow pane the level goes under the name.
+            let row = h_flex()
+                .flex_wrap()
+                .items_center()
+                .gap_x_3()
+                .gap_y_2()
+                .px_3()
+                .py_1p5()
+                .child(
+                    h_flex()
+                        .flex_grow(1.)
+                        .flex_basis(rems(16.))
+                        .min_w_0()
+                        .gap_2()
+                        .child(ticked)
+                        .child(field),
+                )
+                .child(
+                    div()
+                        .id(SharedString::from(format!("topic-{i}-level")))
+                        .debug_selector(move || format!("topic-{i}-level"))
+                        .flex_none()
+                        .child(level),
+                );
+            list = list.child(
+                frame(checked)
+                    .debug_selector(move || format!("topic-{i}-card"))
+                    .child(row),
+            );
+        }
+        list.child(
+            h_flex().child(
+                ui::tab_stop(ActionButton::new("add-topic"))
+                    .small()
+                    .debug_selector(|| "add-topic".into())
+                    .label(text(cx, "workflows.add"))
+                    .disabled(fields.len() >= max)
+                    .on_click(cx.listener(move |v, _, window, cx| {
+                        if v.planning.fields.len() < max {
+                            v.planning
+                                .fields
+                                .push((input(String::new(), window, cx), false));
+                        }
+                        cx.notify();
+                    })),
+            ),
+        )
     }
 }

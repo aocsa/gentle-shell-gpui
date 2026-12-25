@@ -1,13 +1,13 @@
 //! One benchmark optimization run: progress, the proposed changes, what was
 //! measured and how it ended. No number is worded as more than it showed.
 use super::super::diff::mono;
-use super::super::session::{Look, Note, Reader};
+use super::super::session::{Choice, Look, Note, Reader, baselined, choice_card, choose_all, code};
 use super::super::view::{fill, left_behind, line};
 use super::*;
 use gentle_core::workflows::document::is_markdown;
 use gentle_core::workflows::optimization::{
-    Direction, Machine, Standing, Verdict, current_standing, difference, measured_on, number,
-    timed, unknown_fields, verdict,
+    Direction, Machine, Standing, Verdict, bar_key, current_standing, difference, measured_on,
+    number, timed, unknown_fields, verdict,
 };
 use gentle_core::workflows::sidebar::optimization_stage;
 
@@ -344,63 +344,50 @@ impl WorkflowsView {
         }
     }
 
-    fn opt_progress(&self, s: &Snapshot, cx: &Context<Self>) -> Div {
+    /// What runs now, in words.
+    fn opt_measuring(&self, s: &Snapshot, cx: &Context<Self>) -> Option<String> {
         let o = &s.optimization;
-        let over = matches!(s.run.status.as_str(), "completed" | "cancelled");
-        // A session leaves out a line whose facts the run does not have.
-        let told = |known: bool| self.session.is_none() || known;
-        let placed = measured_on(o) != Machine::Unknown;
-        let mut card = block();
-        if !over {
-            let current = field(&o["current"], "id");
-            let place = target(cx, o).1;
-            let measuring = match field(o, "stage") {
-                "baseline" => Some(fill(
-                    cx,
-                    "workflows.optMeasuringBaseline",
-                    &[
-                        ("{commit}", format!("{:.12}", literal(field(o, "kept")))),
-                        ("{where}", place.clone()),
-                    ],
-                )),
-                "build" if !current.is_empty() => Some(fill(
-                    cx,
-                    "workflows.optBuildingChange",
-                    &[("{change}", title(o, current))],
-                )),
-                "measure" if !current.is_empty() => Some(fill(
-                    cx,
-                    "workflows.optMeasuringChange",
-                    &[("{change}", title(o, current)), ("{where}", place.clone())],
-                )),
-                _ => None,
-            };
-            let sent = field(o, "stage");
-            let now = told(!sent.is_empty()).then(|| {
-                line(
-                    "opt-stage",
-                    format!("{}: {}", text(cx, "workflows.implStage"), stage(cx, sent)),
-                )
-                .font_weight(FontWeight::SEMIBOLD)
-            });
-            // Only building says nothing of where it happens.
-            let measuring = measuring.filter(|_| told(placed || sent == "build"));
-            card = card
-                .children(now)
-                .children(measuring.map(|what| line("opt-measuring", what)));
-            // What is measured.
-            let command = command_text(&o["benchmark"]);
-            if !command.is_empty() {
-                let said = fill(
-                    cx,
-                    "workflows.optBenchCommand",
-                    &[("{command}", literal(&command))],
-                );
-                card = card.child(line("opt-benchmark", said));
-            }
+        let current = field(&o["current"], "id");
+        let place = target(cx, o).1;
+        match field(o, "stage") {
+            "baseline" => Some(fill(
+                cx,
+                "workflows.optMeasuringBaseline",
+                &[
+                    ("{commit}", format!("{:.12}", literal(field(o, "kept")))),
+                    ("{where}", place),
+                ],
+            )),
+            "build" if !current.is_empty() => Some(fill(
+                cx,
+                "workflows.optBuildingChange",
+                &[("{change}", title(o, current))],
+            )),
+            "measure" if !current.is_empty() => Some(fill(
+                cx,
+                "workflows.optMeasuringChange",
+                &[("{change}", title(o, current)), ("{where}", place)],
+            )),
+            _ => None,
         }
-        if o["round"].is_u64() && o["maxRounds"].is_u64() {
-            card = card.child(line(
+    }
+
+    fn opt_command(&self, s: &Snapshot, cx: &Context<Self>) -> Option<Div> {
+        let command = command_text(&s.optimization["benchmark"]);
+        (!command.is_empty()).then(|| {
+            let said = fill(
+                cx,
+                "workflows.optBenchCommand",
+                &[("{command}", literal(&command))],
+            );
+            line("opt-benchmark", said)
+        })
+    }
+
+    fn opt_round(&self, s: &Snapshot, cx: &Context<Self>) -> Option<Div> {
+        let o = &s.optimization;
+        (o["round"].is_u64() && o["maxRounds"].is_u64()).then(|| {
+            line(
                 "opt-round",
                 fill(
                     cx,
@@ -410,62 +397,57 @@ impl WorkflowsView {
                         ("{y}", o["maxRounds"].to_string()),
                     ],
                 ),
-            ));
-        }
+            )
+        })
+    }
+
+    fn opt_place(&self, s: &Snapshot, cx: &Context<Self>) -> Div {
+        let (kind, place) = target(cx, &s.optimization);
+        div()
+            .min_w_0()
+            .debug_selector(move || format!("opt-target-{kind}"))
+            .child(line(
+                "opt-target",
+                fill(cx, "workflows.optTarget", &[("{where}", place)]),
+            ))
+    }
+
+    fn opt_metric(&self, s: &Snapshot, cx: &Context<Self>) -> Div {
+        let o = &s.optimization;
         let better = match field(&o["metric"], "better") {
             "lower" => text(cx, "workflows.optBetterLower"),
             "higher" => text(cx, "workflows.optBetterHigher"),
             other => literal(other),
         };
-        let metric = &o["metric"];
-        let measure = told(
-            !field(metric, "unit").is_empty()
-                && !field(metric, "better").is_empty()
-                && o["runs"].is_number()
-                && o["maxNoisePct"].is_number(),
-        );
-        let place = told(placed).then(|| {
-            let (kind, place) = target(cx, o);
-            div()
-                .min_w_0()
-                .debug_selector(move || format!("opt-target-{kind}"))
-                .child(line(
-                    "opt-target",
-                    fill(cx, "workflows.optTarget", &[("{where}", place)]),
-                ))
-        });
-        card = card.children(place).children(measure.then(|| {
-            line(
-                "opt-metric",
-                fill(
-                    cx,
-                    "workflows.optMetric",
-                    &[
-                        ("{unit}", literal(field(metric, "unit"))),
-                        ("{better}", better),
-                        ("{runs}", shown(&o["runs"])),
-                        ("{noise}", shown(&o["maxNoisePct"])),
-                    ],
-                ),
-            )
-        }));
-        if !over {
-            card = card.child(
-                line("opt-access", text(cx, "workflows.optAccess"))
-                    .text_xs()
-                    .text_color(ui::warning()),
-            );
-        }
+        line(
+            "opt-metric",
+            fill(
+                cx,
+                "workflows.optMetric",
+                &[
+                    ("{unit}", literal(field(&o["metric"], "unit"))),
+                    ("{better}", better),
+                    ("{runs}", shown(&o["runs"])),
+                    ("{noise}", shown(&o["maxNoisePct"])),
+                ],
+            ),
+        )
+    }
+
+    /// What the changes may not touch, and where their checks run.
+    fn opt_guards(&self, s: &Snapshot, cx: &Context<Self>) -> Vec<Div> {
+        let o = &s.optimization;
+        let mut lines = vec![];
         let protect = names(&o["protect"]);
         if !protect.is_empty() {
-            card = card.child(line(
+            lines.push(line(
                 "opt-protected",
                 fill(cx, "workflows.optProtected", &[("{paths}", protect)]),
             ));
         }
         let same = command_text(&o["sameOutput"]);
         if !same.is_empty() {
-            card = card.child(line(
+            lines.push(line(
                 "opt-same-command",
                 fill(
                     cx,
@@ -481,7 +463,7 @@ impl WorkflowsView {
             .collect::<Vec<_>>()
             .join(", ");
         if measured_on(o) != Machine::Here && !kept_here.is_empty() {
-            card = card.child(line(
+            lines.push(line(
                 "opt-checks-local",
                 fill(
                     cx,
@@ -490,38 +472,163 @@ impl WorkflowsView {
                 ),
             ));
         }
+        lines
+    }
+
+    fn opt_turns(&self, cx: &Context<Self>) -> Div {
         let turns = self.page.as_ref().and_then(|p| p.service.agent_turns);
         let used = match turns {
             Some(n) => fill(cx, "workflows.implTurns", &[("{n}", n.to_string())]),
             None => text(cx, "workflows.implTurnsUnknown"),
         };
-        card = card.child(line("opt-turns", used).map(|turns| {
-            if self.session.is_some() {
-                turns.text_xs().text_color(ui::muted())
-            } else {
-                turns.text_size(rems(1.15)).font_weight(FontWeight::BOLD)
-            }
-        }));
-        // The run building a change can be watched; it is driven from here.
-        let building = field(&o["current"], "run");
-        if !over && !building.is_empty() {
-            let run = building.to_owned();
-            card = card.child(
-                h_flex().child(
-                    ActionButton::new("opt-open-build")
-                        .small()
-                        .debug_selector(|| "opt-open-build".into())
-                        .label(text(cx, "workflows.optOpenBuild"))
-                        .on_click(
-                            cx.listener(move |view, _, _, cx| view.open_run(run.clone(), cx)),
-                        ),
+        line("opt-turns", used)
+    }
+
+    /// The run building a change can be watched; it is driven from here.
+    fn opt_building(&self, s: &Snapshot, cx: &Context<Self>) -> Option<Div> {
+        let building = field(&s.optimization["current"], "run");
+        let over = matches!(s.run.status.as_str(), "completed" | "cancelled");
+        if over || building.is_empty() {
+            return None;
+        }
+        let run = building.to_owned();
+        Some(
+            h_flex().child(
+                ActionButton::new("opt-open-build")
+                    .small()
+                    .debug_selector(|| "opt-open-build".into())
+                    .label(text(cx, "workflows.optOpenBuild"))
+                    .on_click(cx.listener(move |view, _, _, cx| view.open_run(run.clone(), cx))),
+            ),
+        )
+    }
+
+    fn opt_progress(&self, s: &Snapshot, cx: &Context<Self>) -> Div {
+        if self.session.is_some() {
+            return self.opt_top(s, cx);
+        }
+        let o = &s.optimization;
+        let over = matches!(s.run.status.as_str(), "completed" | "cancelled");
+        let mut card = block();
+        if !over {
+            let now = line(
+                "opt-stage",
+                format!(
+                    "{}: {}",
+                    text(cx, "workflows.implStage"),
+                    stage(cx, field(o, "stage"))
                 ),
+            )
+            .font_weight(FontWeight::SEMIBOLD);
+            card = card
+                .child(now)
+                .children(
+                    self.opt_measuring(s, cx)
+                        .map(|what| line("opt-measuring", what)),
+                )
+                // What is measured.
+                .children(self.opt_command(s, cx));
+        }
+        card = card
+            .children(self.opt_round(s, cx))
+            .child(self.opt_place(s, cx))
+            .child(self.opt_metric(s, cx));
+        if !over {
+            card = card.child(
+                line("opt-access", text(cx, "workflows.optAccess"))
+                    .text_xs()
+                    .text_color(ui::warning()),
             );
+        }
+        card.children(self.opt_guards(s, cx))
+            .child(
+                self.opt_turns(cx)
+                    .text_size(rems(1.15))
+                    .font_weight(FontWeight::BOLD),
+            )
+            .children(self.opt_building(s, cx))
+    }
+
+    /// A session's top of the step: the stage as its heading with the round
+    /// beside it, then only what is happening. The notice about commands is in
+    /// the dock.
+    fn opt_top(&self, s: &Snapshot, cx: &Context<Self>) -> Div {
+        let o = &s.optimization;
+        let over = matches!(s.run.status.as_str(), "completed" | "cancelled");
+        let sent = field(o, "stage");
+        let heading = (!over && !sent.is_empty()).then(|| {
+            line("opt-stage", stage(cx, sent))
+                .text_base()
+                .font_weight(FontWeight::SEMIBOLD)
+        });
+        let beside = |line: Div| line.text_xs().text_color(ui::muted());
+        let all = s.pick_list().is_some() && !list(&o["proposals"]).is_empty();
+        // Only building says nothing of where it happens.
+        let placed = measured_on(o) != Machine::Unknown || sent == "build";
+        let measuring = self.opt_measuring(s, cx).filter(|_| !over && placed);
+        // A count that could not be read is left out, label and all.
+        let turns = self
+            .page
+            .as_ref()
+            .and_then(|p| p.service.agent_turns)
+            .map(|_| beside(self.opt_turns(cx)));
+        // Select all keeps the right of the row, however the words wrap.
+        let mut card = block().child(
+            h_flex()
+                .debug_selector(|| "opt-head".into())
+                .items_start()
+                .gap_3()
+                .min_w_0()
+                .child(
+                    h_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .flex_wrap()
+                        .items_baseline()
+                        .gap_x_3()
+                        .children(heading)
+                        .children(self.opt_round(s, cx).map(beside))
+                        .children(turns),
+                )
+                .children(all.then(|| self.choose_all_proposals(s, cx))),
+        );
+        card = card
+            .children(measuring.map(|what| line("opt-measuring", what)))
+            .children(self.opt_building(s, cx));
+        // Once the baseline is behind the run, what was measured is with it.
+        if !baselined(s) {
+            card = card.children(self.opt_measurement(s, cx));
         }
         card
     }
 
-    fn opt_baseline(&self, s: &Snapshot, cx: &Context<Self>) -> Option<Div> {
+    /// What is measured, where and under which conditions, leaving out what the
+    /// run does not say.
+    pub(in crate::features::workflows) fn opt_measurement(
+        &self,
+        s: &Snapshot,
+        cx: &Context<Self>,
+    ) -> Vec<Div> {
+        let o = &s.optimization;
+        let metric = &o["metric"];
+        let measure = !field(metric, "unit").is_empty()
+            && !field(metric, "better").is_empty()
+            && o["runs"].is_number()
+            && o["maxNoisePct"].is_number();
+        let placed = measured_on(o) != Machine::Unknown;
+        self.opt_command(s, cx)
+            .into_iter()
+            .chain(placed.then(|| self.opt_place(s, cx)))
+            .chain(measure.then(|| self.opt_metric(s, cx)))
+            .chain(self.opt_guards(s, cx))
+            .collect()
+    }
+
+    pub(in crate::features::workflows) fn opt_baseline(
+        &self,
+        s: &Snapshot,
+        cx: &Context<Self>,
+    ) -> Option<Div> {
         let o = &s.optimization;
         let units = list(&o["baseline"]["units"]);
         if units.is_empty() {
@@ -570,12 +677,20 @@ impl WorkflowsView {
         let o = &s.optimization;
         let mut card = block().gap_2();
         if s.pick_list().is_some() {
-            card = card.child(heading(cx, "workflows.optProposals"));
-            if list(&o["proposals"]).is_empty() {
+            // A session's heading already says what to choose.
+            if self.session.is_none() {
+                card = card.child(heading(cx, "workflows.optProposals"));
+            }
+            let proposals = list(&o["proposals"]);
+            if proposals.is_empty() {
                 card = card.child(text(cx, "workflows.optNoProposals"));
             }
-            for proposal in list(&o["proposals"]) {
-                card = card.child(self.opt_proposal(proposal, cx));
+            for proposal in proposals {
+                card = if self.session.is_some() {
+                    card.child(self.opt_choice(proposal, proposals, &o["metric"], cx))
+                } else {
+                    card.child(self.opt_proposal(proposal, cx))
+                };
             }
         }
         let rejected = list(&o["rejected"]);
@@ -613,17 +728,6 @@ impl WorkflowsView {
                 .min_w_0()
                 .child(format!("{}: {content}", text(cx, key)))
         };
-        // A session renders what reads as prose; a press still picks the row.
-        let said = |key: &'static str, kind: &'static str, source: &str, plain: String| {
-            let place = (kind, id.clone());
-            let document = self
-                .reader()
-                .and_then(|r| r.show(place, "", source, Look::Row, cx));
-            match document {
-                Some(document) => block().child(format!("{}:", text(cx, key))).child(document),
-                None => part(key, plain),
-            }
-        };
         let criteria = &proposal["killCriteria"];
         let mut fails = literal(field(criteria, "text"));
         if criteria["minSpeedupPct"].is_number() {
@@ -634,8 +738,7 @@ impl WorkflowsView {
             );
             fails.push_str(&format!(" ({bar})"));
         }
-        let claims = list(&proposal["findings"]);
-        let why = claims
+        let why = list(&proposal["findings"])
             .iter()
             .map(|finding| {
                 format!(
@@ -646,19 +749,6 @@ impl WorkflowsView {
             })
             .collect::<Vec<_>>()
             .join("; ");
-        let listed = claims.iter().map(|f| {
-            format!(
-                "- {} — `{}`",
-                field(f, "claim"),
-                field(f, "citation").replace('`', "")
-            )
-        });
-        // Empty keeps the joined line: no claim has a mark.
-        let claimed = if claims.iter().any(|f| is_markdown("", field(f, "claim"))) {
-            listed.collect::<Vec<_>>().join("\n")
-        } else {
-            String::new()
-        };
         let selector = format!("opt-proposal-{id}");
         let mark = format!("opt-picked-{id}");
         let element = SharedString::from(selector.clone());
@@ -678,35 +768,135 @@ impl WorkflowsView {
                     .min_w_0()
                     .gap_1()
                     .child(div().font_weight(FontWeight::BOLD).child(name))
-                    .child(said(
+                    .child(part(
                         "workflows.optWhat",
-                        "opt-mechanism",
-                        field(proposal, "mechanism"),
                         literal(field(proposal, "mechanism")),
                     ))
-                    .child(said("workflows.optWhy", "opt-why", &claimed, why))
+                    .child(part("workflows.optWhy", why))
                     .child(part(
                         "workflows.optGain",
                         literal(field(proposal, "predictedGain")),
                     ))
                     .child(part("workflows.optFiles", names(&proposal["files"])))
-                    .child(said(
-                        "workflows.optFail",
-                        "opt-fail",
-                        field(criteria, "text"),
-                        fails,
-                    )),
+                    .child(part("workflows.optFail", fails)),
             )
             .on_click(cx.listener(move |view, event: &ClickEvent, _, cx| {
-                if event.click_count() <= 1 && !view.sending {
-                    if !view.optimization.picked.remove(&id) {
-                        view.optimization.picked.insert(id.clone());
-                    }
-                    view.optimization.confirm_none = false;
+                if event.click_count() <= 1 {
+                    view.tick_proposal(&id);
                     cx.notify();
                 }
             }))
             .test_support()
+    }
+
+    fn tick_proposal(&mut self, id: &str) {
+        if !self.sending {
+            if !self.optimization.picked.remove(id) {
+                self.optimization.picked.insert(id.to_owned());
+            }
+            self.optimization.confirm_none = false;
+        }
+    }
+
+    /// Every proposal of the list may be tried together.
+    fn choose_all_proposals(&self, s: &Snapshot, cx: &Context<Self>) -> ActionButton {
+        let ids: Vec<String> = list(&s.optimization["proposals"])
+            .iter()
+            .map(|p| field(p, "id").to_owned())
+            .collect();
+        let all = ids.iter().all(|id| self.optimization.picked.contains(id));
+        choose_all(
+            all,
+            move |view, _, _| {
+                if !view.sending {
+                    view.optimization.picked = if all {
+                        Default::default()
+                    } else {
+                        ids.iter().cloned().collect()
+                    };
+                    view.optimization.confirm_none = false;
+                }
+            },
+            cx,
+        )
+    }
+
+    /// One proposed change as a session's card.
+    fn opt_choice(
+        &self,
+        proposal: &Value,
+        all: &[Value],
+        metric: &Value,
+        cx: &Context<Self>,
+    ) -> Div {
+        let id = field(proposal, "id").to_owned();
+        let title = field(proposal, "title");
+        // The id only where the title does not tell the options apart.
+        let repeated = all.iter().filter(|p| p["title"] == title).count() > 1;
+        let name = match (title.is_empty(), repeated) {
+            (true, _) => literal(&id),
+            (false, true) => literal(&format!("{id} {title}")),
+            (false, false) => literal(title),
+        };
+        let selected = self.optimization.picked.contains(&id);
+        let mut choice = Choice::new(
+            format!("opt-proposal-{id}"),
+            format!("opt-picked-{id}"),
+            name,
+            selected,
+        );
+        let prose = |kind: &'static str, source: &str, look: Look| {
+            (!source.is_empty()).then(|| {
+                self.reader()
+                    .and_then(|r| r.show((kind, id.clone()), "", source, look, cx))
+                    .unwrap_or_else(|| literal(source).into_any_element())
+            })
+        };
+        choice.what = prose("opt-mechanism", field(proposal, "mechanism"), Look::Row);
+        let gain = field(proposal, "predictedGain");
+        choice.value = (!gain.is_empty()).then(|| {
+            let said = text(cx, "workflows.session.predicted");
+            (literal(gain), said, ui::success())
+        });
+        let criteria = &proposal["killCriteria"];
+        // The bar, worded as faster only where the metric is a duration.
+        let bar = criteria["minSpeedupPct"].is_number().then(|| {
+            let key = bar_key(field(metric, "unit"), field(metric, "better"));
+            fill(cx, key, &[("{n}", shown(&criteria["minSpeedupPct"]))])
+        });
+        let dropped = prose("opt-fail", field(criteria, "text"), Look::Prose);
+        if dropped.is_some() || bar.is_some() {
+            // With only a bar, it says what is kept rather than what is not.
+            let label = if dropped.is_some() {
+                "workflows.session.droppedIf"
+            } else {
+                "workflows.session.toBeKept"
+            };
+            let value = v_flex().min_w_0().children(dropped).children(bar);
+            choice
+                .facts
+                .push((text(cx, label), value.into_any_element()));
+        }
+        let files: Vec<_> = list(&proposal["files"])
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        if !files.is_empty() {
+            let label = text(cx, "workflows.optFiles");
+            choice.facts.push((label, code(files).into_any_element()));
+        }
+        let findings: Vec<&Value> = list(&proposal["findings"]).iter().collect();
+        if !findings.is_empty() {
+            let n = [("{n}", findings.len().to_string())];
+            let fold = self.detail_fold(
+                format!("evidence:{id}"),
+                fill(cx, "workflows.session.evidence", &n),
+                || self.findings_list(&id, &findings, cx),
+                cx,
+            );
+            choice.extra.push(fold.into_any_element());
+        }
+        choice_card(choice, move |view, _, _| view.tick_proposal(&id), cx)
     }
 
     pub(in crate::features::workflows) fn opt_comment(
@@ -1062,7 +1252,11 @@ impl WorkflowsView {
         card = card
             .child(self.opt_progress(s, cx))
             .children(self.opt_current(s, cx))
-            .children(self.opt_baseline(s, cx));
+            // A session keeps a measured baseline with what came before.
+            .children(
+                self.opt_baseline(s, cx)
+                    .filter(|_| self.session.is_none() || !baselined(s)),
+            );
         let comments = list(&o["feedback"]);
         if !comments.is_empty() {
             card = card.child(heading(cx, "workflows.implComments"));
@@ -1159,15 +1353,17 @@ impl WorkflowsView {
             // With nothing ticked, the main button shows what it waits for.
             if note != Note::Inline && picked == 0 && !list(&s.optimization["proposals"]).is_empty()
             {
-                let label = fill(cx, "workflows.optPickSelected", &[("{n}", "0".to_owned())]);
+                let label = text(cx, "workflows.session.tryNone");
                 row = row.child(plain("opt-pick-disabled", label).primary().disabled(true));
             }
             row = if picked > 0 {
-                let label = fill(
-                    cx,
-                    "workflows.optPickSelected",
-                    &[("{n}", picked.to_string())],
-                );
+                // A session counts the changes it will try.
+                let key = match (note, picked) {
+                    (Note::Inline, _) => "workflows.optPickSelected",
+                    (_, 1) => "workflows.session.tryOne",
+                    _ => "workflows.session.tryMany",
+                };
+                let label = fill(cx, key, &[("{n}", picked.to_string())]);
                 row.child(
                     send("opt-pick", label, "optimization.pick")
                         .when(note != Note::Open, |b| b.primary()),

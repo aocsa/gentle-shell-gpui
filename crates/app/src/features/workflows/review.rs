@@ -409,7 +409,11 @@ impl WorkflowsView {
             );
         }
         if s.gate("choose") && !self.pr.catalog.is_null() {
-            d = d.child(self.pr.choose(cx));
+            d = d.child(if self.session.is_some() {
+                self.reviewer_cards(cx)
+            } else {
+                self.pr.choose(cx)
+            });
         }
         if drafts_shown(s) {
             if local {
@@ -449,7 +453,7 @@ impl WorkflowsView {
             }
         }
         if s.gate("choose") {
-            bar = bar.child(self.pr.launch(s, cx));
+            bar = bar.child(self.pr.launch(s, self.session.is_some(), cx));
         }
         if s.gate("review") {
             bar = bar.child(self.post_bar(s, cx));

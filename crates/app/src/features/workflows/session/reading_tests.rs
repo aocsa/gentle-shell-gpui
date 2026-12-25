@@ -1,6 +1,9 @@
 //! How a session reads: outputs as documents, one look for finished steps,
 //! wording that matches the buttons, and no broken or clipped text.
 use super::*;
+
+#[path = "option_tests.rs"]
+mod options;
 use gpui_kit::{AppContext as _, MouseButton, WindowOptions, point};
 
 /// A run whose output under review is `body`.
@@ -302,14 +305,19 @@ fn picking_nothing_says_to_tick_a_change_and_keeps_the_main_button_off(cx: &mut 
     shown(cx, &["opt-pick-disabled", "opt-pick-none"]);
     assert_eq!(
         asked(&view, cx, picking.clone()).1.as_deref(),
-        Some("Tick at least one change to try it.")
+        Some("Select at least one change above.")
     );
     decide(cx, "opt-pick-disabled");
     assert!(sent(&service).is_empty());
     click(cx, "opt-proposal-p1");
     shown(cx, &["opt-pick"]);
     hidden(cx, &["opt-pick-disabled"]);
-    assert_eq!(asked(&view, cx, picking).1, None);
+    assert_eq!(
+        asked(&view, cx, picking).1.as_deref(),
+        Some(
+            "Each one is built and measured against the kept commit; only measured wins are kept."
+        )
+    );
     // With no change proposed there is nothing to tick.
     let empty = optimization("picking", "pick", json!({"list":"m","proposals":[]}));
     service.borrow_mut().run = edit(empty.clone(), |run| run["seq"] = json!(7));
@@ -478,11 +486,13 @@ fn a_benchmarks_proposals_are_prose_and_their_links_tick_nothing(cx: &mut TestAp
         cx,
         &[
             "opt-mechanism-doc-p1",
-            "opt-why-doc-p1",
             "opt-fail-doc-p1",
             "opt-rejected-doc-0",
         ],
     );
+    // The claims are under the card's evidence.
+    click(cx, "detail-evidence-p1");
+    shown(cx, &["claim-doc-p1-0"]);
     let link = cx.debug_bounds("opt-mechanism-doc-p1").unwrap();
     cx.simulate_click(
         point(link.left() + px(8.), link.top() + px(10.)),
@@ -752,7 +762,7 @@ fn the_grouped_line_counts_only_what_the_run_holds(cx: &mut TestAppContext) {
         name(cx, "fold-before").as_deref(),
         Some("Before this: your goal, 2 answers and 1 research note")
     );
-    // At the first step there is only the goal: it shows as itself.
+    // At the first step there is only a one-line goal, which the title says.
     service.borrow_mut().run = edit(bare, |run| {
         run["seq"] = json!(5);
         run["attempts"] = json!({});
@@ -760,8 +770,7 @@ fn the_grouped_line_counts_only_what_the_run_holds(cx: &mut TestAppContext) {
         run["run"]["status"] = json!("running");
     });
     settle(cx);
-    shown(cx, &["session-input"]);
-    hidden(cx, &["fold-before", "fold-goal"]);
+    hidden(cx, &["session-input", "fold-before", "fold-goal"]);
 }
 
 #[gpui_kit::test]

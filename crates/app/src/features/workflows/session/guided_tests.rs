@@ -16,6 +16,11 @@ struct Service {
     events: Value,
     /// The review's comments.
     rows: Value,
+    /// Its reviewers, and its changed files as the service pages them.
+    catalog: Value,
+    context: String,
+    /// Takes fix rounds.
+    fixes: bool,
     offline: bool,
     /// Every change asked for, without its request key.
     sent: Vec<(String, Value)>,
@@ -27,6 +32,10 @@ fn serve(run: Value) -> Rc<RefCell<Service>> {
         events: json!([]),
         rows: json!([{"id":1,"revision":1,"state":"draft","severity":"major",
             "title":"Subtracts","body":"Body","roles":[],"history":[],"placement":{}}]),
+        catalog: json!({"reviewers":[{"key":"tests","label":"Reviewer: Tests",
+            "focus":"Tests"}],"exclude":[],"withheld":[]}),
+        context: "{\"files\":[]}".into(),
+        fixes: false,
         offline: false,
         sent: vec![],
     }));
@@ -65,10 +74,17 @@ fn serve(run: Value) -> Rc<RefCell<Service>> {
             }
             "comments.list" => s.rows.clone(),
             "review.coverage" => json!({"items":[],"unaccounted":[],"withheld":[]}),
-            "review.catalog" => json!({"reviewers":[{"key":"tests","label":"Reviewer: Tests",
-                "focus":"Tests"}],"exclude":[],"withheld":[]}),
+            "review.catalog" => s.catalog.clone(),
             "review.preview" => json!({"turns":1,"maxFollowing":2,"sections":[]}),
-            "runs.context" => json!({"text":"{\"files\":[]}","next":null}),
+            "runs.context" => json!({"text":s.context,"next":null}),
+            // The probes of a service that takes fix rounds.
+            "implementation.diff" if s.fixes && params["id"].is_null() => json!({}),
+            "implementation.create" if s.fixes && params["review"] == "" => {
+                #[cfg(unix)]
+                return Err(Error::Service("Expected a request key".into()));
+                #[cfg(not(unix))]
+                return Err(Error::Invalid);
+            }
             "review.payload" => json!({"target":{"repo":"a/b","number":1},"viewer":"me",
                 "event":params["event"],"marker":"m","body":"m","hash":"h","comments":[]}),
             _ => return Err(Error::Invalid),

@@ -108,6 +108,16 @@ pub fn timed(unit: &str, better: &str) -> bool {
         )
 }
 
+/// How the bar a change must clear is worded, as a catalog key: only a
+/// duration that should drop can be asked to be faster.
+pub fn bar_key(unit: &str, better: &str) -> &'static str {
+    if timed(unit, better) {
+        "workflows.session.barFaster"
+    } else {
+        "workflows.session.barImprove"
+    }
+}
+
 /// A unit's difference as its size and what it may be called. As in `gw show`,
 /// a positive `diffPct` is an improvement, whichever way the metric goes. Only
 /// a measured difference is worded as one.
