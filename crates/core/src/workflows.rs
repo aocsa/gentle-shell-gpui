@@ -1,4 +1,7 @@
 //! Local workflow service v1.
+pub mod bridge;
+#[cfg(test)]
+mod bridge_tests;
 pub mod fix;
 #[cfg(test)]
 mod fix_tests;
