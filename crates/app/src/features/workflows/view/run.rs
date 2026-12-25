@@ -66,7 +66,9 @@ impl WorkflowsView {
                     )
                     .child(status(&s.run.status, Some(s), None, cx)),
             )
-            .child(self.progress(s, events, cx));
+            .when(s.implementation.is_null(), |header| {
+                header.child(self.progress(s, events, cx))
+            });
         let mut now = v_flex()
             .gap_2()
             .min_w_0()
@@ -103,14 +105,17 @@ impl WorkflowsView {
                 },
             )
             .children(s.retry_reason.as_deref().map(literal));
-        if let Some(reason) = &s.reason {
+        if let Some(reason) = s.reason.as_ref().filter(|_| s.implementation.is_null()) {
             now = now.child(format!(
                 "{}: {}",
                 text(cx, "workflows.stopped"),
                 literal(reason)
             ));
         }
-        if s.run.status == "waiting_approval" && s.run.template.repository != "pull-request" {
+        if s.run.status == "waiting_approval"
+            && s.run.template.repository != "pull-request"
+            && s.implementation.is_null()
+        {
             if s.current().is_some_and(|n| n.r#type == "loop") {
                 now = now.child(text(cx, "workflows.exhausted"));
             } else if self.planning.fields.is_empty() && s.publication.is_none() {
@@ -151,6 +156,9 @@ impl WorkflowsView {
             now = now.child(self.review_card(s, cx));
         }
         now = self.publication(now, s, cx);
+        if !s.implementation.is_null() {
+            now = now.child(self.implementation_card(s, cx));
+        }
         let mut results = self.proposal(v_flex().min_w_0().gap_2(), s, cx);
         if !s.run.template.planning {
             results = self.drafts(results, s);
@@ -224,7 +232,9 @@ impl WorkflowsView {
         if let Some(repo) = &s.run.repository {
             card = card.child(literal(&repo.root));
             let mut summary = format!("{} · {:.12}", repo.branch, repo.head);
-            if s.run.template.repository == "read" {
+            if !s.implementation.is_null() {
+                card = card.child(text(cx, "workflows.implPinned"));
+            } else if s.run.template.repository == "read" {
                 card = card.child(text(cx, "workflows.readOnly"));
             } else {
                 summary.push_str(&format!(

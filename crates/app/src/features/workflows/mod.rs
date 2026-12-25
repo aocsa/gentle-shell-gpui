@@ -8,8 +8,10 @@ use std::time::Duration;
 
 use gentle_core::workflows::Ticket;
 
+mod diff;
 mod editor;
 mod form;
+mod implementation;
 mod planning;
 mod review;
 mod view;
@@ -20,10 +22,15 @@ struct Page {
     template: Template,
     runs: Vec<Summary>,
     detail: Option<(Snapshot, Vec<Event>)>,
+    service: implementation::Service,
 }
 
 impl Page {
-    fn load(choice: Option<Revision>, selected: Option<String>) -> Result<Self, Error> {
+    fn load(
+        choice: Option<Revision>,
+        selected: Option<String>,
+        turns: Option<implementation::Turns>,
+    ) -> Result<Self, Error> {
         let mut catalog: Vec<Revision> = call("templates.catalog", json!({}))?;
         let revision = choice
             .or_else(|| catalog.first().cloned())
@@ -45,12 +52,14 @@ impl Page {
         } else {
             None
         };
+        let service = implementation::Service::load(detail.as_ref().map(|(s, _)| s), turns);
         Ok(Self {
             catalog,
             revision,
             template,
             runs,
             detail,
+            service,
         })
     }
 }
@@ -61,6 +70,13 @@ struct Request {
 }
 
 impl Request {
+    fn creates(&self) -> bool {
+        matches!(
+            self.method.as_str(),
+            "runs.create" | "implementation.create"
+        )
+    }
+
     fn new(action: &str, mut params: Value) -> Self {
         use std::hash::{BuildHasher, RandomState};
         use std::sync::atomic::{AtomicU64, Ordering};
@@ -71,6 +87,7 @@ impl Request {
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
         let method = if action.starts_with("runs.")
+            || action.starts_with("implementation.")
             || action.starts_with("review.")
             || action.starts_with("comments.")
             || action == "answers.submit"
@@ -90,6 +107,7 @@ impl Request {
 pub struct WorkflowsView {
     pr: review::Review,
     planning: planning::Planning,
+    implementation: implementation::Implementation,
     workspace: String,
     forms: std::collections::BTreeMap<(String, u64), form::Form>,
     body_scroll: ScrollHandle,
@@ -137,6 +155,7 @@ impl WorkflowsView {
         Self {
             pr: Default::default(),
             planning: Default::default(),
+            implementation: Default::default(),
             workspace,
             forms: Default::default(),
             body_scroll: ScrollHandle::new(),
@@ -173,10 +192,11 @@ impl WorkflowsView {
         let generation = self.generation;
         let choice = self.choice.clone();
         let selected = self.selected.clone();
+        let turns = self.page.as_ref().and_then(|p| p.service.turns.clone());
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move { Page::load(choice, selected) })
+                .spawn(async move { Page::load(choice, selected, turns) })
                 .await;
             _ = this.update(cx, |view, cx| {
                 view.refreshing = false;
@@ -229,6 +249,7 @@ impl WorkflowsView {
         let ticket = page.detail.as_ref().and_then(|(s, _)| {
             s.ticket()
                 .or_else(|| s.post_ticket(&self.pr.payload, self.pr.event))
+                .or_else(|| s.offer())
         });
         if self
             .review
@@ -273,6 +294,12 @@ impl WorkflowsView {
         {
             return None;
         }
+        if request.method.starts_with("implementation.")
+            && request.method != "implementation.create"
+            && !self.implementation_current(&request, retry)
+        {
+            return None;
+        }
         self.pr.invalidate();
         // A transport retry keeps its key, but never replays a publication
         // against a different selection or a superseded gate.
@@ -293,7 +320,7 @@ impl WorkflowsView {
         }
         self.generation += 1;
         self.queue_preview(None);
-        self.creating = request.method == "runs.create";
+        self.creating = request.creates();
         self.sending = true;
         self.failure = None;
         Some(request)
@@ -310,7 +337,7 @@ impl WorkflowsView {
         self.sending = false;
         match result {
             Ok(snapshot) => {
-                if request.method == "runs.create"
+                if request.creates()
                     && request.params["goal"] == self.goal.read(cx).value().to_string()
                 {
                     self.goal.update(cx, |s, cx| s.set_value("", window, cx));
@@ -321,7 +348,14 @@ impl WorkflowsView {
                 if matches!(request.method.as_str(), "comments.edit" | "comments.add") {
                     self.pr.editing = None;
                 }
-                self.reveal_detail = request.method == "runs.create";
+                if matches!(
+                    request.method.as_str(),
+                    "implementation.send_back" | "implementation.retry"
+                ) && let Some(comment) = &self.implementation.comment
+                {
+                    comment.update(cx, |s, cx| s.set_value("", window, cx));
+                }
+                self.reveal_detail = request.creates();
                 if self.reveal_detail {
                     self.launcher_open = false;
                 }

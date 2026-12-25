@@ -1,4 +1,7 @@
 //! Local workflow service v1.
+pub mod implementation;
+#[cfg(test)]
+mod implementation_tests;
 mod planning;
 #[cfg(test)]
 mod planning_tests;
@@ -68,6 +71,9 @@ pub struct Template {
     pub repository: Value,
     #[serde(default)]
     pub planning: bool,
+    /// Set on the closed Implementation graph. Loose, so unknown shapes load.
+    #[serde(default)]
+    pub implementation: Value,
     pub entry: String,
     pub nodes: Vec<Node>,
     pub limits: Limits,
@@ -182,6 +188,9 @@ pub struct Run {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Snapshot {
+    /// Public state of an Implementation run, read field by field.
+    #[serde(default)]
+    pub implementation: Value,
     #[serde(default)]
     pub pull_request: Value,
     #[serde(default)]
@@ -313,6 +322,9 @@ impl Snapshot {
     }
 
     pub fn waiting_label(&self) -> &'static str {
+        if !self.implementation.is_null() {
+            return self.implementation_waiting_label();
+        }
         match self.current().map(|n| n.r#type.as_str()) {
             _ if !self.questions.is_empty() => "workflows.waitAnswers",
             Some("items") => "workflows.waitTopics",
@@ -330,6 +342,9 @@ impl Snapshot {
     }
 
     pub fn actions(&self) -> Vec<&str> {
+        if !self.implementation.is_null() {
+            return self.implementation_actions();
+        }
         let mut actions = Vec::new();
         let node = self.current();
         let kind = node.map_or("", |n| n.r#type.as_str());

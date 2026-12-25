@@ -55,9 +55,10 @@ impl WorkflowsView {
             options = options.child(
                 ActionButton::new(("template", i))
                     .small()
-                    .selected(item == &page.revision)
+                    .selected(item == &page.revision && !self.implementation.chosen)
                     .label(format!("{} · #{}", literal(&item.slug), item.version))
                     .on_click(cx.listener(move |view, _, _, cx| {
+                        view.implementation.chosen = false;
                         view.choice = Some(revision.clone());
                         view.generation += 1;
                         view.refresh(cx);
@@ -73,23 +74,32 @@ impl WorkflowsView {
             .max_by_key(|r| r.version)
             .unwrap_or(&page.revision)
             .clone();
-        options = options.child(
-            ActionButton::new("workflow-edit")
-                .small()
-                .label(text(cx, "workflows.edit"))
-                .disabled(
-                    self.sending
-                        || self.failure.is_some()
-                        || self.choice.as_ref() != Some(&page.revision),
-                )
-                .on_click(cx.listener(move |v, _, window, cx| {
-                    let request = Request {
-                        method: "templates.get".into(),
-                        params: json!(latest),
-                    };
-                    v.send(Some(request), window, cx);
-                })),
-        );
+        let edit = ActionButton::new("workflow-edit")
+            .small()
+            .debug_selector(|| "workflow-edit".into())
+            .label(text(cx, "workflows.edit"))
+            .disabled(
+                self.sending
+                    || self.failure.is_some()
+                    || self.choice.as_ref() != Some(&page.revision),
+            )
+            .on_click(cx.listener(move |v, _, window, cx| {
+                let request = Request {
+                    method: "templates.get".into(),
+                    params: json!(latest),
+                };
+                v.send(Some(request), window, cx);
+            }));
+        // The built-in Implementation graph is not a template of the catalog.
+        if !(self.implementation.chosen && page.service.implementation) {
+            options = options.child(edit);
+        }
+        if page.service.implementation {
+            options = options.child(self.implementation_option(cx));
+        }
+        if self.implementing(page) {
+            return self.implementation_launcher(page, options, cx);
+        }
         let phases = page.template.main_path().join(" → ");
         let form = &self.forms[&page.form_key()];
         let pull = page.template.repository == "pull-request";
@@ -417,6 +427,9 @@ impl WorkflowsView {
                     .child(message(error, cx)),
             );
         }
+        if !s.implementation.is_null() {
+            bar = bar.child(self.implementation_bar(s, cx));
+        }
         if self.pending.is_some()
             && let Some(p) = &s.publication
         {
@@ -515,6 +528,7 @@ impl Render for WorkflowsView {
                         }),
                 );
         }
+        self.prepare_implementation_launcher(window, cx);
         if let Some(page) = &self.page {
             self.forms
                 .entry(page.form_key())
@@ -617,13 +631,15 @@ impl Render for WorkflowsView {
                         .planning
                         .fields
                         .iter()
-                        .any(|(f, _)| f.read(cx).focus_handle(cx).is_focused(window));
+                        .any(|(f, _)| f.read(cx).focus_handle(cx).is_focused(window))
+                    || self.implementation.typing(window, cx);
                 let reveal_now = changed
                     && !typing
                     && !self.reveal_detail
                     && matches!(run.status.as_str(), "waiting_approval" | "paused");
                 self.pr.prepare(snapshot, window, cx);
                 self.planning.prepare(snapshot, window, cx);
+                self.implementation.prepare(snapshot, window, cx);
                 let drafts = if snapshot.run.template.repository == "pull-request" {
                     Default::default()
                 } else {
@@ -690,6 +706,10 @@ mod tests {
         include!("review_tests.rs");
     }
 
+    mod implementation_tests {
+        include!("implementation_tests.rs");
+    }
+
     #[gpui_kit::test]
     fn held_post_only_reconciles_or_cancels(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);
@@ -734,6 +754,7 @@ mod tests {
             template: serde_json::from_value(template).unwrap(),
             runs: vec![],
             detail: Some((snapshot, vec![])),
+            service: Default::default(),
         });
         view.choice = view.page.as_ref().map(|p| p.revision.clone());
         view

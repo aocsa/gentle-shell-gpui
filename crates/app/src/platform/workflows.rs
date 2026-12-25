@@ -16,12 +16,48 @@ pub enum Error {
     Service(String),
 }
 
-#[cfg(not(unix))]
+/// Unit tests never reach a service on this machine: they script its replies.
+#[cfg(test)]
+pub fn call<T: serde::de::DeserializeOwned>(method: &str, params: Value) -> Result<T, Error> {
+    serde_json::from_value(fake::answer(method, &params)?).map_err(|_| Error::Invalid)
+}
+
+#[cfg(test)]
+pub mod fake {
+    use super::{Error, Value};
+    use std::cell::RefCell;
+
+    type Service = Box<dyn FnMut(&str, &Value) -> Result<Value, Error>>;
+    thread_local!(static SERVICE: RefCell<Option<Service>> = const { RefCell::new(None) });
+
+    pub fn set(service: impl FnMut(&str, &Value) -> Result<Value, Error> + 'static) {
+        SERVICE.set(Some(Box::new(service)));
+    }
+
+    pub(super) fn answer(method: &str, params: &Value) -> Result<Value, Error> {
+        SERVICE.with_borrow_mut(|service| match service {
+            Some(service) => service(method, params),
+            None => Err(Error::Invalid),
+        })
+    }
+}
+
+/// Older services answer every `implementation.*` method with "unknown method".
+pub fn offers_implementation() -> bool {
+    match call::<Value>("implementation.diff", serde_json::json!({})) {
+        Ok(_) => true,
+        #[cfg(unix)]
+        Err(Error::Service(message)) => message != "unknown method",
+        Err(_) => false,
+    }
+}
+
+#[cfg(all(not(unix), not(test)))]
 pub fn call<T>(_: &str, _: Value) -> Result<T, Error> {
     Err(Error::Unsupported)
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, not(test)))]
 pub fn call<T: serde::de::DeserializeOwned>(method: &str, params: Value) -> Result<T, Error> {
     let home = std::env::var_os("GENTLE_WORKFLOWS_HOME")
         .map(std::path::PathBuf::from)
@@ -53,6 +89,15 @@ mod unix {
         }
     }
 
+    /// Creating an Implementation run reads the whole commit before it answers.
+    fn patience(method: &str) -> Duration {
+        Duration::from_secs(if method == "implementation.create" {
+            190
+        } else {
+            15
+        })
+    }
+
     pub(super) fn send(home: &Path, method: &str, params: Value) -> Result<Value, Error> {
         static ID: AtomicU64 = AtomicU64::new(1);
         let id = ID.fetch_add(1, Ordering::Relaxed);
@@ -73,7 +118,7 @@ mod unix {
             return Err(Error::Unsafe);
         }
         let mut stream = UnixStream::connect(path)?;
-        let timeout = Some(Duration::from_secs(15));
+        let timeout = Some(patience(method));
         stream.set_write_timeout(timeout)?;
         stream.set_read_timeout(timeout)?;
         stream.write_all(line.as_bytes())?;
@@ -104,6 +149,14 @@ mod unix {
     mod tests {
         use super::*;
         use std::os::unix::{fs::PermissionsExt, net::UnixListener};
+
+        #[test]
+        fn only_creating_an_implementation_waits_long() {
+            assert_eq!(patience("implementation.create").as_secs(), 190);
+            for method in ["runs.get", "implementation.approve", "runs.create"] {
+                assert_eq!(patience(method).as_secs(), 15, "{method}");
+            }
+        }
 
         #[test]
         fn private_socket_checks_framing_id_and_version() {

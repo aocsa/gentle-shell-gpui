@@ -1,0 +1,684 @@
+//! One Implementation run: progress, the offer, questions and where the work is.
+use super::super::diff::{diff_rows, mono};
+use super::*;
+
+/// Diff lines drawn at once.
+const LINES: usize = 300;
+
+/// Replace `{name}` placeholders of a catalog text.
+fn fill(cx: &App, key: &'static str, values: &[(&str, String)]) -> String {
+    values
+        .iter()
+        .fold(text(cx, key), |out, (name, value)| out.replace(name, value))
+}
+
+fn line(selector: impl Into<String>, content: String) -> Div {
+    let selector = selector.into();
+    div().min_w_0().debug_selector(|| selector).child(content)
+}
+
+fn heading(cx: &App, key: &'static str) -> Div {
+    ui::section_label(text(cx, key))
+}
+
+fn count(value: &Value) -> u64 {
+    value.as_u64().unwrap_or(0)
+}
+
+fn stage(cx: &App, stage: &str) -> String {
+    let key = match stage {
+        "breakdown" => "workflows.implStageBreakdown",
+        "work" => "workflows.implStageWork",
+        "merge" => "workflows.implStageMerge",
+        "check" => "workflows.implStageCheck",
+        "review" => "workflows.implStageReview",
+        "approval" => "workflows.implStageApproval",
+        "advance" => "workflows.implStageAdvance",
+        "" => "workflows.implUnknown",
+        _ => return literal(stage),
+    };
+    text(cx, key)
+}
+
+fn task_state(cx: &App, state: TaskState) -> String {
+    let key = match state {
+        TaskState::NotStarted => "workflows.implNotStarted",
+        TaskState::Implementing => "workflows.implImplementing",
+        TaskState::WritingTests => "workflows.implWritingTests",
+        TaskState::WaitingImplement => "workflows.implWaitImplement",
+        TaskState::WaitingTests => "workflows.implWaitTests",
+        TaskState::Done => "workflows.implTaskDone",
+        TaskState::Merged => "workflows.implMerged",
+        TaskState::Other(step) if !step.is_empty() => return literal(&step),
+        TaskState::Other(_) => "workflows.implUnknown",
+    };
+    text(cx, key)
+}
+
+fn result_label(cx: &App, result: &Value) -> Div {
+    let (label, color) = if passed(result) {
+        (text(cx, "workflows.implPassed"), ui::success())
+    } else {
+        let why = match (result["stopped"].as_str(), result["code"].as_i64()) {
+            (Some(why), _) => literal(why),
+            (None, Some(code)) => fill(cx, "workflows.implExit", &[("{n}", code.to_string())]),
+            _ => text(cx, "workflows.implNoResult"),
+        };
+        (
+            format!("{} · {why}", text(cx, "workflows.implFailed")),
+            ui::danger(),
+        )
+    };
+    div().text_color(color).child(label)
+}
+
+impl WorkflowsView {
+    pub(in crate::features::workflows) fn implementation_card(
+        &self,
+        s: &Snapshot,
+        cx: &Context<Self>,
+    ) -> Div {
+        let i = &s.implementation;
+        let mut card = v_flex().gap_2().min_w_0();
+        let phases = list(&i["phases"]);
+        if let Some(index) = i["phase"].as_u64()
+            && let Some(phase) = phases.get(index as usize)
+        {
+            let position = fill(
+                cx,
+                "workflows.implPhase",
+                &[
+                    ("{x}", (index + 1).to_string()),
+                    ("{y}", phases.len().to_string()),
+                ],
+            );
+            card = card.child(
+                line(
+                    "impl-phase",
+                    format!("{position}: {}", literal(field(phase, "title"))),
+                )
+                .font_weight(FontWeight::SEMIBOLD),
+            );
+        }
+        if !matches!(s.run.status.as_str(), "completed" | "cancelled") {
+            card = card.child(line(
+                "impl-stage",
+                format!(
+                    "{}: {}",
+                    text(cx, "workflows.implStage"),
+                    stage(cx, field(i, "stage"))
+                ),
+            ));
+        }
+        if count(&i["round"]) > 0 {
+            card = card.child(line(
+                "impl-round",
+                fill(
+                    cx,
+                    "workflows.implRound",
+                    &[
+                        ("{n}", count(&i["round"]).to_string()),
+                        ("{m}", count(&i["roundLimit"]).to_string()),
+                    ],
+                ),
+            ));
+        }
+        let turns = self
+            .page
+            .as_ref()
+            .and_then(|p| p.service.turns.as_ref())
+            .filter(|t| t.id == s.id);
+        let mut used = match turns {
+            Some(turns) => fill(
+                cx,
+                "workflows.implTurns",
+                &[("{n}", turns.count.to_string())],
+            ),
+            None => text(cx, "workflows.implTurnsUnknown"),
+        };
+        let running = s.running_agents();
+        if running > 0 {
+            let more = fill(cx, "workflows.implRunning", &[("{n}", running.to_string())]);
+            used.push_str(&format!(" (+{more})"));
+        }
+        card = card.child(
+            line("impl-turns", used)
+                .text_size(rems(1.15))
+                .font_weight(FontWeight::BOLD),
+        );
+        if count(&i["roundLimit"]) > 0 {
+            card = card.child(
+                line(
+                    "impl-limits",
+                    fill(
+                        cx,
+                        "workflows.implLimits",
+                        &[("{n}", count(&i["roundLimit"]).to_string())],
+                    ),
+                )
+                .text_xs()
+                .text_color(ui::muted()),
+            );
+        }
+        if let Some(problem) = i["problem"].as_str() {
+            card = card.child(div().text_color(ui::warning()).child(format!(
+                "{}: {}",
+                text(cx, "workflows.implProblem"),
+                literal(problem)
+            )));
+        }
+        card = self.implementation_tasks(card, s, cx);
+        for merge in list(&i["merges"]) {
+            let refused = &merge["refused"];
+            if refused.is_object() {
+                card = card.child(div().text_color(ui::warning()).child(format!(
+                    "{}: {} {} · {}",
+                    text(cx, "workflows.implRefused"),
+                    literal(field(refused, "task")),
+                    literal(field(refused, "path")),
+                    literal(field(refused, "reason"))
+                )));
+            }
+        }
+        // With an offer, its own results are shown in the offer.
+        if s.offer().is_none() {
+            card = self.implementation_results(card, s, list(&i["results"]), cx);
+        }
+        card = implementation_findings(card, s, cx);
+        let comments = list(&i["feedback"]);
+        if !comments.is_empty() {
+            card = card.child(heading(cx, "workflows.implComments"));
+            for comment in comments.iter().filter_map(Value::as_str) {
+                card = card.child(literal(comment));
+            }
+        }
+        let approvals = list(&i["approvals"]);
+        if !approvals.is_empty() {
+            card = card.child(heading(cx, "workflows.implApproved"));
+            for approval in approvals {
+                card = card.child(format!(
+                    "✓ {} · {:.12}",
+                    literal(field(approval, "phase")),
+                    literal(field(approval, "commit"))
+                ));
+            }
+        }
+        if s.offer().is_some() {
+            card = card.child(self.implementation_offer(s, cx));
+        }
+        if let Some(question) = s.question() {
+            let mut asked = v_flex()
+                .gap_2()
+                .min_w_0()
+                .debug_selector(|| "impl-question".into())
+                .child(
+                    div()
+                        .text_color(ui::warning())
+                        .child(text(cx, "workflows.implQuestion")),
+                )
+                .child(literal(&question.reason));
+            if question.kind != "service" {
+                asked = asked.child(self.comment_box("workflows.implRetryHint", cx));
+            }
+            card = card.child(asked);
+        }
+        self.implementation_branch(card, s, cx)
+    }
+
+    fn comment_box(&self, key: &'static str, cx: &Context<Self>) -> Div {
+        let label = text(cx, key);
+        v_flex().gap_1().min_w_0().child(label.clone()).when_some(
+            self.implementation.comment.as_ref(),
+            |column, state| {
+                column.child(
+                    div()
+                        .id("impl-comment")
+                        .aria_label(label)
+                        .debug_selector(|| "impl-comment".into())
+                        .min_w_0()
+                        .child(Textarea::new(state).w_full()),
+                )
+            },
+        )
+    }
+
+    fn implementation_tasks(&self, mut card: Div, s: &Snapshot, cx: &Context<Self>) -> Div {
+        let tasks = list(&s.implementation["tasks"]);
+        if tasks.is_empty() {
+            return card;
+        }
+        card = card.child(heading(cx, "workflows.implTasks"));
+        for (n, task) in tasks.iter().enumerate() {
+            let id = field(task, "id");
+            card = card.child(line(
+                format!("impl-task-{n}"),
+                format!(
+                    "{}: {} · {}",
+                    literal(id),
+                    literal(field(task, "title")),
+                    task_state(cx, s.task_state(id))
+                ),
+            ));
+        }
+        let repair = "@integration";
+        if list(&s.implementation["units"])
+            .iter()
+            .any(|u| u["task"] == repair)
+        {
+            card = card.child(format!(
+                "{} · {}",
+                text(cx, "workflows.implRepair"),
+                task_state(cx, s.task_state(repair))
+            ));
+        }
+        card
+    }
+
+    fn implementation_results(
+        &self,
+        mut card: Div,
+        s: &Snapshot,
+        results: &[Value],
+        cx: &Context<Self>,
+    ) -> Div {
+        let missing = if s.offer().is_some() {
+            s.missing_checks()
+        } else {
+            Vec::new()
+        };
+        if results.is_empty() && missing.is_empty() {
+            return card;
+        }
+        card = card.child(heading(cx, "workflows.implResults"));
+        for (n, result) in results.iter().enumerate() {
+            let name = field(result, "name");
+            let open = self.implementation.open.contains(&n);
+            let output = field(result, "output");
+            let mut row = v_flex()
+                .gap_1()
+                .min_w_0()
+                .debug_selector(move || format!("impl-check-{n}"))
+                .child(
+                    div()
+                        .min_w_0()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(literal(name)),
+                )
+                .child(mono().child(literal(&s.command_line(name))))
+                .child(result_label(cx, result));
+            if !output.trim().is_empty() {
+                let label = text(
+                    cx,
+                    if open {
+                        "workflows.implHideOutput"
+                    } else {
+                        "workflows.implShowOutput"
+                    },
+                );
+                row = row.child(
+                    h_flex().child(
+                        ActionButton::new(("impl-show-output", n))
+                            .small()
+                            .ghost()
+                            .debug_selector(move || format!("impl-show-output-{n}"))
+                            .label(label)
+                            .on_click(cx.listener(move |view, _, _, cx| {
+                                let open = &mut view.implementation.open;
+                                if !open.remove(&n) {
+                                    open.insert(n);
+                                }
+                                cx.notify();
+                            })),
+                    ),
+                );
+                if open {
+                    let mut well = ui::well_box().p_2().min_w_0();
+                    for output_line in output.lines() {
+                        well = well.child(div().min_w_0().child(literal(output_line)));
+                    }
+                    row = row.child(well.debug_selector(move || format!("impl-output-{n}")));
+                }
+            }
+            card = card.child(row);
+        }
+        for name in missing {
+            card = card.child(
+                line(
+                    "impl-check-missing",
+                    format!(
+                        "{} · {}",
+                        literal(&name),
+                        text(cx, "workflows.implNoResult")
+                    ),
+                )
+                .text_color(ui::danger()),
+            );
+        }
+        card
+    }
+
+    fn implementation_offer(&self, s: &Snapshot, cx: &Context<Self>) -> Div {
+        let offer = &s.implementation["offer"];
+        let ticket = s.offer();
+        let mut card = ui::card()
+            .relative()
+            .debug_selector(|| "impl-offer".into())
+            .p_3()
+            .gap_2()
+            .min_w_0()
+            .child(heading(cx, "workflows.implOffer"))
+            .when(ticket.is_some() && self.review == ticket, |card| {
+                card.child(self.reveal(ticket.clone(), cx))
+            })
+            .child(line(
+                "impl-commit",
+                format!(
+                    "{}: {}",
+                    text(cx, "workflows.implCommit"),
+                    literal(field(offer, "commit"))
+                ),
+            ));
+        if s.approvable().is_none() {
+            card = card.child(
+                line(
+                    "impl-cannot-approve",
+                    text(cx, "workflows.implCannotApprove"),
+                )
+                .text_color(ui::danger()),
+            );
+        }
+        card = match s.left_out() {
+            Some(commits) if commits.is_empty() => {
+                card.child(line("impl-omits-none", text(cx, "workflows.implOmitsNone")))
+            }
+            Some(commits) => {
+                let mut warning = v_flex()
+                    .gap_1()
+                    .min_w_0()
+                    .p_2()
+                    .rounded_md()
+                    .bg(ui::warning().opacity(0.12))
+                    .text_color(ui::warning())
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .debug_selector(|| "impl-omits".into())
+                    .child(text(cx, "workflows.implOmits"));
+                for (commit, phase) in commits {
+                    let what = match phase {
+                        Some(phase) => fill(
+                            cx,
+                            "workflows.implOmitApproved",
+                            &[("{phase}", literal(&phase))],
+                        ),
+                        None => text(cx, "workflows.implOmitMerged"),
+                    };
+                    warning = warning.child(format!("{} · {what}", literal(&commit)));
+                }
+                card.child(warning)
+            }
+            None => card.child(
+                div()
+                    .text_color(ui::warning())
+                    .child(text(cx, "workflows.implOmitsUnknown")),
+            ),
+        };
+        card = self.implementation_results(card, s, list(&offer["results"]), cx);
+        let (files, cut) = s.unmerged_files();
+        if !files.is_empty() || cut {
+            let mut warning = v_flex()
+                .gap_1()
+                .min_w_0()
+                .text_color(ui::warning())
+                .debug_selector(|| "impl-unmerged".into())
+                .child(text(cx, "workflows.implUnmerged"));
+            for (path, task, ignored) in files {
+                let why = text(
+                    cx,
+                    if ignored {
+                        "workflows.implIgnored"
+                    } else {
+                        "workflows.implOutOfScope"
+                    },
+                );
+                warning = warning.child(format!("{} · {} · {why}", literal(&path), literal(&task)));
+            }
+            if cut {
+                warning = warning.child(text(cx, "workflows.implCut"));
+            }
+            card = card.child(warning);
+        }
+        self.implementation_diff(card.child(heading(cx, "workflows.implDiff")), cx)
+            .child(self.comment_box("workflows.implSendBackHint", cx))
+    }
+
+    fn implementation_diff(&self, card: Div, cx: &Context<Self>) -> Div {
+        match &self.implementation.diff.text {
+            None => card.child(text(cx, "workflows.implDiffLoading")),
+            Some(Err(error)) => card
+                .child(line("impl-diff-error", view::message(error, cx)).text_color(ui::danger()))
+                .child(
+                    h_flex().child(
+                        ActionButton::new("impl-diff-retry")
+                            .small()
+                            .debug_selector(|| "impl-diff-retry".into())
+                            .label(text(cx, "workflows.again"))
+                            .on_click(cx.listener(|view, _, _, cx| {
+                                // What was read anew has to be reviewed anew.
+                                view.queue_preview(None);
+                                let key = view.implementation.diff.key.clone();
+                                view.implementation.load_diff(key, cx);
+                                cx.notify();
+                            })),
+                    ),
+                ),
+            Some(Ok((diff, truncated))) => {
+                let pages = diff.lines().count().div_ceil(LINES).max(1);
+                let page = self.implementation.diff.page.min(pages - 1);
+                let turn = |id: &'static str, key, to: usize, disabled| {
+                    ActionButton::new(id)
+                        .small()
+                        .debug_selector(move || id.into())
+                        .label(text(cx, key))
+                        .disabled(disabled)
+                        .on_click(cx.listener(move |view, _, _, cx| {
+                            view.implementation.diff.page = to;
+                            cx.notify();
+                        }))
+                };
+                card.child(
+                    diff_rows(diff.lines().skip(page * LINES).take(LINES))
+                        .debug_selector(|| "impl-diff".into()),
+                )
+                .when(pages > 1, |card| {
+                    card.child(
+                        h_flex()
+                            .flex_wrap()
+                            .gap_2()
+                            .child(turn(
+                                "impl-diff-prev",
+                                "workflows.prevPage",
+                                page.saturating_sub(1),
+                                page == 0,
+                            ))
+                            .child(format!("{} / {pages}", page + 1))
+                            .child(turn(
+                                "impl-diff-next",
+                                "workflows.nextPage",
+                                page + 1,
+                                page + 1 >= pages,
+                            )),
+                    )
+                })
+                .when(*truncated, |card| {
+                    card.child(
+                        div()
+                            .text_color(ui::warning())
+                            .child(text(cx, "workflows.implDiffCut")),
+                    )
+                })
+            }
+        }
+    }
+
+    fn implementation_branch(&self, mut card: Div, s: &Snapshot, cx: &Context<Self>) -> Div {
+        let i = &s.implementation;
+        let branch = literal(field(i, "branch"));
+        // The branch exists only once something was approved and delivered.
+        if branch.is_empty() || s.run.status != "completed" && list(&i["approvals"]).is_empty() {
+            return card;
+        }
+        let command = format!("git log -p {branch}");
+        card = card
+            .child(line(
+                "impl-branch",
+                fill(cx, "workflows.implBranch", &[("{branch}", branch)]),
+            ))
+            .child(text(cx, "workflows.implLook"))
+            .child(mono().child(command.clone()));
+        card.child(
+            h_flex().child(
+                ActionButton::new("impl-copy")
+                    .small()
+                    .debug_selector(|| "impl-copy".into())
+                    .label(text(cx, "workflows.implCopy"))
+                    .on_click(move |_, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(command.clone()))
+                    }),
+            ),
+        )
+    }
+
+    /// The decisions the run is waiting for, kept in the footer.
+    pub(in crate::features::workflows) fn implementation_bar(
+        &self,
+        s: &Snapshot,
+        cx: &Context<Self>,
+    ) -> Div {
+        let mut bar = v_flex().gap_1().min_w_0();
+        let mut row = h_flex().flex_wrap().gap_2();
+        let idle = !self.sending && self.failure.is_none() && self.poll_error.is_none();
+        let send = |id: &'static str, label: String, method: &'static str| {
+            let ready = idle && self.decision(method, cx).is_some();
+            let shown = s.offer();
+            let asked = s.question();
+            ActionButton::new(id)
+                .small()
+                .debug_selector(move || {
+                    if ready {
+                        id.into()
+                    } else {
+                        format!("{id}-disabled")
+                    }
+                })
+                .label(label)
+                .disabled(!ready)
+                .on_click(cx.listener(move |view, event: &ClickEvent, window, cx| {
+                    let current = view.page.as_ref().and_then(|p| p.detail.as_ref());
+                    // Never decide something other than what this button showed.
+                    if event.click_count() > 1
+                        || current.is_none_or(|(s, _)| s.offer() != shown || s.question() != asked)
+                    {
+                        return;
+                    }
+                    if let Some(request) = view.decision(method, cx) {
+                        view.send(Some(request), window, cx);
+                    }
+                }))
+        };
+        if let Some(ticket) = s.offer() {
+            if self.pending.as_ref() == Some(&ticket) && self.poll_error.is_none() {
+                if s.approvable().is_some() && self.implementation.diff_read(s) {
+                    let commit = format!("{:.12}", field(&s.implementation["offer"], "commit"));
+                    row = row.child(
+                        send(
+                            "impl-approve",
+                            fill(cx, "workflows.implApprove", &[("{commit}", commit)]),
+                            "implementation.approve",
+                        )
+                        .primary(),
+                    );
+                }
+                row = row
+                    .child(send(
+                        "impl-send-back",
+                        text(cx, "workflows.implSendBack"),
+                        "implementation.send_back",
+                    ))
+                    .child(
+                        ActionButton::new("impl-back")
+                            .small()
+                            .label(text(cx, "workflows.back"))
+                            .on_click(cx.listener(|view, _, _, cx| {
+                                view.queue_preview(None);
+                                cx.notify();
+                            })),
+                    );
+            } else {
+                let reading = self.implementation.diff.text.is_none();
+                row = row.child(
+                    ActionButton::new("impl-review-offer")
+                        .small()
+                        .primary()
+                        .debug_selector(|| "impl-review-offer".into())
+                        .label(text(cx, "workflows.implReviewOffer"))
+                        .disabled(!idle || reading)
+                        .on_click(cx.listener(move |view, _, _, cx| {
+                            let current = view.page.as_ref().and_then(|p| p.detail.as_ref());
+                            if current.and_then(|(s, _)| s.offer()).as_ref() == Some(&ticket) {
+                                view.queue_preview(Some(ticket.clone()));
+                                cx.notify();
+                            }
+                        })),
+                );
+            }
+        }
+        if let Some(question) = s.question() {
+            // The whole reason is in the run; the footer keeps a bounded copy.
+            bar = bar.child(
+                div()
+                    .id("impl-asked")
+                    .max_h(rems(4.))
+                    .overflow_y_scroll()
+                    .child(literal(&question.reason)),
+            );
+            row = row.child(
+                send(
+                    "impl-retry",
+                    text(cx, "workflows.implRetry"),
+                    "implementation.retry",
+                )
+                .primary(),
+            );
+        }
+        bar.when(s.offer().is_some() || s.question().is_some(), |bar| {
+            bar.child(row)
+        })
+    }
+}
+
+fn implementation_findings(mut card: Div, s: &Snapshot, cx: &App) -> Div {
+    let Some(reviews) = s.implementation["reviews"]
+        .as_object()
+        .filter(|reviews| !reviews.is_empty())
+    else {
+        return card;
+    };
+    card =
+        card.child(heading(cx, "workflows.implFindings").debug_selector(|| "impl-findings".into()));
+    for (reviewer, findings) in reviews {
+        let reviewer = literal(reviewer);
+        if list(findings).is_empty() {
+            card = card.child(format!("{reviewer}: {}", text(cx, "workflows.noFindings")));
+        }
+        for finding in list(findings) {
+            card = card.child(div().min_w_0().child(format!(
+                "{reviewer} · {} · {}\n{}\n{}: {}",
+                literal(field(finding, "severity")),
+                literal(field(finding, "where")),
+                literal(field(finding, "problem")),
+                text(cx, "workflows.fix"),
+                literal(field(finding, "fix"))
+            )));
+        }
+    }
+    card
+}

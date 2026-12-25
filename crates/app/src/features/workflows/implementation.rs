@@ -1,0 +1,540 @@
+//! Implementation runs: the launcher, what is read beside the snapshot, and
+//! the requests a person's decisions become.
+use super::*;
+use crate::platform::workflows::offers_implementation;
+use crate::shared::{button::ActionButton, language::text, ui};
+use gentle_core::workflows::{field, implementation::*, list, literal};
+use gpui_kit::component::{Selectable as _, h_flex, input::Textarea, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
+use std::collections::{BTreeMap, BTreeSet};
+
+mod run;
+
+/// Turn records counted so far; `after` is the last one seen.
+#[derive(Clone)]
+pub(super) struct Turns {
+    pub id: String,
+    pub after: u64,
+    pub count: u64,
+}
+
+impl Turns {
+    fn read(id: &str, seen: Option<Turns>) -> Result<Self, Error> {
+        let mut turns = seen.filter(|t| t.id == id).unwrap_or(Turns {
+            id: id.into(),
+            after: 0,
+            count: 0,
+        });
+        loop {
+            let page: Value = call(
+                "implementation.records",
+                json!({"id":id,"after":turns.after,"limit":200,"kind":"turn"}),
+            )?;
+            for record in page["records"].as_array().ok_or(Error::Invalid)? {
+                // Never count a record twice, whatever the service answers.
+                let n = record["n"].as_u64().filter(|n| *n > turns.after);
+                turns.after = n.ok_or(Error::Invalid)?;
+                turns.count += u64::from(record["kind"] == "turn");
+            }
+            if page["next"].is_null() {
+                return Ok(turns);
+            }
+            if page["next"].as_u64() != Some(turns.after) {
+                return Err(Error::Invalid);
+            }
+        }
+    }
+}
+
+/// What a page needs from the service beyond the snapshot.
+#[derive(Default)]
+pub(super) struct Service {
+    pub implementation: bool,
+    pub turns: Option<Turns>,
+}
+
+impl Service {
+    pub fn load(detail: Option<&Snapshot>, seen: Option<Turns>) -> Self {
+        Self {
+            implementation: offers_implementation(),
+            turns: detail
+                .filter(|s| s.implementation.is_object())
+                .and_then(|s| Turns::read(&s.id, seen).ok()),
+        }
+    }
+}
+
+pub(super) struct LaunchForm {
+    pub repository: Entity<gpui_kit::component::input::InputState>,
+    pub checks: Entity<TextareaState>,
+    pub setup: Entity<TextareaState>,
+}
+
+/// The merged diff of one offered commit.
+#[derive(Default)]
+struct Merged {
+    key: (String, String),
+    /// The text and whether the service cut it.
+    text: Option<Result<(String, bool), Error>>,
+    page: usize,
+    task: Option<Task<()>>,
+}
+
+fn read_diff(id: &str, commit: &str) -> Result<(String, bool), Error> {
+    let (mut text, mut offset) = (String::new(), 0);
+    loop {
+        let page: Value = call(
+            "implementation.diff",
+            json!({"id":id,"commit":commit,"offset":offset,"limit":524288}),
+        )?;
+        if page["commit"] != commit {
+            return Err(Error::Invalid);
+        }
+        text.push_str(page["text"].as_str().ok_or(Error::Invalid)?);
+        if page["next"].is_null() {
+            return Ok((text, page["truncated"] == true));
+        }
+        // The service cuts at 2 MiB; anything far beyond is not its answer.
+        offset = page["next"]
+            .as_u64()
+            .filter(|next| *next > offset && text.len() <= 16 << 20)
+            .ok_or(Error::Invalid)?;
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Implementation {
+    /// The built-in graph is selected in the launcher.
+    pub chosen: bool,
+    pub form: Option<LaunchForm>,
+    planning: Option<String>,
+    /// Completed runs already asked: whether each is a finished Planning run.
+    plans: BTreeMap<String, bool>,
+    plans_task: Option<Task<()>>,
+    run: String,
+    pub comment: Option<Entity<TextareaState>>,
+    question: String,
+    diff: Merged,
+    open: BTreeSet<usize>,
+}
+
+fn textarea(
+    rows: usize,
+    window: &mut Window,
+    cx: &mut Context<WorkflowsView>,
+) -> Entity<TextareaState> {
+    let field = cx.new(|cx| TextareaState::new(window, cx).auto_grow(rows, 8));
+    cx.subscribe(&field, |_, _, event: &InputEvent, cx| {
+        if matches!(event, InputEvent::Change) {
+            cx.notify();
+        }
+    })
+    .detach();
+    field
+}
+
+impl Implementation {
+    fn prepare_launcher(
+        &mut self,
+        runs: &[Summary],
+        workspace: &str,
+        window: &mut Window,
+        cx: &mut Context<WorkflowsView>,
+    ) {
+        if self.form.is_none() {
+            let repository = cx.new(|cx| {
+                gpui_kit::component::input::InputState::new(window, cx)
+                    .default_value(literal(workspace))
+            });
+            cx.subscribe(&repository, |_, _, _: &InputEvent, cx| cx.notify())
+                .detach();
+            self.form = Some(LaunchForm {
+                repository,
+                checks: textarea(2, window, cx),
+                setup: textarea(1, window, cx),
+            });
+        }
+        let unknown: Vec<String> = runs
+            .iter()
+            .filter(|r| r.status == "completed" && !self.plans.contains_key(&r.id))
+            .map(|r| r.id.clone())
+            .collect();
+        if self.plans_task.is_some() || unknown.is_empty() {
+            return;
+        }
+        self.plans_task = Some(cx.spawn(async move |this, cx| {
+            let found = cx
+                .background_executor()
+                .spawn(async move {
+                    unknown
+                        .into_iter()
+                        .filter_map(|id| {
+                            match call::<Snapshot>("runs.get", json!({"id":id})) {
+                                Ok(run) => Some((run.id == id && run.finished_planning(), id)),
+                                // A run this app cannot read is not offered.
+                                Err(Error::Invalid) => Some((false, id)),
+                                Err(_) => None,
+                            }
+                        })
+                        .map(|(planning, id)| (id, planning))
+                        .collect::<Vec<_>>()
+                })
+                .await;
+            _ = this.update(cx, |view, cx| {
+                view.implementation.plans_task = None;
+                // Only news redraws, so a failing service is asked again at the next poll.
+                if !found.is_empty() {
+                    view.implementation.plans.extend(found);
+                    cx.notify();
+                }
+            });
+        }));
+    }
+
+    /// Follow the selected run: its comment box and the offered diff.
+    pub fn prepare(&mut self, s: &Snapshot, window: &mut Window, cx: &mut Context<WorkflowsView>) {
+        if self.run != s.id {
+            self.run = s.id.clone();
+            self.comment = None;
+            self.question.clear();
+            self.diff = Merged::default();
+            self.open.clear();
+        }
+        if !s.implementation.is_object() {
+            return;
+        }
+        let comment = self.comment.get_or_insert_with(|| textarea(2, window, cx));
+        // What was written for one question does not answer the next.
+        if let Some(question) = s.question()
+            && question.id != self.question
+        {
+            if !self.question.is_empty() {
+                comment.update(cx, |field, cx| field.set_value("", window, cx));
+            }
+            self.question = question.id;
+        }
+        if s.offer().is_some() {
+            let commit = field(&s.implementation["offer"], "commit");
+            if self.diff.key.0 != s.id || self.diff.key.1 != commit {
+                self.load_diff((s.id.clone(), commit.into()), cx);
+            }
+        }
+    }
+
+    fn load_diff(&mut self, key: (String, String), cx: &mut Context<WorkflowsView>) {
+        let (id, commit) = key.clone();
+        self.diff = Merged {
+            key: key.clone(),
+            ..Default::default()
+        };
+        self.diff.task = Some(cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { read_diff(&id, &commit) })
+                .await;
+            _ = this.update(cx, |view, cx| {
+                if view.implementation.diff.key == key {
+                    view.implementation.diff.text = Some(result);
+                    cx.notify();
+                }
+            });
+        }));
+    }
+
+    /// The offered commit's diff has been read and is on screen.
+    fn diff_read(&self, s: &Snapshot) -> bool {
+        self.diff.key.0 == s.id
+            && self.diff.key.1 == field(&s.implementation["offer"], "commit")
+            && matches!(self.diff.text, Some(Ok(_)))
+    }
+
+    pub fn typing(&self, window: &Window, cx: &App) -> bool {
+        self.form.as_ref().is_some_and(|f| {
+            f.repository.read(cx).focus_handle(cx).is_focused(window)
+                || [&f.checks, &f.setup]
+                    .iter()
+                    .any(|f| f.read(cx).focus_handle(cx).is_focused(window))
+        }) || self
+            .comment
+            .as_ref()
+            .is_some_and(|c| c.read(cx).focus_handle(cx).is_focused(window))
+    }
+
+    fn comment_text(&self, cx: &App) -> String {
+        self.comment
+            .as_ref()
+            .map(|c| c.read(cx).value().to_string())
+            .unwrap_or_default()
+    }
+}
+
+impl WorkflowsView {
+    /// The launcher starts an Implementation run.
+    pub(super) fn implementing(&self, page: &Page) -> bool {
+        page.template.implementation == true
+            || self.implementation.chosen && page.service.implementation
+    }
+
+    pub(super) fn implementation_option(&self, cx: &Context<Self>) -> ActionButton {
+        ActionButton::new("workflow-implementation")
+            .small()
+            .debug_selector(|| "workflow-implementation".into())
+            .selected(self.implementation.chosen)
+            .label(text(cx, "workflows.implName"))
+            .on_click(cx.listener(|view, _, _, cx| {
+                view.implementation.chosen = true;
+                cx.notify();
+            }))
+    }
+
+    pub(super) fn prepare_implementation_launcher(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(page) = &self.page
+            && self.implementing(page)
+        {
+            self.implementation
+                .prepare_launcher(&page.runs, &self.workspace, window, cx);
+        }
+    }
+
+    /// `implementation.create` as filled in, while it can be accepted.
+    fn implementation_params(&self, page: &Page, cx: &App) -> Option<Value> {
+        let form = self.implementation.form.as_ref()?;
+        let planning = self
+            .implementation
+            .planning
+            .as_deref()
+            .filter(|id| page.runs.iter().any(|r| r.id == *id));
+        let imported = (page.template.implementation == true && !self.implementation.chosen)
+            .then_some((page.revision.slug.as_str(), page.revision.version));
+        create_params(
+            &self.goal.read(cx).value(),
+            &form.repository.read(cx).value(),
+            &form.checks.read(cx).value(),
+            &form.setup.read(cx).value(),
+            planning,
+            imported,
+        )
+    }
+
+    pub(super) fn implementation_launcher(
+        &self,
+        page: &Page,
+        options: Div,
+        cx: &Context<Self>,
+    ) -> Div {
+        let card = ui::card()
+            .gap_2()
+            .p_3()
+            .flex_none()
+            .debug_selector(|| "impl-form".into())
+            .child(ui::section_label(text(cx, "workflows.template")))
+            .child(options)
+            .child(
+                div()
+                    .text_color(ui::muted())
+                    .child(text(cx, "workflows.implAbout")),
+            )
+            .child(
+                div()
+                    .debug_selector(|| "impl-access".into())
+                    .text_color(ui::warning())
+                    .child(text(cx, "workflows.implAccess")),
+            );
+        let Some(form) = &self.implementation.form else {
+            return card;
+        };
+        let commands = |id: &'static str, key, state: &Entity<TextareaState>| {
+            let label = text(cx, key);
+            v_flex()
+                .gap_1()
+                .min_w_0()
+                .child(ui::section_label(label.clone()))
+                .child(
+                    div()
+                        .id(id)
+                        .aria_label(label)
+                        .debug_selector(move || id.into())
+                        .font_family(ui::mono())
+                        .child(Textarea::new(state).w_full()),
+                )
+        };
+        let mut plans = h_flex().flex_wrap().gap_2().child(
+            ActionButton::new("impl-plan-none")
+                .small()
+                .debug_selector(|| "impl-plan-none".into())
+                .selected(self.implementation.planning.is_none())
+                .label(text(cx, "workflows.implNoPlanning"))
+                .on_click(cx.listener(|view, _, _, cx| {
+                    view.implementation.planning = None;
+                    cx.notify();
+                })),
+        );
+        let finished = page
+            .runs
+            .iter()
+            .filter(|r| self.implementation.plans.get(&r.id) == Some(&true));
+        for (i, run) in finished.enumerate() {
+            let id = run.id.clone();
+            let goal = literal(run.goal.lines().next().unwrap_or_default());
+            let label = if goal.chars().count() > 40 {
+                format!("{}…", goal.chars().take(40).collect::<String>())
+            } else {
+                goal
+            };
+            plans = plans.child(
+                ActionButton::new(("impl-plan", i))
+                    .small()
+                    .debug_selector(move || format!("impl-plan-{i}"))
+                    .selected(self.implementation.planning.as_ref() == Some(&id))
+                    .label(label)
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        view.implementation.planning = Some(id.clone());
+                        cx.notify();
+                    })),
+            );
+        }
+        let params = self.implementation_params(page, cx);
+        let disabled = params.is_none()
+            || self.poll_error.is_some()
+            || self.sending
+            || self.failure.is_some()
+            || self.choice.as_ref() != Some(&page.revision);
+        let start = ActionButton::new("workflow-start")
+            .primary()
+            .small()
+            .label(text(
+                cx,
+                if self.creating {
+                    "workflows.creating"
+                } else {
+                    "workflows.start"
+                },
+            ))
+            .disabled(disabled)
+            .debug_selector(move || {
+                if disabled {
+                    "start-disabled"
+                } else {
+                    "start-ready"
+                }
+                .into()
+            })
+            .on_click(cx.listener(|view, event: &ClickEvent, window, cx| {
+                if event.click_count() <= 1
+                    && let Some(page) = &view.page
+                    && view.implementing(page)
+                    && let Some(params) = view.implementation_params(page, cx)
+                {
+                    view.send(
+                        Some(Request::new("implementation.create", params)),
+                        window,
+                        cx,
+                    );
+                }
+            }));
+        let need_check = commands_missing(&form.checks, &form.setup, cx);
+        card.child(form::repository_field(&form.repository, cx))
+            .child(ui::section_label(text(cx, "workflows.goal")))
+            .child(Textarea::new(&self.goal).h(rems(6.)))
+            .child(commands(
+                "impl-checks",
+                "workflows.implChecks",
+                &form.checks,
+            ))
+            .when(need_check, |card| {
+                card.child(
+                    div()
+                        .debug_selector(|| "impl-need-check".into())
+                        .text_color(ui::warning())
+                        .child(text(cx, "workflows.implNeedCheck")),
+                )
+            })
+            .child(commands("impl-setup", "workflows.implSetup", &form.setup))
+            .child(ui::section_label(text(cx, "workflows.implPlanning")))
+            .child(plans)
+            .child(
+                h_flex().flex_wrap().gap_2().child(start).child(
+                    div()
+                        .flex_1()
+                        .min_w(rems(12.))
+                        .child(text(cx, "workflows.implPinned")),
+                ),
+            )
+    }
+
+    /// A decision is sent only for what the current snapshot still asks, and an
+    /// approval or a send-back only for the offer that was shown. A transport
+    /// `retry` repeats the stored request, which was already decided.
+    pub(super) fn implementation_current(&self, request: &Request, retry: bool) -> bool {
+        let Some((s, _)) = self.page.as_ref().and_then(|p| p.detail.as_ref()) else {
+            return false;
+        };
+        let params = &request.params;
+        if self.selected.as_ref() != Some(&s.id) || params["id"] != s.id {
+            return false;
+        }
+        let offer = &s.implementation["offer"];
+        let same = params["commit"] == offer["commit"] && params["checks"] == offer["checks"];
+        let shown = |ticket: Option<Ticket>| retry || ticket.is_some() && self.pending == ticket;
+        match request.method.as_str() {
+            "implementation.approve" => same && s.approvable().is_some() && shown(s.approvable()),
+            "implementation.send_back" => same && s.offer().is_some() && shown(s.offer()),
+            "implementation.retry" => s.question().is_some_and(|q| params["question"] == q.id),
+            _ => false,
+        }
+    }
+
+    /// The request a footer button stands for, if it may be pressed.
+    fn decision(&self, method: &str, cx: &App) -> Option<Request> {
+        let (s, _) = self.page.as_ref()?.detail.as_ref()?;
+        let offer = &s.implementation["offer"];
+        let mut params = json!({"id":s.id});
+        match method {
+            "implementation.approve" => {
+                if !self.implementation.diff_read(s) {
+                    return None;
+                }
+                params["commit"] = offer["commit"].clone();
+                params["checks"] = offer["checks"].clone();
+            }
+            "implementation.send_back" => {
+                let feedback = self.implementation.comment_text(cx);
+                if !valid_feedback(&feedback) {
+                    return None;
+                }
+                params["commit"] = offer["commit"].clone();
+                params["checks"] = offer["checks"].clone();
+                params["feedback"] = feedback.into();
+            }
+            "implementation.retry" => {
+                let question = s.question()?;
+                let feedback = self.implementation.comment_text(cx);
+                // A service failure takes no comment.
+                if question.kind != "service" && !feedback.trim().is_empty() {
+                    if !valid_feedback(&feedback) {
+                        return None;
+                    }
+                    params["feedback"] = feedback.into();
+                }
+                params["question"] = question.id.into();
+            }
+            _ => return None,
+        }
+        let request = Request::new(method, params);
+        (self.poll_error.is_none() && self.implementation_current(&request, false))
+            .then_some(request)
+    }
+}
+
+fn commands_missing(
+    checks: &Entity<TextareaState>,
+    setup: &Entity<TextareaState>,
+    cx: &App,
+) -> bool {
+    let checks = commands(&checks.read(cx).value()).len();
+    checks == 0 || checks + commands(&setup.read(cx).value()).len() > 32
+}

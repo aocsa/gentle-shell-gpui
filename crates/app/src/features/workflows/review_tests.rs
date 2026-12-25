@@ -9,6 +9,7 @@ fn missing() -> Page {
         template: serde_json::from_value(json!({"entry":"gate","nodes":[],"limits":{"maxAttemptsPerNode":1}})).unwrap(),
         runs: vec![],
         detail: None,
+        service: Default::default(),
     }
 }
 

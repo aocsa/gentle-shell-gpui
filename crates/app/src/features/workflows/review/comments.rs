@@ -1,13 +1,7 @@
+use super::super::diff::{diff_rows, mono};
 use super::*;
 
 const PAGE: usize = 12;
-
-fn mono() -> Div {
-    div()
-        .min_w_0()
-        .font_family(ui::mono())
-        .text_size(ui::code_rems(12.))
-}
 
 fn draft_body(c: &Value, diff: &Value, cx: &App) -> Div {
     let mut body = v_flex().gap_1().min_w_0();
@@ -31,16 +25,7 @@ fn draft_body(c: &Value, diff: &Value, cx: &App) -> Div {
         }
     }
     if let Some((context, changes)) = excerpt {
-        let mut code = v_flex().min_w_0().p_2().rounded_md().bg(ui::surface());
-        for row in context.lines() {
-            let color = match row.as_bytes().first() {
-                Some(b'+') => ui::success(),
-                Some(b'-') => ui::danger(),
-                _ => ui::muted(),
-            };
-            code = code.child(mono().text_color(color).child(literal(row)));
-        }
-        body = body.child(code);
+        body = body.child(diff_rows(context.lines()));
         for (before, after) in changes {
             let mut change = v_flex()
                 .debug_selector(|| "pr-replacement".into())

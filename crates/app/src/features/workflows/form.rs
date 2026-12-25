@@ -96,46 +96,7 @@ impl Form {
     pub(super) fn render(&self, t: &Template, cx: &Context<WorkflowsView>) -> Div {
         let mut column = v_flex().gap_2();
         if let Some(repo) = &self.repository {
-            let field = repo.clone();
-            let label = text(cx, "workflows.repository");
-            let pick = ActionButton::new("workflow-pick")
-                .small()
-                .label(text(cx, "workspace.open_folder"))
-                .on_click(cx.listener(move |_, _, window, cx| {
-                    let field = field.clone();
-                    let paths = cx.prompt_for_paths(PathPromptOptions {
-                        files: false,
-                        directories: true,
-                        multiple: false,
-                        prompt: None,
-                    });
-                    cx.spawn_in(window, async move |this, cx| {
-                        if let Ok(Ok(Some(mut paths))) = paths.await
-                            && let Some(path) = paths.pop()
-                            && let Some(path) = path.to_str()
-                        {
-                            _ = this.update_in(cx, |_, window, cx| {
-                                field.update(cx, |s, cx| s.set_value(path.to_owned(), window, cx))
-                            });
-                        }
-                    })
-                    .detach();
-                }));
-            column = column
-                .child(
-                    h_flex()
-                        .flex_wrap()
-                        .gap_2()
-                        .child(label.clone())
-                        .child(pick),
-                )
-                .child(
-                    div()
-                        .id("workflow-repository")
-                        .aria_label(label)
-                        .debug_selector(|| "workflow-repository".into())
-                        .child(Input::new(repo)),
-                );
+            column = column.child(repository_field(repo, cx));
         }
         for (i, (p, input)) in t.params.iter().flatten().zip(&self.fields).enumerate() {
             column = column.child(literal(&p.label)).children(
@@ -180,4 +141,49 @@ impl Form {
         }
         column
     }
+}
+
+/// The repository path with its folder picker.
+pub(super) fn repository_field(repo: &Entity<InputState>, cx: &Context<WorkflowsView>) -> Div {
+    let field = repo.clone();
+    let label = text(cx, "workflows.repository");
+    let pick = ActionButton::new("workflow-pick")
+        .small()
+        .label(text(cx, "workspace.open_folder"))
+        .on_click(cx.listener(move |_, _, window, cx| {
+            let field = field.clone();
+            let paths = cx.prompt_for_paths(PathPromptOptions {
+                files: false,
+                directories: true,
+                multiple: false,
+                prompt: None,
+            });
+            cx.spawn_in(window, async move |this, cx| {
+                if let Ok(Ok(Some(mut paths))) = paths.await
+                    && let Some(path) = paths.pop()
+                    && let Some(path) = path.to_str()
+                {
+                    _ = this.update_in(cx, |_, window, cx| {
+                        field.update(cx, |s, cx| s.set_value(path.to_owned(), window, cx))
+                    });
+                }
+            })
+            .detach();
+        }));
+    v_flex()
+        .gap_2()
+        .child(
+            h_flex()
+                .flex_wrap()
+                .gap_2()
+                .child(label.clone())
+                .child(pick),
+        )
+        .child(
+            div()
+                .id("workflow-repository")
+                .aria_label(label)
+                .debug_selector(|| "workflow-repository".into())
+                .child(Input::new(repo)),
+        )
 }
