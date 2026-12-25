@@ -51,11 +51,21 @@ impl Review {
         let row = ui::option_row(SharedString::from(id.clone()), selected)
             .debug_selector(move || id)
             .aria_label(format!("{label} · {focus}"))
-            .child(div().w(rems(1.)).flex_none().when(selected, |d| {
-                d.child(gpui_kit::component::Icon::new(
-                    gpui_kit::assets::IconName::Check,
-                ))
-            }))
+            .child(
+                // An empty box shows that several reviewers can be picked.
+                h_flex()
+                    .size(rems(1.))
+                    .flex_none()
+                    .justify_center()
+                    .rounded_sm()
+                    .border_1()
+                    .border_color(ui::muted())
+                    .when(selected, |d| {
+                        d.child(gpui_kit::component::Icon::new(
+                            gpui_kit::assets::IconName::Check,
+                        ))
+                    }),
+            )
             .child(
                 v_flex()
                     .flex_1()

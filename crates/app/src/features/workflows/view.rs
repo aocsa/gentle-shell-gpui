@@ -29,7 +29,7 @@ fn status(value: &str, snapshot: Option<&Snapshot>, node: Option<&str>, cx: &App
     if value == "waiting_approval" {
         let label = snapshot.map(Snapshot::waiting_label).unwrap_or(match node {
             Some("topics-confirm") => "workflows.waitTopics",
-            Some("accept") => "workflows.waitDecision",
+            Some("accept" | "choose" | "review" | "implement") => "workflows.waitDecision",
             Some("open-pr") => "workflows.waitPublish",
             Some("clarify" | "architect") => "workflows.waitAnswers",
             _ => "workflows.waiting",
