@@ -89,13 +89,12 @@ mod unix {
         }
     }
 
-    /// Creating an Implementation run reads the whole commit before it answers.
-    fn patience(method: &str) -> Duration {
-        Duration::from_secs(if method == "implementation.create" {
-            190
-        } else {
-            15
-        })
+    /// Creating an Implementation run reads the whole commit before it answers,
+    /// and a Local review (named by its base branch) its whole branch.
+    fn patience(method: &str, params: &Value) -> Duration {
+        let reads = method == "implementation.create"
+            || method == "runs.create" && params["base"].is_string();
+        Duration::from_secs(if reads { 190 } else { 15 })
     }
 
     pub(super) fn send(home: &Path, method: &str, params: Value) -> Result<Value, Error> {
@@ -118,7 +117,7 @@ mod unix {
             return Err(Error::Unsafe);
         }
         let mut stream = UnixStream::connect(path)?;
-        let timeout = Some(patience(method));
+        let timeout = Some(patience(method, &request["params"]));
         stream.set_write_timeout(timeout)?;
         stream.set_read_timeout(timeout)?;
         stream.write_all(line.as_bytes())?;
@@ -151,10 +150,18 @@ mod unix {
         use std::os::unix::{fs::PermissionsExt, net::UnixListener};
 
         #[test]
-        fn only_creating_an_implementation_waits_long() {
-            assert_eq!(patience("implementation.create").as_secs(), 190);
-            for method in ["runs.get", "implementation.approve", "runs.create"] {
-                assert_eq!(patience(method).as_secs(), 15, "{method}");
+        fn only_creations_that_read_a_repository_wait_long() {
+            let none = json!({});
+            assert_eq!(patience("implementation.create", &none).as_secs(), 190);
+            // A base branch means a Local review.
+            let local = json!({"base":"main"});
+            assert_eq!(patience("runs.create", &local).as_secs(), 190);
+            for (method, params) in [
+                ("runs.create", &none),
+                ("runs.get", &local),
+                ("implementation.approve", &none),
+            ] {
+                assert_eq!(patience(method, params).as_secs(), 15, "{method}");
             }
         }
 

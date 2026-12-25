@@ -184,7 +184,10 @@ pub fn export_path(path: &str) -> bool {
                 .is_some_and(slug)
     };
     match path.rsplit_once('/') {
-        None => matches!(path, "architecture.md" | "api.md" | "request.md"),
+        None => matches!(
+            path,
+            "architecture.md" | "api.md" | "request.md" | "review.md"
+        ),
         Some(("research", name)) => name.strip_suffix(".md").is_some_and(slug),
         Some(("diagrams", name)) => name.strip_suffix(".json").is_some_and(numbered),
         Some(("proposal/sections", name)) => name.strip_suffix(".md").is_some_and(numbered),

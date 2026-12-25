@@ -251,7 +251,7 @@ impl Snapshot {
     }
 
     pub fn gate(&self, name: &str) -> bool {
-        self.run.template.repository == "pull-request"
+        self.reviewing()
             && self.run.status == "waiting_approval"
             && self
                 .current()
@@ -262,7 +262,8 @@ impl Snapshot {
 
     pub fn post_ticket(&self, payload: &Value, event: &str) -> Option<Ticket> {
         let p = &self.pull_request;
-        if !self.gate("review")
+        if self.local()
+            || !self.gate("review")
             || payload["event"] != event
             || !matches!(event, "COMMENT" | "APPROVE" | "REQUEST_CHANGES")
             || (event != "COMMENT" && p["ownPullRequest"] != false)

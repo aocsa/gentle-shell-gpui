@@ -2,6 +2,9 @@
 pub mod implementation;
 #[cfg(test)]
 mod implementation_tests;
+mod local;
+#[cfg(test)]
+mod local_tests;
 mod planning;
 #[cfg(test)]
 mod planning_tests;
@@ -96,6 +99,9 @@ pub struct Template {
     /// Set on the closed Implementation graph. Loose, so unknown shapes load.
     #[serde(default)]
     pub implementation: Value,
+    /// Set on draft reviews.
+    #[serde(default)]
+    pub review: Value,
     pub entry: String,
     pub nodes: Vec<Node>,
     pub limits: Limits,
@@ -213,6 +219,9 @@ pub struct Snapshot {
     /// Public state of an Implementation run, read field by field.
     #[serde(default)]
     pub implementation: Value,
+    /// The pinned branch of a Local review.
+    #[serde(default)]
+    pub local_review: Value,
     #[serde(default)]
     pub pull_request: Value,
     #[serde(default)]
@@ -370,7 +379,7 @@ impl Snapshot {
         let mut actions = Vec::new();
         let node = self.current();
         let kind = node.map_or("", |n| n.r#type.as_str());
-        if self.run.template.repository == "pull-request"
+        if self.reviewing()
             && let Some(actions) = self.review_actions(kind)
         {
             return actions;

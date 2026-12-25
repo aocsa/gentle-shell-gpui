@@ -7,12 +7,21 @@ use std::collections::{BTreeMap, BTreeSet};
 
 mod choose;
 mod comments;
+mod local;
 mod post;
 
 type Cx<'a> = Context<'a, WorkflowsView>;
+/// The comments are on screen: at the gate, or over a run that is done.
+fn drafts_shown(s: &Snapshot) -> bool {
+    s.gate("review") || s.posting["result"].is_object() || s.local() && s.run.status == "completed"
+}
+
 #[derive(Default)]
 pub(super) struct Review {
     pub key: (String, u64),
+    /// A Local review: no pull request behind these screens.
+    pub local: bool,
+    export: Option<local::Export>,
     pub catalog: Value,
     pub paths: Vec<String>,
     pub selected: BTreeSet<String>,
@@ -39,10 +48,19 @@ pub(super) struct Review {
     reload: bool,
 }
 
+/// The pinned context, or the structured diff of one path.
 fn context(id: &str, path: Option<&str>) -> Result<Value, Error> {
-    let mut params = json!({"id":id,"part":"context","limit":262144});
+    let part = if path.is_some() {
+        "structured"
+    } else {
+        "context"
+    };
+    read(id, part, path)
+}
+
+fn read(id: &str, part: &str, path: Option<&str>) -> Result<Value, Error> {
+    let mut params = json!({"id":id,"part":part,"limit":262144});
     if let Some(path) = path {
-        params["part"] = json!("structured");
         params["path"] = json!(path);
     }
     let mut buf = String::new();
@@ -150,22 +168,27 @@ impl Review {
         if self.key.0 != s.id {
             *self = Self::default();
         }
+        self.local = s.local();
         if self.reload || self.key != (s.id.clone(), s.seq) {
+            self.export = None;
             self.reload = false;
             self.key = (s.id.clone(), s.seq);
             self.invalidate();
             self.preview = Value::Null;
             if s.gate("choose") && self.catalog.is_null() {
+                let local = self.local;
                 self.query(
                     cx,
                     0,
-                    |id| {
+                    move |id| {
                         let mut catalog: Value = call("review.catalog", json!({"id":id}))?;
-                        let data = context(&id, None)?;
-                        let mut paths: BTreeSet<_> = list(&data["files"])
-                            .iter()
-                            .map(|f| field(f, "path"))
-                            .collect();
+                        // A local review's context lists no files; its frozen
+                        // diff does.
+                        let part = if local { "structured" } else { "context" };
+                        let data = read(&id, part, None)?;
+                        let files = if local { &data } else { &data["files"] };
+                        let mut paths: BTreeSet<_> =
+                            list(files).iter().map(|f| field(f, "path")).collect();
                         for f in list(&data["differences"]) {
                             if f["reason"] == "only GitHub" {
                                 paths.remove(field(f, "path"));
@@ -196,7 +219,7 @@ impl Review {
             } else if s.gate("choose") {
                 self.plan(cx);
                 return;
-            } else if s.gate("review") || s.posting["result"].is_object() {
+            } else if drafts_shown(s) {
                 self.selected.clear();
                 self.query(
                     cx,
@@ -272,85 +295,89 @@ impl Review {
 impl WorkflowsView {
     pub(super) fn review_card(&self, s: &Snapshot, cx: &Cx) -> Div {
         let p = &s.pull_request;
+        let local = s.local();
         let mut d = v_flex()
             .gap_2()
             .min_w_0()
-            .debug_selector(|| "pr-header".into());
-        if p.is_null() {
+            .debug_selector(move || if local { "local-review" } else { "pr-header" }.into());
+        if local {
+            d = d.child(local::header(s, cx));
+        } else if p.is_null() {
             return d
                 .child(text(cx, "workflows.noTurn"))
                 .children(s.progress.as_deref().map(literal));
-        }
-        let title = format!(
-            "{} #{} · {}",
-            line(p, "repo"),
-            p["number"],
-            line(p, "title")
-        );
-        d = d
-            .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
-            .child(format!(
-                "@{} · {} {} · {} {} · +{} −{}",
-                line(p, "author"),
-                line(p, "state"),
-                if p["draft"] == true {
-                    text(cx, "workflows.prDraft")
-                } else {
-                    String::new()
-                },
-                p["files"],
-                text(cx, "workflows.prFiles"),
-                p["additions"],
-                p["deletions"]
-            ));
-        let mut row = h_flex().gap_2().flex_wrap();
-        for (id, url, label) in [
-            ("pr-open", field(p, "url"), "workflows.openPr"),
-            (
-                "pr-result",
-                field(&s.posting["result"], "url"),
-                "workflows.openReview",
-            ),
-        ] {
-            if safe_link(p, url) {
-                let url = url.to_owned();
-                row = row.child(button(cx, id, text(cx, label), move |_, _, cx| {
-                    cx.open_url(&url)
-                }));
-            }
-        }
-        if !list(&p["incomplete"]).is_empty() {
-            row = row.child(button(
-                cx,
-                "pr-incomplete",
-                format!(
-                    "{} · {}",
-                    text(cx, "workflows.incomplete"),
-                    list(&p["incomplete"]).len()
-                ),
-                |v, _, _| v.pr.expanded = !v.pr.expanded,
-            ));
-        }
-        d = d.child(row);
-        if self.pr.expanded || list(&p["incomplete"]).is_empty() && p["mergeBase"].is_string() {
+        } else {
+            let title = format!(
+                "{} #{} · {}",
+                line(p, "repo"),
+                p["number"],
+                line(p, "title")
+            );
             d = d
+                .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
                 .child(format!(
-                    "{}: {} · {}",
-                    text(cx, "workflows.baseConfirmed"),
-                    text(
-                        cx,
-                        if p["mergeBaseConfirmed"] == true {
-                            "workflows.yes"
-                        } else {
-                            "workflows.no"
-                        }
+                    "@{} · {} {} · {} {} · +{} −{}",
+                    line(p, "author"),
+                    line(p, "state"),
+                    if p["draft"] == true {
+                        text(cx, "workflows.prDraft")
+                    } else {
+                        String::new()
+                    },
+                    p["files"],
+                    text(cx, "workflows.prFiles"),
+                    p["additions"],
+                    p["deletions"]
+                ));
+            let mut row = h_flex().gap_2().flex_wrap();
+            for (id, url, label) in [
+                ("pr-open", field(p, "url"), "workflows.openPr"),
+                (
+                    "pr-result",
+                    field(&s.posting["result"], "url"),
+                    "workflows.openReview",
+                ),
+            ] {
+                if safe_link(p, url) {
+                    let url = url.to_owned();
+                    row = row.child(button(cx, id, text(cx, label), move |_, _, cx| {
+                        cx.open_url(&url)
+                    }));
+                }
+            }
+            if !list(&p["incomplete"]).is_empty() {
+                row = row.child(button(
+                    cx,
+                    "pr-incomplete",
+                    format!(
+                        "{} · {}",
+                        text(cx, "workflows.incomplete"),
+                        list(&p["incomplete"]).len()
                     ),
-                    line(p, "mergeBase")
-                ))
-                .child(names(&p["incomplete"]));
-        }
-        if !s.posting.is_null() {
-            d = d.child(self.post_status(s, cx));
+                    |v, _, _| v.pr.expanded = !v.pr.expanded,
+                ));
+            }
+            d = d.child(row);
+            if self.pr.expanded || list(&p["incomplete"]).is_empty() && p["mergeBase"].is_string() {
+                d = d
+                    .child(format!(
+                        "{}: {} · {}",
+                        text(cx, "workflows.baseConfirmed"),
+                        text(
+                            cx,
+                            if p["mergeBaseConfirmed"] == true {
+                                "workflows.yes"
+                            } else {
+                                "workflows.no"
+                            }
+                        ),
+                        line(p, "mergeBase")
+                    ))
+                    .child(names(&p["incomplete"]));
+            }
+            if !s.posting.is_null() {
+                d = d.child(self.post_status(s, cx));
+            }
         }
         let skipped = list(&s.review["skipped"]).len();
         if skipped > 0 {
@@ -369,10 +396,13 @@ impl WorkflowsView {
         if s.gate("choose") && !self.pr.catalog.is_null() {
             d = d.child(self.pr.choose(cx));
         }
-        if s.gate("review") || s.posting["result"].is_object() {
+        if drafts_shown(s) {
+            if local {
+                d = d.child(self.local_result(cx));
+            }
             d = d.child(self.pr.comments(s, cx));
         }
-        if s.gate("review") {
+        if s.gate("review") && !local {
             d = d.child(self.post_form(s, cx));
         }
         d
@@ -381,7 +411,7 @@ impl WorkflowsView {
         let mut bar = v_flex().gap_1().min_w_0();
         if let Some(e) = &self.pr.error {
             bar = bar.child(div().text_color(ui::danger()).child(view::message(e, cx)));
-            if s.gate("choose") || s.gate("review") {
+            if s.gate("choose") || drafts_shown(s) {
                 bar = bar.child(h_flex().child(button(
                     cx,
                     "pr-reload",

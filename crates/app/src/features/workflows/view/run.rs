@@ -112,10 +112,7 @@ impl WorkflowsView {
                 literal(reason)
             ));
         }
-        if s.run.status == "waiting_approval"
-            && s.run.template.repository != "pull-request"
-            && s.implementation.is_null()
-        {
+        if s.run.status == "waiting_approval" && !s.reviewing() && s.implementation.is_null() {
             if s.current().is_some_and(|n| n.r#type == "loop") {
                 now = now.child(text(cx, "workflows.exhausted"));
             } else if self.planning.fields.is_empty() && s.publication.is_none() {
@@ -152,7 +149,7 @@ impl WorkflowsView {
             }
         }
         now = self.activity_card(now, s, cx);
-        if s.run.template.repository == "pull-request" {
+        if s.reviewing() {
             now = now.child(self.review_card(s, cx));
         }
         now = self.publication(now, s, cx);
@@ -234,6 +231,8 @@ impl WorkflowsView {
             let mut summary = format!("{} · {:.12}", repo.branch, repo.head);
             if !s.implementation.is_null() {
                 card = card.child(text(cx, "workflows.implPinned"));
+            } else if s.local() {
+                card = card.child(text(cx, "workflows.localNote"));
             } else if s.run.template.repository == "read" {
                 card = card.child(text(cx, "workflows.readOnly"));
             } else {

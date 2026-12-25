@@ -1,6 +1,16 @@
 use super::*;
 
 impl Review {
+    /// Pull requests withhold possible secrets; a Local review also withholds
+    /// what agents cannot read as text.
+    pub(super) fn withheld_label(&self) -> &'static str {
+        if self.local {
+            "workflows.localHidden"
+        } else {
+            "workflows.withheld"
+        }
+    }
+
     fn options(&self, cx: &App) -> Option<Value> {
         let rows = self
             .selected
@@ -179,7 +189,7 @@ impl Review {
                     .child(format!(
                         "{} · {} · {}",
                         line(f, "path"),
-                        text(cx, "workflows.withheld"),
+                        text(cx, self.withheld_label()),
                         line(f, "reason")
                     )),
             );

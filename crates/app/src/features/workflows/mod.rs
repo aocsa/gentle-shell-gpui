@@ -83,6 +83,12 @@ impl Request {
         )
     }
 
+    /// Answered only once the service has read the repository, which takes
+    /// minutes.
+    fn reads_repository(&self) -> bool {
+        self.method == "implementation.create" || self.creates() && self.params["base"].is_string()
+    }
+
     fn new(action: &str, mut params: Value) -> Self {
         use std::hash::{BuildHasher, RandomState};
         use std::sync::atomic::{AtomicU64, Ordering};
@@ -126,7 +132,7 @@ pub struct WorkflowsView {
     checking_preview: bool,
     pending: Option<Ticket>,
     creating: bool,
-    /// An Implementation run is being created, which can take minutes.
+    /// A run is being created that reads a repository first.
     preparing: bool,
     runs_scroll: ScrollHandle,
     /// The selected run and its row, last scrolled into view.
@@ -339,7 +345,7 @@ impl WorkflowsView {
         self.generation += 1;
         self.queue_preview(None);
         self.creating = request.creates();
-        self.preparing = request.method == "implementation.create";
+        self.preparing = request.reads_repository();
         self.sending = true;
         self.failure = None;
         Some(request)

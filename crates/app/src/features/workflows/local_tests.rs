@@ -1,0 +1,337 @@
+use super::{Error, Request, WorkflowsView, json};
+use crate::platform::workflows::fake;
+use gpui_kit::{Bounds, Entity, Modifiers, Pixels, Task, TestAppContext, VisualTestContext, px, size};
+use serde_json::Value;
+use std::{cell::RefCell, rc::Rc, time::Duration};
+
+struct Service {
+    runs: Vec<Value>,
+    rows: Value,
+    /// Coverage cannot be read.
+    broken: bool,
+    sent: Vec<(String, Value)>,
+}
+
+fn template() -> Value {
+    json!({"review":true,"repository":"read","entry":"choose","params":[],
+        "roles":{"reviewer_tests":{"label":"Reviewer: Tests"}},"limits":{"maxAttemptsPerNode":3},
+        "nodes":[{"id":"choose","type":"review-gate","next":{"launch":"reviewers"}},
+            {"id":"reviewers","type":"fanout","next":{"success":"review"}},
+            {"id":"review","type":"review-gate","next":{"choose":"choose","finish":"finish"}},
+            {"id":"finish","type":"terminal"}]})
+}
+
+fn local(node: &str, status: &str) -> Value {
+    json!({"id":"a","seq":3,"attempts":{},"artifacts":{},
+        "run":{"goal":"Review add","status":status,"node":node,"template":template(),
+            "repository":{"root":"/work","head":"a".repeat(40),"branch":"feature",
+                "base":"b".repeat(40),"baseRef":"refs/heads/main"}},
+        "review":{"batch":1,"total":2,"active":1,"skipped":[],"problems":[]},
+        "localReview":{"branch":"feature","baseRef":"refs/heads/main","base":"b".repeat(40),
+            "head":"a".repeat(40),"commits":2,"files":3,"additions":12,"deletions":1,
+            "withheld":[{"path":".env","reason":"looks like a secret"}]}})
+}
+
+fn coverage() -> Value {
+    json!({"items":[{"role":"reviewer_tests","section":1,"count":2,"files":["src/app.py"],
+        "missing":[],"problems":[]}],"unaccounted":[],"withheld":[{"path":".env","reason":"looks like a secret"}]})
+}
+
+fn serve(runs: Vec<Value>) -> Rc<RefCell<Service>> {
+    let row = |id: u64, state: &str, title: &str| {
+        json!({"id":id,"revision":1,"state":state,"severity":"major","title":title,"body":"Body",
+            "user":false,"roles":["reviewer_tests"],"history":[],
+            "placement":{"kind":"line","file":"src/app.py","side":"RIGHT","line":2,"start_line":2}})
+    };
+    let service = Rc::new(RefCell::new(Service {
+        runs,
+        rows: json!([row(1, "draft", "Subtracts"), row(2, "withdrawn", "Gone")]),
+        broken: false,
+        sent: vec![],
+    }));
+    let shared = service.clone();
+    fake::set(move |method, params| {
+        let mut s = shared.borrow_mut();
+        Ok(match method {
+            "templates.catalog" => json!([{"slug":"local-review","version":1,"builtin":false}]),
+            "templates.get" => template(),
+            "runs.list" => json!(s.runs.iter().map(|r| json!({"id":r["id"],"goal":r["run"]["goal"],
+                "status":r["run"]["status"]})).collect::<Vec<_>>()),
+            "runs.get" => s.runs.iter().find(|r| r["id"] == params["id"]).cloned().ok_or(Error::Invalid)?,
+            "runs.events" => json!([]),
+            "implementation.diff" => return Err(Error::Invalid),
+            "review.catalog" => json!({"reviewers":[{"key":"tests","label":"Reviewer: Tests",
+                "focus":"Tests","model":"a/model","effort":"medium"}],
+                "exclude":["gen.lock"],"withheld":[{"path":".env","reason":"looks like a secret"}]}),
+            "review.preview" => json!({"turns":1,"maxFollowing":6,
+                "sections":[{"index":1,"lines":3,"files":[{"path":"src/app.py"}]}]}),
+            "review.coverage" if s.broken => return Err(Error::Invalid),
+            "review.coverage" => coverage(),
+            "comments.list" => {
+                let rows = s.rows.as_array().unwrap().iter();
+                json!(rows.filter(|r| params["all"] == true || r["state"] == "draft").collect::<Vec<_>>())
+            }
+            // As the service answers for a local review: the context lists no files.
+            "runs.context" => {
+                let part = if params["part"] == "structured" {
+                    json!([{"path":"src/app.py","hunks":[]},{"path":"gen.lock","hunks":[]},
+                        {"path":".env","hunks":[]}])
+                } else {
+                    json!({"source":"Committed changes of a local branch","commits":[]})
+                };
+                json!({"text":part.to_string(),"next":null})
+            }
+            _ => {
+                s.sent.push((method.into(), params.clone()));
+                if s.runs.is_empty() {
+                    s.runs.push(local("choose", "waiting_approval"));
+                }
+                s.runs[0].clone()
+            }
+        })
+    });
+    service
+}
+
+fn settle(cx: &mut VisualTestContext) {
+    for _ in 0..6 {
+        cx.run_until_parked();
+        cx.update(|w, cx| {
+            _ = w.draw(cx);
+        });
+    }
+}
+
+fn poll(view: &Entity<WorkflowsView>, cx: &mut VisualTestContext) {
+    view.update(cx, |v, cx| v.refresh(cx));
+    settle(cx);
+}
+
+fn open(cx: &mut TestAppContext) -> (Entity<WorkflowsView>, &mut VisualTestContext) {
+    cx.update(gpui_kit::init);
+    let (view, cx) = cx.add_window_view(|w, cx| {
+        let folder = if cfg!(windows) { r"C:\work" } else { "/work" };
+        let mut v = WorkflowsView::new(folder.into(), w, cx);
+        v._poll = Task::ready(());
+        v
+    });
+    cx.simulate_resize(size(px(900.), px(3200.)));
+    poll(&view, cx);
+    (view, cx)
+}
+
+fn bounds(cx: &mut VisualTestContext, id: &'static str) -> Bounds<Pixels> {
+    cx.debug_bounds(id).unwrap_or_else(|| panic!("missing {id}"))
+}
+
+fn click(cx: &mut VisualTestContext, id: &'static str) {
+    let at = bounds(cx, id).center();
+    cx.simulate_click(at, Modifiers::none());
+    settle(cx);
+}
+
+fn shown(cx: &mut VisualTestContext, ids: &[&'static str]) {
+    for id in ids {
+        assert!(cx.debug_bounds(id).is_some(), "missing {id}");
+    }
+}
+
+fn hidden(cx: &mut VisualTestContext, ids: &[&'static str]) {
+    for id in ids {
+        assert!(cx.debug_bounds(id).is_none(), "unexpected {id}");
+    }
+}
+
+fn sent(service: &Rc<RefCell<Service>>) -> Vec<(String, Value)> {
+    let mut sent = std::mem::take(&mut service.borrow_mut().sent);
+    for (_, params) in &mut sent {
+        assert!(params.as_object_mut().unwrap().remove("key").is_some());
+    }
+    sent
+}
+
+/// Nothing that leads to GitHub may exist in a local review.
+const POSTING: [&str; 8] = [
+    "review.payload", "review.post", "pr-show-preview", "pr-post-disabled",
+    "pr-event-hint", "pr-payload", "pr-open", "pr-header",
+];
+
+#[gpui_kit::test]
+fn a_local_review_starts_from_a_repository_a_base_branch_and_a_goal(cx: &mut TestAppContext) {
+    let service = serve(vec![]);
+    let (view, cx) = open(cx);
+    shown(cx, &["workflow-repository", "workflow-base", "local-note", "start-disabled"]);
+    let set = |cx: &mut VisualTestContext, goal: bool, value: &str| {
+        cx.update(|w, cx| {
+            view.update(cx, |v, cx| {
+                let input = v.forms[&v.page.as_ref().unwrap().form_key()].base.clone().unwrap();
+                if goal {
+                    v.goal.update(cx, |s, cx| s.set_value(value.to_owned(), w, cx));
+                } else {
+                    input.update(cx, |s, cx| s.set_value(value.to_owned(), w, cx));
+                }
+                cx.notify();
+            })
+        });
+        settle(cx);
+    };
+    view.read_with(cx, |v, cx| {
+        let form = &v.forms[&v.page.as_ref().unwrap().form_key()];
+        assert_eq!(form.base.as_ref().unwrap().read(cx).value().as_ref(), "main");
+    });
+    set(cx, true, "Review add");
+    shown(cx, &["start-ready"]);
+    set(cx, false, "  ");
+    shown(cx, &["start-disabled"]);
+    set(cx, false, " develop ");
+    click(cx, "start-ready");
+    let repository = if cfg!(windows) { r"C:\work" } else { "/work" };
+    assert_eq!(
+        sent(&service),
+        [(
+            "runs.create".to_string(),
+            json!({"template":"local-review","version":1,"goal":"Review add",
+                "repository":repository,"base":"develop","params":{}})
+        )]
+    );
+}
+
+#[gpui_kit::test]
+fn creating_a_local_review_says_it_is_being_prepared(cx: &mut TestAppContext) {
+    serve(vec![local("review", "waiting_approval")]);
+    let (view, cx) = open(cx);
+    view.update(cx, |v, cx| {
+        let create = Request::new("runs.create", json!({"goal":"g","base":"main"}));
+        assert!(v.begin(Some(create)).is_some());
+        cx.notify();
+    });
+    settle(cx);
+    shown(cx, &["workflow-preparing"]);
+}
+
+#[gpui_kit::test]
+fn the_header_names_the_branch_and_what_reviewers_are_not_shown(cx: &mut TestAppContext) {
+    let service = serve(vec![local("review", "waiting_approval")]);
+    let (view, cx) = open(cx);
+    shown(cx, &["local-header", "local-branch", "local-counts", "local-withheld"]);
+    hidden(cx, &POSTING);
+    cx.simulate_resize(size(px(420.), px(3200.)));
+    settle(cx);
+    for id in ["local-branch", "local-counts", "local-withheld", "local-copy", "local-save"] {
+        let at = bounds(cx, id);
+        assert!(at.left() >= px(0.) && at.right() <= px(420.), "{id}: {at:?}");
+    }
+    let mut all_shown = local("review", "waiting_approval");
+    all_shown["seq"] = json!(4);
+    all_shown["localReview"]["withheld"] = json!([]);
+    service.borrow_mut().runs[0] = all_shown;
+    poll(&view, cx);
+    shown(cx, &["local-header"]);
+    hidden(cx, &["local-withheld"]);
+}
+
+#[gpui_kit::test]
+fn choosing_reviewers_uses_the_pinned_paths_and_shows_turns(cx: &mut TestAppContext) {
+    let service = serve(vec![local("choose", "waiting_approval")]);
+    let (_, cx) = open(cx);
+    // Two files besides the withheld one: a suggested exclusion and a change.
+    shown(cx, &["pr-role-tests", "pr-withheld", "pr-proposed", "pr-included", "pr-file-1", "pr-file-2"]);
+    hidden(cx, &["pr-file-0", "review.launch", "local-copy"]);
+    hidden(cx, &POSTING);
+    click(cx, "pr-role-tests");
+    cx.executor().advance_clock(Duration::from_millis(300));
+    settle(cx);
+    click(cx, "review.launch");
+    assert_eq!(
+        sent(&service),
+        [(
+            "review.launch".to_string(),
+            json!({"id":"a","seq":3,"exclude":["gen.lock"],"sectioned":true,
+                "reviewers":[{"key":"tests","model":"a/model","effort":"medium"}]})
+        )]
+    );
+}
+
+#[gpui_kit::test]
+fn drafts_are_curated_and_finished_without_any_way_to_post(cx: &mut TestAppContext) {
+    let service = serve(vec![local("review", "waiting_approval")]);
+    let (_, cx) = open(cx);
+    shown(cx, &["pr-filter-2", "pr-add", "pr-edit-1", "comments.delete-1", "pr-diff-1",
+        "pr-history-1", "review.choose", "review.finish", "runs.cancel"]);
+    hidden(cx, &POSTING);
+    click(cx, "comments.delete-1");
+    assert_eq!(
+        sent(&service),
+        [("comments.delete".to_string(), json!({"id":"a","comment":1,"revision":1}))]
+    );
+    click(cx, "review.finish");
+    assert!(sent(&service).is_empty(), "finishing needs confirmation");
+    click(cx, "review.finish");
+    assert_eq!(sent(&service)[0].0, "review.finish");
+    click(cx, "review.choose");
+    assert_eq!(sent(&service)[0].0, "review.choose");
+}
+
+#[cfg(unix)]
+#[gpui_kit::test]
+fn the_comments_are_copied_and_saved_as_review_md(cx: &mut TestAppContext) {
+    let dir = crate::TestDir::new();
+    let root = dir.0.canonicalize().unwrap();
+    let service = serve(vec![local("review", "waiting_approval")]);
+    let (view, cx) = open(cx);
+    hidden(cx, &["local-copied", "local-saved", "local-save-failed"]);
+    click(cx, "local-copy");
+    shown(cx, &["local-copied"]);
+    let copied = cx.read_from_clipboard().and_then(|c| c.text()).unwrap();
+    assert!(copied.starts_with("# Local review: Review add\n"), "{copied}");
+    assert!(copied.contains("## Comments (1)\n\n### 1. major: Subtracts"), "{copied}");
+    assert!(!copied.contains("Gone"), "{copied}");
+    // The finished run keeps both, over comments that can no longer change.
+    let mut done = local("finish", "completed");
+    done["seq"] = json!(4);
+    service.borrow_mut().runs[0] = done;
+    poll(&view, cx);
+    shown(cx, &["local-result", "local-copy", "local-save", "pr-history-1"]);
+    hidden(cx, &["pr-edit-1", "pr-add", "comments.delete-1", "review.finish", "local-copied"]);
+    hidden(cx, &POSTING);
+    let save = |cx: &mut VisualTestContext| {
+        click(cx, "local-save");
+        let folder = root.clone();
+        cx.simulate_path_prompt_response(move |_| Some(vec![folder]));
+        settle(cx);
+    };
+    save(cx);
+    shown(cx, &["local-saved"]);
+    let file = root.join("review.md");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), copied);
+    std::fs::write(&file, "mine").unwrap();
+    save(cx);
+    shown(cx, &["local-save-failed"]);
+    hidden(cx, &["local-saved"]);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "mine");
+}
+
+#[gpui_kit::test]
+fn a_report_that_cannot_be_read_whole_is_not_copied(cx: &mut TestAppContext) {
+    let service = serve(vec![local("review", "waiting_approval")]);
+    let (_, cx) = open(cx);
+    service.borrow_mut().broken = true;
+    click(cx, "local-copy");
+    shown(cx, &["local-failed"]);
+    hidden(cx, &["local-copied"]);
+    assert!(cx.read_from_clipboard().is_none());
+}
+
+#[gpui_kit::test]
+fn a_finished_review_opens_with_its_result(cx: &mut TestAppContext) {
+    let service = serve(vec![local("review", "waiting_approval")]);
+    let (view, cx) = open(cx);
+    cx.simulate_resize(size(px(1200.), px(700.)));
+    settle(cx);
+    let mut done = local("finish", "completed");
+    done["seq"] = json!(4);
+    service.borrow_mut().runs[0] = done;
+    poll(&view, cx);
+    let (body, result) = (bounds(cx, "workflows-body"), bounds(cx, "local-result"));
+    assert!(result.top() >= body.top() && result.bottom() <= body.bottom(), "{result:?} {body:?}");
+}

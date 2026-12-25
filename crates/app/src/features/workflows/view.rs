@@ -112,6 +112,7 @@ impl WorkflowsView {
         let phases = page.template.main_path().join(" → ");
         let form = &self.forms[&page.form_key()];
         let pull = page.template.repository == "pull-request";
+        let local = page.template.local_review();
         let valid = form.params(page, cx).is_some()
             && (!pull
                 || gentle_core::workflows::review::valid_pull(self.goal.read(cx).value().as_ref()));
@@ -181,21 +182,26 @@ impl WorkflowsView {
                 )
             })
             .child(
-                h_flex()
-                    .gap_2()
-                    .child(start)
-                    .child(div().flex_1().min_w_0().child(text(
-                        cx,
-                        if pull {
-                            "workflows.noTurn"
-                        } else if page.template.repository == "read" {
-                            "workflows.readOnly"
-                        } else if page.template.needs_repository() {
-                            "workflows.pin"
-                        } else {
-                            "workflows.draft"
-                        },
-                    ))),
+                h_flex().gap_2().child(start).child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .when(local, |note| note.debug_selector(|| "local-note".into()))
+                        .child(text(
+                            cx,
+                            if local {
+                                "workflows.localNote"
+                            } else if pull {
+                                "workflows.noTurn"
+                            } else if page.template.repository == "read" {
+                                "workflows.readOnly"
+                            } else if page.template.needs_repository() {
+                                "workflows.pin"
+                            } else {
+                                "workflows.draft"
+                            },
+                        )),
+                ),
             )
     }
 
@@ -453,7 +459,7 @@ impl WorkflowsView {
                     )),
             );
         }
-        if s.run.template.repository == "pull-request" {
+        if s.reviewing() {
             bar = bar.child(self.review_bar(s, cx));
         }
         bar.child(self.controls(s, cx))
@@ -670,6 +676,7 @@ impl Render for WorkflowsView {
                     || form
                         .repository
                         .iter()
+                        .chain(&form.base)
                         .chain(&form.fields)
                         .any(|f| f.read(cx).focus_handle(cx).is_focused(window))
                     || self
@@ -686,12 +693,14 @@ impl Render for WorkflowsView {
                     && !typing
                     && !self.reveal_detail
                     && (matches!(run.status.as_str(), "waiting_approval" | "paused")
-                        // A finished Implementation run opens with its result.
-                        || run.status == "completed" && !snapshot.implementation.is_null());
+                        // A finished Implementation run or Local review
+                        // opens with its result.
+                        || run.status == "completed"
+                            && (!snapshot.implementation.is_null() || snapshot.local()));
                 self.pr.prepare(snapshot, window, cx);
                 self.planning.prepare(snapshot, window, cx);
                 self.implementation.prepare(snapshot, window, cx);
-                let drafts = if snapshot.run.template.repository == "pull-request" {
+                let drafts = if snapshot.reviewing() {
                     Default::default()
                 } else {
                     publication::drafts(snapshot, cx)
@@ -778,6 +787,10 @@ mod tests {
 
     mod implementation_tests {
         include!("implementation_tests.rs");
+    }
+
+    mod local_tests {
+        include!("local_tests.rs");
     }
 
     #[gpui_kit::test]

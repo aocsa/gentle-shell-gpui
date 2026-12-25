@@ -134,6 +134,10 @@ impl WorkflowsView {
         if self.pr.editing.is_some() {
             return bar;
         }
+        // A Local review is never posted.
+        if s.local() {
+            return bar.child(self.gate_buttons(s, row, cx));
+        }
         let p = &self.pr.payload;
         if let Some(t) = s
             .post_ticket(p, self.pr.event)
@@ -246,11 +250,6 @@ impl WorkflowsView {
                         )),
                 );
             }
-            let args = json!({"id":s.id,"seq":s.seq});
-            let finishing = self
-                .confirm
-                .as_ref()
-                .is_some_and(|(seq, key)| *seq == s.seq && key == "review.finish");
             row = row.child(
                 button(
                     cx,
@@ -261,28 +260,37 @@ impl WorkflowsView {
                 .disabled(self.pr.event.is_empty())
                 .primary(),
             );
-            for (id, label) in [
-                ("review.choose", "workflows.more"),
-                (
-                    "review.finish",
-                    if finishing {
-                        "workflows.confirmFinish"
-                    } else {
-                        "workflows.finish"
-                    },
-                ),
-            ] {
-                let args = args.clone();
-                row = row.child(button(cx, id, text(cx, label), move |v, w, cx| {
-                    if id == "review.finish" && !finishing {
-                        v.confirm = Some((v.pr.key.1, id.into()));
-                    } else {
-                        v.send(Some(Request::new(id, args.clone())), w, cx);
-                    }
-                }));
-            }
+            row = self.gate_buttons(s, row, cx);
         }
         bar.child(row)
+    }
+    /// Choose more reviewers, or finish.
+    fn gate_buttons(&self, s: &Snapshot, mut row: Div, cx: &Cx) -> Div {
+        let args = json!({"id":s.id,"seq":s.seq});
+        let finishing = self
+            .confirm
+            .as_ref()
+            .is_some_and(|(seq, key)| *seq == s.seq && key == "review.finish");
+        let finish = match (s.local(), finishing) {
+            (false, false) => "workflows.finish",
+            (false, true) => "workflows.confirmFinish",
+            (true, false) => "workflows.localFinish",
+            (true, true) => "workflows.localConfirmFinish",
+        };
+        for (id, label) in [
+            ("review.choose", "workflows.more"),
+            ("review.finish", finish),
+        ] {
+            let args = args.clone();
+            row = row.child(button(cx, id, text(cx, label), move |v, w, cx| {
+                if id == "review.finish" && !finishing {
+                    v.confirm = Some((v.pr.key.1, id.into()));
+                } else {
+                    v.send(Some(Request::new(id, args.clone())), w, cx);
+                }
+            }));
+        }
+        row
     }
     pub(super) fn post_status(&self, s: &Snapshot, cx: &Cx) -> Div {
         let viewer = literal(field(&s.posting["payload"], "viewer"));

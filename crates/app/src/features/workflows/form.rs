@@ -15,6 +15,8 @@ impl Page {
 
 pub(super) struct Form {
     pub(super) repository: Option<Entity<InputState>>,
+    /// The base branch of a Local review.
+    pub(super) base: Option<Entity<InputState>>,
     pub(super) fields: Vec<Entity<InputState>>,
 }
 
@@ -36,6 +38,9 @@ impl Form {
             input
         };
         Self {
+            base: t
+                .local_review()
+                .then(|| field("main".into(), String::new())),
             repository: t
                 .needs_repository()
                 .then(|| field(workspace.into(), String::new())),
@@ -77,6 +82,13 @@ impl Form {
             }
             args["repository"] = path.into();
         }
+        if let Some(input) = &self.base {
+            let name = input.read(cx).value().trim().to_string();
+            if name.is_empty() {
+                return None;
+            }
+            args["base"] = name.into();
+        }
         if let Some(specs) = &page.template.params {
             let mut values = json!({});
             for (p, input) in specs.iter().zip(&self.fields) {
@@ -97,6 +109,16 @@ impl Form {
         let mut column = v_flex().gap_2();
         if let Some(repo) = &self.repository {
             column = column.child(repository_field(repo, cx));
+        }
+        if let Some(base) = &self.base {
+            let label = text(cx, "workflows.localBase");
+            column = column.child(label.clone()).child(
+                div()
+                    .id("workflow-base")
+                    .aria_label(label)
+                    .debug_selector(|| "workflow-base".into())
+                    .child(Input::new(base)),
+            );
         }
         for (i, (p, input)) in t.params.iter().flatten().zip(&self.fields).enumerate() {
             column = column.child(literal(&p.label)).children(

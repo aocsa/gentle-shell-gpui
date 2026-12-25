@@ -178,7 +178,7 @@ impl Review {
         for f in list(&self.coverage["withheld"]) {
             d = d.child(format!(
                 "{}: {} · {}",
-                text(cx, "workflows.withheld"),
+                text(cx, self.withheld_label()),
                 line(f, "path"),
                 line(f, "reason")
             ));
