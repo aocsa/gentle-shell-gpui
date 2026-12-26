@@ -6,6 +6,7 @@ mod about;
 mod dock;
 mod document;
 mod header;
+mod next;
 mod option;
 mod side;
 mod thread;
@@ -17,10 +18,12 @@ pub(super) use document::{Look, Reader};
 use gentle_core::paths::folder_name;
 use gentle_core::transcript::NoticeLevel;
 use gentle_core::workflows::bridge::same_remote_folder;
+use gentle_core::workflows::next::title_line;
 use gentle_core::workflows::{RAIL_REMS, Summary, literal, rail_fits};
 use gpui_kit::base::ElementExt as _;
 use gpui_kit::component::{Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
+pub use next::{Next, Open, Prefill, RunChat, RunChats};
 pub(super) use option::{Choice, choice_card, choose_all, code, dragged, frame, tick};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -137,6 +140,8 @@ pub(super) struct Session {
     fixed: [Pixels; 3],
     /// "Ask on the side": apart from everything that decides.
     side: side::Side,
+    /// The run's chat beside it, and what comes next.
+    next: next::Handoff,
 }
 
 impl Session {
@@ -224,6 +229,7 @@ impl WorkflowsView {
             docked: Default::default(),
             fixed: Default::default(),
             side: Default::default(),
+            next: Default::default(),
         });
         view.open_offered(cx);
         view
@@ -308,7 +314,7 @@ impl WorkflowsView {
     /// The name of its run, as read or else as saved.
     pub fn run_title(&self) -> Option<String> {
         if let Some(run) = self.shown_run() {
-            return Some(literal(run.run.goal.lines().next().unwrap_or_default()));
+            return Some(literal(title_line(&run.run.goal)));
         }
         self.session.as_ref()?.saved_title.clone()
     }
@@ -343,6 +349,7 @@ impl WorkflowsView {
     pub(super) fn render_session(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         self.prepare_launchers(window, cx);
         self.prepare_side(window, cx);
+        self.prepare_next(window, cx);
         let reveal_now = self.prepare_detail(window, cx);
         // A run that goes on, waits, stops or ends shows its current step.
         if reveal_now == Some(true)

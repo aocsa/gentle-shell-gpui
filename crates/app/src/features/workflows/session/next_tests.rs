@@ -1,0 +1,347 @@
+//! What next: the chat the run asks for, and the steps of a finished run.
+//! Nothing here reaches the run.
+use super::*;
+use crate::features::side_question::fake as engine;
+use crate::features::workflows::{Next, Open, Prefill};
+
+type Heard = Rc<RefCell<Vec<Next>>>;
+
+/// A session on `run`, and what it asks the workspace for.
+fn on(
+    cx: &mut TestAppContext,
+    run: Value,
+) -> (
+    Rc<RefCell<Service>>,
+    Entity<WorkflowsView>,
+    Heard,
+    &mut VisualTestContext,
+) {
+    engine::reset(true);
+    let service = serve(run);
+    let (view, cx) = open(cx);
+    let heard = Heard::default();
+    let seen = heard.clone();
+    cx.update(|_, cx| {
+        cx.subscribe(&view, move |_, next: &Next, _| {
+            seen.borrow_mut().push(next.clone())
+        })
+        .detach();
+    });
+    (service, view, heard, cx)
+}
+
+fn chats(heard: &Heard) -> Vec<Open> {
+    std::mem::take(&mut *heard.borrow_mut())
+        .into_iter()
+        .filter_map(|next| match next {
+            Next::Chat(open) => Some(open),
+            Next::Form(_) => None,
+        })
+        .collect()
+}
+
+/// An Implementation run that delivered its branch.
+fn delivered() -> Value {
+    edit(implementation(), |run| {
+        run["run"]["status"] = json!("completed");
+        run["run"]["repository"] = json!({"root":"/code/sirius","head":"base1","branch":"main"});
+        run["implementation"]["approved"] = json!("done2");
+        run["implementation"]["offer"] = json!(null);
+        run["implementation"]["results"] = json!([{"name":"check-1","code":0}]);
+    })
+}
+
+fn keys(cx: &mut VisualTestContext, keys: &str) {
+    cx.simulate_keystrokes(keys);
+    settle(cx);
+}
+
+#[gpui_kit::test]
+fn a_finished_run_says_what_next_and_what_is_typed_there_opens_its_chat(cx: &mut TestAppContext) {
+    let (service, view, heard, cx) = on(cx, delivered());
+    shown(cx, &["next-input", "next-send"]);
+    hidden(cx, &["side-field", "side-ask", "next-open", "next-go"]);
+    view.read_with(cx, |v, cx| {
+        let (s, events) = v.page.as_ref().unwrap().detail.as_ref().unwrap();
+        assert_eq!(v.question(s, events, &[], cx).0, "What next?");
+    });
+    click(cx, "next-input");
+    cx.simulate_input("create the PR");
+    settle(cx);
+    assert!(chats(&heard).is_empty(), "typing sends nothing");
+    keys(cx, "enter");
+    let asked = chats(&heard);
+    assert_eq!(asked.len(), 1);
+    assert_eq!(asked[0].run, (String::new(), "a".to_owned()));
+    assert_eq!(asked[0].folder, "/code/sirius");
+    let (words, message) = asked[0].say.clone().unwrap();
+    assert_eq!(words, "create the PR");
+    assert!(message.starts_with("create the PR\n\n---\n"), "{message}");
+    for fact in [
+        "Goal: Add values",
+        "Base: main at base1",
+        "Delivered: gw/a at done2",
+        "Check check-1: exit 0",
+        "Run id: a",
+    ] {
+        assert!(message.contains(fact), "{fact}: {message}");
+    }
+    // The words stay until a chat has them; the run is told nothing.
+    assert_eq!(
+        view.read_with(cx, |v, cx| v.next_draft(cx)).trim(),
+        "create the PR"
+    );
+    assert_eq!(sent(&service), []);
+    assert!(engine::take().is_empty(), "no side question");
+}
+
+#[gpui_kit::test]
+fn a_working_run_keeps_asking_on_the_side_and_offers_a_chat(cx: &mut TestAppContext) {
+    let (service, view, heard, cx) = on(cx, gate());
+    shown(cx, &["side-field", "side-ask", "next-open", "next-note"]);
+    hidden(cx, &["next-input", "next-go", "next-pr"]);
+    // With nothing typed the chat opens with the facts to write above.
+    click(cx, "next-open");
+    let asked = chats(&heard);
+    assert_eq!(asked.len(), 1);
+    assert!(asked[0].say.is_none());
+    let draft = asked[0].draft.clone().unwrap();
+    assert!(draft.starts_with("\n\n---\n") && draft.contains("Run id: a"));
+    click(cx, "side-field");
+    cx.simulate_input("fix the lint");
+    settle(cx);
+    click(cx, "next-open");
+    let asked = chats(&heard);
+    assert_eq!(asked[0].say.as_ref().unwrap().0, "fix the lint");
+    assert_eq!(
+        view.read_with(cx, |v, cx| v.aside_draft(cx)),
+        "fix the lint"
+    );
+    assert_eq!(sent(&service), []);
+    assert!(engine::take().is_empty(), "no side question");
+}
+
+#[gpui_kit::test]
+fn a_side_answer_continues_in_the_chat_as_a_draft(cx: &mut TestAppContext) {
+    let (service, _view, heard, cx) = on(cx, gate());
+    click(cx, "side-field");
+    cx.simulate_input("Why this step?");
+    settle(cx);
+    click(cx, "side-ask");
+    let asked = engine::take().remove(0);
+    asked
+        .reply
+        .try_send(Ok("Because ``` of this\n".repeat(80)))
+        .unwrap();
+    settle(cx);
+    // The card grows with its answer, to half of the pane at most, and the
+    // decision stays.
+    let card = cx.debug_bounds("side-card").unwrap();
+    assert!(card.size.height > px(400.), "{:?}", card.size);
+    assert!(card.size.height <= px(900.), "{:?}", card.size);
+    let actions = cx.debug_bounds("workflow-actions").unwrap();
+    assert!(actions.bottom() <= px(1800.));
+    click(cx, "side-chat");
+    let open = chats(&heard).remove(0);
+    assert!(open.say.is_none(), "nothing is sent");
+    let draft = open.draft.unwrap();
+    assert!(draft.starts_with("Why this step?\n\n---\n"), "{draft}");
+    assert!(
+        draft.contains("Side answer: Because ''' of this"),
+        "{draft}"
+    );
+    assert!(draft.contains("Run id: a"));
+    assert_eq!(sent(&service), []);
+}
+
+#[gpui_kit::test]
+fn a_delivered_branch_offers_its_next_steps(cx: &mut TestAppContext) {
+    let (service, _view, heard, cx) = on(cx, delivered());
+    shown(cx, &["next-pr", "next-merge"]);
+    // This service offers no local review, and this is no plan.
+    hidden(cx, &["next-review", "next-build"]);
+    for (button, verb) in [("next-pr", "pull request"), ("next-merge", "Merge")] {
+        click(cx, button);
+        let (words, message) = chats(&heard).remove(0).say.unwrap();
+        for part in [verb, "gw/a", "done2", "main", "base1"] {
+            assert!(words.contains(part), "{part}: {words}");
+        }
+        assert!(message.starts_with(&words));
+    }
+    assert_eq!(sent(&service), []);
+}
+
+#[gpui_kit::test]
+fn a_run_that_moved_nothing_offers_no_next_step(cx: &mut TestAppContext) {
+    let cancelled = edit(gate(), |run| run["run"]["status"] = json!("cancelled"));
+    let (_service, _view, _heard, cx) = on(cx, cancelled);
+    shown(cx, &["next-input"]);
+    hidden(
+        cx,
+        &[
+            "next-pr",
+            "next-merge",
+            "next-review",
+            "next-build",
+            "side-field",
+        ],
+    );
+}
+
+#[gpui_kit::test]
+fn a_finished_plan_is_built_from_a_filled_form(cx: &mut TestAppContext) {
+    let plan = edit(gate(), |run| {
+        run["run"]["status"] = json!("completed");
+        run["run"]["goal"] = json!("# Add retries\n\nLong document");
+        run["run"]["template"]["planning"] = json!(true);
+        run["structured"] = json!({"proposal":{}});
+    });
+    let (service, view, heard, cx) = on(cx, plan);
+    // Offered only where Implementation is.
+    hidden(cx, &["next-build"]);
+    view.update(cx, |v, cx| {
+        v.page.as_mut().unwrap().service.implementation = true;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        _ = window.draw(cx);
+    });
+    let at = cx.debug_bounds("next-build").expect("next-build").center();
+    cx.simulate_click(at, Modifiers::none());
+    let form = heard.borrow_mut().pop();
+    let Some(Next::Form(Prefill::Build { folder, plan, goal })) = form else {
+        panic!("no form");
+    };
+    assert_eq!(
+        (folder.as_str(), plan.as_str(), goal.as_str()),
+        ("/code/sirius", "a", "Build the plan: Add retries")
+    );
+    assert_eq!(
+        view.read_with(cx, |v, cx| v.session_title(cx)),
+        "Add retries"
+    );
+    assert_eq!(sent(&service), []);
+}
+
+fn values(view: &Entity<WorkflowsView>, cx: &mut VisualTestContext) -> Vec<String> {
+    view.read_with(cx, |v, cx| {
+        let form = v.forms.get(&v.page.as_ref().unwrap().form_key()).unwrap();
+        [&form.repository, &form.base, &form.branch]
+            .into_iter()
+            .flatten()
+            .map(|field| field.read(cx).value().to_string())
+            .collect()
+    })
+}
+
+/// A session with no run yet, of a service that takes reviews of a branch.
+fn form(
+    cx: &mut TestAppContext,
+) -> (
+    Rc<RefCell<Service>>,
+    Entity<WorkflowsView>,
+    &mut VisualTestContext,
+) {
+    let service = serve(gate());
+    service.borrow_mut().fixes = true;
+    service.borrow_mut().reviews = true;
+    cx.update(gpui_kit::init);
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        WorkflowsView::session(
+            crate::features::workflows::Host::local(),
+            "/code/sirius".into(),
+            None,
+            false,
+            window,
+            cx,
+        )
+    });
+    cx.simulate_resize(size(px(1200.), px(1800.)));
+    settle(cx);
+    (service, view, cx)
+}
+
+#[gpui_kit::test]
+fn a_review_form_opens_filled_in_and_starts_nothing(cx: &mut TestAppContext) {
+    let (service, view, cx) = form(cx);
+    view.update(cx, |v, cx| {
+        let prefill = Prefill::Review {
+            folder: "/code/sirius".into(),
+            base: "develop".into(),
+            branch: "gw/a".into(),
+        };
+        v.prefill(prefill, cx)
+    });
+    settle(cx);
+    settle(cx);
+    assert_eq!(values(&view, cx), ["/code/sirius", "develop", "gw/a"]);
+    assert_eq!(sent(&service), []);
+}
+
+#[gpui_kit::test]
+fn a_delivered_branch_can_be_reviewed_where_reviews_are_offered(cx: &mut TestAppContext) {
+    let service = serve(delivered());
+    service.borrow_mut().fixes = true;
+    service.borrow_mut().reviews = true;
+    let (view, cx) = open(cx);
+    let heard = Heard::default();
+    let seen = heard.clone();
+    cx.update(|_, cx| {
+        cx.subscribe(&view, move |_, next: &Next, _| {
+            seen.borrow_mut().push(next.clone())
+        })
+        .detach();
+    });
+    click(cx, "next-review");
+    let Some(Next::Form(Prefill::Review {
+        folder,
+        base,
+        branch,
+    })) = heard.borrow_mut().pop()
+    else {
+        panic!("no form");
+    };
+    assert_eq!(
+        (folder.as_str(), base.as_str(), branch.as_str()),
+        ("/code/sirius", "main", "gw/a")
+    );
+    assert_eq!(sent(&service), []);
+}
+
+#[gpui_kit::test]
+fn a_finished_review_with_fixes_offers_their_pull_request(cx: &mut TestAppContext) {
+    let reviewed = edit(local_review("end"), |run| {
+        run["run"]["status"] = json!("completed");
+        run["run"]["repository"] = json!({"root":"/code/sirius","head":"h","branch":"main"});
+        run["fixes"] = json!([{"run":"f1","branch":"gw/f1","base":"h","status":"delivered",
+            "comments":[{"id":1,"state":"addressed_by_agents"}],"leftOut":[]}]);
+    });
+    let (_service, _view, heard, cx) = on(cx, reviewed);
+    shown(cx, &["next-pr"]);
+    hidden(cx, &["next-merge", "next-review"]);
+    click(cx, "next-pr");
+    let words = chats(&heard).remove(0).say.unwrap().0;
+    assert!(words.contains("gw/f1") && words.contains("main"), "{words}");
+}
+
+#[gpui_kit::test]
+fn a_build_form_opens_with_the_plan_and_goal_and_starts_nothing(cx: &mut TestAppContext) {
+    let (service, view, cx) = form(cx);
+    view.update(cx, |v, cx| {
+        let prefill = Prefill::Build {
+            folder: "/code/sirius".into(),
+            plan: "a".into(),
+            goal: "Build the plan: Retries".into(),
+        };
+        v.prefill(prefill, cx)
+    });
+    settle(cx);
+    settle(cx);
+    view.read_with(cx, |v, cx| {
+        assert!(v.implementation.chosen);
+        assert_eq!(v.goal.read(cx).value().as_ref(), "Build the plan: Retries");
+    });
+    shown(cx, &["impl-form"]);
+    assert_eq!(sent(&service), []);
+}

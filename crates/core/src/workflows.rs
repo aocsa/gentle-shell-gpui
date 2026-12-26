@@ -17,6 +17,9 @@ mod local_tests;
 pub mod nesting;
 #[cfg(test)]
 mod nesting_tests;
+pub mod next;
+#[cfg(test)]
+mod next_tests;
 pub mod optimization;
 #[cfg(test)]
 mod optimization_tests;
@@ -113,7 +116,7 @@ pub fn name_runs(what: &str, runs: &[Summary]) -> String {
     runs.iter()
         .filter(|run| !run.id.is_empty())
         .fold(what.to_owned(), |said, run| {
-            let goal = run.goal.lines().next().unwrap_or_default();
+            let goal = next::title_line(&run.goal);
             said.replace(&run.id, &format!("\u{201c}{goal}\u{201d}"))
         })
 }

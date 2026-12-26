@@ -288,7 +288,9 @@ svg marker path{fill:var(--accent)}
 <h3>Choices inside a question</h3>
 <p>When an agent writes options into its question, as in “(a) … (b) …”, they are shown as cards. Picking one fills the answer field and sends nothing. If the text leaves any doubt, the question is shown as written: <a href="../crates/core/src/workflows/options.rs"><code>options.rs</code></a>.</p>
 <h3>Ask on the side</h3>
-<p>Each question starts a separate model run on <em>this</em> computer, in an empty folder, with no tools, extensions, skills or saved session. It gets a limited summary of the run, with paths and likely secrets removed as far as possible. Its answer can only be copied or placed in your note.</p>
+<p>Each question starts a separate model run on <em>this</em> computer, in an empty folder, with no tools, extensions, skills or saved session. It gets a limited summary of the run, with paths and likely secrets removed as far as possible. Its answer can be copied, placed in your note, or put in the run's chat as a draft.</p>
+<h3>The run's chat</h3>
+<p>A run's chat is an ordinary chat of the app (<code>SessionView</code>), split beside the workflow tab, on the run's machine and in its folder, with the app's own permission settings. The first message carries the person's words and, set apart, up to 12&nbsp;KB of facts about the run (<a href="../crates/core/src/workflows/next.rs"><code>next.rs</code></a>). The run is never told of it and never waits for it. The workflow tab asks (<a href="../crates/app/src/features/workflows/session/next.rs"><code>session/next.rs</code></a>) and the window opens it (<a href="../crates/app/src/features/workspace/run_chats.rs"><code>run_chats.rs</code></a>). A finished run has this chat instead of side questions.</p>
 
 <h2 id="rules">Rules to keep</h2>
 <p>These hold the design together. A change that breaks one should fail the test beside it.</p>

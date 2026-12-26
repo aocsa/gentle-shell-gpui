@@ -861,3 +861,23 @@ fn a_branch_that_has_not_moved_is_not_said_to_hold_the_approval(cx: &mut TestApp
     poll(&view, cx);
     shown(cx, &["impl-branch"]);
 }
+
+#[gpui_kit::test]
+fn a_check_that_cannot_test_anything_is_warned_about_and_still_starts(cx: &mut TestAppContext) {
+    let service = serve(vec![]);
+    let (view, cx) = open(cx);
+    click(cx, "workflow-implementation");
+    type_into(&view, cx, "goal", "Add values");
+    type_into(&view, cx, "checks", "make test");
+    hidden(cx, &["impl-checks-passes"]);
+    type_into(&view, cx, "checks", "make test\nfind . -name x");
+    shown(cx, &["impl-checks-passes", "start-ready"]);
+    type_into(&view, cx, "setup", "ls");
+    type_into(&view, cx, "checks", "make test");
+    // Setup prepares and is no check.
+    hidden(cx, &["impl-checks-passes", "impl-setup-passes"]);
+    type_into(&view, cx, "checks", "true");
+    shown(cx, &["impl-checks-passes"]);
+    click(cx, "start-ready");
+    assert_eq!(sent(&service)[0].1["checks"], json!([{"command":"true"}]));
+}

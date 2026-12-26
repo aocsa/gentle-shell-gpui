@@ -30,6 +30,7 @@ mod timing;
 mod view;
 
 pub use place::Host;
+pub use session::{Next, Open, Prefill, RunChat, RunChats};
 pub use standing::{Happened, Standing};
 
 /// The longest wait, in polls, between asks of a machine that does not answer.
@@ -366,9 +367,11 @@ impl Page {
         };
 
         // A local review and a fix run offer what the catalog holds.
-        let needs = detail
-            .as_ref()
-            .is_some_and(|(s, _)| s.local() || s.fix_of().is_some());
+        let needs = detail.as_ref().is_some_and(|(s, _)| {
+            // What comes next of a finished run offers it too.
+            let next = s.delivered_branch().is_some() || s.finished_planning();
+            s.local() || s.fix_of().is_some() || next
+        });
         if !starts
             && needs
             && (catalog.is_empty() || known.is_none())

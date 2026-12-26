@@ -8,6 +8,7 @@ use super::render::tests::drawn_workspace;
 use super::view::tests::workspace_window;
 use super::{PaneId, PaneKind, SavedPane, Workspace};
 use crate::features::alerts::fired;
+use crate::features::session::SessionView;
 use crate::features::workflows::WorkflowsView;
 use crate::platform::workflows::{Error, Failure, fake};
 use gentle_core::notifications::Alert;
@@ -490,4 +491,252 @@ fn another_machines_waiting_run_marks_its_row_not_this_workspace(cx: &mut TestAp
         assert_eq!(ws.workflow_tone(id), Some(Tone::Waiting));
         assert_eq!(ws.space_activity(&ws.spaces[0]).needs_you, 0);
     });
+}
+
+/// A finished Implementation run "a" of `root` that delivered its branch.
+fn serve_delivered(root: String) -> Rc<RefCell<Vec<String>>> {
+    let asked = Rc::new(RefCell::new(Vec::new()));
+    let seen = asked.clone();
+    let template = json!({"implementation":true,"entry":"implement",
+        "limits":{"maxAttemptsPerNode":1},"nodes":[
+        {"id":"implement","type":"implementation","next":{"success":"done"}},
+        {"id":"done","type":"terminal"}]});
+    let run: Value = json!({"id":"a","seq":3,"attempts":{},"artifacts":{},
+        "run":{"goal":"Goal a","status":"completed","node":"done","template":template,
+            "repository":{"root":root,"head":"base1","branch":"main"}},
+        "implementation":{"branch":"gw/a","approved":"done2","phases":[]}});
+    let answer = move |method: &str, params: &Value| {
+        seen.borrow_mut().push(method.to_owned());
+        Ok(match method {
+            "templates.catalog" => json!([]),
+            "templates.get" => template.clone(),
+            "runs.list" => json!([{"id":"a","goal":"Goal a","status":"completed"}]),
+            "runs.get" if params["id"] == "a" => run.clone(),
+            "runs.events" => json!([]),
+            _ => return Err(Error::Invalid),
+        })
+    };
+    let remote = answer.clone();
+    fake::set(answer);
+    fake::set_at("me@zeno", remote.clone());
+    fake::set_at("SHA256:studio", remote);
+    asked
+}
+
+fn workflow_tab(
+    workspace: &Entity<Workspace>,
+    root: &std::path::Path,
+    there: Option<(&str, &str)>,
+    cx: &mut VisualTestContext,
+) -> PaneId {
+    let pane = SavedPane {
+        kind: PaneKind::Workflow,
+        cwd: root.to_owned(),
+        path: None,
+        session: None,
+        title: None,
+        served: None,
+        run: Some("a".into()),
+        machine: there.map(|(machine, _)| machine.into()),
+        repository: there.map(|(_, folder)| folder.into()),
+        draft: None,
+    };
+    let id = cx.update(|window, cx| {
+        cx.set_global(crate::features::session::InertTestBackend(
+            Default::default(),
+        ));
+        workspace.update(cx, |ws, cx| {
+            let id = ws.restore_pane_in_space(0, &pane, window, cx).unwrap();
+            ws.push_pane_tab(id, window, cx);
+            id
+        })
+    });
+    settle(cx);
+    id
+}
+
+/// The chats beside `workflow` in its tab, with their request not sent yet.
+fn chats(
+    workspace: &Entity<Workspace>,
+    workflow: PaneId,
+    cx: &VisualTestContext,
+) -> Vec<(PaneId, Entity<SessionView>)> {
+    workspace.read_with(cx, |ws, _| {
+        let tabs = &ws.spaces[0].tabs;
+        let tab = tabs.iter().find(|tab| tab.state.contains(&workflow));
+        let leaves = tab.unwrap().leaves().into_iter();
+        leaves
+            .filter_map(|id| Some((id, ws.panes[&id].session.clone()?)))
+            .collect()
+    })
+}
+
+fn taken(chat: &Entity<SessionView>, cx: &mut VisualTestContext) -> String {
+    let taken = chat.update(cx, |chat, cx| chat.took_request(cx));
+    settle(cx);
+    taken.expect("no request")
+}
+
+fn press(cx: &mut VisualTestContext, id: &'static str) {
+    let at = cx
+        .debug_bounds(id)
+        .unwrap_or_else(|| panic!("missing {id}"));
+    cx.simulate_click(at.center(), Modifiers::none());
+    settle(cx);
+}
+
+#[gpui_kit::test]
+fn a_finished_runs_chat_is_one_real_chat_beside_it_until_closed(cx: &mut TestAppContext) {
+    let (workspace, mut cx, root) = open(cx);
+    let asked = serve_delivered(root.to_string_lossy().into_owned());
+    let workflow = workflow_tab(&workspace, &root, None, &mut cx);
+    assert!(chats(&workspace, workflow, &cx).is_empty());
+
+    press(&mut cx, "next-input");
+    cx.simulate_input("create the PR");
+    settle(&mut cx);
+    press(&mut cx, "next-send");
+    let [(pane, chat)] = chats(&workspace, workflow, &cx).try_into().ok().unwrap();
+    assert_eq!(chat.read_with(&cx, |c, _| c.cwd().clone()), root);
+    // The words stay here until the chat has them.
+    assert!(cx.debug_bounds("next-waiting").is_some());
+    // Pressed again before that: still one chat and one first message.
+    press(&mut cx, "next-send");
+    assert_eq!(chats(&workspace, workflow, &cx).len(), 1);
+    let first = taken(&chat, &mut cx);
+    assert!(first.starts_with("create the PR\n\n---\n"), "{first}");
+    assert!(first.contains("Delivered: gw/a at done2"), "{first}");
+
+    // Its composer takes over: the run keeps the next steps and the way there.
+    assert!(cx.debug_bounds("next-input").is_none());
+    assert!(cx.debug_bounds("next-go").is_some());
+    press(&mut cx, "next-merge");
+    assert_eq!(chats(&workspace, workflow, &cx).len(), 1);
+    let next = taken(&chat, &mut cx);
+    assert!(next.starts_with("Merge the branch gw/a"), "{next}");
+    assert!(!next.contains("run-context"), "the facts go once: {next}");
+    press(&mut cx, "next-go");
+    assert_eq!(
+        workspace.read_with(&cx, |ws, _| ws.focused_pane()),
+        Some(pane)
+    );
+
+    // Closed: the input is back and opens a new one, with the facts again.
+    cx.update(|window, cx| workspace.update(cx, |ws, cx| ws.close_pane(pane, window, cx)));
+    drop(chat);
+    settle(&mut cx);
+    press(&mut cx, "next-merge");
+    let [(new, chat)] = chats(&workspace, workflow, &cx).try_into().ok().unwrap();
+    assert_ne!(new, pane);
+    assert!(taken(&chat, &mut cx).contains("run-context"));
+    // The run was only read.
+    for method in asked.borrow().iter() {
+        assert!(
+            !method.contains("create") && !method.contains("respond"),
+            "{method}"
+        );
+    }
+}
+
+/// The next `open` the played machine hears.
+#[cfg(unix)]
+fn next_open(cx: &mut VisualTestContext, incoming: &async_channel::Receiver<Value>) -> Value {
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        cx.run_until_parked();
+        match incoming.try_recv() {
+            Ok(record) if record["type"] == "open" => return record,
+            Ok(_) => {}
+            Err(_) => {
+                assert!(std::time::Instant::now() < deadline, "nothing was opened");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+#[gpui_kit::test]
+fn another_machines_chat_opens_there_or_says_why_not(cx: &mut TestAppContext) {
+    use crate::features::remote::SavedMachine;
+    use pi_rpc::remote::{Connection, Stream};
+
+    let (workspace, mut cx, root) = open(cx);
+    serve_delivered("/srv/sirius".into());
+    cx.executor().allow_parking();
+    let dir = crate::TestDir::new();
+    let paired = SavedMachine {
+        name: "studio".into(),
+        host: "127.0.0.1".into(),
+        port: 1,
+        fingerprint: "SHA256:studio".into(),
+    };
+    let saved = SavedMachine::over_ssh(
+        &gentle_core::remote_machines::SshAddress::parse("ssh://me@zeno").unwrap(),
+    );
+    let server = saved.fingerprint.clone();
+    let (ours, theirs) = std::os::unix::net::UnixStream::pair().unwrap();
+    let ours = Connection::plain(Stream::Unix(ours), "studio".into()).unwrap();
+    let theirs = Connection::plain(Stream::Unix(theirs), "app".into()).unwrap();
+    let (unused, _unused_peer) = std::os::unix::net::UnixStream::pair().unwrap();
+    cx.update(|_, cx| {
+        crate::features::remote::load(
+            Some(dir.0.join("settings.json")),
+            Some(dir.0.join("remote")),
+            false,
+            cx,
+        );
+        let hello = pi_rpc::remote::plain::hello();
+        let unused = Connection::plain(Stream::Unix(unused), "old".into()).unwrap();
+        crate::features::remote::serve_machine(paired, unused, &hello, Vec::new(), cx);
+        crate::features::remote::serve_machine(saved, ours, &hello, Vec::new(), cx);
+    });
+
+    // A machine that runs no server cannot open one: it says so.
+    let off = workflow_tab(
+        &workspace,
+        &root,
+        Some(("SHA256:studio", "/srv/sirius")),
+        &mut cx,
+    );
+    assert!(cx.debug_bounds("next-off").is_some());
+    assert!(cx.debug_bounds("next-input").is_none() && cx.debug_bounds("next-pr").is_none());
+    assert!(chats(&workspace, off, &cx).is_empty());
+
+    let workflow = workflow_tab(&workspace, &root, Some((&server, "/srv/sirius")), &mut cx);
+    press(&mut cx, "next-input");
+    cx.simulate_input("create the PR");
+    settle(&mut cx);
+    press(&mut cx, "next-send");
+    let incoming = theirs.incoming();
+    let request = next_open(&mut cx, &incoming);
+    assert_eq!(request["cwd"], "/srv/sirius");
+    assert!(
+        chats(&workspace, workflow, &cx).is_empty(),
+        "never one here"
+    );
+    press(&mut cx, "next-send");
+    assert!(cx.debug_bounds("next-failed").is_none());
+    cx.update(|_, cx| {
+        let refused = json!({"type":"error","id":request["id"],"message":"no such folder"});
+        crate::features::remote::hear(&server, &refused, cx)
+    });
+    settle(&mut cx);
+    assert!(cx.debug_bounds("next-failed").is_some());
+    assert!(chats(&workspace, workflow, &cx).is_empty());
+
+    press(&mut cx, "next-send");
+    let request = next_open(&mut cx, &incoming);
+    cx.update(|_, cx| {
+        let opened = json!({"type":"opened","id":request["id"],"session":"s1"});
+        crate::features::remote::hear(&server, &opened, cx)
+    });
+    settle(&mut cx);
+    let [(_, chat)] = chats(&workspace, workflow, &cx).try_into().ok().unwrap();
+    let at = chat
+        .read_with(&cx, |c, _| c.remote_session().cloned())
+        .unwrap();
+    assert_eq!((at.machine, at.session), (server, "s1".into()));
+    let pending = chat.read_with(&cx, |c, _| c.pending_request().map(str::to_owned));
+    assert!(pending.unwrap().starts_with("create the PR\n\n---\n"));
 }

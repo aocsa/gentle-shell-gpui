@@ -2802,6 +2802,51 @@ pub fn open_session(fingerprint: &str, folder: &str, cx: &mut App) -> Result<(),
     Ok(())
 }
 
+/// Why no chat can be opened on the machine whose key is `fingerprint`, as a
+/// catalog key: only a connected `gentle-shell-server` can be asked for one.
+pub fn chat_refusal(fingerprint: &str, cx: &App) -> Option<&'static str> {
+    let machine = cx.try_global::<Remote>().and_then(|remote| {
+        let mut list = remote.machines.list.iter();
+        list.find(|machine| machine.saved.fingerprint == fingerprint)
+    });
+    match machine {
+        Some(machine) if !machine.saved.is_server() => Some("workflows.next.noServer"),
+        Some(machine) if machine.connection.is_some() => None,
+        _ => Some("workflows.next.notConnected"),
+    }
+}
+
+/// [`open_session`] for a caller that takes the answer itself instead of
+/// getting a tab: the new session's id, or why not. The channel closes if the
+/// connection is lost first.
+pub fn open_chat(
+    fingerprint: &str,
+    folder: &str,
+    cx: &mut App,
+) -> Result<async_channel::Receiver<Result<String, String>>, &'static str> {
+    if let Some(refused) = chat_refusal(fingerprint, cx) {
+        return Err(refused);
+    }
+    let machines = &mut cx.global_mut::<Remote>().machines;
+    machines.opens += 1;
+    let id = format!("open-{}", machines.opens);
+    let machine = machines
+        .list
+        .iter_mut()
+        .find(|machine| machine.saved.fingerprint == fingerprint)
+        .ok_or("workflows.next.notConnected")?;
+    let connection = machine
+        .connection
+        .as_ref()
+        .ok_or("workflows.next.notConnected")?;
+    connection
+        .send(&pi_rpc::remote::relay::open(&id, folder))
+        .map_err(|_| "workflows.next.notConnected")?;
+    let (answer, answered) = async_channel::bounded(1);
+    machine.starting.insert(id, answer);
+    Ok(answered)
+}
+
 /// Whether the machine whose key is `fingerprint` last listed session
 /// `session` asleep: no agent of its own runs, and a message would start one.
 /// False for a server that doesn't say (one from before hibernation) and for
@@ -3323,6 +3368,12 @@ pub(crate) fn serve_machine(
     machine.login = plain::runs_login(hello);
     machine.list(sessions);
     cx.global_mut::<Remote>().machines.list.push(machine);
+}
+
+/// The machine whose key is `fingerprint` said `message` (tests).
+#[cfg(test)]
+pub(crate) fn hear(fingerprint: &str, message: &Value, cx: &mut App) {
+    route(fingerprint, message, cx);
 }
 
 /// The machine whose key is `fingerprint` shows as `state`, whatever its

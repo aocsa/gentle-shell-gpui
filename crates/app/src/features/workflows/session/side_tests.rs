@@ -352,13 +352,17 @@ fn a_planning_context_lists_its_topics_and_questions(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn it_is_there_while_offline_paused_and_ended(cx: &mut TestAppContext) {
     let (service, _, cx) = aside(cx, gate());
-    for (seq, status) in [(4, "running"), (5, "paused"), (6, "completed")] {
+    for (seq, status) in [(4, "completed"), (5, "running"), (6, "paused")] {
         service.borrow_mut().run = edit(gate(), |run| {
             run["seq"] = json!(seq);
             run["run"]["status"] = json!(status);
         });
         settle(cx);
-        shown(cx, &["side-field", "side-ask"]);
+        // A finished run has its chat instead of side questions.
+        match status {
+            "completed" => hidden(cx, &["side-field", "side-ask"]),
+            _ => shown(cx, &["side-field", "side-ask"]),
+        }
     }
     service.borrow_mut().offline = true;
     settle(cx);

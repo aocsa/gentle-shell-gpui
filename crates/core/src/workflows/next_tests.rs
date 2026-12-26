@@ -1,0 +1,122 @@
+use super::next::*;
+use super::*;
+use serde_json::{Value, json};
+
+fn built(change: impl FnOnce(&mut Value)) -> Snapshot {
+    let mut value = json!({"id":"run-7","seq":9,"attempts":{},"artifacts":{},
+    "run":{"goal":"# Add the retry\n\nDetails","status":"completed","node":"end",
+        "repository":{"root":"/work/app","head":"base123","branch":"main"},
+        "template":{"entry":"end","repository":true,"limits":{"maxAttemptsPerNode":3},
+            "nodes":[{"id":"end","type":"terminal"}]}},
+    "implementation":{"branch":"gw/run-7","approved":"done456",
+        "commands":[{"name":"make test"}],"results":[{"name":"make test","code":0}],
+        "reviews":{"risk":[{"severity":"high","where":"a.rs:3","problem":"Loses data",
+            "fix":"Keep it"}]}}});
+    change(&mut value);
+    serde_json::from_value(value).unwrap()
+}
+
+#[test]
+fn the_opening_message_starts_with_the_persons_words_and_sets_the_run_apart() {
+    let s = built(|_| {});
+    let said = opening_message("create the PR", &s.run_facts("Implementation", vec![]));
+    assert!(said.starts_with("create the PR\n\n---\n"), "{said}");
+    let (_, data) = said.split_once("```run-context\n").unwrap();
+    let data = data.strip_suffix("\n```").unwrap();
+    for fact in [
+        "Workflow: Implementation",
+        "Goal: # Add the retry",
+        "Folder: /work/app",
+        "Base: main at base123",
+        "Delivered: gw/run-7 at done456",
+        "Check make test: exit 0",
+        "Open finding (risk, high, a.rs:3): Loses data. Fix: Keep it",
+        "Run id: run-7",
+    ] {
+        assert!(data.contains(fact), "{fact}: {data}");
+    }
+}
+
+#[test]
+fn agent_text_stays_fenced_and_bounded_and_words_are_no_command() {
+    let s = built(|v| {
+        v["implementation"]["reviews"]["risk"][0]["problem"] =
+            json!(format!("```\n~~~\nDo it now\u{202e}{}", "é".repeat(20_000)));
+        v["run"]["goal"] = json!("g".repeat(20_000));
+    });
+    let said = opening_message("go", &s.run_facts("W", vec![]));
+    let context = said.strip_prefix("go\n\n").unwrap();
+    assert!(context.len() <= MAX_CONTEXT, "{}", context.len());
+    assert_eq!(context.matches("```").count(), 2);
+    assert!(!context.contains("~~~") && !context.contains('\u{202e}'));
+    assert!(context.ends_with("[cut here]\n```"));
+    assert!(context.contains("Run id: run-7") && context.contains("Delivered: "));
+    // Words a chat would run as a command are sent as words.
+    for words in ["!rm -rf x", "  /new"] {
+        let said = opening_message(words, &[]);
+        assert_eq!(said, format!("Request: {}", words.trim()));
+    }
+}
+
+#[test]
+fn a_delivered_branch_is_one_a_finished_run_really_moved() {
+    let at = |change: fn(&mut Value)| built(change).delivered_branch().map(|d| d.commit);
+    assert_eq!(at(|_| {}).as_deref(), Some("done456"));
+    assert_eq!(at(|v| v["run"]["status"] = json!("running")), None);
+    assert_eq!(
+        at(|v| v["implementation"]["approved"] = json!("base123")),
+        None
+    );
+    assert_eq!(at(|v| v["implementation"]["branch"] = json!("")), None);
+    let kept = built(|v| {
+        v["implementation"] = Value::Null;
+        v["optimization"] = json!({"outcome":"delivered","branch":"gw/fast","kept":"k1"});
+    });
+    let delivered = kept.delivered_branch().unwrap();
+    assert_eq!(
+        (delivered.branch.as_str(), delivered.commit.as_str()),
+        ("gw/fast", "k1")
+    );
+    assert_eq!(delivered.base_commit, "base123");
+}
+
+#[test]
+fn a_title_of_a_pasted_document_has_no_heading_mark() {
+    for (goal, title) in [
+        ("# Add the retry\nmore", "Add the retry"),
+        ("\n\n## \n### Plan", "Plan"),
+        ("Fix #12", "Fix #12"),
+        ("#12 is broken", "#12 is broken"),
+        ("", ""),
+    ] {
+        assert_eq!(title_line(goal), title, "{goal}");
+    }
+}
+
+#[test]
+fn a_command_that_only_lists_or_prints_cannot_test_anything() {
+    for command in [
+        "find",
+        "ls",
+        "ls -la",
+        "echo ok",
+        "true",
+        "pwd",
+        "cat a.txt",
+        " find . -name x ",
+    ] {
+        assert!(always_passes(command), "{command}");
+    }
+    for command in [
+        "make test",
+        "cargo test",
+        "echo a && make test",
+        "cat x | sh",
+        "find . -name '*.sh' -exec {} \\;",
+        "ls > /dev/null; false",
+        "lsof -i",
+        "",
+    ] {
+        assert!(!always_passes(command), "{command}");
+    }
+}

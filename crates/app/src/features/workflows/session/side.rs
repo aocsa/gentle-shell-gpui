@@ -37,6 +37,11 @@ pub(super) struct Side {
 }
 
 impl Side {
+    /// The pane's height in rems, once drawn.
+    pub(super) fn room(&self) -> f32 {
+        self.room
+    }
+
     /// Take the pane's height; whether it changed.
     pub(super) fn fit(&mut self, height: Pixels, rem: Pixels) -> bool {
         let room = f32::from(height) / f32::from(rem);
@@ -115,9 +120,27 @@ impl WorkflowsView {
     }
 
     /// The run on screen with its events.
-    fn on_screen(&self) -> Option<(&Snapshot, &[Event])> {
+    pub(super) fn on_screen(&self) -> Option<(&Snapshot, &[Event])> {
         let (s, events) = self.page.as_ref()?.detail.as_ref()?;
         (self.selected.as_ref() == Some(&s.id)).then_some((s, events))
+    }
+
+    pub(super) fn aside_words(&self, cx: &App) -> String {
+        let side = self.session.as_ref().map(|session| &session.side);
+        let input = side.and_then(|side| side.field.as_ref());
+        input.map_or_else(String::new, |input| {
+            input.read(cx).value().trim().to_owned()
+        })
+    }
+
+    /// The chat has `words`: they leave the side line.
+    pub(super) fn clear_aside(&self, words: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let side = self.session.as_ref().map(|session| &session.side);
+        if let Some(input) = side.and_then(|side| side.field.as_ref())
+            && input.read(cx).value().trim() == words
+        {
+            input.update(cx, |state, cx| state.set_value("", window, cx));
+        }
     }
 
     fn step_of(&self, s: &Snapshot, events: &[Event], cx: &App) -> Step {
@@ -562,9 +585,10 @@ impl WorkflowsView {
                     .into_any_element()
             }
         };
-        // A short pane gives the answer less, so that the decision and the
-        // line stay on screen.
-        let tall = (side.room * 0.15).clamp(2., 8.);
+        // The card grows with its answer up to half of the pane; the rest of
+        // the card takes about this much.
+        const AROUND_REMS: f32 = 9.;
+        let tall = (side.room * 0.5 - AROUND_REMS).max(2.);
         let asked = if side.room < 45. { 1.5 } else { 3. };
         let answered = exchange.answer.as_ref().ok().cloned();
         let actions = answered.map(|answer| {
@@ -576,8 +600,21 @@ impl WorkflowsView {
                         cx.listener(move |view, _, window, cx| view.use_in_note(n, window, cx)),
                     )
             });
+            let question = exchange.question.clone();
+            let said = answer.clone();
+            let onward = small("side-chat")
+                .secondary()
+                .label(text(cx, "workflows.next.continue"))
+                .on_click(
+                    cx.listener(move |view, _, _, cx| view.continue_in_chat(&question, &said, cx)),
+                );
             let copy = copy_button("side-copy", text(cx, "session.view.copy"), answer);
-            h_flex().flex_wrap().gap_2().children(noted).child(copy)
+            h_flex()
+                .flex_wrap()
+                .gap_2()
+                .children(noted)
+                .child(onward)
+                .child(copy)
         });
         Some(
             v_flex()
@@ -630,11 +667,12 @@ impl WorkflowsView {
         )
     }
 
-    /// The line under the decision, or why it cannot be asked here.
-    pub(super) fn side_line(&self, cx: &Context<Self>) -> Option<Div> {
+    /// The line under the decision, or why it cannot be asked here, with
+    /// `onward`, the way to the run's chat.
+    pub(super) fn side_line(&self, onward: Option<AnyElement>, cx: &Context<Self>) -> Option<Div> {
         let side = &self.session.as_ref()?.side;
-        if !side.available? {
-            return Some(
+        if !side.available.unwrap_or_default() {
+            let why = side.available.map(|_| {
                 div()
                     .debug_selector(|| "side-unavailable".into())
                     .min_w_0()
@@ -643,7 +681,15 @@ impl WorkflowsView {
                     .child(copy::text(
                         "side-unavailable",
                         text(cx, AskError::key(&AskError::Unavailable)),
-                    )),
+                    ))
+            });
+            return Some(
+                v_flex()
+                    .flex_none()
+                    .min_w_0()
+                    .gap_1()
+                    .children(why)
+                    .children(onward.map(|onward| h_flex().child(onward))),
             );
         }
         let input = side.field.as_ref()?;
@@ -657,7 +703,8 @@ impl WorkflowsView {
             .aria_label(help.clone())
             .tooltip(move |window, cx| ui::tooltip(hinted.clone()).build(window, cx))
             .flex_1()
-            .min_w(rems(12.))
+            // Room for the way to the chat beside it.
+            .min_w(rems(if onward.is_some() { 8. } else { 12. }))
             .child(
                 div()
                     .flex_1()
@@ -710,6 +757,7 @@ impl WorkflowsView {
             .child(framed)
             .child(ask)
             .children(stop)
+            .children(onward)
             .children(earlier);
         Some(
             v_flex()

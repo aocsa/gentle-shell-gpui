@@ -36,6 +36,7 @@ pub(crate) struct InertTestBackend(pub std::rc::Rc<std::cell::Cell<usize>>);
 impl Global for InertTestBackend {}
 
 mod reads;
+mod request;
 mod rpc;
 mod sleep;
 mod state;

@@ -18,6 +18,8 @@ mod kept;
 mod live;
 #[path = "answers_tests.rs"]
 mod missing;
+#[path = "next_tests.rs"]
+mod next;
 #[path = "reading_tests.rs"]
 mod reading;
 #[path = "side_tests.rs"]
@@ -39,6 +41,8 @@ struct Service {
     context: String,
     /// Takes fix rounds.
     fixes: bool,
+    /// Its catalog has a Local review template.
+    reviews: bool,
     offline: bool,
     /// Every change asked for, without its request key.
     sent: Vec<(String, Value)>,
@@ -54,6 +58,7 @@ fn serve(run: Value) -> Rc<RefCell<Service>> {
             "focus":"Tests"}],"exclude":[],"withheld":[]}),
         context: "{\"files\":[]}".into(),
         fixes: false,
+        reviews: false,
         offline: false,
         sent: vec![],
     }));
@@ -71,6 +76,15 @@ fn serve(run: Value) -> Rc<RefCell<Service>> {
             return Err(Error::Invalid);
         }
         Ok(match method {
+            "templates.catalog" if s.reviews => {
+                json!([{"slug":"local-review","version":1,"builtin":false}])
+            }
+            "templates.get" if s.reviews && params["slug"] == "local-review" => {
+                json!({"review":true,"repository":"read","entry":"choose",
+                    "limits":{"maxAttemptsPerNode":3},"nodes":[
+                    {"id":"choose","type":"review-gate","next":{"finish":"end"}},
+                    {"id":"end","type":"terminal"}]})
+            }
             "templates.catalog" => json!([{"slug":"draft","version":1,"builtin":false}]),
             "templates.get" => s.run["run"]["template"].clone(),
             "runs.list" => json!([{"id":s.run["id"],"goal":s.run["run"]["goal"],
@@ -1068,8 +1082,8 @@ fn the_dock_says_what_an_answer_does_only_where_the_run_does(cx: &mut TestAppCon
             run["run"]["status"] = json!("completed");
             run["run"]["node"] = json!("end");
         }),
-        "Nothing needed from you",
-        Some("Nothing more: the run has ended."),
+        "What next?",
+        None,
     );
     drop(service);
 }

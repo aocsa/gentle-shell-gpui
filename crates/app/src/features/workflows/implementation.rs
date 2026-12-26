@@ -5,7 +5,8 @@ use super::*;
 use crate::platform::workflows::{Offers, Target, call_all, call_on, decode};
 use crate::shared::{button::ActionButton, copy, language::text, ui};
 use gentle_core::workflows::{
-    field, fix::with_check_host, implementation::*, list, literal, sidebar::Kind,
+    field, fix::with_check_host, implementation::*, list, literal, next::always_passes,
+    sidebar::Kind,
 };
 use gpui_kit::component::input::{Input, InputState, Textarea};
 use gpui_kit::component::{Selectable as _, h_flex, v_flex};
@@ -437,6 +438,11 @@ pub(super) fn textarea(
 }
 
 impl Implementation {
+    /// The finished Planning run a new one builds.
+    pub(super) fn plan_with(&mut self, run: &str) {
+        self.planning = Some(run.to_owned());
+    }
+
     fn prepare_launcher(
         &mut self,
         runs: &[Summary],
@@ -675,7 +681,7 @@ impl WorkflowsView {
             .filter(|r| self.implementation.plans.get(&r.id) == Some(&true));
         for (i, run) in finished.enumerate() {
             let id = run.id.clone();
-            let goal = literal(run.goal.lines().next().unwrap_or_default());
+            let goal = literal(gentle_core::workflows::next::title_line(&run.goal));
             let label = if goal.chars().count() > 40 {
                 format!("{}…", goal.chars().take(40).collect::<String>())
             } else {
@@ -869,6 +875,23 @@ pub(super) fn commands_field(
                 .debug_selector(move || id.into())
                 .font_family(ui::mono())
                 .child(Textarea::new(state).w_full()),
+        )
+        // A check that cannot fail is warned about; it may still be run.
+        .children(
+            (id.ends_with("-checks")
+                && commands(&state.read(cx).value())
+                    .iter()
+                    .filter_map(|command| command["command"].as_str())
+                    .any(always_passes))
+            .then(|| {
+                div()
+                    .debug_selector(move || format!("{id}-passes"))
+                    .text_color(ui::warning())
+                    .child(copy::text(
+                        format!("{id}-passes-text"),
+                        text(cx, "workflows.alwaysPasses"),
+                    ))
+            }),
         )
 }
 

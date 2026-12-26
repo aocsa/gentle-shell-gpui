@@ -225,7 +225,7 @@ impl WorkflowsView {
             return (nothing(), say("workflows.optChild"));
         }
         if s.ended() {
-            return (nothing(), say("workflows.session.nextNone"));
+            return (ask("workflows.session.whatNext"), None);
         }
         // With a note open, the question is about that answer.
         if self.note(s) == Note::Open {
@@ -629,11 +629,22 @@ impl WorkflowsView {
                     .children(estimate)
                     .child(Self::measure_dock(1, cx)),
             );
-        // The side-question line, under the decision, which it never feeds.
-        let card = card.children(
-            self.side_line(cx)
-                .map(|line| line.relative().flex_none().child(Self::measure_dock(2, cx))),
-        );
+        // Under the decision, which neither feeds: a side question while the
+        // run goes, and the run's chat.
+        let aside = (!super::next::finished(s))
+            .then(|| self.side_line(self.chat_button(s, cx), cx))
+            .flatten();
+        let next = self.next_line(s, cx);
+        let card = card.children((aside.is_some() || next.is_some()).then(|| {
+            v_flex()
+                .relative()
+                .flex_none()
+                .min_w_0()
+                .gap_2()
+                .children(aside)
+                .children(next)
+                .child(Self::measure_dock(2, cx))
+        }));
         // The gap keeps the scrolling thread off the dock.
         let mut dock = v_flex()
             .min_h(floor.unwrap_or_default())

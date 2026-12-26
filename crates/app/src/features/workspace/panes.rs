@@ -1,7 +1,7 @@
 //! Pane creation, preview placement, focus, splits, closing and swapping.
 
 use super::*;
-use crate::features::workflows::Host;
+use crate::features::workflows::{Host, Next};
 use crate::shared::language;
 
 /// Where a workflow session works.
@@ -463,8 +463,15 @@ impl Workspace {
             window,
             move |this, _, event, window, cx| this.workflow_happened(id, event, window, cx),
         );
+        let next = cx.subscribe_in(
+            &view_of_events,
+            window,
+            move |this, view, next: &Next, window, cx| {
+                this.workflow_next(id, view, next, window, cx)
+            },
+        );
         if let Some(pane) = self.panes.get_mut(&id) {
-            pane._subscriptions.extend([bound, happened]);
+            pane._subscriptions.extend([bound, happened, next]);
         }
         id
     }

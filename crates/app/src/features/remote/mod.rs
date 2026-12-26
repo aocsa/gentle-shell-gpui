@@ -60,14 +60,14 @@ pub(crate) use machines::{
 };
 pub use machines::{
     Machine, NOT_CONNECTED, State as MachineState, add as add_machine, asleep, browse,
-    close as close_session, engram_folder, engram_machines, files_folder, follow, is_server,
-    machine_folder, machine_name, make_host, offers_close_undo, offers_engram, offers_exec,
-    offers_files, open_session, opening as opening_session, remove as remove_machine,
-    rename as rename_machine, serves, session_cwd, session_folder, start_here, terminal_folder,
-    this_machine,
+    chat_refusal, close as close_session, engram_folder, engram_machines, files_folder, follow,
+    is_server, machine_folder, machine_name, make_host, offers_close_undo, offers_engram,
+    offers_exec, offers_files, open_chat, open_session, opening as opening_session,
+    remove as remove_machine, rename as rename_machine, serves, session_cwd, session_folder,
+    start_here, terminal_folder, this_machine,
 };
 #[cfg(test)]
-pub(crate) use machines::{reconnect, serve_machine};
+pub(crate) use machines::{hear, reconnect, serve_machine};
 #[cfg(all(test, unix))]
 pub(crate) use machines::{run_over, serve_this_machine, set_machine_state, set_this_machine};
 pub use runner::Runner;
