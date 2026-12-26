@@ -761,6 +761,10 @@ App paths: `dirs::data_dir()/gentle-shell-gpui/` (on macOS, `~/Library/Applicati
 
 ## Local workflows
 
+New to workflows? [Workflows in real projects](workflow-guide.html) shows each one with a
+diagram, what to type and what to ask its chat next. Open the file in a browser. This page
+describes how they work.
+
 On macOS or Linux, start `gentle-workflows serve` separately and open **Workflows**
 from Commands or the screens menu. Both processes use the same private (0700)
 `GENTLE_WORKFLOWS_HOME` (default `~/.gentle-workflows`) and `workflow.sock` (v1).
