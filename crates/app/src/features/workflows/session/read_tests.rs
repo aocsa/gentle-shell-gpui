@@ -1,6 +1,6 @@
 //! A run's pages read at a glance: plain titles, checks and findings as cards,
 //! what was built, results first and a failure in one line.
-use super::copy::{COPY, bounds, clipboard, hovered, menu, selected};
+use super::copy::{COPY, COPY_ALL, bounds, clipboard, hovered, menu, menu_at, selected};
 use super::*;
 
 #[gpui_kit::test]
@@ -666,6 +666,30 @@ fn reviewed(rows: Value) -> Rc<RefCell<Service>> {
         "excluded":[],"unaccounted":[],"withheld":[]});
     drop(s);
     service
+}
+
+#[gpui_kit::test]
+fn a_comments_title_shows_no_marks_and_is_copied_as_written(cx: &mut TestAppContext) {
+    let title = "Explain why the file is opened with `newline`";
+    let service = reviewed(
+        json!([{"id":1,"revision":1,"state":"draft","severity":"nit",
+        "title":title,"body":"It looks redundant.","path":"a.py","line":45,"side":"new",
+        "roles":[],"history":[],"placement":{}}]),
+    );
+    let (_, mut cx) = open_run(cx);
+    let cx = &mut cx;
+    crate::shared::copy::drawn::take();
+    cx.update(|window, _| window.refresh());
+    settle(cx);
+    let shown = crate::shared::copy::drawn::take()
+        .into_iter()
+        .find(|text| text.path.contains("pr-title-text-1"))
+        .expect("the comment's title");
+    assert_eq!(shown.shown, "Explain why the file is opened with newline");
+    // The comment itself, which is what gets posted, keeps them.
+    let whole = menu_at(cx, shown.bounds.center(), COPY_ALL);
+    assert!(whole.contains(title), "{whole}");
+    assert!(sent(&service).is_empty());
 }
 
 #[gpui_kit::test]

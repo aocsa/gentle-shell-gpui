@@ -70,7 +70,7 @@ pub(super) fn selected(cx: &mut VisualTestContext, id: &str) -> String {
 }
 
 /// Right-click at `at` and pick the `item`th entry of the menu.
-fn menu_at(cx: &mut VisualTestContext, at: Point<Pixels>, item: usize) -> String {
+pub(super) fn menu_at(cx: &mut VisualTestContext, at: Point<Pixels>, item: usize) -> String {
     clear(cx);
     cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
     cx.simulate_mouse_up(at, MouseButton::Right, Modifiers::none());

@@ -2,6 +2,7 @@ use super::super::diff::{diff_row, diff_rows, mono};
 use super::super::findings;
 use super::super::session::{Look, Reader};
 use super::*;
+use gentle_core::workflows::read::plain_title;
 
 const PAGE: usize = 12;
 
@@ -611,7 +612,7 @@ impl Review {
                 .child(
                     div()
                         .font_weight(FontWeight::SEMIBOLD)
-                        .child(words("title", title.clone())),
+                        .child(words("title", plain_title(&title))),
                 )
                 .child(draft_body(c, &self.diff, reader, cx))
                 .children(fix::comment_line(s, c, reader, cx));
