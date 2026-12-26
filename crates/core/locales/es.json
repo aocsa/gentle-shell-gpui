@@ -5495,5 +5495,12 @@
   "workflows.read.noClearChange": "Sin cambio claro",
   "workflows.read.notOffered": "No ofrecidas · {n}",
   "workflows.read.keptDelivered": "Los cambios conservados están en una rama propia. Tu rama y tus archivos no cambian; no se sube nada.",
-  "workflows.read.keptLate": "Se canceló durante la entrega: la rama de abajo se creó."
+  "workflows.read.keptLate": "Se canceló durante la entrega: la rama de abajo se creó.",
+  "workflows.read.newFile": "archivo nuevo",
+  "workflows.read.deletedFile": "eliminado",
+  "workflows.read.renamedFrom": "renombrado desde {path}",
+  "workflows.read.copiedFrom": "copiado desde {path}",
+  "workflows.read.mode": "modo {mode}",
+  "workflows.read.showFile": "Mostrar los cambios de este archivo",
+  "workflows.read.hideFile": "Ocultar los cambios de este archivo"
 }

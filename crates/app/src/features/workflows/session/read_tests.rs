@@ -436,3 +436,76 @@ fn a_benchmarks_offer_still_being_read_says_so(cx: &mut TestAppContext) {
     });
     assert!(sent(&service).is_empty());
 }
+
+/// Four files: one edited, one too long to start open, one renamed, one gone.
+fn patch() -> String {
+    "diff --git a/src/a b.rs b/src/a b.rs\nindex 1..2 100644\n--- a/src/a b.rs\n\
+     +++ b/src/a b.rs\n@@ -1,2 +1,2 @@\n-old\n+new\n kept\n\
+     diff --git a/gen.txt b/gen.txt\nnew file mode 100644\nindex 0..3\n--- /dev/null\n\
+     +++ b/gen.txt\n@@ -0,0 +1,401 @@\n"
+        .to_owned()
+        + &"+x\n".repeat(401)
+        + "diff --git a/old.sh b/new.sh\nsimilarity index 100%\nrename from old.sh\n\
+           rename to new.sh\ndiff --git a/gone b/gone\ndeleted file mode 100644\n\
+           index 4..0\n--- a/gone\n+++ /dev/null\n@@ -1 +0,0 @@\n-bye\n"
+}
+
+#[gpui_kit::test]
+fn the_change_to_approve_is_read_file_by_file(cx: &mut TestAppContext) {
+    let service = serve(implementation());
+    let (view, mut cx) = open_run(cx);
+    let cx = &mut cx;
+    let patch = patch();
+    let read = patch.clone();
+    view.update(cx, |v, cx| {
+        v.implementation.diff.text = Some(Ok((read.into(), true)));
+        cx.notify();
+    });
+    settle(cx);
+    for (id, said) in [
+        ("impl-diff-path-0", "src/a b.rs"),
+        ("impl-diff-added-0", "+1"),
+        ("impl-diff-removed-0", "−1"),
+        ("impl-diff-path-1", "gen.txt"),
+        ("impl-diff-what-1", "new file"),
+        ("impl-diff-added-1", "+401"),
+        ("impl-diff-path-2", "new.sh"),
+        ("impl-diff-what-2", "renamed from old.sh"),
+        ("impl-diff-what-3", "deleted"),
+    ] {
+        assert_eq!(menu(cx, id, COPY), said, "{id}");
+    }
+    // Only the hunks: git's lines about the file are said above them.
+    let lines = selected(cx, "impl-diff-lines-0");
+    for kept in ["@@ -1,2 +1,2 @@", "old", "new", "kept"] {
+        assert!(lines.contains(kept), "{lines:?}");
+    }
+    for gone in ["diff --git", "index", "---", "+++"] {
+        assert!(!lines.contains(gone), "{lines:?}");
+    }
+    // What was cut is still said.
+    shown(cx, &["impl-diff-cut", "impl-diff-lines-3"]);
+    // Copy takes the exact patch.
+    click(cx, "session-title");
+    assert_eq!(hovered(cx, "impl-diff"), patch);
+    // The long file starts folded.
+    hidden(cx, &["impl-diff-lines-1", "impl-diff-next"]);
+    click(cx, "impl-diff-fold-1");
+    shown(cx, &["impl-diff-lines-1", "impl-diff-next"]);
+    click(cx, "impl-diff-fold-1");
+    hidden(cx, &["impl-diff-lines-1", "impl-diff-next"]);
+    cx.simulate_resize(size(px(420.), px(5000.)));
+    settle(cx);
+    for id in [
+        "impl-diff-path-0",
+        "impl-diff-removed-0",
+        "impl-diff-lines-0",
+    ] {
+        let part = bounds(cx, id);
+        assert!(
+            part.left() >= px(0.) && part.right() <= px(420.),
+            "{id}: {part:?}"
+        );
+    }
+    assert!(sent(&service).is_empty());
+}

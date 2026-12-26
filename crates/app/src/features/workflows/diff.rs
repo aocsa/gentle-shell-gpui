@@ -4,10 +4,13 @@ use super::{Error, WorkflowsView, view};
 use crate::platform::workflows::{Target, call_on};
 use crate::shared::{button::ActionButton, copy, language::text, ui};
 use gentle_core::workflows::literal;
-use gpui_kit::component::{h_flex, v_flex};
+use gentle_core::workflows::patch::{self, FOLDED, File, What};
+use gpui_kit::assets::IconName;
+use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use serde_json::{Value, json};
+use std::collections::BTreeSet;
 
 pub(super) fn mono() -> Div {
     div()
@@ -112,6 +115,8 @@ pub(super) struct Merged {
     pub text: Option<Result<(SharedString, bool), Error>>,
     page: usize,
     task: Option<Task<()>>,
+    /// The files the person folded or unfolded, by their place.
+    toggled: BTreeSet<usize>,
 }
 
 fn read(target: &Target, source: &Source, id: &str, commit: &str) -> Result<(String, bool), Error> {
@@ -207,7 +212,28 @@ impl Merged {
                     ),
                 ),
             Some(Ok((diff, truncated))) => {
-                let pages = diff.lines().count().div_ceil(LINES).max(1);
+                let files = patch::files(diff);
+                // The whole diff, as the patch it is.
+                let patch = copy::of(diff.clone());
+                let folded = |n: usize, file: &File| {
+                    !file.path.is_empty()
+                        && (file.added + file.removed > FOLDED) != self.toggled.contains(&n)
+                };
+                // What the pages hold: a line of a file, or a file that shows none.
+                let each: Vec<(usize, Option<usize>)> = files
+                    .iter()
+                    .enumerate()
+                    .flat_map(|(n, file)| {
+                        let lines = match folded(n, file) {
+                            true => 0,
+                            false => file.rows.len(),
+                        };
+                        let none = (lines == 0).then_some((n, None));
+                        none.into_iter()
+                            .chain((0..lines).map(move |line| (n, Some(line))))
+                    })
+                    .collect();
+                let pages = each.len().div_ceil(LINES).max(1);
                 let page = self.page.min(pages - 1);
                 let turn = |id: &'static str, key, to: usize, disabled| {
                     ActionButton::new(id)
@@ -221,12 +247,29 @@ impl Merged {
                             cx.notify();
                         }))
                 };
-                // The whole diff, as the patch it is.
-                let patch = copy::of(diff.clone());
-                let rows = diff.lines().skip(page * LINES).take(LINES);
-                let rows = diff_rows(diff_id, rows, false, patch.clone())
-                    .debug_selector(move || diff_id.into());
-                card.child(copy::hover(diff_id, rows, patch, cx))
+                let shown: Vec<_> = each.into_iter().skip(page * LINES).take(LINES).collect();
+                let blocks = shown.chunk_by(|a, b| a.0 == b.0).map(|chunk| {
+                    let n = chunk[0].0;
+                    let file = &files[n];
+                    let head = (!file.path.is_empty())
+                        .then(|| file_head(source, n, file, folded(n, file), patch.clone(), cx));
+                    let lines = chunk
+                        .iter()
+                        .filter_map(|(_, line)| Some(file.rows[(*line)?]));
+                    let lines: Vec<_> = lines.collect();
+                    let lines = (!lines.is_empty()).then(|| {
+                        let id = format!("{diff_id}-{n}");
+                        diff_rows(&id, lines, false, patch.clone())
+                            .debug_selector(move || format!("{diff_id}-lines-{n}"))
+                    });
+                    v_flex().gap_1().min_w_0().children(head).children(lines)
+                });
+                let change = v_flex()
+                    .gap_2()
+                    .min_w_0()
+                    .debug_selector(move || diff_id.into())
+                    .children(blocks);
+                card.child(copy::hover(diff_id, change, patch.clone(), cx))
                     .when(pages > 1, |card| {
                         card.child(
                             h_flex()
@@ -251,14 +294,99 @@ impl Merged {
                         )
                     })
                     .when(*truncated, |card| {
-                        card.child(div().text_color(ui::warning()).child(copy::text(
-                            format!("{diff_id}-cut"),
-                            text(cx, "workflows.implDiffCut"),
-                        )))
+                        let said =
+                            copy::text(format!("{diff_id}-cut"), text(cx, "workflows.implDiffCut"));
+                        card.child(
+                            div()
+                                .debug_selector(move || format!("{diff_id}-cut"))
+                                .text_color(ui::warning())
+                                .child(said),
+                        )
                     })
             }
         }
     }
+}
+
+/// A file of the change: what happened to it, how many lines, and the way to
+/// fold them.
+fn file_head(
+    source: &'static Source,
+    n: usize,
+    file: &File,
+    folded: bool,
+    patch: copy::Source,
+    cx: &Context<WorkflowsView>,
+) -> Div {
+    let diff_id = source.ids[0];
+    let part = |part: &str, shown: String| {
+        let id = format!("{diff_id}-{part}-{n}");
+        let selector = id.clone();
+        let words = copy::text(id, literal(&shown)).all(Some(patch.clone()));
+        div()
+            .min_w_0()
+            .debug_selector(move || selector)
+            .child(words)
+    };
+    let said =
+        |key: &'static str, name: &'static str, value: &str| text(cx, key).replace(name, value);
+    let what = file.what.iter().map(|what| match what {
+        What::New(mode) => (text(cx, "workflows.read.newFile"), *mode),
+        What::Deleted(mode) => (text(cx, "workflows.read.deletedFile"), *mode),
+        What::RenamedFrom(from) => (said("workflows.read.renamedFrom", "{path}", from), None),
+        What::CopiedFrom(from) => (said("workflows.read.copiedFrom", "{path}", from), None),
+    });
+    let what: Vec<_> = what
+        .map(|(what, mode)| match mode {
+            Some(mode) => format!("{what} · {}", said("workflows.read.mode", "{mode}", mode)),
+            None => what,
+        })
+        .collect();
+    let toggle = (!file.rows.is_empty()).then(|| {
+        let selector = format!("{diff_id}-fold-{n}");
+        let (icon, tip) = match folded {
+            true => (IconName::ChevronRight, "workflows.read.showFile"),
+            false => (IconName::ChevronDown, "workflows.read.hideFile"),
+        };
+        ActionButton::new(SharedString::from(selector.clone()))
+            .ghost()
+            .xsmall()
+            .icon(Icon::new(icon))
+            .tooltip(text(cx, tip))
+            .debug_selector(move || selector)
+            .on_click(cx.listener(move |view, _, _, cx| {
+                let toggled = &mut (source.slot)(view).toggled;
+                if !toggled.remove(&n) {
+                    toggled.insert(n);
+                }
+                cx.notify();
+            }))
+    });
+    let count = |name: &str, sign: &str, lines: usize, color: Hsla| {
+        part(name, format!("{sign}{lines}"))
+            .flex_none()
+            .text_color(color)
+    };
+    let counted = file.added + file.removed > 0;
+    h_flex()
+        .flex_wrap()
+        .items_center()
+        .gap_2()
+        .min_w_0()
+        .children(toggle)
+        .child(
+            part("path", file.path.to_owned())
+                .flex_1()
+                .min_w(rems(8.))
+                .font_family(ui::mono())
+                .text_size(ui::code_rems(12.))
+                .font_weight(FontWeight::SEMIBOLD),
+        )
+        .children(
+            (!what.is_empty()).then(|| part("what", what.join(" · ")).text_color(ui::muted())),
+        )
+        .children(counted.then(|| count("added", "+", file.added, ui::success())))
+        .children(counted.then(|| count("removed", "−", file.removed, ui::danger())))
 }
 
 #[cfg(test)]

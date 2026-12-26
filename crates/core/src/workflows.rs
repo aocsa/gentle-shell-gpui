@@ -29,6 +29,7 @@ mod optimization_tests;
 pub mod options;
 #[cfg(test)]
 mod options_tests;
+pub mod patch;
 mod planning;
 #[cfg(test)]
 mod planning_tests;

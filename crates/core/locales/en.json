@@ -5495,5 +5495,12 @@
   "workflows.read.noClearChange": "No clear change",
   "workflows.read.notOffered": "Not offered · {n}",
   "workflows.read.keptDelivered": "The kept changes are on a branch of its own. Your branch and files are not changed; nothing is pushed.",
-  "workflows.read.keptLate": "Cancelled during delivery: the branch below was made."
+  "workflows.read.keptLate": "Cancelled during delivery: the branch below was made.",
+  "workflows.read.newFile": "new file",
+  "workflows.read.deletedFile": "deleted",
+  "workflows.read.renamedFrom": "renamed from {path}",
+  "workflows.read.copiedFrom": "copied from {path}",
+  "workflows.read.mode": "mode {mode}",
+  "workflows.read.showFile": "Show this file's changes",
+  "workflows.read.hideFile": "Hide this file's changes"
 }
