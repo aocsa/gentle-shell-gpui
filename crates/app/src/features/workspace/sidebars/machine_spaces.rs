@@ -41,10 +41,20 @@ pub(super) struct MachineList {
     pub workflows: Vec<WorkflowTab>,
 }
 
-/// A workflow session of another machine open in a tab.
+/// Where a workflow session of another machine is held.
+#[derive(Clone, Copy)]
+pub(super) enum WorkflowSlot {
+    /// In a live pane.
+    Open(PaneId),
+    /// In a restored tab not built yet: its id, and the saved pane's place
+    /// among the tab's.
+    Restored { tab: usize, leaf: usize },
+}
+
+/// A workflow session of another machine in a tab.
 #[derive(Clone)]
 pub(super) struct WorkflowTab {
-    pub pane: PaneId,
+    pub slot: WorkflowSlot,
     pub title: SharedString,
     /// The folder there it is about; empty while none is chosen.
     pub folder: String,
@@ -1118,7 +1128,7 @@ impl Workspace {
                 ));
             }
             for tab in workflows {
-                guide = guide.child(self.workflow_row(tab.pane, tab.title, cx));
+                guide = guide.child(self.workflow_row(tab.slot, tab.title, cx));
             }
             let mut shells: Vec<AnyElement> = Vec::new();
             for (pane, title) in open_shells {
@@ -3718,10 +3728,15 @@ mod tests {
         draw(cx);
     }
 
+    /// The requests a played workflow service heard, as "method id".
+    type Heard = std::rc::Rc<std::cell::RefCell<Vec<String>>>;
+
     /// A workflow service on `box` with run "a" of the repository `root`.
-    fn play_workflows(root: &str) {
+    fn play_workflows(root: &str) -> Heard {
         use crate::platform::workflows::{Error, fake};
+        let heard = Heard::default();
         for destination in ["me@box", "ssh://me@box"] {
+            let heard = heard.clone();
             let template = serde_json::json!({"entry":"gate","limits":{"maxAttemptsPerNode":3},
                 "nodes":[{"id":"gate","type":"agent","next":{"success":"end"}},{"id":"end"}]});
             let run = serde_json::json!({"id":"a","seq":3,"attempts":{},"artifacts":{},
@@ -3729,6 +3744,8 @@ mod tests {
                     "template":template,
                     "repository":{"root":root,"head":"a","branch":"topic"}}});
             fake::set_at(destination, move |method, params| {
+                let id = params["id"].as_str().unwrap_or_default();
+                heard.borrow_mut().push(format!("{method} {id}"));
                 Ok(match method {
                     "templates.catalog" => serde_json::json!([]),
                     "templates.get" => template.clone(),
@@ -3741,6 +3758,7 @@ mod tests {
                 })
             });
         }
+        heard
     }
 
     /// Let the workflow sessions read, and draw.
@@ -4171,6 +4189,32 @@ mod tests {
         );
     }
 
+    /// Machines list the workflows of every workspace, so their × reaches
+    /// one whose tab is not in the workspace shown.
+    #[gpui_kit::test]
+    fn a_workflow_row_closes_a_tab_of_another_workspace(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        play_workflows("/srv/app");
+        let (workspace, mut cx, saved, scratch, _received) = served(cx, "close-far", Vec::new());
+        open_workflow(&workspace, &saved.fingerprint, "/srv/app", &mut cx);
+        let pane = workspace.read_with(&cx, |ws, _| ws.focused_pane().unwrap());
+        cx.update(|window, cx| {
+            workspace.update(cx, |ws, cx| {
+                let far = scratch.0.join("far");
+                std::fs::create_dir_all(&far).unwrap();
+                ws.spaces.push(Space::new("far".into(), far));
+                let last = ws.spaces.len() - 1;
+                ws.switch_workspace(last, window, cx);
+                ws.close_pane(pane, window, cx);
+            })
+        });
+        draw(&mut cx);
+        workspace.read_with(&cx, |ws, _| {
+            assert!(!ws.panes.contains_key(&pane));
+            assert!(ws.spaces[0].tabs.is_empty());
+        });
+    }
+
     /// A chat of another machine is about its project too.
     #[gpui_kit::test]
     fn a_remote_agent_tab_starts_a_workflow_in_its_folder(cx: &mut TestAppContext) {
@@ -4226,6 +4270,280 @@ mod tests {
         for item in ["Agent", "Add workspace…", "New workflow", "Resume workflow"] {
             assert_eq!(asked(item, &mut cx), "/srv/app", "{item}");
         }
+    }
+
+    /// A saved pane of a workflow of `repository` on `machine`.
+    fn saved_workflow(
+        machine: &str,
+        repository: &str,
+        run: Option<&str>,
+        title: Option<&str>,
+    ) -> super::super::super::SavedPane {
+        super::super::super::SavedPane {
+            kind: super::super::super::PaneKind::Workflow,
+            cwd: "/nowhere/here".into(),
+            path: None,
+            session: None,
+            title: title.map(str::to_owned),
+            served: None,
+            run: run.map(str::to_owned),
+            machine: Some(machine.to_owned()),
+            repository: Some(repository.to_owned()),
+        }
+    }
+
+    /// A restored tab of `panes`, side by side, not built; its id.
+    fn restored_tab(
+        workspace: &Entity<Workspace>,
+        panes: Vec<super::super::super::SavedPane>,
+        cx: &mut VisualTestContext,
+    ) -> usize {
+        use super::super::super::{PaneTree, SavedTab, Tab, TabState};
+        cx.update(|_, cx| {
+            workspace.update(cx, |ws, cx| {
+                let mut leaves = panes.into_iter().map(PaneTree::Leaf);
+                let first = leaves.next().unwrap();
+                let layout = leaves.fold(first, |first, second| PaneTree::Split {
+                    axis: crate::shared::pane::SplitAxis::Horizontal,
+                    ratio: 0.5,
+                    first: Box::new(first),
+                    second: Box::new(second),
+                });
+                let id = ws.alloc_id();
+                ws.spaces[0].tabs.push(Tab {
+                    id,
+                    pinned: false,
+                    state: TabState::Unbuilt(SavedTab {
+                        layout,
+                        pinned: false,
+                        focused: 0,
+                        stamps: Default::default(),
+                    }),
+                });
+                cx.notify();
+                id
+            })
+        })
+    }
+
+    fn is_built(workspace: &Entity<Workspace>, tab: usize, cx: &VisualTestContext) -> bool {
+        workspace.read_with(cx, |ws, _| {
+            let tabs = &ws.spaces[0].tabs;
+            tabs.iter().find(|t| t.id == tab).unwrap().state.is_built()
+        })
+    }
+
+    fn search(workspace: &Entity<Workspace>, query: &'static str, cx: &mut VisualTestContext) {
+        cx.update(|window, cx| {
+            workspace.update(cx, |ws, cx| {
+                ws.tab_search
+                    .update(cx, |state, cx| state.set_value(query, window, cx));
+                cx.notify();
+            })
+        });
+        draw(cx);
+    }
+
+    const SAVED_ROW: &str = "open-saved-machine-workflow";
+
+    /// Click the `×` of the row of a tab not built yet.
+    fn close_saved_row(cx: &mut VisualTestContext) {
+        let row = cx.debug_bounds(SAVED_ROW).expect(SAVED_ROW);
+        let x = gpui_kit::point(row.right() - gpui_kit::px(17.), row.center().y);
+        cx.simulate_click(x, gpui_kit::Modifiers::none());
+        settle(cx);
+    }
+
+    /// A restored machine's workflow tab lists under its machine from the
+    /// start, without being built or asking the machine for its run: in its
+    /// folder, counted, found by its title or folder. A click builds and
+    /// shows it; its `×` closes it unbuilt.
+    #[gpui_kit::test]
+    fn a_restored_workflow_tab_lists_under_its_machine_unbuilt(cx: &mut TestAppContext) {
+        let heard = play_workflows("/srv/app");
+        let (workspace, mut cx, saved, _scratch, _received) = served(cx, "restored", Vec::new());
+        let machine = saved.fingerprint.as_str();
+        let pane = saved_workflow(machine, "/srv/app", Some("a"), Some("Built goal"));
+        let built = restored_tab(&workspace, vec![pane], &mut cx);
+        let pane = saved_workflow(machine, "/srv/other", Some("b"), Some("Saved goal"));
+        let unbuilt = restored_tab(&workspace, vec![pane.clone()], &mut cx);
+        cx.update(|window, cx| workspace.update(cx, |ws, cx| ws.activate(0, window, cx)));
+        settle(&mut cx);
+        let asked_b = || heard.borrow().iter().any(|line| line == "runs.get b");
+
+        assert!(is_built(&workspace, built, &cx));
+        assert!(!is_built(&workspace, unbuilt, &cx), "built by being listed");
+        assert!(!asked_b(), "{:?}", heard.borrow());
+        for row in [
+            "sidebar-remote-folder-0-0-holds-1",
+            "sidebar-remote-folder-0-1-holds-1",
+            "open-machine-workflow",
+            SAVED_ROW,
+        ] {
+            assert!(cx.debug_bounds(row).is_some(), "{row}");
+        }
+        assert_eq!(
+            workspace.read_with(&cx, |ws, cx| ws.accordion_tab_count(0, cx)),
+            0
+        );
+        assert!(cx.debug_bounds("sidebar-tab-0-0").is_none());
+
+        for query in ["saved goal", "/srv/other"] {
+            search(&workspace, query, &mut cx);
+            assert!(cx.debug_bounds(SAVED_ROW).is_some(), "{query}");
+            assert!(
+                cx.debug_bounds("open-machine-workflow").is_none(),
+                "{query}"
+            );
+        }
+        search(&workspace, "", &mut cx);
+
+        click(SAVED_ROW, &mut cx);
+        settle(&mut cx);
+        assert!(is_built(&workspace, unbuilt, &cx));
+        assert!(asked_b());
+        workspace.read_with(&cx, |ws, cx| {
+            assert_eq!(ws.tab().unwrap().id, unbuilt);
+            assert_eq!(ws.accordion_tab_count(0, cx), 0);
+        });
+        assert!(cx.debug_bounds(SAVED_ROW).is_none());
+        assert!(
+            cx.debug_bounds("sidebar-remote-folder-0-1-holds-1")
+                .is_some()
+        );
+
+        let pane = saved_workflow(machine, "/srv/third", Some("c"), Some("Closed goal"));
+        let closed = restored_tab(&workspace, vec![pane], &mut cx);
+        settle(&mut cx);
+        close_saved_row(&mut cx);
+        workspace.read_with(&cx, |ws, _| {
+            assert_eq!(ws.tab().unwrap().id, unbuilt, "closing showed it");
+            assert!(ws.spaces[0].tabs.iter().all(|tab| tab.id != closed));
+        });
+        assert!(cx.debug_bounds(SAVED_ROW).is_none());
+        assert!(!heard.borrow().iter().any(|line| line == "runs.get c"));
+    }
+
+    /// Placeholders list as built tabs would: inside a saved workspace,
+    /// loose with no folder, a split tab keeping its local row, and a
+    /// removed machine's tab left local.
+    #[gpui_kit::test]
+    fn restored_workflow_tabs_list_where_built_ones_would(cx: &mut TestAppContext) {
+        use super::super::super::{PaneKind, SavedPane};
+
+        let heard = play_workflows("/srv/app");
+        let (workspace, mut cx, saved, _scratch, _received) = served(cx, "placed", Vec::new());
+        let machine = saved.fingerprint.as_str();
+        cx.update(|_, cx| {
+            workspace.update(cx, |ws, cx| ws.add_machine_space(machine, "/srv/saved", cx))
+        });
+        let count = |cx: &mut VisualTestContext| {
+            workspace.read_with(cx, |ws, cx| ws.accordion_tab_count(0, cx))
+        };
+        let titles = |cx: &mut VisualTestContext| {
+            workspace.read_with(cx, |ws, cx| {
+                ws.palette_tabs(cx)
+                    .into_iter()
+                    .map(|row| row.title)
+                    .collect::<Vec<_>>()
+            })
+        };
+
+        let pane = saved_workflow(machine, "/srv/saved/sub", None, None);
+        let inside = restored_tab(&workspace, vec![pane], &mut cx);
+        draw(&mut cx);
+        assert!(cx.debug_bounds("machine-workspace-0-0-holds-1").is_some());
+        assert!(cx.debug_bounds(SAVED_ROW).is_some());
+        assert_eq!(count(&mut cx), 0);
+        // Named as the tab is once built, never after a folder here.
+        assert_eq!(titles(&mut cx), ["New workflow"]);
+        close_saved_row(&mut cx);
+        assert!(!workspace.read_with(&cx, |ws, _| {
+            ws.spaces[0].tabs.iter().any(|t| t.id == inside)
+        }));
+
+        let pane = saved_workflow(machine, "", None, Some("Loose goal"));
+        restored_tab(&workspace, vec![pane], &mut cx);
+        draw(&mut cx);
+        assert!(cx.debug_bounds(SAVED_ROW).is_some());
+        assert!(cx.debug_bounds("sidebar-remote-folder-0-0").is_none());
+        assert_eq!(count(&mut cx), 0);
+        close_saved_row(&mut cx);
+
+        // Split: its own row stays here, its workflow also under the machine.
+        let here = SavedPane {
+            kind: PaneKind::Terminal,
+            title: Some("Here".into()),
+            machine: None,
+            repository: None,
+            ..saved_workflow(machine, "", None, None)
+        };
+        let pane = saved_workflow(machine, "/srv/app", Some("a"), Some("Split goal"));
+        let split = restored_tab(&workspace, vec![here, pane], &mut cx);
+        settle(&mut cx);
+        assert_eq!(count(&mut cx), 1);
+        assert!(
+            cx.debug_bounds("sidebar-remote-folder-0-0-holds-1")
+                .is_some()
+        );
+        assert!(!is_built(&workspace, split, &cx));
+        assert!(heard.borrow().is_empty(), "{:?}", heard.borrow());
+        click(SAVED_ROW, &mut cx);
+        settle(&mut cx);
+        workspace.read_with(&cx, |ws, cx| {
+            assert_eq!(ws.tab().unwrap().id, split);
+            assert!(ws.focused_workflow_there(cx).is_some(), "the workflow pane");
+        });
+
+        // Closed from another split tab's placeholder: only that pane goes.
+        let other = saved_workflow(machine, "/srv/kept", None, Some("Kept goal"));
+        let gone = saved_workflow(machine, "/srv/gone", None, Some("Gone goal"));
+        let two = restored_tab(&workspace, vec![other, gone], &mut cx);
+        search(&workspace, "gone goal", &mut cx);
+        close_saved_row(&mut cx);
+        search(&workspace, "", &mut cx);
+        workspace.read_with(&cx, |ws, cx| {
+            let tab = ws.spaces[0].tabs.iter().find(|t| t.id == two).unwrap();
+            let left: Vec<_> = tab
+                .leaves()
+                .into_iter()
+                .filter_map(|pane| ws.workflow_there(pane, cx))
+                .map(|(_, folder)| folder)
+                .collect();
+            assert_eq!(left, ["/srv/kept"]);
+            assert_eq!(ws.tab().unwrap().id, split, "closing showed it");
+        });
+
+        // The same from a workspace not shown.
+        let other = saved_workflow(machine, "/srv/kept", None, Some("Far kept"));
+        let gone = saved_workflow(machine, "/srv/gone", None, Some("Far gone"));
+        let far = restored_tab(&workspace, vec![other, gone], &mut cx);
+        cx.update(|_, cx| {
+            workspace.update(cx, |ws, _| {
+                let tab = ws.spaces[0].tabs.pop().unwrap();
+                let mut space = Space::new("far".into(), "/nowhere/far".into());
+                space.tabs.push(tab);
+                ws.spaces.push(space);
+            })
+        });
+        search(&workspace, "far gone", &mut cx);
+        close_saved_row(&mut cx);
+        search(&workspace, "", &mut cx);
+        workspace.read_with(&cx, |ws, _| {
+            let tab = &ws.spaces[1].tabs[0];
+            assert_eq!((tab.id, tab.leaves().len()), (far, 1));
+            assert_eq!(ws.current, 0, "closing showed it");
+        });
+
+        // A machine no longer listed: the tab stays here, as a built one's.
+        let pane = saved_workflow("ssh://me@gone", "/srv/app", None, Some("Gone machine"));
+        restored_tab(&workspace, vec![pane], &mut cx);
+        let before = count(&mut cx);
+        draw(&mut cx);
+        assert!(cx.debug_bounds(SAVED_ROW).is_none());
+        assert_eq!(count(&mut cx), before);
+        // The split tab, and the gone machine's.
+        assert_eq!(before, 2);
     }
 
     /// A machine folds to its row, which keeps the most urgent state in it;

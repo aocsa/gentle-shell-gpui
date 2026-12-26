@@ -1972,21 +1972,13 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let space = self.current;
-        let Some(index) = self
-            .space()
-            .and_then(|s| s.tabs.iter().position(|t| t.state.contains(&pane)))
-        else {
-            return;
-        };
-        if self.spaces[space].tabs[index].state.len() == 1 {
-            self.close_tab_now(index, window, cx);
-        } else {
+        // Machines list the panes of every workspace.
+        if let Some((space, index)) = self.pane_location(pane) {
             self.close_panes_now_in_tab(space, index, &[pane], window, cx);
         }
     }
 
-    fn close_panes_now_in_tab(
+    pub(super) fn close_panes_now_in_tab(
         &mut self,
         space: usize,
         index: usize,
@@ -2190,16 +2182,7 @@ impl Workspace {
         self.finish_tab_close(space, index, window, cx);
     }
 
-    pub(super) fn close_tab_now(
-        &mut self,
-        index: usize,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.close_tab_now_in_space(self.current, index, window, cx);
-    }
-
-    fn close_tab_now_in_space(
+    pub(super) fn close_tab_now_in_space(
         &mut self,
         space: usize,
         index: usize,

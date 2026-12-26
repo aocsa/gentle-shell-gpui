@@ -298,6 +298,16 @@ pub(super) fn saved_title(pane: &SavedPane, cx: &App) -> SharedString {
     if let Some(title) = &pane.title {
         return title.clone().into();
     }
+    // A machine's workflow is named as it will be once built: its `cwd` is a
+    // folder here, not the repository it is about.
+    if pane.kind == PaneKind::Workflow && pane.machine.is_some() {
+        let key = if pane.run.is_some() {
+            "workflows.session.title"
+        } else {
+            "workflows.session.new"
+        };
+        return crate::shared::language::text(cx, key).into();
+    }
     if let Some(path) = &pane.path {
         return name(path).into();
     }

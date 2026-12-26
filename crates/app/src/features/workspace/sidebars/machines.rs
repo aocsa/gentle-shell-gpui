@@ -10,7 +10,7 @@
 //! whose folder holds its own (`remote_machines::place_sessions`), where
 //! opening it gives a tab attached to it and its × stops it.
 
-use super::machine_spaces::{MachineList, WorkflowTab};
+use super::machine_spaces::{MachineList, WorkflowSlot, WorkflowTab};
 use super::parts::{INDENT, ROW};
 use super::*;
 use crate::features::remote::{
@@ -28,6 +28,14 @@ const IGNORE_CASE: bool = cfg!(any(windows, target_os = "macos"));
 
 /// The key of a folder row's `+` menu.
 const FOLDER_ADD_MENU: &str = "machine-folder-add-menu";
+
+/// The machine a saved pane's workflow session works on, and its folder
+/// there; `None` for every other pane and a workflow of this computer.
+fn saved_workflow(pane: &SavedPane) -> Option<(&str, &str)> {
+    let machine = pane.machine.as_deref()?;
+    let folder = pane.repository.as_deref().unwrap_or_default();
+    (pane.kind == PaneKind::Workflow).then_some((machine, folder))
+}
 
 /// A row of a folder's group.
 enum InFolder {
@@ -171,13 +179,20 @@ impl Workspace {
     /// another machine, and only while its owner actually has a Machines
     /// group. Mixed tabs remain navigable.
     pub(super) fn tab_lists_under_machine(&self, tab: &TabState, cx: &App) -> bool {
-        let Some(PaneTree::Leaf(pane)) = tab.built_tree() else {
-            return false;
+        let owner = match tab {
+            TabState::Built {
+                tree: PaneTree::Leaf(pane),
+                ..
+            } => self
+                .relay_terminal(*pane, cx)
+                .map(|(owner, _)| owner)
+                .or_else(|| self.machine_workflow(*pane, cx)),
+            TabState::Unbuilt(SavedTab {
+                layout: PaneTree::Leaf(pane),
+                ..
+            }) => saved_workflow(pane).map(|(owner, _)| owner),
+            _ => None,
         };
-        let owner = self
-            .relay_terminal(*pane, cx)
-            .map(|(owner, _)| owner)
-            .or_else(|| self.machine_workflow(*pane, cx));
         let Some(owner) = owner else {
             return false;
         };
@@ -196,26 +211,37 @@ impl Workspace {
         let found = |text: &str| query.is_empty() || text.to_lowercase().contains(&query);
         let mut open_terminals: HashMap<_, Vec<_>> = HashMap::new();
         let mut workflows: HashMap<String, Vec<WorkflowTab>> = HashMap::new();
-        for pane in self
-            .spaces
-            .iter()
-            .flat_map(|space| &space.tabs)
-            .flat_map(Tab::leaves)
-        {
-            if let Some((owner, terminal)) = self.relay_terminal(pane, cx) {
-                open_terminals
-                    .entry(owner)
-                    .or_default()
-                    .push((pane, terminal));
+        // In the tabs' order, built or not, so that building one moves no row.
+        for tab in self.spaces.iter().flat_map(|space| &space.tabs) {
+            if let Some(saved) = tab.state.unbuilt() {
+                for (leaf, pane) in saved.layout.leaves().iter().enumerate() {
+                    let Some((owner, folder)) = saved_workflow(pane) else {
+                        continue;
+                    };
+                    workflows
+                        .entry(owner.to_owned())
+                        .or_default()
+                        .push(WorkflowTab {
+                            slot: WorkflowSlot::Restored { tab: tab.id, leaf },
+                            title: super::saved_title(pane, cx),
+                            folder: folder.to_owned(),
+                        });
+                }
             }
-            if let Some((owner, folder)) = self.workflow_there(pane, cx) {
-                let title = self.pane_title(pane);
-                let tab = WorkflowTab {
-                    pane,
-                    title,
-                    folder,
-                };
-                workflows.entry(owner).or_default().push(tab);
+            for pane in tab.leaves() {
+                if let Some((owner, terminal)) = self.relay_terminal(pane, cx) {
+                    open_terminals
+                        .entry(owner)
+                        .or_default()
+                        .push((pane, terminal));
+                }
+                if let Some((owner, folder)) = self.workflow_there(pane, cx) {
+                    workflows.entry(owner).or_default().push(WorkflowTab {
+                        slot: WorkflowSlot::Open(pane),
+                        title: self.pane_title(pane),
+                        folder,
+                    });
+                }
             }
         }
         let machines: Vec<Listed> = state
@@ -424,7 +450,7 @@ impl Workspace {
                             cx,
                         )),
                         InFolder::Workflow(tab) => {
-                            nested.child(self.workflow_row(tab.pane, tab.title, cx))
+                            nested.child(self.workflow_row(tab.slot, tab.title, cx))
                         }
                     };
                 }
@@ -452,7 +478,7 @@ impl Workspace {
                 guide = guide.child(self.open_terminal_row(pane, title, cx));
             }
             for tab in flows {
-                guide = guide.child(self.workflow_row(tab.pane, tab.title, cx));
+                guide = guide.child(self.workflow_row(tab.slot, tab.title, cx));
             }
             for info in detached {
                 guide = guide.child(self.detached_terminal_row(&saved.fingerprint, info, cx));
@@ -479,28 +505,114 @@ impl Workspace {
         Some(section)
     }
 
-    /// A workflow session of this machine open in pane `pane`: a click shows
-    /// it, and its × closes the tab, never the run.
+    /// A workflow session of this machine in a tab: a click shows it,
+    /// building a restored tab first, and its × closes it, never the run.
     pub(super) fn workflow_row(
         &self,
-        pane: PaneId,
+        slot: WorkflowSlot,
         title: SharedString,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let (id, selector, shown): (ElementId, _, _) = match slot {
+            WorkflowSlot::Open(pane) => (
+                ("open-machine-workflow", pane).into(),
+                "open-machine-workflow",
+                self.focused_pane() == Some(pane),
+            ),
+            WorkflowSlot::Restored { tab, leaf } => (
+                SharedString::from(format!("open-saved-workflow-{tab}-{leaf}")).into(),
+                "open-saved-machine-workflow",
+                false,
+            ),
+        };
         Self::terminal_row(
-            ("open-machine-workflow", pane).into(),
+            id,
             (
                 PaneKind::Workflow.icon(),
                 "workspace.machines.close_workflow",
             ),
             title,
-            self.focused_pane() == Some(pane),
-            move |this, window, cx| this.close_pane(pane, window, cx),
+            shown,
+            move |this, window, cx| match slot {
+                WorkflowSlot::Open(pane) => this.close_pane(pane, window, cx),
+                WorkflowSlot::Restored { tab, leaf } => {
+                    this.close_restored_workflow(tab, leaf, window, cx)
+                }
+            },
             cx,
         )
-        .debug_selector(|| "open-machine-workflow".into())
-        .on_click(cx.listener(move |this, _, window, cx| this.reveal_pane(pane, window, cx)))
+        .debug_selector(move || selector.into())
+        .on_click(cx.listener(move |this, _, window, cx| {
+            let pane = match slot {
+                WorkflowSlot::Open(pane) => Some(pane),
+                WorkflowSlot::Restored { tab, leaf } => {
+                    this.build_restored_workflow(tab, leaf, window, cx)
+                }
+            };
+            if let Some(pane) = pane {
+                this.reveal_pane(pane, window, cx);
+            }
+        }))
         .test_support()
+    }
+
+    /// Where tab `id` is: its workspace, and its place there.
+    fn tab_location(&self, id: usize) -> Option<(usize, usize)> {
+        self.spaces.iter().enumerate().find_map(|(space, entry)| {
+            let index = entry.tabs.iter().position(|tab| tab.id == id)?;
+            Some((space, index))
+        })
+    }
+
+    /// Build restored tab `tab`, and give the pane of its saved pane `leaf`,
+    /// a workflow's.
+    fn build_restored_workflow(
+        &mut self,
+        tab: usize,
+        leaf: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<PaneId> {
+        let (space, index) = self.tab_location(tab)?;
+        let saved = self.spaces[space].tabs[index].state.unbuilt()?;
+        // A workflow pane is always restored and keeps its order, which
+        // other panes, dropped when they can't be, don't change.
+        let workflow = |pane: &SavedPane| pane.kind == PaneKind::Workflow;
+        let leaves = saved.layout.leaves();
+        let nth = leaves.iter().take(leaf).filter(|p| workflow(p)).count();
+        self.ensure_tab_built(space, index, window, cx);
+        let (space, index) = self.tab_location(tab)?;
+        let panes = self.spaces[space].tabs[index].leaves();
+        panes
+            .into_iter()
+            .filter(|id| {
+                let pane = self.panes.get(id);
+                pane.is_some_and(|pane| pane.item.kind == PaneKind::Workflow)
+            })
+            .nth(nth)
+    }
+
+    /// Close the workflow of restored tab `tab`'s saved pane `leaf`: a tab
+    /// of one pane closes unbuilt; from a split one only that pane goes.
+    fn close_restored_workflow(
+        &mut self,
+        tab: usize,
+        leaf: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((space, index)) = self.tab_location(tab) else {
+            return;
+        };
+        if self.spaces[space].tabs[index].state.len() == 1 {
+            self.close_tab_by_id(tab, window, cx);
+            return;
+        }
+        if let Some(pane) = self.build_restored_workflow(tab, leaf, window, cx)
+            && let Some((space, index)) = self.pane_location(pane)
+        {
+            self.close_panes_now_in_tab(space, index, &[pane], window, cx);
+        }
     }
 
     /// A relay terminal open in pane `pane`, titled `title`: a click shows
