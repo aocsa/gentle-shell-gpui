@@ -1,5 +1,47 @@
-//! Local workflow protocol. Called only from the background executor.
+//! Workflow service protocol, on this machine or over ssh. Called only from
+//! the background executor.
 use serde_json::Value;
+
+#[cfg(unix)]
+mod bridge;
+#[cfg(all(test, unix))]
+mod bridge_tests;
+
+#[allow(unused_imports)] // Until callers name a target.
+pub use gentle_core::workflows::bridge::{BadDestination, Failure, SshTarget, Target};
+
+/// Why [`call_on`] has no result.
+#[allow(dead_code)] // Until callers name a target.
+#[derive(Debug, PartialEq)]
+pub enum CallError {
+    /// This machine's service, as [`call`] reports it.
+    Local(Error),
+    /// Another machine's: never [`Error::Service`] unless its service said so.
+    Remote(Failure),
+}
+
+/// [`call`] on the machine `target` names, never another.
+#[allow(dead_code)] // Until callers name a target.
+pub fn call_on<T: serde::de::DeserializeOwned>(
+    target: &Target,
+    method: &str,
+    params: Value,
+) -> Result<T, CallError> {
+    #[cfg(unix)]
+    return bridge::shared().call_on(target, method, params);
+    #[cfg(not(unix))]
+    match target {
+        Target::Local => call(method, params).map_err(CallError::Local),
+        Target::Ssh(_) => Err(CallError::Local(Error::Unsupported)),
+    }
+}
+
+/// End every ssh bridge, for when the app quits.
+#[allow(dead_code)] // Until the app calls it.
+pub fn close_bridges() {
+    #[cfg(unix)]
+    bridge::shared().close();
+}
 
 #[derive(Debug, PartialEq)]
 pub enum Error {
@@ -241,7 +283,7 @@ mod unix {
 
     /// Creating an Implementation run reads the whole commit before it answers,
     /// and a Local review (named by its base branch or commit) its whole branch.
-    fn patience(method: &str, params: &Value) -> Duration {
+    pub(super) fn patience(method: &str, params: &Value) -> Duration {
         let reads = method == "implementation.create"
             || method == "optimization.create"
             || method == "runs.create"
