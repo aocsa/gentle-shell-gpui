@@ -4442,6 +4442,36 @@ mod tests {
     /// folder, counted, found by its title or folder. A click builds and
     /// shows it; its `×` closes it unbuilt.
     #[gpui_kit::test]
+    fn a_split_tab_of_one_machine_lists_only_under_it(cx: &mut TestAppContext) {
+        let _heard = play_workflows("/srv/app");
+        let (workspace, mut cx, saved, _scratch, _received) = served(cx, "split", Vec::new());
+        let machine = saved.fingerprint.as_str();
+        let one = saved_workflow(machine, "/srv/app", Some("a"), Some("One"));
+        let two = saved_workflow(machine, "/srv/app", Some("b"), Some("Two"));
+        let split = restored_tab(&workspace, vec![one, two], &mut cx);
+        settle(&mut cx);
+        let listed = |cx: &VisualTestContext| {
+            workspace.read_with(cx, |ws, cx| ws.accordion_tab_count(0, cx))
+        };
+        assert!(!is_built(&workspace, split, &cx));
+        assert_eq!(listed(&cx), 0);
+        workspace.update_in(&mut cx, |ws, window, cx| {
+            let at = ws.spaces[0].tabs.iter().position(|tab| tab.id == split);
+            ws.activate(at.unwrap(), window, cx)
+        });
+        settle(&mut cx);
+        assert!(is_built(&workspace, split, &cx));
+        // Whichever of its panes has the focus.
+        let panes = workspace.read_with(&cx, |ws, _| ws.tab().unwrap().leaves());
+        assert_eq!(panes.len(), 2);
+        for pane in panes {
+            workspace.update_in(&mut cx, |ws, window, cx| ws.reveal_pane(pane, window, cx));
+            settle(&mut cx);
+            assert_eq!(listed(&cx), 0);
+        }
+    }
+
+    #[gpui_kit::test]
     fn a_restored_workflow_tab_lists_under_its_machine_unbuilt(cx: &mut TestAppContext) {
         let heard = play_workflows("/srv/app");
         let (workspace, mut cx, saved, _scratch, _received) = served(cx, "restored", Vec::new());

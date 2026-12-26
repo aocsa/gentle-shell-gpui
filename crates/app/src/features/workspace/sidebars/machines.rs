@@ -191,24 +191,33 @@ impl Workspace {
         }
     }
 
-    /// Move only a standalone relay terminal's row, or a workflow session's of
-    /// another machine, and only while its owner actually has a Machines
-    /// group. Mixed tabs remain navigable.
+    /// Move only a tab whose panes are all one machine's: its relay terminals,
+    /// its workflow sessions and the chats beside them, and only while that
+    /// machine actually has a Machines group. Mixed tabs remain navigable.
     pub(super) fn tab_lists_under_machine(&self, tab: &TabState, cx: &App) -> bool {
-        let owner = match tab {
-            TabState::Built {
-                tree: PaneTree::Leaf(pane),
-                ..
-            } => self
-                .relay_terminal(*pane, cx)
-                .map(|(owner, _)| owner)
-                .or_else(|| self.machine_workflow(*pane, cx)),
-            TabState::Unbuilt(SavedTab {
-                layout: PaneTree::Leaf(pane),
-                ..
-            }) => saved_workflow(pane).map(|(owner, _)| owner),
-            _ => None,
+        let owner = |pane: PaneId| {
+            let session = || {
+                self.panes
+                    .get(&pane)?
+                    .session
+                    .as_ref()?
+                    .read(cx)
+                    .remote_session()
+            };
+            let owner = self.relay_terminal(pane, cx).map(|(owner, _)| owner);
+            let owner = owner.or_else(|| self.machine_workflow(pane, cx));
+            Some(owner.or_else(|| Some(&session()?.machine))?.to_owned())
         };
+        let owners: Vec<Option<String>> = match tab {
+            TabState::Built { tree, .. } => tree.leaves().into_iter().map(owner).collect(),
+            TabState::Unbuilt(saved) => {
+                let panes = saved.layout.leaves();
+                let owner = |pane: &SavedPane| Some(saved_workflow(pane)?.0.to_owned());
+                panes.iter().map(owner).collect()
+            }
+        };
+        let owner = owners.first().cloned().flatten();
+        let owner = owner.filter(|_| owners.iter().all(|other| *other == owners[0]));
         let Some(owner) = owner else {
             return false;
         };

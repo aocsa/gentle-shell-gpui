@@ -377,6 +377,12 @@ impl WorkflowsView {
         refused.map(|key| text(cx, key))
     }
 
+    /// Whether the run's chat is open and has what was written here.
+    pub(super) fn chat_is_open(&self, cx: &App) -> bool {
+        let session = self.session.as_ref();
+        self.chat(cx).is_some() && session.is_some_and(|s| s.next.waiting.is_none())
+    }
+
     /// Whether the run on screen can have a chat.
     pub(super) fn may_chat(&self, cx: &App) -> bool {
         self.on_screen()

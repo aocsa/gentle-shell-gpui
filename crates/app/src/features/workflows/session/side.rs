@@ -749,7 +749,9 @@ impl WorkflowsView {
         let session = self.session.as_ref()?;
         let side = &session.side;
         let chat = self.chat_button(s, cx);
-        let quick = side.available == Some(true);
+        // With its chat open, that is where one writes.
+        let beside = chat.is_some() && self.chat_is_open(cx) && self.aside_words(cx).is_empty();
+        let quick = side.available == Some(true) && !beside;
         if chat.is_none() && !quick {
             // Where no quick answer can be had, why not.
             return side.available.map(|_| {
@@ -827,7 +829,7 @@ impl WorkflowsView {
             .flex_wrap()
             .gap_2()
             .min_w_0()
-            .child(framed)
+            .children((!beside).then_some(framed))
             .children(chat)
             .children(ask)
             .children(stop)

@@ -207,6 +207,7 @@ impl WorkflowsView {
                 let question = literal(question);
                 let said = asked(&question).map_or(question.clone(), |asked| asked.question);
                 let line = said.lines().next().unwrap_or_default();
+                let line = &gentle_core::markdown::code_spans(line).0;
                 match line.char_indices().nth(ASKED_CHARS) {
                     Some((at, _)) => format!("{}. {}…", n + 1, &line[..at]),
                     None => format!("{}. {line}", n + 1),
