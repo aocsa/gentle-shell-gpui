@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::time::{Duration, Instant};
 
-use gentle_core::workflows::Ticket;
+use gentle_core::workflows::{AfterRetry, Ticket};
 
 mod checks;
 mod diff;
@@ -513,6 +513,14 @@ impl Request {
     }
 }
 
+/// A step tried again by the person's own press, and the window it was
+/// pressed in.
+struct Retried {
+    run: String,
+    node: String,
+    window: AnyWindowHandle,
+}
+
 pub struct WorkflowsView {
     /// Where its service runs, for the view's whole life.
     host: Host,
@@ -549,6 +557,8 @@ pub struct WorkflowsView {
     exact_body: bool,
     /// The failures whose whole text was asked for, by their place.
     failures: BTreeSet<&'static str>,
+    /// The step the person had tried again, until the run goes on from it.
+    retried: Option<Retried>,
     /// The answer field Send goes to, until it is on screen.
     seek: Option<EntityId>,
     /// When the run shown was read, by this computer's clock.
@@ -683,6 +693,7 @@ impl WorkflowsView {
             confirm: None,
             poll_error: None,
             failure: None,
+            retried: None,
             sending: false,
             refreshing: false,
             generation: 0,
@@ -929,11 +940,11 @@ impl WorkflowsView {
                     Ok((page, places))
                 })
                 .await;
-            _ = this.update(cx, |view, cx| {
+            let owed = this.update(cx, |view, cx| {
                 view.refreshing = false;
                 if generation != view.generation {
                     view.refresh(cx);
-                    return;
+                    return None;
                 }
                 match result {
                     Ok((page, places)) => {
@@ -954,7 +965,13 @@ impl WorkflowsView {
                     Err(error) => view.missed_poll(error),
                 }
                 cx.notify();
+                view.owed()
             });
+            if let Ok(Some((window, request))) = owed {
+                _ = window.update(cx, |_, window, cx| {
+                    this.update(cx, |view, cx| view.send(Some(request), window, cx))
+                });
+            }
         })
         .detach();
     }
@@ -1132,6 +1149,7 @@ impl WorkflowsView {
         self.preparing = request.reads_repository();
         self.sending = true;
         self.failure = None;
+        self.retried = None;
         Some(request)
     }
 
@@ -1267,6 +1285,41 @@ impl WorkflowsView {
             .map(|next| Request::new(next, json!({"id":run.id,"seq":run.seq})))
     }
 
+    /// The run and step of an accepted `runs.retry` of the run on screen. A
+    /// review goes on by its own rule.
+    fn tried_again(
+        &self,
+        sent: &Request,
+        answer: &Result<Snapshot, Error>,
+    ) -> Option<(String, String)> {
+        let run = answer.as_ref().ok()?;
+        let shown = self.selected.as_deref() == Some(run.id.as_str())
+            && sent.params["id"] == run.id.as_str();
+        let followed = sent.method == "runs.retry" && shown && !run.reviewing();
+        followed.then(|| (run.id.clone(), run.run.node.clone()))
+    }
+
+    /// The `runs.continue` a retried step is owed, once a read shows it passed:
+    /// it cannot go with the retry, whose step is still at work then.
+    fn owed(&mut self) -> Option<(AnyWindowHandle, Request)> {
+        let retried = self.retried.as_ref()?;
+        if self.sending || self.poll_error.is_some() {
+            return None;
+        }
+        let (s, _) = self.page.as_ref()?.detail.as_ref()?;
+        let shown = self.selected.as_ref() == Some(&retried.run) && s.id == retried.run;
+        let next = match shown {
+            true => s.after_retry(&retried.node),
+            false => AfterRetry::Forget,
+        };
+        if next == AfterRetry::Wait {
+            return None;
+        }
+        let params = json!({"id":s.id,"seq":s.seq});
+        let window = self.retried.take()?.window;
+        (next == AfterRetry::Continue).then(|| (window, Request::new("runs.continue", params)))
+    }
+
     fn send(&mut self, request: Option<Request>, window: &mut Window, cx: &mut Context<Self>) {
         // Only what the person just pressed is followed: not a resend.
         let pressed = request.is_some();
@@ -1300,7 +1353,13 @@ impl WorkflowsView {
                         })
                     });
                     let next = view.continuation(&request, &snapshot).filter(|_| pressed);
+                    let tried = view.tried_again(&request, &snapshot).filter(|_| pressed);
                     view.finish(request, snapshot, window, cx);
+                    view.retried = tried.map(|(run, node)| Retried {
+                        run,
+                        node,
+                        window: window.window_handle(),
+                    });
                     // Sending starts again at once: nothing can be pressed between.
                     if next.is_some() {
                         view.send(next, window, cx);

@@ -393,3 +393,28 @@ fn the_only_phase_named_after_a_long_goal_is_never_cut_in_a_word() {
         std::slice::from_ref(&word)
     );
 }
+
+#[test]
+fn an_answer_that_could_not_be_read_is_known_by_its_reason() {
+    for reason in [
+        "unverified turn",
+        "invalid JSON",
+        "invalid result",
+        "Not JSON: it could not be read",
+        "Duplicate key \"name\" in the JSON",
+        "planning result: expected an object",
+        "Expected path research/NN-slug.md",
+    ] {
+        assert!(unreadable_answer(reason), "{reason}");
+    }
+    for reason in [
+        "operator pause",
+        "timeout",
+        "The agent ran out of time; its answer was not kept. Retry to run it again",
+        "Review failed or invalid; material is unverified",
+        "invalid resulting state",
+        "",
+    ] {
+        assert!(!unreadable_answer(reason), "{reason}");
+    }
+}

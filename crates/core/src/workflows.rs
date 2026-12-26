@@ -225,6 +225,8 @@ pub struct Template {
 pub struct Limits {
     #[serde(rename = "maxAttemptsPerNode")]
     pub attempts: u64,
+    #[serde(default, rename = "maxTransitions")]
+    pub transitions: Option<u64>,
 }
 
 #[derive(Clone, Deserialize)]
@@ -353,10 +355,21 @@ pub struct Run {
     pub repository: Option<Repository>,
     #[serde(default)]
     pub rounds: BTreeMap<String, u64>,
+    /// Steps taken so far, against the template's most.
+    #[serde(default)]
+    pub transitions: u64,
     pub goal: String,
     pub status: String,
     pub node: String,
     pub template: Template,
+}
+
+/// See [`Snapshot::after_retry`].
+#[derive(Debug, PartialEq, Eq)]
+pub enum AfterRetry {
+    Wait,
+    Continue,
+    Forget,
 }
 
 #[derive(Deserialize)]
@@ -643,6 +656,9 @@ impl Snapshot {
             "paused" if self.reason.as_deref() == Some("operator pause") => {
                 actions.push("runs.resume");
             }
+            "paused" if self.held_agent().is_some() && self.spent_tries().is_none() => {
+                actions.push("runs.retry");
+            }
             "running" | "waiting_approval" | "paused" => {}
             _ => return actions,
         }
@@ -650,6 +666,48 @@ impl Snapshot {
             actions.push("runs.cancel");
         }
         actions
+    }
+
+    /// The agent step a run without `nextTurns` is held at, where `runs.retry`
+    /// takes it but for its tries.
+    fn held_agent(&self) -> Option<&Node> {
+        let most = self.run.template.limits.transitions;
+        let held = self.run.status == "paused"
+            && self
+                .reason
+                .as_deref()
+                .is_some_and(|r| r != "operator pause")
+            && self.next_turns.is_none()
+            && self.attempt.is_none()
+            && self.questions.is_empty()
+            && most.is_none_or(|most| self.run.transitions < most);
+        self.current()
+            .filter(|node| held && matches!(node.r#type.as_str(), "" | "agent"))
+    }
+
+    /// How many tries such a step had, once it has none left.
+    pub fn spent_tries(&self) -> Option<u64> {
+        let tried = self.attempts.get(&self.held_agent()?.id).copied();
+        tried.filter(|tried| *tried >= self.run.template.limits.attempts)
+    }
+
+    /// What is owed to a run whose step `node` the person had tried again:
+    /// going on once it passed, and nothing where the run stopped, needs the
+    /// person, or someone else took it on.
+    pub fn after_retry(&self, node: &str) -> AfterRetry {
+        if self.run.status != "running" || self.automatic || self.pausing {
+            return AfterRetry::Forget;
+        }
+        if self.run.node == node {
+            return AfterRetry::Wait;
+        }
+        if self.attempt.is_some() {
+            AfterRetry::Forget
+        } else if self.awaits_step() && self.actions().contains(&"runs.continue") {
+            AfterRetry::Continue
+        } else {
+            AfterRetry::Wait
+        }
     }
 
     pub fn current_phase(&self, node: &Node) -> bool {

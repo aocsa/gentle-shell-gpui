@@ -268,6 +268,7 @@ impl WorkflowsView {
                 events.clear();
             }
             self.selected = Some(id);
+            self.retried = None;
             if let Some(session) = &mut self.session {
                 session.thread = Default::default();
                 (session.at, session.room) = (None, None);

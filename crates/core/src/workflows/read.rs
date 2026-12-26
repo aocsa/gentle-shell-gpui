@@ -174,6 +174,19 @@ pub fn first_line(text: &str) -> (String, bool) {
     }
 }
 
+/// Whether a reason says, in one of the engine's ways, that the agent's answer
+/// could not be read.
+pub fn unreadable_answer(reason: &str) -> bool {
+    const WHOLE: [&str; 3] = ["unverified turn", "invalid JSON", "invalid result"];
+    const BEGINS: [&str; 4] = [
+        "Not JSON: ",
+        "Duplicate key ",
+        "planning result: ",
+        "Expected path ",
+    ];
+    WHOLE.contains(&reason) || BEGINS.iter().any(|begins| reason.starts_with(begins))
+}
+
 /// A model without its provider's name in front.
 pub fn model_name(model: &str) -> &str {
     model.split_once('/').map_or(model, |(_, name)| name)

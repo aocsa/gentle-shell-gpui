@@ -308,3 +308,231 @@ fn the_workflows_screen_goes_on_the_same_way(cx: &mut TestAppContext) {
     let methods: Vec<_> = asked(&script).into_iter().map(|(m, _)| m).collect();
     assert_eq!(methods, ["answers.submit", "runs.continue"]);
 }
+
+/// The text run held at its draft step.
+fn held(seq: u64, reason: &str, tries: u64) -> Value {
+    edit(gate(), |run| {
+        run["seq"] = json!(seq);
+        run["attempts"] = json!({"draft":tries});
+        run["reason"] = json!(reason);
+        run["run"]["node"] = json!("draft");
+        run["run"]["status"] = json!("paused");
+    })
+}
+
+/// That run at `node`, at work when `attempt` is one.
+fn at_work(seq: u64, node: &str, attempt: Option<&str>) -> Value {
+    edit(gate(), |run| {
+        run["seq"] = json!(seq);
+        run["attempt"] = json!(attempt);
+        run["run"]["node"] = json!(node);
+        run["run"]["status"] = json!("running");
+    })
+}
+
+/// The words drawn inside `id`.
+fn worded(cx: &mut VisualTestContext, id: &'static str) -> String {
+    let at = cx
+        .debug_bounds(id)
+        .unwrap_or_else(|| panic!("missing {id}"));
+    crate::shared::copy::drawn::take();
+    cx.update(|window, _| window.refresh());
+    settle(cx);
+    let texts = crate::shared::copy::drawn::take().into_iter();
+    let inside = texts.filter(|text| at.contains(&text.bounds.center()));
+    let mut words: Vec<String> = inside.map(|text| text.shown.to_string()).collect();
+    words.dedup();
+    words.join("\n")
+}
+
+/// The methods asked for.
+fn methods(script: &Rc<RefCell<Script>>) -> Vec<String> {
+    asked(script)
+        .into_iter()
+        .map(|(method, _)| method)
+        .collect()
+}
+
+/// The service shows `run` at the next read.
+fn shows(script: &Rc<RefCell<Script>>, cx: &mut VisualTestContext, run: Value) {
+    script.borrow_mut().run = run;
+    settle(cx);
+}
+
+const UNREAD: &str = "The agent's answer could not be read. Trying again usually helps.";
+
+#[gpui_kit::test]
+fn a_held_text_step_is_tried_again_and_the_run_goes_on_once_it_passes(cx: &mut TestAppContext) {
+    let script = scripted(
+        held(3, "unverified turn", 1),
+        at_work(4, "draft", Some("x")),
+    );
+    let (_, cx) = open(cx);
+    assert_eq!(worded(cx, "session-ask"), "Try the step again?");
+    assert_eq!(worded(cx, "runs.retry"), "Try again");
+    assert_eq!(worded(cx, "session-consequence"), UNREAD);
+    assert_eq!(worded(cx, "session-reason"), "unverified turn");
+    let below = cx.debug_bounds("session-consequence").unwrap().bottom();
+    assert!(cx.debug_bounds("session-reason").unwrap().top() >= below);
+    decide(cx, "runs.retry");
+    // Still working: nothing to continue yet.
+    assert_eq!(methods(&script), ["runs.retry"]);
+    shows(&script, cx, at_work(5, "draft", Some("x")));
+    assert_eq!(methods(&script), ["runs.retry"]);
+    shows(&script, cx, at_work(6, "ship", None));
+    let sent = asked(&script);
+    assert_eq!(
+        sent[1],
+        ("runs.continue".to_owned(), json!({"id":"a","seq":6}))
+    );
+    assert_eq!(sent.len(), 2);
+    // Once: the next idle step is not the retry's.
+    shows(&script, cx, at_work(7, "draft", None));
+    assert_eq!(methods(&script), ["runs.retry", "runs.continue"]);
+}
+
+#[gpui_kit::test]
+fn a_held_planning_step_goes_on_the_same_way(cx: &mut TestAppContext) {
+    let held = edit(
+        planning("agent", json!({"nextTurns":1,"reason":"timeout"})),
+        |run| {
+            run["run"]["status"] = json!("paused");
+        },
+    );
+    let working = edit(ready(4), |run| run["attempt"] = json!("x"));
+    let script = scripted(held, working);
+    let (_, cx) = open(cx);
+    // Another reason stays as it is.
+    assert_eq!(worded(cx, "session-consequence"), "Stopped: timeout");
+    assert!(cx.debug_bounds("session-reason").is_none());
+    decide(cx, "runs.retry");
+    let passed = edit(ready(5), |run| run["run"]["node"] = json!("research"));
+    shows(&script, cx, passed);
+    assert_eq!(methods(&script), ["runs.retry", "runs.continue"]);
+}
+
+/// A review goes on by its own rule, which a retry here does not change.
+#[gpui_kit::test]
+fn a_retried_review_step_is_not_followed(cx: &mut TestAppContext) {
+    let review = |run: Value| {
+        edit(run, |run| {
+            run["run"]["template"]["repository"] = json!("pull-request")
+        })
+    };
+    let held = edit(
+        review(planning("agent", json!({"nextTurns":1,"reason":"timeout"}))),
+        |run| {
+            run["run"]["status"] = json!("paused");
+        },
+    );
+    let working = review(edit(ready(4), |run| run["attempt"] = json!("x")));
+    let script = scripted(held, working);
+    let (_, cx) = open(cx);
+    decide(cx, "runs.retry");
+    let passed = edit(review(ready(5)), |run| {
+        run["run"]["node"] = json!("research")
+    });
+    shows(&script, cx, passed);
+    assert_eq!(methods(&script), ["runs.retry"]);
+}
+
+#[gpui_kit::test]
+fn a_retry_is_forgotten_where_the_run_needs_the_person(cx: &mut TestAppContext) {
+    for stop in [
+        held(5, "unverified turn", 2),
+        edit(at_work(5, "gate", None), |run| {
+            run["run"]["status"] = json!("waiting_approval");
+        }),
+        edit(at_work(5, "end", None), |run| {
+            run["run"]["status"] = json!("completed")
+        }),
+        // Paused by the person, elsewhere.
+        edit(at_work(5, "draft", Some("x")), |run| {
+            run["pausing"] = json!(true)
+        }),
+    ] {
+        let script = scripted(
+            held(3, "unverified turn", 1),
+            at_work(4, "draft", Some("x")),
+        );
+        let (_, cx) = open(cx);
+        decide(cx, "runs.retry");
+        shows(&script, cx, stop);
+        shows(&script, cx, at_work(6, "ship", None));
+        assert_eq!(methods(&script), ["runs.retry"]);
+    }
+}
+
+#[gpui_kit::test]
+fn a_retry_is_forgotten_after_another_request_or_another_run(cx: &mut TestAppContext) {
+    let script = scripted(
+        held(3, "unverified turn", 1),
+        at_work(4, "draft", Some("x")),
+    );
+    let (view, cx) = open(cx);
+    decide(cx, "runs.retry");
+    cx.update(|window, cx| {
+        view.update(cx, |v, cx| {
+            let pause = super::super::super::Request::new("runs.pause", json!({"id":"a","seq":4}));
+            v.send(Some(pause), window, cx);
+        })
+    });
+    settle(cx);
+    shows(&script, cx, at_work(6, "ship", None));
+    assert_eq!(methods(&script), ["runs.retry", "runs.pause"]);
+
+    let script = scripted(
+        held(3, "unverified turn", 1),
+        at_work(4, "draft", Some("x")),
+    );
+    let (view, cx) = open(cx);
+    decide(cx, "runs.retry");
+    let other = edit(at_work(9, "draft", Some("x")), |run| run["id"] = json!("b"));
+    script.borrow_mut().run = other;
+    cx.update(|_, cx| view.update(cx, |v, cx| v.open_run("b".into(), cx)));
+    settle(cx);
+    script.borrow_mut().run = at_work(6, "ship", None);
+    cx.update(|_, cx| view.update(cx, |v, cx| v.open_run("a".into(), cx)));
+    settle(cx);
+    assert_eq!(methods(&script), ["runs.retry"]);
+}
+
+#[gpui_kit::test]
+fn a_lost_or_resent_retry_and_a_restored_tab_follow_nothing(cx: &mut TestAppContext) {
+    for failure in [Failure::Lost, Failure::Busy] {
+        let script = scripted(
+            held(3, "unverified turn", 1),
+            at_work(4, "draft", Some("x")),
+        );
+        script.borrow_mut().fails = Some(("runs.retry", failure.clone()));
+        let (_, cx) = open(cx);
+        decide(cx, "runs.retry");
+        script.borrow_mut().fails = None;
+        // One never sent can be sent again: that sends it and no more.
+        if failure == Failure::Busy {
+            click(cx, "retry");
+            assert_eq!(methods(&script), ["runs.retry", "runs.retry"]);
+        }
+        let sent = methods(&script).len();
+        shows(&script, cx, at_work(6, "ship", None));
+        assert_eq!(methods(&script).len(), sent, "{failure:?}");
+    }
+    // A tab that opens on a run already tried again sent nothing itself.
+    let script = scripted(at_work(4, "draft", Some("x")), Value::Null);
+    let (_, cx) = open(cx);
+    shows(&script, cx, at_work(6, "ship", None));
+    assert!(methods(&script).is_empty());
+}
+
+#[gpui_kit::test]
+fn a_step_out_of_tries_says_so_and_offers_no_retry(cx: &mut TestAppContext) {
+    scripted(held(3, "unverified turn", 3), Value::Null);
+    let (_, cx) = open(cx);
+    assert_eq!(worded(cx, "session-ask"), "This step has used its 3 tries.");
+    assert_eq!(
+        worded(cx, "session-consequence"),
+        "Stopped: unverified turn"
+    );
+    assert!(cx.debug_bounds("runs.retry").is_none());
+    assert!(cx.debug_bounds("session-reason").is_none());
+}

@@ -4940,6 +4940,8 @@
   "workflows.session.askReconcile": "¿Comprobar GitHub y continuar?",
   "workflows.session.askResume": "¿Reanudar la ejecución?",
   "workflows.session.askRetry": "¿Intentar el paso de nuevo?",
+  "workflows.session.unread": "No se pudo leer la respuesta del agente. Intentarlo de nuevo suele ayudar.",
+  "workflows.session.spentTries": "Este paso ha usado sus {n} intentos.",
   "workflows.session.askStep": "¿Ejecutar el siguiente paso?",
   "workflows.session.askRead": "¿Leer el pull request?",
   "workflows.session.askOffer": "¿Aprobar el commit propuesto?",

@@ -257,3 +257,80 @@ fn an_edit_says_what_it_does_to_which_comment() {
         ]
     );
 }
+
+/// A run with no `nextTurns`, held at an agent step.
+fn held(change: impl FnOnce(&mut Value)) -> Snapshot {
+    let node = json!({"id":"implement","type":"agent","next":{"success":"review"}});
+    at(node, |v| {
+        v.as_object_mut().unwrap().remove("nextTurns");
+        v["run"]["template"]["planning"] = json!(false);
+        v["run"]["template"]["nodes"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id":"review","type":"agent","next":{"success":"end"}}));
+        v["run"]["template"]["limits"]["maxTransitions"] = json!(10);
+        v["run"]["status"] = json!("paused");
+        v["run"]["transitions"] = json!(2);
+        v["reason"] = json!("unverified turn");
+        v["attempts"] = json!({"implement":1});
+        change(v);
+    })
+}
+
+#[test]
+fn a_held_agent_step_can_be_tried_again_as_the_service_takes_it() {
+    let s = held(|_| {});
+    assert_eq!(s.actions(), ["runs.retry", "runs.cancel"]);
+    assert_eq!(s.spent_tries(), None);
+    let without = |change: fn(&mut Value)| {
+        let s = held(change);
+        assert!(!s.actions().contains(&"runs.retry"), "{:?}", s.actions());
+        s.spent_tries()
+    };
+    // Out of tries, and only then, the step says how many it had.
+    assert_eq!(without(|v| v["attempts"] = json!({"implement":3})), Some(3));
+    for change in [
+        |v: &mut Value| v["reason"] = json!("operator pause"),
+        |v: &mut Value| v["reason"] = Value::Null,
+        |v: &mut Value| v["questions"] = json!(["Why?"]),
+        |v: &mut Value| v["run"]["transitions"] = json!(10),
+        |v: &mut Value| v["attempt"] = json!("x"),
+        |v: &mut Value| v["run"]["status"] = json!("running"),
+        |v: &mut Value| v["run"]["template"]["nodes"][0]["type"] = json!("approval"),
+    ] {
+        assert_eq!(without(change), None);
+    }
+}
+
+#[test]
+fn a_retried_step_is_followed_only_once_it_has_passed() {
+    let after = |change: fn(&mut Value)| {
+        held(|v| {
+            v["run"]["status"] = json!("running");
+            v.as_object_mut().unwrap().remove("reason");
+            change(v);
+        })
+        .after_retry("implement")
+    };
+    let passed = |v: &mut Value| v["run"]["node"] = json!("review");
+    assert_eq!(after(passed), AfterRetry::Continue);
+    // Still at work, or not yet moved on.
+    assert_eq!(after(|v| v["attempt"] = json!("x")), AfterRetry::Wait);
+    assert_eq!(after(|_| {}), AfterRetry::Wait);
+    for change in [
+        // Another took it on from there.
+        |v: &mut Value| {
+            v["run"]["node"] = json!("review");
+            v["attempt"] = json!("y");
+        },
+        |v: &mut Value| v["automatic"] = json!(true),
+        |v: &mut Value| v["pausing"] = json!(true),
+        // Held again, the person's turn, or over.
+        |v: &mut Value| v["run"]["status"] = json!("paused"),
+        |v: &mut Value| v["run"]["status"] = json!("waiting_approval"),
+        |v: &mut Value| v["run"]["status"] = json!("completed"),
+        |v: &mut Value| v["run"]["status"] = json!("cancelled"),
+    ] {
+        assert_eq!(after(change), AfterRetry::Forget);
+    }
+}

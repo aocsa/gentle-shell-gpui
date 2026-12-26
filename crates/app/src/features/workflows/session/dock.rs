@@ -7,6 +7,7 @@ use super::*;
 use super::{GIVES_WAY, Session};
 use crate::shared::{button::ActionButton, copy, language::text, ui};
 use gentle_core::transcript::NoticeLevel;
+use gentle_core::workflows::read::{first_line, unreadable_answer};
 use gentle_core::workflows::{field, list, literal, sidebar::*};
 use gpui_kit::component::scroll::ScrollbarMode;
 use gpui_kit::component::{h_flex, input::Textarea, v_flex};
@@ -83,7 +84,7 @@ fn stopped(s: &Snapshot, cx: &App) -> Option<String> {
         return Some(text(cx, "workflows.session.youPaused"));
     }
     // The run's page has the rest of a long one.
-    let (reason, _) = gentle_core::workflows::read::first_line(s.reason.as_deref()?);
+    let (reason, _) = first_line(s.reason.as_deref()?);
     Some(format!(
         "{}: {}",
         text(cx, "workflows.stopped"),
@@ -341,13 +342,27 @@ impl WorkflowsView {
         } else if has("runs.resume") {
             (ask("workflows.session.askResume"), stopped(s, cx))
         } else if has("runs.retry") {
-            (ask("workflows.session.askRetry"), stopped(s, cx))
+            // The engine's words for it go below, as a detail.
+            let unread = s.reason.as_deref().is_some_and(unreadable_answer);
+            let does = match unread {
+                true => say("workflows.session.unread"),
+                false => stopped(s, cx),
+            };
+            (ask("workflows.session.askRetry"), does)
         } else if has("runs.step") && s.current().is_some_and(|n| n.r#type == "pull-request") {
             (ask("workflows.session.askRead"), say("workflows.noTurn"))
         } else if has("runs.step") || has("runs.continue") {
             (ask("workflows.session.askStep"), None)
         } else if s.run.status == "paused" {
-            (ask("workflows.session.askPaused"), stopped(s, cx))
+            let asks = match s.spent_tries() {
+                Some(n) => fill(
+                    cx,
+                    "workflows.session.spentTries",
+                    &[("{n}", n.to_string())],
+                ),
+                None => ask("workflows.session.askPaused"),
+            };
+            (asks, stopped(s, cx))
         } else {
             (nothing(), self.what_follows(s, events, cx))
         }
@@ -441,6 +456,7 @@ impl WorkflowsView {
             .filter(|(seq, action)| *seq == s.seq && action.ends_with("cancel"))
             .map(|(_, action)| action.as_str());
         let mut info: Vec<Div> = vec![];
+        let mut detail = None;
         let mut said = vec![];
         let mut actions = v_flex()
             .debug_selector(|| "workflow-actions".into())
@@ -531,6 +547,11 @@ impl WorkflowsView {
                 );
             }
             row = row.children(self.keep_button(s, cx));
+            detail = s
+                .reason
+                .as_deref()
+                .filter(|reason| shown.contains(&"runs.retry") && unreadable_answer(reason))
+                .map(|reason| literal(&first_line(reason).0));
             self.question(s, events, &shown, cx)
         };
         let estimate = (self.poll_error.is_none() && s.actions().contains(&"runs.continue"))
@@ -568,6 +589,16 @@ impl WorkflowsView {
             .map(IntoElement::into_any_element)
             .collect();
         let mut words: Vec<AnyElement> = does.into_iter().collect();
+        words.extend(detail.map(|reason| {
+            div()
+                .debug_selector(|| "session-reason".into())
+                .flex_none()
+                .min_w_0()
+                .text_xs()
+                .text_color(ui::muted())
+                .child(copy::text("reason", reason))
+                .into_any_element()
+        }));
         words.extend(access.map(IntoElement::into_any_element));
         words.extend(said);
         // A note being written, or what went wrong, comes first.
