@@ -705,6 +705,9 @@ impl WorkflowsView {
             Takes::Decision { .. } => {
                 &[("workflows.suggest.text", "workflows.suggest.textOnlySays")]
             }
+            Takes::Nothing | Takes::Note if s.ticket().is_some() => {
+                &[("workflows.suggest.publish", "workflows.suggest.publishSays")]
+            }
             Takes::Note if s.offer().is_some() => &[
                 ("workflows.suggest.change", "workflows.suggest.changeSays"),
                 ("workflows.suggest.look", "workflows.suggest.lookSays"),
@@ -725,9 +728,6 @@ impl WorkflowsView {
                 ("workflows.suggest.matter", "workflows.suggest.matterSays"),
                 ("workflows.suggest.shorter", "workflows.suggest.shorterSays"),
             ],
-            Takes::Nothing if s.ticket().is_some() => {
-                &[("workflows.suggest.publish", "workflows.suggest.publishSays")]
-            }
             Takes::Nothing => return None,
         };
         let row = asks.iter().enumerate().map(|(n, (label, says))| {

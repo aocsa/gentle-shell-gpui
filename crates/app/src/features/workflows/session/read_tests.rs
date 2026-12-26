@@ -528,6 +528,34 @@ fn publishing(body: &str) -> Value {
 }
 
 #[gpui_kit::test]
+fn a_text_to_publish_suggests_checking_it(cx: &mut TestAppContext) {
+    // Also where the service takes the text back.
+    for rework in [false, true] {
+        let run = edit(publishing("## Summary"), |run| {
+            if rework {
+                run["run"]["template"]["nodes"][0]["next"]["rework"] = json!("open-pr");
+            }
+        });
+        let service = serve(run);
+        let (_, mut cx) = open_run(cx);
+        let cx = &mut cx;
+        crate::shared::copy::drawn::take();
+        cx.update(|window, _| window.refresh());
+        settle(cx);
+        let said: Vec<_> = crate::shared::copy::drawn::take()
+            .into_iter()
+            .map(|text| text.shown.to_string())
+            .collect();
+        assert!(said.iter().any(|text| text == "Check the text"), "{said:?}");
+        assert!(
+            !said.iter().any(|text| text == "Why did it stop?"),
+            "{said:?}"
+        );
+        assert!(sent(&service).is_empty());
+    }
+}
+
+#[gpui_kit::test]
 fn a_description_reads_formatted_with_its_exact_text_a_click_away(cx: &mut TestAppContext) {
     let body = "## Summary\n\nAdds `group_sum` and [docs](https://example.com/d).";
     let service = serve(publishing(body));
