@@ -4952,6 +4952,7 @@
   "workflows.session.askCancel": "¿Cancelar esta ejecución?",
   "workflows.session.askNothing": "No necesitas hacer nada",
   "workflows.session.askPaused": "La ejecución está en pausa",
+  "workflows.session.youPaused": "La pusiste en pausa.",
   "workflows.session.approveMoves": "Al aprobar, la ejecución pasa a {step}.",
   "workflows.session.approveEnds": "Al aprobar, la ejecución termina.",
   "workflows.session.confirmMoves": "Al confirmar, la ejecución pasa a {step}.",

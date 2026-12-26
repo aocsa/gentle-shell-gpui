@@ -222,7 +222,12 @@ impl WorkflowsView {
                     let block = div().text_color(ui::muted()).child(said);
                     copy::hover("posted-reason", block, copy::of(reason), cx)
                 }));
-        } else if let Some(reason) = s.reason.as_ref().filter(|_| !drives_itself(s)) {
+        } else if let Some(reason) = s
+            .reason
+            .as_ref()
+            // The person's own pause is no failure: the state says it.
+            .filter(|reason| !drives_itself(s) && *reason != "operator pause")
+        {
             let stopped = Some(text(cx, "workflows.stopped"));
             now = now.child(self.failed("workflow-stopped", stopped, reason, cx));
         }

@@ -4952,6 +4952,7 @@
   "workflows.session.askCancel": "Cancel this run?",
   "workflows.session.askNothing": "Nothing needed from you",
   "workflows.session.askPaused": "The run is paused",
+  "workflows.session.youPaused": "You paused it.",
   "workflows.session.approveMoves": "Approving moves the run to {step}.",
   "workflows.session.approveEnds": "Approving ends the run.",
   "workflows.session.confirmMoves": "Confirming moves the run to {step}.",

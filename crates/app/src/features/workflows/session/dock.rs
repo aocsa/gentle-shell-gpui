@@ -79,6 +79,9 @@ fn leads(s: &Snapshot, on: &str, to: &'static str, ends: &'static str, cx: &App)
 }
 
 fn stopped(s: &Snapshot, cx: &App) -> Option<String> {
+    if s.reason.as_deref() == Some("operator pause") {
+        return Some(text(cx, "workflows.session.youPaused"));
+    }
     // The run's page has the rest of a long one.
     let (reason, _) = gentle_core::workflows::read::first_line(s.reason.as_deref()?);
     Some(format!(

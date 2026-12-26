@@ -768,6 +768,18 @@ fn the_menu_reaches_every_run_control_and_cancel_still_asks(cx: &mut TestAppCont
         run["reason"] = json!("operator pause");
     });
     settle(cx);
+    crate::shared::copy::drawn::take();
+    cx.update(|window, _| window.refresh());
+    settle(cx);
+    let said: Vec<_> = crate::shared::copy::drawn::take()
+        .into_iter()
+        .map(|text| text.shown.to_string())
+        .collect();
+    assert!(said.iter().any(|text| text == "You paused it."), "{said:?}");
+    assert!(
+        !said.iter().any(|text| text.contains("operator")),
+        "{said:?}"
+    );
     click(cx, "session-more");
     click(cx, "session-resume");
     assert_eq!(
