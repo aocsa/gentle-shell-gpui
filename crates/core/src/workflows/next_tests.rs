@@ -21,7 +21,12 @@ fn the_opening_message_starts_with_the_persons_words_and_sets_the_run_apart() {
     let s = built(|_| {});
     let said = opening_message("create the PR", &s.run_facts("Implementation", vec![]));
     assert!(said.starts_with("create the PR\n\n---\n"), "{said}");
-    let (_, data) = said.split_once("```run-context\n").unwrap();
+    let (before, data) = said.split_once("```run-context\n").unwrap();
+    // An agent once left the person's folder on the run's branch.
+    assert!(
+        before.contains("leave this folder on its branch"),
+        "{before}"
+    );
     let data = data.strip_suffix("\n```").unwrap();
     for fact in [
         "Workflow: Implementation",
