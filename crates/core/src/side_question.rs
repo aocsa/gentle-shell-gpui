@@ -70,6 +70,7 @@ pub fn clean(text: &str, root: Option<&str>) -> String {
         Some(root) => relative(&text, root),
         None => text,
     };
+    let text = quoted_paths(&text);
     let mut out = String::with_capacity(text.len());
     // Set after a word that names a secret; true once it is given a value.
     let mut armed: Option<bool> = None;
@@ -83,18 +84,24 @@ pub fn clean(text: &str, root: Option<&str>) -> String {
             out.push_str(word);
         } else if !word.is_empty() {
             let value = word.trim_end_matches(['.', ':', '!', '?']);
-            let digits = value.bytes().any(|b| b.is_ascii_digit());
-            if armed == Some(true) && (value.len() >= 6 && digits || value.len() >= 20) {
+            if armed == Some(true) && secret_shaped(value) {
                 out.push_str("[secret]");
+                out.push_str(&word[value.len()..]);
+                armed = None;
+            } else if let Some((name, secret)) = value.split_once(':')
+                && names_a_secret(name)
+                && secret_shaped(secret)
+            {
+                out.push_str(name);
+                out.push_str(":[secret]");
                 out.push_str(&word[value.len()..]);
                 armed = None;
             } else {
                 out.push_str(&safe(word));
                 let name = word.trim_end_matches(':').to_ascii_lowercase();
-                armed = NAMES_A_SECRET
-                    .iter()
-                    .any(|end| name.ends_with(end))
-                    .then(|| word.ends_with(':') || name == "bearer");
+                // A command's flag takes the next word as its value.
+                let given = word.ends_with(':') || name == "bearer" || name.starts_with("--");
+                armed = names_a_secret(&name).then_some(given);
             }
         }
         match separator {
@@ -120,6 +127,68 @@ const NAMES_A_SECRET: [&str; 10] = [
     "authorization",
     "bearer",
 ];
+
+fn names_a_secret(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    NAMES_A_SECRET.iter().any(|end| name.ends_with(end))
+}
+
+/// What a value given to such a name looks like, rather than a plain word.
+fn secret_shaped(value: &str) -> bool {
+    value.len() >= 6 && value.bytes().any(|b| b.is_ascii_digit()) || value.len() >= 20
+}
+
+/// Folders of a system, which no project's `@/` alias starts with.
+const SYSTEM_FOLDERS: [&str; 12] = [
+    "/Users/",
+    "/home/",
+    "/root/",
+    "/var/",
+    "/etc/",
+    "/opt/",
+    "/tmp/",
+    "/private/",
+    "/Volumes/",
+    "/mnt/",
+    "/srv/",
+    "/usr/",
+];
+
+/// A quoted path with spaces, left out whole: not all of its words look like
+/// one. A quoted command, with flags, is read word by word.
+fn quoted_paths(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    // Up to where `out` has it, and where a quote may open again.
+    let (mut copied, mut next) = (0, 0);
+    for (at, quote) in text.char_indices() {
+        let close = match quote {
+            '"' | '\'' | '`' => quote,
+            '“' => '”',
+            _ => continue,
+        };
+        let from = at + quote.len_utf8();
+        if at < next {
+            continue;
+        }
+        let Some(end) = text[from..].find([close, '\n']) else {
+            continue;
+        };
+        let inner = &text[from..from + end];
+        let mut words = inner.split(' ');
+        let path = words.next().is_some_and(outside)
+            && inner.contains(' ')
+            && !words.any(|word| word.starts_with('-'));
+        if path && text[from + end..].starts_with(close) {
+            out.push_str(&text[copied..from]);
+            out.push_str("[path]");
+            copied = from + end;
+            // Its closing quote opens nothing.
+            next = copied + close.len_utf8();
+        }
+    }
+    out.push_str(&text[copied..]);
+    out
+}
 
 /// How a key that says what it is starts.
 const KEY_STARTS: [&str; 13] = [
@@ -208,10 +277,18 @@ fn safe(word: &str) -> String {
     {
         return format!("[secret]{tail}");
     }
-    // The path can follow a colon: `error:/var/log/x`.
-    let starts = std::iter::once(0).chain(value.match_indices(':').filter_map(|(at, _)| {
-        let after = &value[at + 1..];
-        (after.starts_with(['/', '~']) && !after.starts_with("//")).then_some(at + 1)
+    // The path can follow a colon, a mark such as an arrow, or the `@` that
+    // mentions a file: `error:/var/log/x`, `cwd→/x/y`, `@/Users/ann/x`.
+    let starts = std::iter::once(0).chain(value.char_indices().filter_map(|(at, mark)| {
+        let next = at + mark.len_utf8();
+        let after = &value[next..];
+        let path = after.starts_with(['/', '~']) && !after.starts_with("//");
+        let marked = match mark {
+            ':' => path,
+            '@' => SYSTEM_FOLDERS.iter().any(|f| after.starts_with(f)),
+            _ => path && !mark.is_ascii() && !mark.is_alphanumeric(),
+        };
+        marked.then_some(next)
     }));
     for at in starts {
         if outside(&value[at..]) {
@@ -392,6 +469,49 @@ mod tests {
             assert_eq!(clean(kept, None), kept);
         }
         assert_eq!(clean("a\u{202e}b", None), "a\u{fffd}b");
+    }
+
+    #[test]
+    fn paths_and_secrets_behind_other_marks_are_left_out() {
+        for (text, expected) in [
+            ("read @/Users/bob/notes.md", "read @[path]"),
+            ("cwd→/Users/bob/notes", "cwd→[path]"),
+            ("see “/Users/bob/notes” now", "see “[path] now"),
+            (r#""/Users/bob/My Files/n.txt""#, r#""[path]""#),
+            ("open '~/My Files/n.txt' first", "open '[path]' first"),
+            (r#"in `C:\Users\bob\My Files`."#, "in `[path]`."),
+            ("passwd:abc123456", "passwd:[secret]"),
+            ("PGPASSWORD:abc123456.", "PGPASSWORD:[secret]."),
+            ("--password hunter2secret", "--password [secret]"),
+            (r#"--api-key "abc123def456""#, r#"--api-key "[secret]""#),
+        ] {
+            assert_eq!(clean(text, Some("/code/sirius")), expected, "{text}");
+        }
+        for kept in [
+            "password reset",
+            "the password:reset flow",
+            "--password prompt",
+            "--password-stdin reads it",
+            "import @/components/Button",
+            "src/a/b.rs and docs/My Files/n.md",
+            r#""src/My Files/n.txt""#,
+            r#"say "/approve the plan" now"#,
+            "`/usr/bin/git log --oneline`",
+            "a→b/c",
+            "it's the user's choice: 'keep the src/a b/c'",
+        ] {
+            let shown = clean(kept, Some("/code/sirius"));
+            if kept.contains("--oneline") {
+                assert_eq!(shown, "`[path] log --oneline`");
+            } else {
+                assert_eq!(shown, kept);
+            }
+        }
+        // Under the repository, a quoted path with spaces stays relative.
+        assert_eq!(
+            clean(r#""/code/sirius/My Files/a""#, Some("/code/sirius")),
+            r#""./My Files/a""#
+        );
     }
 
     #[test]
