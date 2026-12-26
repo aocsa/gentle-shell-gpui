@@ -136,7 +136,7 @@ svg marker path{fill:var(--accent)}
 <tr><td>Ask on the side</td><td>A separate question to a model, with no tools and no way to act on the run.</td><td><a href="../crates/app/src/features/side_question/"><code>features/side_question</code></a></td></tr>
 <tr><td>Engine service</td><td>Accepts requests on a private socket and moves runs forward.</td><td>engine <code>packages/server/service.ts</code></td></tr>
 <tr><td>Ledger</td><td>Saves each step as an event, so a repeated request can't act twice.</td><td>engine <code>packages/storage/ledger.ts</code></td></tr>
-<tr><td>Workflow graph</td><td>Which steps exist and which may follow which.</td><td>engine <code>packages/core/graph.ts</code></td></tr>
+<tr><td>Workflow graph</td><td>Which steps exist and which may follow which.</td><td>engine <code>packages/core/src/graph.ts</code></td></tr>
 <tr><td>Agent runner</td><td>Runs one <code>pi</code> process for each agent turn, under a guard.</td><td>engine <code>packages/adapters/pi/rpc.ts</code>, <code>server/guard.ts</code></td></tr>
 <tr><td>Bridge (far side)</td><td>Reads requests from ssh and passes each one to the local socket.</td><td>engine <code>packages/cli/bridge.ts</code></td></tr>
 </table></div>
@@ -313,7 +313,7 @@ svg marker path{fill:var(--accent)}
 
 <details><summary>A new kind of step or decision</summary>
 <ol>
-<li>Engine: add the type, its checks and what follows it in <code>core/graph.ts</code>, then handle it in the ledger and service.</li>
+<li>Engine: add the type, its checks and what follows it in <code>packages/core/src/graph.ts</code>, then handle it in the ledger and service.</li>
 <li>App, rules: <code>core/src/workflows.rs</code>: <code>actions</code>, <code>waiting_label</code>, <code>ahead</code>.</li>
 <li>App, request: <code>params</code> in <code>planning.rs</code> and <code>action_button</code> in <code>view.rs</code>. An action the app doesn't know gets no button.</li>
 <li>App, screen: the question in <code>session/dock.rs</code>, the step in <code>sidebar.rs</code>.</li>

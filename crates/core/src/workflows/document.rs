@@ -1,9 +1,10 @@
 //! An agent's output shown as a document: which outputs are Markdown, their
 //! text made safe to render, and where a long one folds.
-use super::nesting::{MAX_BYTES, on_deep_stack};
+use super::nesting::{MAX_BYTES, MAX_NESTING, deeper_than_the_limit, once, plainly_shallow, read};
 use super::{literal, step_words};
 use crate::markdown::literal_html;
 use serde_json::Value;
+use std::collections::BTreeSet;
 
 /// A long output shows this much until the person asks for all of it.
 pub const HEAD_LINES: usize = 200;
@@ -89,13 +90,15 @@ fn marked(line: &str) -> bool {
 }
 
 /// `source` as the renderer may get it: no control or bidi character, also
-/// none written as a numeric reference, and HTML shown as written. `None` for
-/// a text too long or too hard to read that way.
+/// none written as a numeric reference, HTML and images shown as written, and
+/// no deeper than [`MAX_NESTING`], whole or folded to its [`head`]. `None` for
+/// a text that cannot be made so, or not soon enough.
 pub fn markdown_literal(source: &str) -> Option<String> {
     if source.len() > MAX_BYTES {
         return None;
     }
-    let clean = literal(source);
+    // A mark of its encoding at the start is no part of the text.
+    let clean = literal(source.trim_start_matches('\u{feff}'));
     let mut out = String::with_capacity(clean.len());
     let mut rest = clean.as_str();
     while let Some(at) = rest.find("&#") {
@@ -113,11 +116,55 @@ pub fn markdown_literal(source: &str) -> Option<String> {
         }
     }
     out.push_str(rest);
-    if !out.contains('<') {
+    if plainly_shallow(&out) && !out.contains('<') {
         return Some(out);
     }
-    // Escaping parses the text, and what it uncovers may nest without bound.
-    on_deep_stack(move || literal_html(&out).into_owned())
+    once(out, prepared)
+}
+
+/// HTML and images written over as text, and the result measured. It parses,
+/// so it runs on the measuring thread.
+fn prepared(mut text: String) -> Option<String> {
+    // Writing over an image can bare HTML, and writing over HTML an image. A
+    // text that still has one after a few turns shows as written.
+    for _ in 0..3 {
+        text = literal_html(&text).into_owned();
+        let found = read(&text)?;
+        if found.deepest > MAX_NESTING {
+            return None;
+        }
+        if found.images.is_empty() {
+            let folded = head(&text).is_none_or(|(head, _)| !deeper_than_the_limit(head));
+            return folded.then_some(text);
+        }
+        text = without_images(&text, found.images)?;
+    }
+    None
+}
+
+/// `text` with every mark of each image escaped, so that all of it reads as
+/// written: its alt, its address and nothing nested in them.
+fn without_images(text: &str, images: Vec<std::ops::Range<usize>>) -> Option<String> {
+    let mut escapes = BTreeSet::new();
+    for at in images {
+        // A line that goes on inside a quote starts with the quote's marks.
+        let mut prefix = false;
+        for (n, c) in text.get(at.clone())?.char_indices() {
+            prefix = c == '\n' || prefix && matches!(c, ' ' | '\t' | '>');
+            if c.is_ascii_punctuation() && !prefix {
+                escapes.insert(at.start + n);
+            }
+        }
+    }
+    let mut out = String::with_capacity(text.len() + escapes.len());
+    let mut copied = 0;
+    for at in escapes {
+        out.push_str(&text[copied..at]);
+        out.push('\\');
+        copied = at;
+    }
+    out.push_str(&text[copied..]);
+    Some(out)
 }
 
 /// The length of a numeric reference at the start of `text`, when it stands

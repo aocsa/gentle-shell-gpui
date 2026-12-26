@@ -8,7 +8,6 @@ use crate::features::browser::external;
 use crate::shared::{button::ActionButton, language::text, ui};
 use gentle_core::workflows::document::{head, is_markdown, link, markdown_literal};
 use gentle_core::workflows::literal;
-use gentle_core::workflows::nesting::nests_too_deep;
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
 use gpui_kit::component::text::{TextView, TextViewStyle};
 use gpui_kit::component::{ActiveTheme as _, WindowExt as _, v_flex};
@@ -122,6 +121,16 @@ fn style(cx: &App) -> TextViewStyle {
         })
 }
 
+/// `text` after blank lines that spell its length, which show nothing. The
+/// view takes a longer text that starts with the one it shows as more of it,
+/// and reads only the end, without what the start defines; nothing was measured
+/// read that way. So no text here starts with another.
+pub(super) fn whole(text: &str) -> SharedString {
+    let length = text.len();
+    let lines = (0..24).map(|bit| if length >> bit & 1 == 1 { " \n" } else { "\n" });
+    lines.chain([text]).collect::<String>().into()
+}
+
 impl Reader {
     fn made(&self, place: &Place, name: &str, source: &str) -> Option<Rc<Made>> {
         if let Some((was, made)) = self.made.borrow().get(place)
@@ -129,17 +138,13 @@ impl Reader {
         {
             return made.clone();
         }
-        // Measured as the renderer gets it: all of it, or its head.
-        let shallow = |full: &String| {
-            !nests_too_deep(full) && head(full).is_none_or(|(head, _)| !nests_too_deep(head))
-        };
+        // Ready only if it is safe to render, whole and folded.
         let made = is_markdown(name, source)
             .then(|| markdown_literal(source))
             .flatten()
-            .filter(shallow)
             .map(|full| {
-                let full: SharedString = full.into();
-                let head = head(&full).map(|(head, left)| (head.to_owned().into(), left));
+                let head = head(&full).map(|(head, left)| (whole(head), left));
+                let full = whole(&full);
                 Rc::new(Made { full, head })
             });
         self.made

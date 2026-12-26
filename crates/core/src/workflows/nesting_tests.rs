@@ -1,3 +1,4 @@
+use super::document::markdown_literal;
 use super::nesting::{MAX_BYTES, MAX_NESTING, nests_too_deep};
 
 /// Each way the parser recurses, `levels` deep.
@@ -162,7 +163,7 @@ fn what_the_parser_does_not_nest_is_markdown() {
         ("closed in brackets", around("*a [b*] ", " a*")),
         (
             "a run of stars",
-            format!("{}x{}", "*".repeat(100), "*".repeat(100)),
+            format!("{}x{}", "*".repeat(40), "*".repeat(40)),
         ),
         // Where the deep part is code or a formula to the parser.
         (
@@ -232,5 +233,117 @@ fn a_long_plan_is_markdown() {
         | File | Change |\n|---|---|\n| `a.rs` | *new* |\n\n\
         ![diagram](docs/a_b.png) costs $5 and $10.\n\n\
         ```rust\nfn main() {}\n```\n\n";
-    assert!(!nests_too_deep(&step.repeat(200)));
+    assert!(markdown_literal(&step.repeat(200)).is_some());
+}
+
+/// Each of these once ended the app.
+#[test]
+fn the_texts_that_ended_the_app_show_as_written() {
+    let emphasis = format!("{}x{}", "*a ".repeat(2_000), " a*".repeat(2_000));
+    for text in [
+        format!("|a|b|c|\n|-|-|-|\n|`|{emphasis}|`|\n"),
+        format!("\u{feff}$$\n```\n$$\n\n{} x", ">".repeat(3_000)),
+        format!("{}x{}", "*a\n2. # y\n".repeat(2_000), " a*".repeat(2_000)),
+    ] {
+        assert_eq!(markdown_literal(&text), None, "{}", &text[..40]);
+    }
+}
+
+/// The text of an image, however it nests, is written over: nothing of it is
+/// left to recurse on.
+#[test]
+fn what_an_image_holds_is_text() {
+    for levels in [1_000, 3_900] {
+        let (open, close) = ("*a ".repeat(levels), "*".repeat(levels));
+        for start in [r"![\](  ", "![[a](x) ", "![`](` "] {
+            let text = format!("# t\n\n{start}{open}x{close}][r]\n\n[r]: /u\n");
+            if let Some(shown) = markdown_literal(&text) {
+                assert!(!nests_too_deep(&shown), "{start} {levels}");
+            }
+        }
+    }
+}
+
+#[test]
+fn an_image_reads_as_it_was_written() {
+    for (written, read) in [
+        (
+            "See ![a diagram](docs/a.png) here.",
+            "See ![a diagram](docs/a.png) here.",
+        ),
+        ("![one][r]\n\n[r]: /u.png", "![one][r]"),
+        ("![two][]\n\n[two]: /u.png", "![two][]"),
+        ("![three]\n\n[three]: /u.png", "![three]"),
+        ("[![badge](b.png)](https://x.dev)", "![badge](b.png)"),
+        ("$ ![in a formula](f.png) $", "$ ![in a formula](f.png) $"),
+        ("![<b>](u)", "![<b>](u)"),
+        ("> ![over\n> two lines](u)", "![over\ntwo lines](u)"),
+        (
+            "![a `code` *word*](https://x.dev/a_b)",
+            "![a `code` *word*](https://x.dev/a_b)",
+        ),
+    ] {
+        let shown = markdown_literal(written).unwrap_or_else(|| panic!("{written}"));
+        let root = markdown::to_mdast(&shown, &markdown::ParseOptions::gfm()).unwrap();
+        let first = root.children().and_then(|c| c.first()).unwrap();
+        assert_eq!(first.to_string(), read, "{shown}");
+        assert!(!format!("{root:?}").contains("Image"), "{shown}");
+    }
+}
+
+#[test]
+fn code_that_looks_like_an_image_is_kept_exactly() {
+    for code in [
+        "`![a](b)` and ``![c][d]``",
+        "```md\n![a](b)\n```\n",
+        "~~~\n![a](b)\n~~~\n",
+        "Text:\n\n    ![a](b)\n",
+        "$$\n![a](b)\n$$\n",
+    ] {
+        assert_eq!(markdown_literal(code).as_deref(), Some(code), "{code}");
+    }
+}
+
+#[test]
+fn a_long_ordinary_plan_with_images_and_tags_is_a_document() {
+    let step = "## Step: move the *reader*\n\n\
+        1. Read `src/lib.rs` and [the notes](https://x.dev/a_b).\n\
+        2. Keep **every** call site:\n   - `open`\n   - ~~`close`~~\n\n\
+        > Note: run the checks before and after.\n\n\
+        | File | Change |\n|---|---|\n| `a.rs` | *new* |\n\n\
+        ![diagram](docs/a_b.png) costs $5 and $10, a <tag> too.\n\n\
+        ```rust\nfn main() {}\n```\n\n";
+    let plan = step.repeat(200 * 1024 / step.len());
+    assert!(plan.len() > 190 * 1024);
+    assert!(markdown_literal(&plan).is_some());
+}
+
+/// A text that takes longer than a document may is given up once: it is not
+/// read again, nor while that reading is still going on.
+#[test]
+fn a_text_that_takes_too_long_is_given_up_once() {
+    let slow = format!("slow {}x{}", "*a ".repeat(15_000), " a*".repeat(15_000));
+    let asked = std::time::Instant::now();
+    let both: Vec<_> = std::thread::scope(|scope| {
+        let ask = || markdown_literal(&slow);
+        [scope.spawn(ask), scope.spawn(ask)]
+            .into_iter()
+            .map(|asked| asked.join().unwrap())
+            .collect()
+    });
+    assert_eq!(both, [None, None]);
+    let first = asked.elapsed();
+    assert!(first < std::time::Duration::from_millis(1_500), "{first:?}");
+    let again = std::time::Instant::now();
+    for _ in 0..50 {
+        assert_eq!(markdown_literal(&slow), None);
+    }
+    let again = again.elapsed();
+    assert!(again < std::time::Duration::from_millis(500), "{again:?}");
+}
+
+#[test]
+fn a_text_the_parser_panics_on_is_not_a_document() {
+    let text = format!("{}\n\n+ <!--\n2. ", "*a* ".repeat(40));
+    assert_eq!(markdown_literal(&text), None);
 }

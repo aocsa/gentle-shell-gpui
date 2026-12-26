@@ -882,14 +882,17 @@ computer.
   review comments and why one was not fixed render as Markdown where they have
   its marks (`gentle_core::workflows::document`), with the conversations'
   renderer, at their natural height, headings under the step's. Control and bidi
-  characters are replaced, also those written as numeric references; HTML shows
-  as written; no image is loaded. Only `http`, `https` and `mailto` links open,
-  and a click first shows the whole address and the host, then opens on
-  confirmation; any other link does nothing. Before it is rendered, the text is
-  parsed with the renderer's options on a thread of its own
-  (`gentle_core::workflows::nesting`): what nests more than 64 levels deep, is
-  over 256 KiB, makes the parser panic or takes it more than two seconds shows
-  as written, since the renderer recurses on each level. Selected text copies.
+  characters are replaced, also those written as numeric references; HTML and
+  images show as written (an image as its whole source text), so nothing is
+  loaded. Only `http`, `https` and `mailto` links open, and a click first shows
+  the whole address and the host, then opens on confirmation; any other link
+  does nothing. Before it is rendered, the text is parsed with the renderer's
+  options on a thread of its own (`gentle_core::workflows::nesting`): what
+  nests more than 32 levels deep (the view's parser overflows a worker's 512 KiB
+  stack from 108), is over 256 KiB, makes the parser panic or is not ready
+  within one second shows as written, and is not read again. The view is never
+  given a text that starts with the one it shows, which it would read only from
+  its last block. Selected text copies.
   Past 200 lines or 16,000 bytes, **Show all** says how many lines are
   left. Data, diffs, command output and short facts keep their form, and so does
   what is approved for publication or posting: the pull request's title and

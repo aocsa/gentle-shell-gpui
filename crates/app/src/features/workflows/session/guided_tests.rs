@@ -6,6 +6,8 @@ use gpui_kit::{Entity, Modifiers, TestAppContext, VisualTestContext, px, size};
 use serde_json::{Value, json};
 use std::{cell::RefCell, rc::Rc, time::Duration};
 
+#[path = "depth_tests.rs"]
+mod depth;
 #[path = "continue_tests.rs"]
 mod goes_on;
 #[path = "live_tests.rs"]

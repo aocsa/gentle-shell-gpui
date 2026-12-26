@@ -1,6 +1,7 @@
 //! What an agent writes cannot open anything unseen or take the app down, and
 //! what a person must see or press before deciding is never out of reach.
 use super::*;
+use gentle_core::workflows::nesting::MAX_NESTING;
 use gpui_kit::component::WindowExt as _;
 
 fn dialog(cx: &mut VisualTestContext) -> bool {
@@ -159,12 +160,10 @@ too_deep! {
     nested_emphasis_2000_show_as_text: "emphasis" 2000,
     nested_emphasis_15000_show_as_text: "emphasis" 15000,
     runs_of_stars_2000_show_as_text: "stars" 2000,
-    nested_images_2000_show_as_text: "links" 2000,
     deep_text_after_html_2000_show_as_text: "html" 2000,
     emphasis_in_a_table_2000_shows_as_text: "table" 2000,
     deep_text_after_a_byte_order_mark_3000_shows_as_text: "mark" 3000,
     emphasis_over_numbered_lines_2000_shows_as_text: "number" 2000,
-    emphasis_in_an_image_4000_shows_as_text: "image" 4000,
     html_the_escaping_misses_3000_shows_as_text: "hidden html" 3000,
 }
 
@@ -184,15 +183,35 @@ fn an_ordinary_long_plan_is_a_document(cx: &mut TestAppContext) {
     assert!(sent(&service).is_empty());
 }
 
+/// An image is written over, so nothing nests inside it: the document shows,
+/// loads nothing and opens nothing.
+#[gpui_kit::test]
+fn images_nested_or_full_of_emphasis_are_text(cx: &mut TestAppContext) {
+    let service = serve(planned(&nested("links", 2_000)));
+    let (_, cx) = open(cx);
+    shown(cx, &["output-doc-plan"]);
+    service.borrow_mut().run = edit(planned(&nested("image", 1_000)), |run| {
+        run["seq"] = json!(4);
+    });
+    settle(cx);
+    shown(cx, &["output-doc-plan"]);
+    assert_eq!(cx.opened_url(), None);
+    assert!(sent(&service).is_empty());
+}
+
 /// The deepest text still shown as a document renders on a small stack.
 #[gpui_kit::test]
 fn markdown_at_the_safe_depth_is_still_a_document(cx: &mut TestAppContext) {
-    let service = serve(planned(&nested("quotes", 64)));
+    let service = serve(planned(&nested("quotes", MAX_NESTING)));
     let (_, cx) = open(cx);
     shown(cx, &["output-doc-plan"]);
-    for (n, (shape, levels)) in [("lists", 64), ("mixed", 64), ("emphasis", 64)]
-        .into_iter()
-        .enumerate()
+    for (n, (shape, levels)) in [
+        ("lists", MAX_NESTING),
+        ("mixed", MAX_NESTING),
+        ("emphasis", MAX_NESTING),
+    ]
+    .into_iter()
+    .enumerate()
     {
         service.borrow_mut().run = edit(planned(&nested(shape, levels)), |run| {
             run["seq"] = json!(n + 4);
