@@ -49,11 +49,13 @@ pub(super) fn reviewer(cx: &App, sent: &str) -> String {
 }
 
 /// The card of a finding `{severity, where, problem, fix, title?}` of
-/// `reviewer`. `kind` and `id` name it among the others: its selectors are
-/// `{kind}-{id}` and, for each part, `{kind}-<part>-{id}`.
+/// `reviewer`. Its selectors are `{kind}-{id}` and, for each part,
+/// `{kind}-<part>-{id}`; its documents are those of `place` in `problem_of` and
+/// `fix_of`.
 pub(super) fn finding(
-    (kind, fix_kind): (&'static str, &'static str),
-    id: &str,
+    (problem_of, fix_of): (&'static str, &'static str),
+    place_id: &str,
+    (kind, id): (&str, &str),
     reviewer_sent: &str,
     finding: &Value,
     reader: Option<&Reader>,
@@ -90,9 +92,9 @@ pub(super) fn finding(
             .debug_selector(move || inside)
             .child(copy::text(selector, shown).all(Some(whole.clone())))
     };
-    let body = |kind: &'static str, part: &str, source: &str| {
+    let body = |of: &'static str, part: &str, source: &str| {
         let shown = reader.and_then(|reader| {
-            let place = (kind, id.to_owned());
+            let place = (of, place_id.to_owned());
             reader.show_within(place, source, whole.clone(), cx)
         });
         shown.unwrap_or_else(|| words(part, literal(source)).into_any_element())
@@ -116,12 +118,12 @@ pub(super) fn finding(
         .children(
             (!title.is_empty()).then(|| words("title", title).font_weight(FontWeight::SEMIBOLD)),
         )
-        .child(body(kind, "problem", problem));
+        .child(body(problem_of, "problem", problem));
     if !fix.is_empty() {
         let label = words("fix-label", fix_label)
             .text_xs()
             .text_color(ui::muted());
-        block = block.child(suggested(label, body(fix_kind, "fix", fix)));
+        block = block.child(suggested(label, body(fix_of, "fix", fix)));
     }
     let selector = key.clone();
     div().min_w_0().child(copy::hover(

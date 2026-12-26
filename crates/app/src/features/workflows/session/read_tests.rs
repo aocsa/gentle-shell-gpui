@@ -320,3 +320,119 @@ fn an_offer_still_being_read_says_so_and_cannot_be_pressed(cx: &mut TestAppConte
     });
     assert!(sent(&service).is_empty());
 }
+
+/// A benchmark run that ended: one change kept, one slower on one benchmark.
+fn measured() -> Value {
+    let unit = |name: &str, after: f64, diff: f64, decision: &str| {
+        json!({"name":name,"before":8.942,"after":after,"diffPct":diff,"noisePct":2.3,
+            "decision":decision})
+    };
+    let extra = json!({"outcome":"delivered","kept":COMMIT,"branch":"gw/o",
+        "metric":{"unit":"ms","better":"lower"},
+        "baseline":{"units":[{"name":"groups16","median":8.942,"noisePct":1.5}]},
+        "changes":[
+            {"id":"p1","title":"One `histogram` pass","checks":"passed","decision":"won",
+                "kept":true,"units":[unit("groups16",4.915,45.0,"won")]},
+            {"id":"p2","title":"Pinned buffers","checks":"passed","decision":"lost",
+                "units":[unit("groups16",10.0,-12.0,"lost"),unit("groups256",11.0,-23.0,"lost")],
+                "findings":[{"reviewer":"race","where":"src/a","problem":"A race",
+                    "fix":"Lock it"}]}],
+        "rejected":[{"title":"Rewrite it","reason":"No finding"},
+            {"title":"Narrow keys","reason":"Too many"}]});
+    edit(optimization("completed", "deliver", extra), |run| {
+        run["run"]["status"] = json!("completed");
+    })
+}
+
+#[gpui_kit::test]
+fn a_benchmarks_results_come_first_a_block_for_each_change(cx: &mut TestAppContext) {
+    let service = serve(measured());
+    let (_, mut cx) = open_run(cx);
+    let cx = &mut cx;
+    for (id, said) in [
+        ("opt-title-0", "p1 One histogram pass"),
+        ("opt-verdict-0-faster", "Faster 45%"),
+        ("opt-title-1", "p2 Pinned buffers"),
+        // Two benchmarks: the chip claims no one size.
+        ("opt-verdict-1-slower", "Slower"),
+    ] {
+        assert_eq!(menu(cx, id, COPY), said, "{id}");
+    }
+    hidden(cx, &["opt-verdict-2-slower", "opt-rejected-0"]);
+    // A title on its own line, then the decision, then the numbers.
+    assert!(bounds(cx, "opt-title-0").bottom() <= bounds(cx, "opt-verdict-0-faster").top());
+    assert!(bounds(cx, "opt-verdict-0-faster").bottom() <= bounds(cx, "opt-col-before-0").top());
+    assert!(bounds(cx, "opt-block-0").bottom() <= bounds(cx, "opt-block-1").top());
+    // Results before the baseline and the counters; the ideas not offered last.
+    for below in ["opt-baseline-line", "opt-turns", "opt-not-offered"] {
+        assert!(
+            bounds(cx, "opt-block-1").bottom() <= bounds(cx, below).top(),
+            "{below}"
+        );
+    }
+    assert!(bounds(cx, "opt-turns").bottom() <= bounds(cx, "opt-not-offered").top());
+    assert_eq!(menu(cx, "opt-not-offered", COPY), "Not offered · 2");
+    click(cx, "opt-not-offered");
+    shown(cx, &["opt-rejected-0", "opt-rejected-1"]);
+    // What reviewers object to is a card like any finding.
+    assert_eq!(menu(cx, "opt-finding-by-1-0", COPY), "Race conditions");
+    // Each column head stands over its numbers, and none squeezes another.
+    for width in [1100., 420.] {
+        cx.simulate_resize(size(px(width), px(6000.)));
+        settle(cx);
+        let columns = ["before", "after", "difference", "noise", "checks"];
+        let mut edge = px(0.);
+        for column in columns {
+            let head = bounds(cx, &format!("opt-col-{column}-0"));
+            let value = bounds(cx, &format!("opt-{column}-0"));
+            assert_eq!(head.left(), value.left(), "{column} at {width}");
+            assert!(head.left() >= edge, "{column} at {width}: {head:?}");
+            edge = head.right();
+        }
+        assert!(edge <= px(width), "{edge:?}");
+    }
+    assert!(sent(&service).is_empty());
+}
+
+#[gpui_kit::test]
+fn a_benchmarks_delivered_work_is_copied_whole(cx: &mut TestAppContext) {
+    let service = serve(measured());
+    let (_, mut cx) = open_run(cx);
+    let cx = &mut cx;
+    assert_eq!(
+        menu(cx, "opt-branch", COPY),
+        "The kept changes are on a branch of its own. Your branch and files are not changed; \
+         nothing is pushed."
+    );
+    assert_eq!(selected(cx, "opt-result-commit"), &COMMIT[..12]);
+    click(cx, "opt-copy-commit");
+    assert_eq!(clipboard(cx), COMMIT);
+    click(cx, "opt-copy-branch");
+    assert_eq!(clipboard(cx), "gw/o");
+    click(cx, "opt-copy");
+    assert_eq!(clipboard(cx), "git log -p gw/o");
+    assert!(sent(&service).is_empty());
+}
+
+#[gpui_kit::test]
+fn a_benchmarks_offer_still_being_read_says_so(cx: &mut TestAppContext) {
+    let offer = json!({"offer":{"commit":COMMIT,"checks":"digest","changes":["p1"]}});
+    let service = serve(optimization("awaiting_approval", "approval", offer));
+    let (view, mut cx) = open_run(cx);
+    let cx = &mut cx;
+    shown(cx, &["opt-review-offer"]);
+    cx.update(|window, cx| {
+        view.update(cx, |v, cx| {
+            v.optimization.diff.text = None;
+            cx.notify();
+        });
+        _ = window.draw(cx);
+    });
+    hidden(cx, &["opt-review-offer"]);
+    let loading = bounds(cx, "opt-review-offer-loading");
+    cx.simulate_click(loading.center(), Modifiers::none());
+    view.read_with(cx, |v, _| {
+        assert!(v.pending.is_none() && v.review.is_none())
+    });
+    assert!(sent(&service).is_empty());
+}

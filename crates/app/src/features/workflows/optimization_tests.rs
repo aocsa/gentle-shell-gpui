@@ -398,8 +398,11 @@ fn progress_says_what_is_measured_and_counts_agent_turns(cx: &mut TestAppContext
 fn picking_sends_the_chosen_proposals_of_the_shown_list(cx: &mut TestAppContext) {
     let service = serve(vec![picking()]);
     let (view, cx) = open(cx);
-    shown(cx, &["opt-proposal-p1", "opt-proposal-p2", "opt-rejected-0", "opt-pick-none", "opt-send-back-disabled",
+    shown(cx, &["opt-proposal-p1", "opt-proposal-p2", "opt-not-offered", "opt-pick-none", "opt-send-back-disabled",
         "opt-comment"]);
+    hidden(cx, &["opt-rejected-0"]);
+    click(&view, cx, "opt-not-offered");
+    shown(cx, &["opt-rejected-0"]);
     hidden(cx, &["opt-pick", "opt-picked-p1", "opt-offer"]);
     click(&view, cx, "opt-proposal-p2");
     click(&view, cx, "opt-proposal-p1");
@@ -1046,21 +1049,16 @@ fn a_dropped_changes_run_says_dropped_only_when_the_optimization_says_so(cx: &mu
 }
 
 #[gpui_kit::test]
-fn the_decision_stays_on_its_row_at_a_normal_width(cx: &mut TestAppContext) {
+fn the_decision_sits_between_its_title_and_the_numbers(cx: &mut TestAppContext) {
     let mut s = offered();
     s["optimization"]["changes"][0]["title"] = json!("Cache the parsed syntax tree between calls");
     serve(vec![s]);
     let (_, cx) = open(cx);
-    // 900px is where it was seen on a line of its own; a smaller window fits too.
-    for width in [900., 780.] {
-        cx.simulate_resize(size(px(width), px(4000.)));
+    for width in [900., 780., 420.] {
+        cx.simulate_resize(size(px(width), px(9000.)));
         settle(cx);
-        for (verdict, before) in [
-            ("opt-verdict-0-faster", "opt-before-0"),
-            ("opt-verdict-1-slower", "opt-before-1"),
-        ] {
-            assert_eq!(bounds(cx, verdict).top(), bounds(cx, before).top(), "{verdict} at {width}");
-        }
+        assert!(bounds(cx, "opt-title-0").bottom() <= bounds(cx, "opt-verdict-0-faster").top(), "{width}");
+        assert!(bounds(cx, "opt-verdict-0-faster").bottom() <= bounds(cx, "opt-before-0").top(), "{width}");
     }
     narrow(cx, &["opt-verdict-0-faster", "opt-before-0"]);
 }
@@ -1127,7 +1125,7 @@ fn the_footer_of_an_objected_win_points_at_the_findings_instead_of_repeating_the
 }
 
 #[gpui_kit::test]
-fn a_decision_that_wraps_stays_closer_to_its_own_row_than_to_the_next(cx: &mut TestAppContext) {
+fn each_benchmark_has_its_row_under_the_same_heads(cx: &mut TestAppContext) {
     let mut run = offered();
     let mut two = change("p1", "won", "passed", 100, 80, 20.);
     let second = two["units"][0].clone();
@@ -1138,7 +1136,9 @@ fn a_decision_that_wraps_stays_closer_to_its_own_row_than_to_the_next(cx: &mut T
     cx.simulate_resize(size(px(600.), px(4000.)));
     settle(cx);
     let (first, next) = (bounds(cx, "opt-result-0"), bounds(cx, "opt-result-1"));
-    // It does wrap here, or this would show nothing.
-    assert!(bounds(cx, "opt-verdict-0-faster").top() > bounds(cx, "opt-before-0").top());
-    assert!(next.top() - first.bottom() >= px(12.));
+    assert_eq!(bounds(cx, "opt-before-0").left(), bounds(cx, "opt-before-1").left());
+    assert!(next.top() >= first.bottom(), "{first:?} {next:?}");
+    // Both say the same: one decision, for the change.
+    shown(cx, &["opt-verdict-0-faster"]);
+    hidden(cx, &["opt-verdict-1-faster"]);
 }

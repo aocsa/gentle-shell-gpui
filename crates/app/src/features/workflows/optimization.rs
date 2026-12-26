@@ -77,7 +77,7 @@ pub(super) struct Optimization {
     pub confirm_skip: bool,
     /// Change runs whose change their optimization recorded as not kept.
     dropped: BTreeSet<String>,
-    diff: Merged,
+    pub(super) diff: Merged,
     /// Raw runs opened: a change's ID, or the baseline.
     open: BTreeSet<String>,
     /// Runs seen building a change, with the run that owns each.

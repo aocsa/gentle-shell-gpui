@@ -720,9 +720,11 @@ impl WorkflowsView {
         let all = self.implementation.notes;
         let shown = must + if all { notes } else { notes.min(NOTES) };
         for (reviewer, n, finding) in found.into_iter().take(shown) {
+            let id = format!("{reviewer}-{n}");
             card = card.child(findings::finding(
                 ("impl-finding", "impl-finding-fix"),
-                &format!("{reviewer}-{n}"),
+                &id,
+                ("impl-finding", &id),
                 reviewer,
                 finding,
                 self.reader(),

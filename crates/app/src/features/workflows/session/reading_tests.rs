@@ -499,14 +499,9 @@ fn a_benchmarks_proposals_are_prose_and_their_links_tick_nothing(cx: &mut TestAp
     ));
     let (_, mut cx) = open_window(cx);
     let cx = &mut cx;
-    shown(
-        cx,
-        &[
-            "opt-mechanism-doc-p1",
-            "opt-fail-doc-p1",
-            "opt-rejected-doc-0",
-        ],
-    );
+    shown(cx, &["opt-mechanism-doc-p1", "opt-fail-doc-p1"]);
+    click(cx, "opt-not-offered");
+    shown(cx, &["opt-rejected-doc-0"]);
     // The claims are under the card's evidence.
     click(cx, "detail-evidence-p1");
     shown(cx, &["claim-doc-p1-0"]);
