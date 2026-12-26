@@ -20,8 +20,8 @@ const ASKED_CHARS: usize = 140;
 struct Offer {
     /// The button that sends it, and whether it can be pressed.
     send: Option<(String, bool)>,
-    /// Whether it can be put in the step's own fields.
-    edit: bool,
+    /// The button that puts it in the step's own fields.
+    edit: Option<&'static str>,
     /// Why it cannot be sent as it is.
     why: Option<String>,
 }
@@ -150,12 +150,12 @@ impl WorkflowsView {
                     .on_click(press(true)),
             );
         }
-        if offer.edit {
+        if let Some(label) = offer.edit {
             buttons = buttons.child(
                 ui::tab_stop(ActionButton::new("proposal-edit").copyable())
                     .small()
                     .debug_selector(|| "proposal-edit".into())
-                    .label(text(cx, "workflows.ask.edit"))
+                    .label(text(cx, label))
                     .disabled(!idle)
                     .on_click(press(false)),
             );
@@ -310,7 +310,7 @@ impl WorkflowsView {
                 let ready = complete(&found.answers, n);
                 Offer {
                     send: Some((say("workflows.ask.sendAnswers"), ready)),
-                    edit: true,
+                    edit: Some("workflows.ask.edit"),
                     why: (!ready).then(|| say("workflows.ask.someOpen")),
                 }
             }
@@ -321,7 +321,7 @@ impl WorkflowsView {
                 }
                 Offer {
                     send: Some((count("workflows.ask.confirmTopics", names.len()), true)),
-                    edit: true,
+                    edit: Some("workflows.ask.edit"),
                     why: None,
                 }
             }
@@ -331,7 +331,7 @@ impl WorkflowsView {
             },
             Takes::Decision { notes: true } if noted() => Offer {
                 send: Some((say("workflows.ask.sendChanges"), true)),
-                edit: true,
+                edit: Some("workflows.ask.edit"),
                 why: None,
             },
             Takes::Note | Takes::Pick if noted() => {
@@ -342,7 +342,7 @@ impl WorkflowsView {
                 Offer {
                     why: send.is_none().then(|| say("workflows.ask.readFirst")),
                     send,
-                    edit: true,
+                    edit: Some("workflows.ask.edit"),
                 }
             }
             Takes::Pick if !found.pick.is_empty() => {
@@ -354,12 +354,12 @@ impl WorkflowsView {
                 }
                 Offer {
                     send: Some((count("workflows.ask.tryIdeas", n), true)),
-                    edit: true,
+                    edit: Some("workflows.ask.edit"),
                     why: None,
                 }
             }
             Takes::Reviewers if !found.reviewers.is_empty() => Offer {
-                edit: true,
+                edit: Some("workflows.ask.tick"),
                 why: Some(say("workflows.ask.ticksOnly")),
                 send: None,
             },
@@ -371,7 +371,7 @@ impl WorkflowsView {
                 }
                 Offer {
                     send: (n > 0).then(|| (count("workflows.ask.apply", n), true)),
-                    edit: summary,
+                    edit: summary.then_some("workflows.ask.useText"),
                     why: summary.then(|| say("workflows.ask.summaryStays")),
                 }
             }
@@ -397,7 +397,7 @@ impl WorkflowsView {
         let offer = self.proposal_offer(s, &step, found, cx);
         let allowed = match send {
             true => offer.send.is_some_and(|(_, ready)| ready),
-            false => offer.edit,
+            false => offer.edit.is_some(),
         };
         if !allowed {
             return;
