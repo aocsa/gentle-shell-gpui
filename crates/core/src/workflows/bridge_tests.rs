@@ -242,3 +242,61 @@ fn an_end_before_the_hello_is_a_missing_install_or_an_unreachable_machine() {
     assert!(said.ends_with(" [31m end"), "{said}");
     assert_eq!(said.chars().count(), 300);
 }
+
+#[test]
+fn only_an_ssh_machine_key_names_a_remote_service() {
+    assert_eq!(
+        Target::machine("ssh://me@box:2222"),
+        Target::ssh("me@box", Some(2222)).map_err(|_| NoTarget::Refused)
+    );
+    // Paired and tailnet machines have no service to reach, and none of them
+    // is ever this computer.
+    for key in [
+        "SHA256:abc",
+        "tailscale://box:47471",
+        "local://this-machine",
+        "box",
+        "",
+    ] {
+        assert_eq!(Target::machine(key), Err(NoTarget::NotSsh), "{key:?}");
+    }
+    // An address the machine list takes but no shell may read.
+    for key in ["ssh://me@box(1)", "ssh://"] {
+        assert_eq!(Target::machine(key), Err(NoTarget::Refused), "{key:?}");
+    }
+}
+
+#[test]
+fn only_answers_that_never_came_may_have_been_done() {
+    for failure in [Failure::Lost, Failure::Invalid, Failure::Incompatible(None)] {
+        assert!(failure.may_be_done(), "{failure:?}");
+    }
+    for failure in [
+        Failure::Unreachable(String::new()),
+        Failure::NotInstalled,
+        Failure::NotRunning(String::new()),
+        // The hello's number: refused before anything was sent.
+        Failure::Incompatible(Some(2)),
+        Failure::TooLarge,
+        Failure::Busy,
+        Failure::Service("no".into()),
+    ] {
+        assert!(!failure.may_be_done(), "{failure:?}");
+    }
+}
+
+#[test]
+fn folders_of_another_machine_compare_as_it_spells_them() {
+    assert!(same_remote_folder("/srv/app", "/srv/app/"));
+    assert!(same_remote_folder("/", "/"));
+    for other in [
+        "/srv/App",
+        "/srv/app2",
+        "/srv",
+        "/srv/app/sub",
+        "/srv/./app",
+        "",
+    ] {
+        assert!(!same_remote_folder("/srv/app", other), "{other:?}");
+    }
+}

@@ -7,11 +7,12 @@ mod bridge;
 #[cfg(all(test, unix))]
 mod bridge_tests;
 
-#[allow(unused_imports)] // Until callers name a target.
-pub use gentle_core::workflows::bridge::{BadDestination, Failure, SshTarget, Target};
+#[cfg(test)]
+use gentle_core::workflows::bridge::SshTarget;
+pub use gentle_core::workflows::bridge::{Failure, NoTarget, Target};
 
-/// Why [`call_on`] has no result.
-#[allow(dead_code)] // Until callers name a target.
+/// Why [`bridge::Bridges::call_on`] has no result.
+#[cfg(unix)]
 #[derive(Debug, PartialEq)]
 pub enum CallError {
     /// This machine's service, as [`call`] reports it.
@@ -20,27 +21,50 @@ pub enum CallError {
     Remote(Failure),
 }
 
-/// [`call`] on the machine `target` names, never another.
-#[allow(dead_code)] // Until callers name a target.
+/// Ask the workflow service of `target`, never another: the one way to reach
+/// a service, so that every caller names where.
 pub fn call_on<T: serde::de::DeserializeOwned>(
     target: &Target,
     method: &str,
     params: Value,
-) -> Result<T, CallError> {
+) -> Result<T, Error> {
+    let Target::Ssh(_login) = target else {
+        return call(method, params);
+    };
+    #[cfg(test)]
+    if let Some(answer) = fake::answer_at(_login, method, &params) {
+        return serde_json::from_value(answer?).map_err(|_| Error::Remote(Failure::Invalid));
+    }
     #[cfg(unix)]
-    return bridge::shared().call_on(target, method, params);
+    return bridge::shared()
+        .call_on(target, method, params)
+        .map_err(Error::from);
     #[cfg(not(unix))]
-    match target {
-        Target::Local => call(method, params).map_err(CallError::Local),
-        Target::Ssh(_) => Err(CallError::Local(Error::Unsupported)),
+    {
+        let _ = (method, params);
+        Err(Error::Unsupported)
     }
 }
 
-/// End every ssh bridge, for when the app quits.
-#[allow(dead_code)] // Until the app calls it.
+/// End every ssh bridge, for when the app quits: no other starts after.
 pub fn close_bridges() {
+    // Tests share one, which reaches nothing.
     #[cfg(unix)]
-    bridge::shared().close();
+    if !cfg!(test) {
+        bridge::shared().close();
+    }
+}
+
+#[cfg(unix)]
+impl From<CallError> for Error {
+    fn from(error: CallError) -> Self {
+        match error {
+            CallError::Local(error) => error,
+            // Only what the service itself said is a service error.
+            CallError::Remote(Failure::Service(message)) => Self::Service(message),
+            CallError::Remote(failure) => Self::Remote(failure),
+        }
+    }
 }
 
 #[derive(Debug, PartialEq)]
@@ -56,21 +80,53 @@ pub enum Error {
     Unsafe,
     #[cfg(unix)]
     Service(String),
+    /// Another machine's service has no result.
+    Remote(Failure),
+    /// The machine has no service this app may reach.
+    Place(NoTarget),
+}
+
+impl Error {
+    /// The request may have been done: never send it again unasked.
+    pub fn may_be_done(&self) -> bool {
+        matches!(self, Self::Remote(failure) if failure.may_be_done())
+    }
 }
 
 /// Unit tests never reach a service on this machine: they script its replies.
 #[cfg(test)]
-pub fn call<T: serde::de::DeserializeOwned>(method: &str, params: Value) -> Result<T, Error> {
+fn call<T: serde::de::DeserializeOwned>(method: &str, params: Value) -> Result<T, Error> {
     serde_json::from_value(fake::answer(method, &params)?).map_err(|_| Error::Invalid)
 }
 
 #[cfg(test)]
 pub mod fake {
-    use super::{Error, Value};
+    use super::{Error, SshTarget, Value};
     use std::cell::RefCell;
+    use std::collections::HashMap;
 
     type Service = Box<dyn FnMut(&str, &Value) -> Result<Value, Error>>;
     thread_local!(static SERVICE: RefCell<Option<Service>> = const { RefCell::new(None) });
+    thread_local!(static MACHINES: RefCell<HashMap<String, Service>> = Default::default());
+
+    /// The service of the machine reached as `destination`.
+    pub fn set_at(
+        destination: &str,
+        service: impl FnMut(&str, &Value) -> Result<Value, Error> + 'static,
+    ) {
+        MACHINES.with_borrow_mut(|all| all.insert(destination.into(), Box::new(service)));
+    }
+
+    pub(super) fn answer_at(
+        login: &SshTarget,
+        method: &str,
+        params: &Value,
+    ) -> Option<Result<Value, Error>> {
+        MACHINES.with_borrow_mut(|all| {
+            let service = all.get_mut(login.destination())?;
+            Some(service(method, params))
+        })
+    }
 
     pub fn set(service: impl FnMut(&str, &Value) -> Result<Value, Error> + 'static) {
         SERVICE.set(Some(Box::new(service)));
@@ -87,8 +143,8 @@ pub mod fake {
 /// Whether a service takes a newer field: asked with a keyless request, which
 /// can create nothing. A service that has the field refuses it for its key; an
 /// older one does not know the field, or the method.
-fn takes(method: &str, params: Value) -> bool {
-    match call::<Value>(method, params) {
+fn takes(target: &Target, method: &str, params: Value) -> bool {
+    match call_on::<Value>(target, method, params) {
         #[cfg(unix)]
         Err(Error::Service(message)) => {
             message != "unknown method" && !message.starts_with("Unexpected field")
@@ -98,26 +154,38 @@ fn takes(method: &str, params: Value) -> bool {
 }
 
 /// Fix rounds, review branches and base commits came together.
-pub fn offers_fixes() -> bool {
-    takes("implementation.create", serde_json::json!({"review":""}))
+pub fn offers_fixes(target: &Target) -> bool {
+    takes(
+        target,
+        "implementation.create",
+        serde_json::json!({"review":""}),
+    )
 }
 
 /// A same-output command and checks kept on this machine came together.
-pub fn offers_bench_extras() -> bool {
-    takes("optimization.create", serde_json::json!({"sameOutput":{}}))
+pub fn offers_bench_extras(target: &Target) -> bool {
+    takes(
+        target,
+        "optimization.create",
+        serde_json::json!({"sameOutput":{}}),
+    )
 }
 
 /// Implementation and fix rounds that can run their checks on an ssh host.
-pub fn offers_check_host() -> bool {
-    takes("implementation.create", serde_json::json!({"checkHost":""}))
+pub fn offers_check_host(target: &Target) -> bool {
+    takes(
+        target,
+        "implementation.create",
+        serde_json::json!({"checkHost":""}),
+    )
 }
 
 /// Services that take `userExclude` with a review's preview and launch.
-pub fn offers_user_exclude(run: &str) -> bool {
+pub fn offers_user_exclude(target: &Target, run: &str) -> bool {
     // Older services ignore the field, so only its own complaint tells: a
     // preview with a wrong value changes nothing.
     let params = serde_json::json!({"id":run,"userExclude":""});
-    match call::<Value>("review.preview", params) {
+    match call_on::<Value>(target, "review.preview", params) {
         #[cfg(unix)]
         Err(Error::Service(message)) => message.starts_with("Expected userExclude"),
         _ => false,
@@ -141,7 +209,7 @@ fn user_exclusions_are_offered_only_by_services_that_check_them() {
             assert_eq!(params, &serde_json::json!({"id":"r","userExclude":""}));
             Err(Error::Service(reply.into()))
         });
-        assert_eq!(offers_user_exclude("r"), offered, "{reply}");
+        assert_eq!(offers_user_exclude(&Target::Local, "r"), offered, "{reply}");
     }
 }
 
@@ -161,7 +229,7 @@ fn a_check_host_is_offered_only_by_services_that_take_it() {
             assert_eq!(params, &serde_json::json!({"checkHost":""}));
             Err(Error::Service(reply.into()))
         });
-        assert_eq!(offers_check_host(), offered, "{reply}");
+        assert_eq!(offers_check_host(&Target::Local), offered, "{reply}");
     }
 }
 
@@ -182,15 +250,15 @@ fn fix_rounds_are_offered_only_by_services_that_know_them() {
             assert_eq!(params, &serde_json::json!({"review":""}));
             Err(Error::Service(reply.into()))
         });
-        assert_eq!(offers_fixes(), offered, "{reply}");
+        assert_eq!(offers_fixes(&Target::Local), offered, "{reply}");
     }
     fake::set(|_, _| Err(Error::Offline));
-    assert!(!offers_fixes());
+    assert!(!offers_fixes(&Target::Local));
 }
 
 /// Benchmark optimization: an older service does not know its methods.
-pub fn offers_optimization() -> bool {
-    match call::<Value>("optimization.diff", serde_json::json!({})) {
+pub fn offers_optimization(target: &Target) -> bool {
+    match call_on::<Value>(target, "optimization.diff", serde_json::json!({})) {
         Ok(_) => true,
         #[cfg(unix)]
         Err(Error::Service(message)) => message != "unknown method",
@@ -207,10 +275,10 @@ fn benchmark_optimization_is_offered_only_by_services_that_answer_for_it() {
             assert_eq!(params, &serde_json::json!({}));
             Err(Error::Service(reply.into()))
         });
-        assert_eq!(offers_optimization(), offered, "{reply}");
+        assert_eq!(offers_optimization(&Target::Local), offered, "{reply}");
     }
     fake::set(|_, _| Err(Error::Offline));
-    assert!(!offers_optimization());
+    assert!(!offers_optimization(&Target::Local));
 }
 
 #[cfg(all(test, unix))]
@@ -230,13 +298,13 @@ fn newer_benchmark_fields_are_offered_only_by_services_that_take_them() {
             assert_eq!(params, &serde_json::json!({"sameOutput":{}}));
             Err(Error::Service(reply.into()))
         });
-        assert_eq!(offers_bench_extras(), offered, "{reply}");
+        assert_eq!(offers_bench_extras(&Target::Local), offered, "{reply}");
     }
 }
 
 /// Older services answer every `implementation.*` method with "unknown method".
-pub fn offers_implementation() -> bool {
-    match call::<Value>("implementation.diff", serde_json::json!({})) {
+pub fn offers_implementation(target: &Target) -> bool {
+    match call_on::<Value>(target, "implementation.diff", serde_json::json!({})) {
         Ok(_) => true,
         #[cfg(unix)]
         Err(Error::Service(message)) => message != "unknown method",
@@ -245,12 +313,12 @@ pub fn offers_implementation() -> bool {
 }
 
 #[cfg(all(not(unix), not(test)))]
-pub fn call<T>(_: &str, _: Value) -> Result<T, Error> {
+fn call<T>(_: &str, _: Value) -> Result<T, Error> {
     Err(Error::Unsupported)
 }
 
 #[cfg(all(unix, not(test)))]
-pub fn call<T: serde::de::DeserializeOwned>(method: &str, params: Value) -> Result<T, Error> {
+fn call<T: serde::de::DeserializeOwned>(method: &str, params: Value) -> Result<T, Error> {
     let home = std::env::var_os("GENTLE_WORKFLOWS_HOME")
         .map(std::path::PathBuf::from)
         .or_else(|| dirs::home_dir().map(|p| p.join(".gentle-workflows")))

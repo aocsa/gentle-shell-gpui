@@ -779,8 +779,9 @@ and can finish the push and pull request. A confirmed push alone is not a PR.
 A workflow session is a pane of a local workspace that drives one run as a
 conversation, beside the workspace's chats. The workspace's **+** menu (and its
 right-click menu) offers **New chat**, and under **Workflow Sessions**
-**New workflow** and **Resume workflow**. Machine workspaces don't offer them:
-workflows run on this computer.
+**New workflow** and **Resume workflow**; the title bar's **+** offers both for
+the workspace shown. The run is on this computer, or on a registered SSH machine
+(below). The Workflows screen is always this computer's.
 
 - **New workflow** shows the same launcher as the Workflows screen, without
   **Edit template**: templates are edited on that screen, which asks before it
@@ -900,6 +901,47 @@ workflows run on this computer.
   focused sidebar, focus moves to **Progress**.
 - **Closing** the tab or pane stops polling only, never the run, and asks
   nothing.
+
+#### Workflows on another machine
+
+A session holds one immutable target, this computer or a machine
+(`features/workflows/place.rs`), and every request names it:
+`platform::workflows::call_on` is the only way to a service, and nothing falls
+back to this computer.
+
+- **Start and resume.** A machine row's **+** (shown while its Gentle Shell
+  server is connected) asks for the repository with that machine's folder
+  explorer; a machine workspace's **+** uses its folder. Neither needs an
+  ordinary session there. The tab is one of the shown local workspace's, listed
+  under the machine in the vertical sidebar; its subtitle reads "Planning in
+  sirius on zeno-01" and **Run details** names the machine and its address.
+- **Transport.** Only machines registered by SSH address. The system `ssh`
+  (`BatchMode`, no prompts, no forwarding) runs the installed
+  `gentle-workflows bridge` (protocol 1) and newline-delimited JSON goes both
+  ways (`core/workflows/bridge.rs`, `platform/workflows/bridge.rs`). One ssh per
+  machine is shared by all its requests, ended after a minute unused, replaced
+  when it stays silent for a request's whole wait, and ended for good when the
+  app quits. Connecting counts in a request's wait (15 s; 190 s for creations
+  that read a repository).
+- **Saved.** `workspaces.json` keeps, beside `run`, the machine's key in
+  `machines.json` (`machine`) and the repository as that machine spells it
+  (`repository`); both are optional, so older files load as local. A removed
+  machine's session stays, says so and calls nothing.
+- **Folders** are compared as the machine spells them (only a trailing `/` is
+  ignored), never resolved here. **Resume** lists the chosen folder's runs;
+  **Runs of other folders** shows the rest, so any run can be found. Launch
+  forms take the machine's absolute path and have no local folder picker.
+  "Run checks on" names the machine instead of this computer.
+- **Availability**, in words with Retry, before anything else: not registered
+  by SSH (paired or tailnet), an address the app won't pass to `ssh`, removed,
+  can't connect, `gentle-workflows` not installed, service not running, another
+  protocol version. Nothing is installed or set up from the app.
+- **Disconnects.** The last state stays, marked **Offline**, with deciding off.
+  Polls (one at a time per session) come with a growing delay, up to 30 s, and
+  **Retry** reads at once; a session nobody sees polls every 10 s. Quitting or
+  losing the connection never stops a run. A lost answer to an action says it
+  may have been done, reads the run again and offers no resend. A lost creation
+  keeps **Retry**, which sends the same request key.
 
 **Edit template** opens the latest revision. Fork a read-only built-in under
 a unique slug, or edit a custom template directly. The JSON draft already

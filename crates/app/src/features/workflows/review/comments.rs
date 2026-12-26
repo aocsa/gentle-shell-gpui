@@ -487,7 +487,7 @@ impl Review {
                             r.query(
                                 cx,
                                 0,
-                                move |id| context(&id, Some(&path)),
+                                move |target, id| context(&target, &id, Some(&path)),
                                 |v, data, _| v.pr.diff = data,
                             );
                         },

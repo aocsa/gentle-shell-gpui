@@ -344,7 +344,43 @@ impl Workspace {
         if index != self.current {
             self.switch_workspace(index, window, cx);
         }
-        let pane = self.new_workflow_pane(root, None, None, resume, window, cx);
+        let at = super::panes::WorkflowAt::Here;
+        let pane = self.new_workflow_pane(root, at, None, None, resume, window, cx);
+        self.push_pane_tab(pane, window, cx);
+        self.schedule_save(cx);
+        cx.notify();
+    }
+
+    /// [`Self::open_workflow_session`] of the workspace shown, which the
+    /// launch folder becomes while none is open.
+    pub(super) fn open_workflow_here(
+        &mut self,
+        resume: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.spaces.is_empty() {
+            self.show_folder(self.root(), window, cx);
+        }
+        self.open_workflow_session(self.current, resume, window, cx);
+    }
+
+    /// A workflow session of `repository` on `machine`, as a tab of the
+    /// workspace shown, listed under that machine in the sidebar.
+    pub(super) fn open_machine_workflow(
+        &mut self,
+        machine: &str,
+        repository: &str,
+        resume: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let at = super::panes::WorkflowAt::Machine {
+            id: machine.to_owned(),
+            repository: repository.to_owned(),
+        };
+        let pane = self.new_workflow_pane(self.root(), at, None, None, resume, window, cx);
+        self.machine_spaces.folded.remove(machine);
         self.push_pane_tab(pane, window, cx);
         self.schedule_save(cx);
         cx.notify();
@@ -1096,6 +1132,8 @@ mod tests {
             title: None,
             served: None,
             run: None,
+            machine: None,
+            repository: None,
         };
         let tab = |id, layout: PaneTree<SavedPane>, focused| Tab {
             id,

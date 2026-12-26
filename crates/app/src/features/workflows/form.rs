@@ -6,6 +6,7 @@ use gpui_kit::component::{
     input::{Input, InputState},
     v_flex,
 };
+use gpui_kit::prelude::FluentBuilder as _;
 
 impl Page {
     pub(super) fn form_key(&self) -> (String, u64) {
@@ -20,12 +21,15 @@ pub(super) struct Form {
     /// The branch a Local review looks at; empty for the checked-out one.
     pub(super) branch: Option<Entity<InputState>>,
     pub(super) fields: Vec<Entity<InputState>>,
+    /// The repository is on another machine, spelled as it does.
+    remote: bool,
 }
 
 impl Form {
     pub(super) fn new(
         t: &Template,
         workspace: &str,
+        remote: bool,
         window: &mut Window,
         cx: &mut Context<WorkflowsView>,
     ) -> Self {
@@ -41,6 +45,7 @@ impl Form {
             input
         };
         Self {
+            remote,
             branch: t.local_review().then(|| field(String::new(), hint)),
             base: t
                 .local_review()
@@ -81,7 +86,12 @@ impl Form {
         let mut args = json!({"template":page.revision.slug,"version":page.revision.version});
         if let Some(input) = &self.repository {
             let path = input.read(cx).value().to_string();
-            if !std::path::Path::new(&path).is_absolute() {
+            // Another machine's path is never checked against this one.
+            let absolute = match self.remote {
+                true => path.starts_with('/'),
+                false => std::path::Path::new(&path).is_absolute(),
+            };
+            if !absolute {
                 return None;
             }
             args["repository"] = path.into();
@@ -121,7 +131,7 @@ impl Form {
     pub(super) fn render(&self, t: &Template, branches: bool, cx: &Context<WorkflowsView>) -> Div {
         let mut column = v_flex().gap_2();
         if let Some(repo) = &self.repository {
-            column = column.child(repository_field(repo, cx));
+            column = column.child(repository_field(repo, self.remote, cx));
         }
         if let Some(base) = &self.base {
             let label = text(cx, "workflows.localBase");
@@ -188,8 +198,12 @@ impl Form {
     }
 }
 
-/// The repository path with its folder picker.
-pub(super) fn repository_field(repo: &Entity<InputState>, cx: &Context<WorkflowsView>) -> Div {
+/// The repository path, with this computer's folder picker when it is here.
+pub(super) fn repository_field(
+    repo: &Entity<InputState>,
+    remote: bool,
+    cx: &Context<WorkflowsView>,
+) -> Div {
     let field = repo.clone();
     let label = text(cx, "workflows.repository");
     let pick = ActionButton::new("workflow-pick")
@@ -222,7 +236,7 @@ pub(super) fn repository_field(repo: &Entity<InputState>, cx: &Context<Workflows
                 .flex_wrap()
                 .gap_2()
                 .child(label.clone())
-                .child(pick),
+                .when(!remote, |row| row.child(pick)),
         )
         .child(
             div()

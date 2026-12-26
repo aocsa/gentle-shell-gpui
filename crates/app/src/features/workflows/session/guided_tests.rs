@@ -183,7 +183,14 @@ fn settle(cx: &mut VisualTestContext) {
 fn open(cx: &mut TestAppContext) -> (Entity<WorkflowsView>, &mut VisualTestContext) {
     cx.update(gpui_kit::init);
     let (view, cx) = cx.add_window_view(|window, cx| {
-        WorkflowsView::session("/w".into(), Some("a".into()), false, window, cx)
+        WorkflowsView::session(
+            crate::features::workflows::Host::local(),
+            "/w".into(),
+            Some("a".into()),
+            false,
+            window,
+            cx,
+        )
     });
     cx.simulate_resize(size(px(1200.), px(1800.)));
     settle(cx);

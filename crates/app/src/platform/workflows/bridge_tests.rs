@@ -438,13 +438,13 @@ fn a_failing_ssh_never_reaches_this_machines_service() {
     // Nor does the app's own entry, whose ssh reaches nothing in tests.
     assert!(matches!(
         call_on::<Value>(&host("box"), "runs.list", json!({})),
-        Err(CallError::Remote(Failure::Unreachable(_)))
+        Err(Error::Remote(Failure::Unreachable(_)))
     ));
     assert_eq!(asked.get(), 0);
     // A local target is the local call, its errors unchanged.
     assert_eq!(
         call_on::<Value>(&Target::Local, "runs.list", json!({})),
-        Err(CallError::Local(Error::Service("local".into())))
+        Err(Error::Service("local".into()))
     );
     assert_eq!(asked.get(), 1);
 }
@@ -525,4 +525,54 @@ fn a_partial_write_is_lost_and_not_resent() {
     assert_eq!(big(&bridges, &host("box")), remote(Failure::Lost));
     std::thread::sleep(Duration::from_millis(700));
     assert_eq!(fake.pids().len(), 1);
+}
+
+/// A bridge that greets and then never answers is replaced even while calls
+/// keep overlapping, as one-second polls do.
+#[test]
+fn a_silent_bridge_is_replaced_while_calls_overlap() {
+    // The second ssh answers; the first one only reads.
+    let fake = Fake::new(&format!(
+        r#"if [ ! -e "$dir/second" ]; then : > "$dir/second"; hello; while :; do next; done; fi; {ECHO}"#
+    ));
+    let bridges = fake.bridges(|l| l.answer = Duration::from_millis(600));
+    let target = host("box");
+    std::thread::scope(|scope| {
+        let first = scope.spawn(|| get(&bridges, &target, "runs.get"));
+        until("first sent", || fake.requests() == 1);
+        std::thread::sleep(Duration::from_millis(300));
+        let second = scope.spawn(|| get(&bridges, &target, "runs.list"));
+        assert_eq!(first.join().unwrap(), remote(Failure::Lost));
+        // The next call does not join the silent link the second still waits on.
+        assert_eq!(get(&bridges, &target, "runs.get"), Ok(json!("box")));
+        assert_eq!(second.join().unwrap(), remote(Failure::Lost));
+    });
+    assert_eq!(fake.pids().len(), 2);
+}
+
+#[test]
+fn nothing_starts_once_the_bridges_are_closed() {
+    let fake = Fake::new(ECHO);
+    let bridges = fake.bridges(|_| {});
+    bridges.close();
+    let got = get(&bridges, &host("box"), "runs.get");
+    assert_eq!(got, remote(Failure::Unreachable(String::new())));
+    assert_eq!((fake.pids().len(), fake.requests()), (0, 0));
+}
+
+#[test]
+fn connecting_counts_in_a_requests_patience() {
+    let fake = Fake::new(r#"sleep 1; hello; next; sleep 1; answer "$id" '"result":1'; next"#);
+    let bridges = fake.bridges(|l| l.answer = Duration::from_millis(1600));
+    let start = Instant::now();
+    let got = get(&bridges, &host("box"), "runs.get");
+    // Each part fits the patience; both together do not.
+    assert_eq!(got, remote(Failure::Lost));
+    assert!(start.elapsed() < Duration::from_millis(1950));
+    // A login slower than the patience: nothing is sent.
+    let fake = Fake::new(r#"sleep 1; hello; next; next"#);
+    let bridges = fake.bridges(|l| l.answer = Duration::from_millis(300));
+    let got = get(&bridges, &host("box"), "runs.get");
+    assert_eq!(got, remote(Failure::Unreachable(String::new())));
+    assert_eq!(fake.requests(), 0);
 }

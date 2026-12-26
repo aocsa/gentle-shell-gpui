@@ -25,20 +25,7 @@ const CONTROLS: [(&str, &str, &str); 4] = [
 
 impl WorkflowsView {
     pub(super) fn header(&self, run: Option<&Snapshot>, shown: bool, cx: &Context<Self>) -> Div {
-        let context = run.map(|s| {
-            let workflow = self.workflow_name(s, cx);
-            match &s.run.repository {
-                Some(repository) => fill(
-                    cx,
-                    "workflows.session.context",
-                    &[
-                        ("{workflow}", workflow),
-                        ("{folder}", literal(folder_name(&repository.root))),
-                    ],
-                ),
-                None => workflow,
-            }
-        });
+        let context = self.context_line(run, cx);
         let state = run.map(|s| {
             // What the run was doing is not claimed once nothing answers.
             if self.poll_error.is_some() {
@@ -89,6 +76,39 @@ impl WorkflowsView {
                     .children(self.menu(s, cx))
                     .child(self.sidebar_toggle(shown, cx))
             }))
+    }
+
+    /// The workflow and where it runs: "Planning in sirius on zeno-01".
+    pub(in crate::features::workflows) fn context_line(
+        &self,
+        run: Option<&Snapshot>,
+        cx: &App,
+    ) -> Option<String> {
+        let repository = run.and_then(|s| s.run.repository.as_ref());
+        let folder = match repository {
+            Some(repository) => Some(repository.root.clone()),
+            // Said before anything is read, where a machine is named.
+            None if run.is_none() => self.repository(),
+            None => None,
+        };
+        // A machine that can't be reached was never asked for a folder.
+        let folder = folder
+            .filter(|folder| !folder.is_empty())
+            .map(|folder| ("{folder}", literal(folder_name(&folder))));
+        let workflow = run.map(|s| ("{workflow}", self.workflow_name(s, cx)));
+        let machine = self.host.name(cx).map(|machine| ("{machine}", machine));
+        let line = match (&workflow, &folder, &machine) {
+            (Some(_), Some(_), None) => "workflows.session.context",
+            (Some(_), Some(_), Some(_)) => "workflows.session.contextThere",
+            (Some(_), None, Some(_)) => "workflows.session.workflowThere",
+            (None, Some(_), Some(_)) => "workflows.session.folderThere",
+            (Some((_, only)), None, None) | (None, None, Some((_, only))) => {
+                return Some(only.clone());
+            }
+            (None, _, None) => return None,
+        };
+        let values: Vec<_> = [workflow, folder, machine].into_iter().flatten().collect();
+        Some(fill(cx, line, &values))
     }
 
     /// Pause, resume and cancel, as far as the run offers them.

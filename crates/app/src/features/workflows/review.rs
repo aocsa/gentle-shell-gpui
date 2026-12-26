@@ -1,5 +1,5 @@
 use super::*;
-use crate::platform::workflows::offers_user_exclude;
+use crate::platform::workflows::{Target, call_on, offers_user_exclude};
 use crate::shared::{button::ActionButton, language::text, ui};
 use gentle_core::workflows::{field, list, literal, review::*};
 use gpui_kit::component::{Selectable as _, h_flex, input::Textarea, v_flex};
@@ -57,16 +57,16 @@ pub(super) struct Review {
 }
 
 /// The pinned context, or the structured diff of one path.
-fn context(id: &str, path: Option<&str>) -> Result<Value, Error> {
+fn context(target: &Target, id: &str, path: Option<&str>) -> Result<Value, Error> {
     let part = if path.is_some() {
         "structured"
     } else {
         "context"
     };
-    read(id, part, path)
+    read(target, id, part, path)
 }
 
-fn read(id: &str, part: &str, path: Option<&str>) -> Result<Value, Error> {
+fn read(target: &Target, id: &str, part: &str, path: Option<&str>) -> Result<Value, Error> {
     let mut params = json!({"id":id,"part":part,"limit":262144});
     if let Some(path) = path {
         params["path"] = json!(path);
@@ -75,7 +75,7 @@ fn read(id: &str, part: &str, path: Option<&str>) -> Result<Value, Error> {
     let mut offset = 0;
     loop {
         params["offset"] = json!(offset);
-        let page: Value = call("runs.context", params.clone())?;
+        let page: Value = call_on(target, "runs.context", params.clone())?;
         let chunk = page["text"].as_str().ok_or(Error::Invalid)?;
         buf.push_str(chunk);
         if page["next"].is_null() {
@@ -144,7 +144,7 @@ impl Review {
         &mut self,
         cx: &mut Cx,
         delay: u64,
-        read: impl FnOnce(String) -> Result<Value, Error> + Send + 'static,
+        read: impl FnOnce(Target, String) -> Result<Value, Error> + Send + 'static,
         apply: impl FnOnce(&mut WorkflowsView, Value, &mut Cx) + 'static,
     ) {
         let (id, seq) = self.key.clone();
@@ -156,9 +156,10 @@ impl Review {
                     .await;
             }
             let run = id.clone();
+            let target = super::place::target(&this, cx);
             let result = cx
                 .background_executor()
-                .spawn(async move { read(run) })
+                .spawn(async move { read(target?, run) })
                 .await;
             _ = this.update(cx, |v, cx| {
                 if v.selected.as_ref() != Some(&id) || v.pr.key != (id, seq) {
@@ -191,12 +192,13 @@ impl Review {
                 self.query(
                     cx,
                     0,
-                    move |id| {
-                        let mut catalog: Value = call("review.catalog", json!({"id":id}))?;
+                    move |target, id| {
+                        let mut catalog: Value =
+                            call_on(&target, "review.catalog", json!({"id":id}))?;
                         // A local review's context lists no files; its frozen
                         // diff does.
                         let part = if local { "structured" } else { "context" };
-                        let data = read(&id, part, None)?;
+                        let data = read(&target, &id, part, None)?;
                         let files = if local { &data } else { &data["files"] };
                         let mut paths: BTreeSet<_> =
                             list(files).iter().map(|f| field(f, "path")).collect();
@@ -208,7 +210,7 @@ impl Review {
                             }
                         }
                         catalog["paths"] = json!(paths);
-                        catalog["userExclude"] = offers_user_exclude(&id).into();
+                        catalog["userExclude"] = offers_user_exclude(&target, &id).into();
                         Ok(catalog)
                     },
                     |v, data, cx| {
@@ -237,9 +239,11 @@ impl Review {
                 self.query(
                     cx,
                     0,
-                    |id| {
-                        let rows: Value = call("comments.list", json!({"id":id,"all":true}))?;
-                        let coverage: Value = call("review.coverage", json!({"id":id}))?;
+                    |target, id| {
+                        let rows: Value =
+                            call_on(&target, "comments.list", json!({"id":id,"all":true}))?;
+                        let coverage: Value =
+                            call_on(&target, "review.coverage", json!({"id":id}))?;
                         Ok(Value::Array(vec![rows, coverage]))
                     },
                     |v, mut data, _| {

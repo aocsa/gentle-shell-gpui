@@ -35,6 +35,13 @@ impl WorkflowsView {
         if !self.says_goal(s, events) {
             fact("about-goal", "workflows.goal", vec![literal(&s.run.goal)]);
         }
+        if let (Some(name), Some(id)) = (self.host.name(cx), self.host.machine_id()) {
+            fact(
+                "about-machine",
+                "workflows.session.aboutMachine",
+                vec![name, literal(id)],
+            );
+        }
         if let Some(repo) = &s.run.repository {
             fact(
                 "about-folder",

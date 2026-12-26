@@ -841,6 +841,8 @@ impl Workspace {
         let devices = cx.new(DevicePanel::new);
         let mut lifecycle = vec![
             cx.on_app_quit(|this, cx| {
+                // No ssh to another machine's workflow service outlives the app.
+                crate::platform::workflows::close_bridges();
                 this.music.read(cx).shutdown();
                 this.save_now(cx);
                 // The app exits before any tab is released: ask every backend

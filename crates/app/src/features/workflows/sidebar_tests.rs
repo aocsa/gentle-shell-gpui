@@ -83,8 +83,16 @@ fn open(cx: &mut TestAppContext, width: f32) -> (Entity<WorkflowsView>, VisualTe
     let slot = built.clone();
     let opening = cx.update(|cx| {
         gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
-            let view = cx
-                .new(|cx| WorkflowsView::session("/w".into(), Some("a".into()), false, window, cx));
+            let view = cx.new(|cx| {
+                WorkflowsView::session(
+                    crate::features::workflows::Host::local(),
+                    "/w".into(),
+                    Some("a".into()),
+                    false,
+                    window,
+                    cx,
+                )
+            });
             *slot.borrow_mut() = Some(view.clone());
             view
         })

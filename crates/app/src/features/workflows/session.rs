@@ -9,11 +9,13 @@ mod header;
 mod option;
 mod thread;
 use crate::features::workspaces::root_key;
-use crate::platform::workflows::call;
+use crate::platform::workflows::{Target as Service, call_on};
 use crate::shared::{button::ActionButton, language::text, ui};
 pub(super) use dock::Note;
 pub(super) use document::{Look, Reader};
+use gentle_core::paths::folder_name;
 use gentle_core::transcript::NoticeLevel;
+use gentle_core::workflows::bridge::same_remote_folder;
 use gentle_core::workflows::{RAIL_REMS, Summary, literal, rail_fits};
 use gpui_kit::component::{Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -24,47 +26,54 @@ pub(super) use thread::Target;
 pub(super) use thread::baselined;
 
 /// Where a listed run works, as far as its pinned repository says.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, PartialEq)]
 enum Place {
     Here,
     /// The run names no folder.
     Unknown,
-    Elsewhere,
+    /// The folder it works in.
+    Elsewhere(String),
 }
 
 #[derive(Clone)]
 pub(super) struct Places {
     root: String,
+    /// On another machine, folders compare as it spells them, and runs of
+    /// other ones are kept, to be shown on request.
+    remote: bool,
     /// A run's repository is pinned when it is created, so it is read once.
     known: BTreeMap<String, Place>,
 }
 
 impl Places {
-    /// Keep the runs this workspace may resume. A run that cannot be read now
+    /// Keep the runs this session may resume. A run that cannot be read now
     /// is not offered, and is asked again at the next poll.
-    pub(super) fn sort(mut self, runs: &mut Vec<Summary>) -> Self {
+    pub(super) fn sort(mut self, target: &Service, runs: &mut Vec<Summary>) -> Self {
         runs.retain(|run| {
             if !self.known.contains_key(&run.id)
-                && let Ok(snapshot) = call::<Value>("runs.get", json!({"id":run.id}))
+                && let Ok(snapshot) = call_on::<Value>(target, "runs.get", json!({"id":run.id}))
                 && snapshot["id"] == run.id.as_str()
             {
                 let place = match snapshot["run"]["repository"]["root"].as_str() {
                     None => Place::Unknown,
-                    Some(root) if same_folder(root, &self.root) => Place::Here,
-                    Some(_) => Place::Elsewhere,
+                    Some(root) if self.same(root, &self.root) => Place::Here,
+                    Some(root) => Place::Elsewhere(literal(root)),
                 };
                 self.known.insert(run.id.clone(), place);
             }
             self.known
                 .get(&run.id)
-                .is_some_and(|place| *place != Place::Elsewhere)
+                .is_some_and(|place| self.remote || !matches!(place, Place::Elsewhere(_)))
         });
         self
     }
-}
 
-fn same_folder(a: &str, b: &str) -> bool {
-    root_key(PathBuf::from(a)) == root_key(PathBuf::from(b))
+    fn same(&self, a: &str, b: &str) -> bool {
+        match self.remote {
+            true => same_remote_folder(a, b),
+            false => root_key(PathBuf::from(a)) == root_key(PathBuf::from(b)),
+        }
+    }
 }
 
 pub(super) struct Session {
@@ -72,6 +81,7 @@ pub(super) struct Session {
     /// An unbound session lists runs to resume instead of starting one.
     resume: bool,
     show_unknown: bool,
+    show_elsewhere: bool,
     /// A start was refused: it named a folder outside the workspace.
     elsewhere: bool,
     /// The pane's own width, once drawn.
@@ -98,7 +108,7 @@ impl Session {
             && request.creates()
             && request.params["repository"]
                 .as_str()
-                .is_some_and(|folder| !same_folder(folder, &self.places.root));
+                .is_some_and(|folder| !self.places.same(folder, &self.places.root));
         !self.elsewhere
     }
 }
@@ -110,24 +120,28 @@ impl Focusable for WorkflowsView {
 }
 
 impl WorkflowsView {
-    /// The session of the workspace folder `root`, bound to `run` when it was
+    /// The session of the folder `root` of `host`, bound to `run` when it was
     /// saved with one.
     pub fn session(
+        host: Host,
         root: String,
         run: Option<String>,
         resume: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let mut view = Self::new(root.clone(), window, cx);
+        let remote = host.remote();
+        let mut view = Self::on(host, root.clone(), window, cx);
         view.selected = run;
         view.session = Some(Session {
             places: Places {
                 root,
+                remote,
                 known: BTreeMap::new(),
             },
             resume,
             show_unknown: false,
+            show_elsewhere: false,
             elsewhere: false,
             width: None,
             saved_title: None,
@@ -157,13 +171,30 @@ impl WorkflowsView {
         self.selected.as_deref()
     }
 
+    /// The machine its service runs on; `None`: this computer.
+    pub fn machine(&self) -> Option<&str> {
+        self.host.machine_id()
+    }
+
+    /// The repository on that machine, as it spells it: of the run shown,
+    /// else of the folder it was opened for. `None` on this computer, where
+    /// the pane's folder says it.
+    pub fn repository(&self) -> Option<String> {
+        self.host.machine_id()?;
+        let run = self.shown_run().and_then(|s| s.run.repository.as_ref());
+        match run {
+            Some(repository) => Some(repository.root.clone()),
+            None => self.session.as_ref().map(|s| s.places.root.clone()),
+        }
+    }
+
     pub fn set_saved_title(&mut self, title: Option<String>) {
         if let Some(session) = &mut self.session {
             session.saved_title = title;
         }
     }
 
-    fn shown_run(&self) -> Option<&Snapshot> {
+    pub(super) fn shown_run(&self) -> Option<&Snapshot> {
         let (snapshot, _) = self.page.as_ref()?.detail.as_ref()?;
         (self.selected.as_ref() == Some(&snapshot.id)).then_some(snapshot)
     }
@@ -302,7 +333,7 @@ impl WorkflowsView {
             return body
                 .child(div().text_color(ui::muted()).child(which))
                 .children(self.trouble(cx))
-                .when(self.poll_error.is_none(), |b| b.child(loading(cx)));
+                .when(self.poll_error.is_none(), |b| b.child(self.loading(cx)));
         }
         let weak = cx.entity().downgrade();
         let mode = ui::segmented_keys(
@@ -334,66 +365,137 @@ impl WorkflowsView {
                 b.child(
                     ui::notice_card(
                         NoticeLevel::Warning,
-                        &text(cx, "workflows.session.elsewhere"),
+                        &text(
+                            cx,
+                            match self.host.remote() {
+                                true => "workflows.session.elsewhereThere",
+                                false => "workflows.session.elsewhere",
+                            },
+                        ),
                     )
                     .debug_selector(|| "session-elsewhere".into()),
                 )
             });
         let Some(page) = &self.page else {
-            return body.when(self.poll_error.is_none(), |b| b.child(loading(cx)));
+            return body.when(self.poll_error.is_none(), |b| b.child(self.loading(cx)));
         };
         if !session.resume {
             return body.child(self.launcher(page, cx).min_w_0());
         }
-        let runs = |place: Place| {
+        let runs = |keep: fn(&Place) -> bool| {
             page.runs
                 .iter()
                 .enumerate()
-                .filter(move |(_, run)| session.places.known.get(&run.id) == Some(&place))
+                .filter(move |(_, run)| session.places.known.get(&run.id).is_some_and(keep))
         };
-        body = body.child(ui::section_label(text(cx, "workflows.session.runs")));
-        if runs(Place::Here).next().is_none() {
-            body = body.child(text(cx, "workflows.session.noRuns"));
+        let here: fn(&Place) -> bool = |place| *place == Place::Here;
+        let unplaced: fn(&Place) -> bool = |place| *place == Place::Unknown;
+        let (heading, none) = match self.host.name(cx) {
+            Some(machine) => {
+                let of = [
+                    ("{folder}", literal(folder_name(&session.places.root))),
+                    ("{machine}", machine),
+                ];
+                (
+                    fill(cx, "workflows.session.runsThere", &of),
+                    fill(cx, "workflows.session.noRunsThere", &of),
+                )
+            }
+            None => (
+                text(cx, "workflows.session.runs"),
+                text(cx, "workflows.session.noRuns"),
+            ),
+        };
+        body = body.child(ui::section_label(heading));
+        if runs(here).next().is_none() {
+            body = body.child(none);
         }
-        body = body.child(
-            v_flex().children(runs(Place::Here).map(|(i, run)| self.run_row(page, i, run, cx))),
-        );
-        let unknown = runs(Place::Unknown).count();
-        if unknown == 0 {
+        body = body
+            .child(v_flex().children(runs(here).map(|(i, run)| self.run_row(page, i, run, cx))));
+        let unknown = runs(unplaced).count();
+        if unknown > 0 {
+            let show = self.more_runs(
+                "session-unplaced",
+                "workflows.session.unplaced",
+                unknown,
+                |session| &mut session.show_unknown,
+                cx,
+            );
+            body =
+                body.child(h_flex().child(show))
+                    .when(session.show_unknown, |b| {
+                        b.child(v_flex().children(
+                            runs(unplaced).map(|(i, run)| self.run_row(page, i, run, cx)),
+                        ))
+                    });
+        }
+        // Kept only for another machine, where the folder was picked.
+        let other: fn(&Place) -> bool = |place| matches!(place, Place::Elsewhere(_));
+        let others = runs(other).count();
+        if others == 0 {
             return body;
         }
-        let show = ActionButton::new("session-unplaced")
-            .small()
-            .ghost()
-            .debug_selector(|| "session-unplaced".into())
-            .label(fill(
-                cx,
-                "workflows.session.unplaced",
-                &[("{n}", unknown.to_string())],
-            ))
-            .on_click(cx.listener(|view, _, _, cx| {
-                if let Some(session) = &mut view.session {
-                    session.show_unknown = !session.show_unknown;
-                    cx.notify();
-                }
-            }));
+        let show = self.more_runs(
+            "session-other-folders",
+            "workflows.session.otherFolders",
+            others,
+            |session| &mut session.show_elsewhere,
+            cx,
+        );
         body.child(h_flex().child(show))
-            .when(session.show_unknown, |b| {
-                b.child(
-                    v_flex().children(
-                        runs(Place::Unknown).map(|(i, run)| self.run_row(page, i, run, cx)),
-                    ),
-                )
+            .when(session.show_elsewhere, |b| {
+                b.child(v_flex().children(runs(other).map(|(i, run)| {
+                    let folder = match session.places.known.get(&run.id) {
+                        Some(Place::Elsewhere(folder)) => folder.clone(),
+                        _ => String::new(),
+                    };
+                    v_flex().child(self.run_row(page, i, run, cx)).child(
+                        div()
+                            .px_2()
+                            .min_w_0()
+                            .truncate()
+                            .text_xs()
+                            .text_color(ui::muted())
+                            .child(folder),
+                    )
+                })))
             })
     }
-}
 
-/// The run, or the runs, are still being read.
-fn loading(cx: &App) -> Div {
-    h_flex()
-        .gap_2()
-        .child(ui::spinner(gpui_kit::component::Size::Small, ui::muted()))
-        .child(text(cx, "workflows.loading"))
+    /// A button that shows or folds runs the list leaves out.
+    fn more_runs(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        count: usize,
+        shown: fn(&mut Session) -> &mut bool,
+        cx: &Context<Self>,
+    ) -> ActionButton {
+        ActionButton::new(id)
+            .small()
+            .ghost()
+            .debug_selector(move || id.into())
+            .label(fill(cx, label, &[("{n}", count.to_string())]))
+            .on_click(cx.listener(move |view, _, _, cx| {
+                if let Some(session) = &mut view.session {
+                    let open = shown(session);
+                    *open = !*open;
+                    cx.notify();
+                }
+            }))
+    }
+
+    /// The run, or the runs, are still being read.
+    fn loading(&self, cx: &App) -> Div {
+        let said = match self.host.name(cx) {
+            Some(machine) => fill(cx, "workflows.connecting", &[("{machine}", machine)]),
+            None => text(cx, "workflows.loading"),
+        };
+        h_flex()
+            .gap_2()
+            .child(ui::spinner(gpui_kit::component::Size::Small, ui::muted()))
+            .child(said)
+    }
 }
 
 #[cfg(test)]

@@ -55,6 +55,9 @@ type Answer = Result<Value, Failure>;
 
 struct Pending {
     written: bool,
+    /// How long its caller waits, and since when.
+    wait: Duration,
+    queued: Instant,
     answer: SyncSender<Answer>,
 }
 
@@ -115,6 +118,7 @@ impl Link {
         &self,
         id: u64,
         line: &str,
+        wait: Duration,
         waiting: usize,
     ) -> Option<Result<(Receiver<Answer>, u64), Failure>> {
         let mut state = self.state();
@@ -125,6 +129,8 @@ impl Link {
         }
         let pending = Pending {
             written: false,
+            wait,
+            queued: Instant::now(),
             answer: sender,
         };
         state.pending.insert(id, pending);
@@ -140,9 +146,16 @@ impl Link {
             drop(state);
             return answered.try_recv().unwrap_or(Err(Failure::Lost));
         };
-        // Not a line since it was queued, and nobody else waits: a link that
-        // may be dead is not used again.
-        if state.pending.is_empty() && state.received == received {
+        // Not a line for its whole wait: a link that may be dead is not used
+        // again, also while calls overlap on it. Only one still waiting for
+        // longer work keeps it.
+        if state.received == received
+            && pending.queued.elapsed() >= pending.wait / 2
+            && !state
+                .pending
+                .values()
+                .any(|other| other.wait > pending.wait)
+        {
             Self::end_locked(state, None);
         }
         Err(match pending.written {
@@ -265,7 +278,14 @@ pub(super) struct Bridges {
     pub program: Option<PathBuf>,
     pub limits: Limits,
     slots: Mutex<HashMap<SshTarget, Arc<Slot>>>,
-    live: Mutex<Vec<Weak<Link>>>,
+    live: Mutex<Live>,
+}
+
+/// The connections that exist, and whether more may.
+#[derive(Default)]
+struct Live {
+    closed: bool,
+    links: Vec<Weak<Link>>,
 }
 
 impl Bridges {
@@ -298,10 +318,14 @@ impl Bridges {
         }
     }
 
-    /// End every ssh, also one still logging in.
+    /// End every ssh, also one still logging in, and start no other.
     pub fn close(&self) {
-        let live = std::mem::take(&mut *self.live.lock().unwrap());
-        for link in live.iter().filter_map(Weak::upgrade) {
+        let links = {
+            let mut live = self.live.lock().unwrap();
+            live.closed = true;
+            std::mem::take(&mut live.links)
+        };
+        for link in links.iter().filter_map(Weak::upgrade) {
             link.end(None);
         }
     }
@@ -310,15 +334,22 @@ impl Bridges {
         static ID: AtomicU64 = AtomicU64::new(1);
         let id = ID.fetch_add(1, Ordering::Relaxed);
         let line = request_line(id, method, params)?;
+        // Connecting counts in the request's patience.
+        let wait = self.wait(method, params);
+        let asked = Instant::now();
         // A connection can end between being found and being used. Nothing
         // was sent then, so one more is tried.
         for _ in 0..2 {
             let link = self.link(login)?;
-            let Some(sent) = link.send(id, &line, self.limits.waiting) else {
+            let left = wait.saturating_sub(asked.elapsed());
+            if left.is_zero() {
+                break;
+            }
+            let Some(sent) = link.send(id, &line, wait, self.limits.waiting) else {
                 continue;
             };
             let (answered, received) = sent?;
-            return match answered.recv_timeout(self.wait(method, params)) {
+            return match answered.recv_timeout(left) {
                 Ok(answer) => answer,
                 Err(_) => link.give_up(id, received, &answered),
             };
@@ -353,6 +384,10 @@ impl Bridges {
 
     /// Starts ssh and waits for the bridge's hello.
     fn open(&self, login: &SshTarget) -> Result<Arc<Link>, Failure> {
+        let closed = || Failure::Unreachable(String::new());
+        if self.live.lock().unwrap().closed {
+            return Err(closed());
+        }
         let program = self
             .program
             .clone()
@@ -386,8 +421,13 @@ impl Bridges {
         })));
         {
             let mut live = self.live.lock().unwrap();
-            live.retain(|link| link.strong_count() > 0);
-            live.push(Arc::downgrade(&link));
+            if live.closed {
+                drop(live);
+                link.end(None);
+                return Err(closed());
+            }
+            live.links.retain(|link| link.strong_count() > 0);
+            live.links.push(Arc::downgrade(&link));
         }
         let limits = self.limits;
         let shared = link.clone();

@@ -83,9 +83,8 @@ pub(super) fn deferred_item(
 
 /// The items of a workspace's `+` menu ([`Workspace::open_add_menu`]):
 /// without `terminal` New terminal isn't offered; without `resume`,
-/// Continue last session shows greyed. `workflows` (this computer's
-/// workspaces only) adds New workflow and Resume workflow under Workflow
-/// Sessions, and calls the agent New chat.
+/// Continue last session shows greyed. `workflows` adds New workflow and
+/// Resume workflow under Workflow Sessions, and calls the agent New chat.
 pub(super) struct AddMenu {
     pub agent: AddMenuAction,
     pub terminal: Option<AddMenuAction>,

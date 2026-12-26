@@ -1,7 +1,7 @@
 //! Diffs as the Workflows screen shows them: wrapped, colored by sign, and
 //! paged when a run offers a whole commit.
 use super::{Error, WorkflowsView, view};
-use crate::platform::workflows::call;
+use crate::platform::workflows::{Target, call_on};
 use crate::shared::{button::ActionButton, language::text, ui};
 use gentle_core::workflows::literal;
 use gpui_kit::component::{h_flex, v_flex};
@@ -52,14 +52,14 @@ pub(super) struct Merged {
     task: Option<Task<()>>,
 }
 
-fn read(source: &Source, id: &str, commit: &str) -> Result<(String, bool), Error> {
+fn read(target: &Target, source: &Source, id: &str, commit: &str) -> Result<(String, bool), Error> {
     let (mut text, mut offset) = (String::new(), 0);
     loop {
         let mut params = json!({"id":id,"offset":offset,"limit":524288});
         if source.names_commit {
             params["commit"] = commit.into();
         }
-        let page: Value = call(source.method, params)?;
+        let page: Value = call_on(target, source.method, params)?;
         if page["commit"] != commit {
             return Err(Error::Invalid);
         }
@@ -93,9 +93,10 @@ impl Merged {
             ..Default::default()
         };
         self.task = Some(cx.spawn(async move |this, cx| {
+            let target = super::place::target(&this, cx);
             let result = cx
                 .background_executor()
-                .spawn(async move { read(source, &id, &commit) })
+                .spawn(async move { read(&target?, source, &id, &commit) })
                 .await;
             _ = this.update(cx, |view, cx| {
                 let slot = (source.slot)(view);

@@ -169,9 +169,9 @@ fn command_text(command: &Value) -> String {
 }
 
 /// Where the run measures, in words, and the selector's word for it.
-fn target(cx: &App, o: &Value) -> (&'static str, String) {
+fn target(cx: &App, o: &Value, here: String) -> (&'static str, String) {
     match measured_on(o) {
-        Machine::Here => ("here", here(cx)),
+        Machine::Here => ("here", here),
         Machine::Ssh(host) => {
             let host = literal(host);
             ("ssh", fill(cx, "workflows.optSsh", &[("{host}", host)]))
@@ -348,7 +348,7 @@ impl WorkflowsView {
     fn opt_measuring(&self, s: &Snapshot, cx: &Context<Self>) -> Option<String> {
         let o = &s.optimization;
         let current = field(&o["current"], "id");
-        let place = target(cx, o).1;
+        let place = target(cx, o, self.here(cx)).1;
         match field(o, "stage") {
             "baseline" => Some(fill(
                 cx,
@@ -402,7 +402,7 @@ impl WorkflowsView {
     }
 
     fn opt_place(&self, s: &Snapshot, cx: &Context<Self>) -> Div {
-        let (kind, place) = target(cx, &s.optimization);
+        let (kind, place) = target(cx, &s.optimization, self.here(cx));
         div()
             .min_w_0()
             .debug_selector(move || format!("opt-target-{kind}"))
@@ -468,7 +468,7 @@ impl WorkflowsView {
                 fill(
                     cx,
                     "workflows.optChecksLocal",
-                    &[("{where}", here(cx)), ("{names}", kept_here)],
+                    &[("{where}", self.here(cx)), ("{names}", kept_here)],
                 ),
             ));
         }

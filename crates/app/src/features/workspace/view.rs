@@ -556,6 +556,7 @@ impl Workspace {
                     .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
                     .child(
                         title_button("new-tab", IconName::Plus)
+                            .debug_selector(|| "title-new-tab".into())
                             .action_tooltip(
                                 language::text(cx, "workspace.tabs.new"),
                                 &NewTab,
@@ -1247,7 +1248,8 @@ pub(super) fn new_tab_menu(
             menu_row(icon, label.clone(), detail.clone(), keys.clone())
         })
     };
-    let (agent, terminal, canvas, tower) = (weak.clone(), weak.clone(), weak.clone(), weak);
+    let (agent, terminal, canvas, tower) = (weak.clone(), weak.clone(), weak.clone(), weak.clone());
+    let (workflow, resumed) = (weak.clone(), weak);
     menu.min_w(rems(260. / 16.).to_pixels(window.rem_size()))
         .item(
             item(
@@ -1295,6 +1297,30 @@ pub(super) fn new_tab_menu(
             )
             .on_click(move |_, window, cx| {
                 let _ = tower.update(cx, |this, cx| this.open_tower(window, cx));
+            }),
+        )
+        .separator()
+        .label(language::text(cx, "workspace.menu.workflow_sessions"))
+        .item(
+            item(
+                PaneKind::Workflow.icon(),
+                language::text(cx, "workflows.session.new"),
+                language::text(cx, "workspace.new_tab.workflow_why"),
+                None,
+            )
+            .on_click(move |_, window, cx| {
+                let _ = workflow.update(cx, |this, cx| this.open_workflow_here(false, window, cx));
+            }),
+        )
+        .item(
+            item(
+                IconName::RotateCcwClock,
+                language::text(cx, "workflows.session.resume"),
+                language::text(cx, "workspace.new_tab.resume_workflow_why"),
+                None,
+            )
+            .on_click(move |_, window, cx| {
+                let _ = resumed.update(cx, |this, cx| this.open_workflow_here(true, window, cx));
             }),
         )
 }
@@ -1769,6 +1795,8 @@ done
                     title: Some("kept".into()),
                     served: Some("kept".into()),
                     run: None,
+                    machine: None,
+                    repository: None,
                 }),
                 pinned: false,
                 focused: 0,
@@ -3053,6 +3081,8 @@ exec /bin/cat >/dev/null
                             title: None,
                             served: None,
                             run: None,
+                            machine: None,
+                            repository: None,
                         }),
                         pinned: false,
                         focused: 0,

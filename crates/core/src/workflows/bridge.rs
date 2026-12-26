@@ -22,6 +22,17 @@ pub struct SshTarget {
 #[derive(Debug, PartialEq, Eq)]
 pub struct BadDestination;
 
+/// Why a registered machine has no [`Target`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoTarget {
+    /// Paired or on the tailnet: workflows are reached over SSH only.
+    NotSsh,
+    /// Its SSH address is one [`Target::ssh`] refuses.
+    Refused,
+    /// It is no longer in the list of machines.
+    Removed,
+}
+
 impl SshTarget {
     /// `[user@]host`, or a `Host` of the person's ssh config.
     pub fn destination(&self) -> &str {
@@ -35,6 +46,16 @@ impl SshTarget {
 }
 
 impl Target {
+    /// The service of the machine whose key in the machine list is `key`,
+    /// never this computer's.
+    pub fn machine(key: &str) -> Result<Self, NoTarget> {
+        if !key.starts_with("ssh://") {
+            return Err(NoTarget::NotSsh);
+        }
+        let address = SshAddress::parse(key).map_err(|_| NoTarget::Refused)?;
+        Self::ssh(&address.destination, address.port).map_err(|_| NoTarget::Refused)
+    }
+
     /// The `destination` and `port` of a registered machine's
     /// [`SshAddress`]. Beyond that address's own rules, only characters no
     /// shell reads: ssh configurations hand the host to one (`ProxyCommand`).
@@ -87,6 +108,25 @@ pub enum Failure {
     Invalid,
     /// The service's own error.
     Service(String),
+}
+
+impl Failure {
+    /// The request may have reached the service and been done.
+    pub fn may_be_done(&self) -> bool {
+        matches!(self, Self::Lost | Self::Invalid | Self::Incompatible(None))
+    }
+}
+
+/// Whether two paths of another machine name the same folder as it spells
+/// them: this computer never resolves or normalizes them.
+pub fn same_remote_folder(a: &str, b: &str) -> bool {
+    fn trimmed(path: &str) -> &str {
+        match path.trim_end_matches('/') {
+            "" => path,
+            trimmed => trimmed,
+        }
+    }
+    trimmed(a) == trimmed(b)
 }
 
 /// The remote command: the installed engine's bridge, exactly as the engine's

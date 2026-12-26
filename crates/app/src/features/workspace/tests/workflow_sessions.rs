@@ -4,10 +4,11 @@ use gpui_kit::component::WindowExt as _;
 use gpui_kit::{Entity, Modifiers, TestAppContext, VisualTestContext, point, px, size};
 use serde_json::{Value, json};
 
+use super::render::tests::drawn_workspace;
 use super::view::tests::workspace_window;
 use super::{PaneId, PaneKind, SavedPane, Workspace};
 use crate::features::workflows::WorkflowsView;
-use crate::platform::workflows::{Error, fake};
+use crate::platform::workflows::{Error, Failure, fake};
 
 /// A service with one running run "a" of `root`, recording what it is asked.
 fn serve(root: &std::path::Path) -> Rc<RefCell<Vec<String>>> {
@@ -128,6 +129,8 @@ fn a_restored_workflow_session_keeps_its_run_and_closing_it_stops_nothing(cx: &m
             title: Some("Saved goal".into()),
             served: None,
             run: Some(run.into()),
+            machine: None,
+            repository: None,
         };
         let id = cx.update(|window, cx| {
             workspace.update(cx, |ws, cx| {
@@ -154,6 +157,8 @@ fn a_restored_workflow_session_keeps_its_run_and_closing_it_stops_nothing(cx: &m
                 title: None,
                 served: None,
                 run: Some("never".into()),
+                machine: None,
+                repository: None,
             };
             let id = ws.restore_pane_in_space(0, &pane, window, cx).unwrap();
             assert_eq!(ws.saved_pane(id, cx), Some(pane));
@@ -190,4 +195,96 @@ fn a_restored_workflow_session_keeps_its_run_and_closing_it_stops_nothing(cx: &m
             .iter()
             .all(|method| !method.contains("cancel") && !method.contains("pause"))
     );
+}
+
+/// The title bar's + (and the vertical navigator's) offers both for the
+/// workspace shown, on this computer.
+#[gpui_kit::test]
+fn the_top_bar_plus_offers_new_and_resume_workflow(cx: &mut TestAppContext) {
+    let root = std::env::temp_dir();
+    let space = super::Space::new("app".into(), root.clone());
+    let (workspace, mut cx) = drawn_workspace(cx, space, 1400., 1.);
+    serve(&root);
+    cx.update(|_, cx| {
+        workspace.update(cx, |ws, cx| {
+            ws.set_tab_layout(super::TabLayout::Horizontal, cx)
+        })
+    });
+    for (label, title) in [
+        ("New workflow", "New workflow"),
+        ("Resume workflow", "Resume workflow"),
+    ] {
+        settle(&mut cx);
+        let plus = cx.debug_bounds("title-new-tab").expect("no +").center();
+        cx.simulate_click(plus, Modifiers::none());
+        settle(&mut cx);
+        let item = cx.debug_bounds(label).expect(label).center();
+        cx.simulate_click(item, Modifiers::none());
+        settle(&mut cx);
+        let (id, kind, shown) = last_pane(&workspace, &cx);
+        assert_eq!((kind, shown.as_str()), (PaneKind::Workflow, title));
+        let pane = saved(&workspace, id, &cx);
+        assert_eq!((pane.cwd, pane.machine), (root.clone(), None));
+    }
+}
+
+/// A saved remote session comes back on its machine, offline or with the
+/// machine removed: it says so, asks nothing of this computer, and is saved
+/// as it was.
+#[gpui_kit::test]
+fn a_remote_session_is_restored_on_its_machine_and_never_here(cx: &mut TestAppContext) {
+    let (workspace, mut cx, root) = open(cx);
+    let here = serve(&root);
+    let asked = Rc::new(RefCell::new(0));
+    let count = asked.clone();
+    fake::set_at("me@zeno", move |_, _| {
+        *count.borrow_mut() += 1;
+        Err(Error::Remote(Failure::Unreachable("timed out".into())))
+    });
+    let pane = SavedPane {
+        kind: PaneKind::Workflow,
+        cwd: root.clone(),
+        path: None,
+        session: None,
+        title: Some("Saved goal".into()),
+        served: None,
+        run: Some("a".into()),
+        machine: Some("ssh://me@zeno".into()),
+        repository: Some("/srv/sirius".into()),
+    };
+    let restore = |cx: &mut VisualTestContext| {
+        let id = cx.update(|window, cx| {
+            workspace.update(cx, |ws, cx| {
+                let id = ws.restore_pane_in_space(0, &pane, window, cx).unwrap();
+                ws.push_pane_tab(id, window, cx);
+                id
+            })
+        });
+        settle(cx);
+        id
+    };
+    let offline = restore(&mut cx);
+    assert!(*asked.borrow() > 0, "the machine was not asked");
+    assert!(cx.debug_bounds("workflow-trouble").is_some());
+    assert!(cx.debug_bounds("retry").is_some());
+    assert_eq!(saved(&workspace, offline, &cx), pane);
+
+    // Removed: the list is loaded and no longer has it.
+    let dir = crate::TestDir::new();
+    cx.update(|_, cx| {
+        crate::features::remote::load(
+            Some(dir.0.join("settings.json")),
+            Some(dir.0.join("remote")),
+            false,
+            cx,
+        )
+    });
+    let before = *asked.borrow();
+    let removed = restore(&mut cx);
+    cx.update(|window, cx| workspace.update(cx, |ws, cx| ws.close_pane(offline, window, cx)));
+    settle(&mut cx);
+    assert_eq!(*asked.borrow(), before, "a removed machine was called");
+    assert!(cx.debug_bounds("workflow-trouble").is_some());
+    assert_eq!(saved(&workspace, removed, &cx), pane);
+    assert!(here.borrow().is_empty(), "{:?}", here.borrow());
 }
