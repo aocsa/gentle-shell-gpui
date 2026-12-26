@@ -240,9 +240,14 @@ impl WorkflowsView {
                 "fix-open",
                 text(cx, "workflows.fixesOpen"),
                 |v, w, cx| {
+                    let (checks, setup) = (textarea(2, w, cx), textarea(1, w, cx));
+                    let detail = v.page.as_ref().and_then(|page| page.detail.as_ref());
+                    let at = detail.and_then(|(s, _)| s.run.repository.as_ref());
+                    let at = at.map(|repo| repo.root.clone()).unwrap_or_default();
+                    v.write_checks(&at, &checks, &setup, w, cx);
                     v.pr.fix = Some(FixForm {
-                        checks: textarea(2, w, cx),
-                        setup: textarea(1, w, cx),
+                        checks,
+                        setup,
                         place: CheckPlace::new(w, cx),
                         excluded: BTreeSet::new(),
                     });

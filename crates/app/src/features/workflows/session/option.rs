@@ -24,6 +24,8 @@ pub(in crate::features::workflows) struct Choice {
     pub label: Option<String>,
     /// The title is a path.
     pub code: bool,
+    /// The letter the question gives it, for text that names it.
+    pub letter: Option<char>,
     /// Why it cannot be picked.
     pub blocked: Option<String>,
     /// One line of what it does.
@@ -46,6 +48,7 @@ impl Choice {
             title,
             label: None,
             code: false,
+            letter: None,
             blocked: None,
             what: None,
             value: None,
@@ -162,6 +165,7 @@ pub(in crate::features::workflows) fn choice_card(
         title,
         label,
         code,
+        letter,
         blocked,
         what,
         value,
@@ -185,7 +189,11 @@ pub(in crate::features::workflows) fn choice_card(
     let toggles = blocked.is_none();
     let words = |part: &str, shown: String, pressed: bool| {
         let words = copy::text(format!("{id}-{part}-text"), shown).all(Some(whole.clone()));
-        if pressed { words.pressed() } else { words }
+        if pressed {
+            words.pressed().with_code()
+        } else {
+            words
+        }
     };
     let value = value.map(|(value, said, color)| {
         v_flex()
@@ -255,6 +263,13 @@ pub(in crate::features::workflows) fn choice_card(
                 .when(checked, |d| d.debug_selector(move || ticked))
                 .child(ui::checkbox_box(checked)),
         )
+        .children(letter.map(|letter| {
+            div()
+                .debug_selector(part("letter"))
+                .flex_none()
+                .text_color(ui::muted())
+                .child(format!("{letter})"))
+        }))
         .child(
             h_flex()
                 .flex_1()

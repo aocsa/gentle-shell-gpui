@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 
 use gentle_core::workflows::Ticket;
 
+mod checks;
 mod diff;
 pub(crate) mod drafts;
 mod editor;
@@ -312,6 +313,11 @@ impl Page {
             catalog = got.take(at)?;
             revision = choice
                 .clone()
+                .or_else(|| {
+                    // Most work starts with a plan, where there is one.
+                    let mut offered = catalog.iter().rev();
+                    offered.find(|r| r.slug == "planning").cloned()
+                })
                 .or_else(|| catalog.first().cloned())
                 .ok_or(Error::Invalid)?;
             // Publishing another revision must not silently change the reviewed draft.
@@ -778,6 +784,7 @@ impl WorkflowsView {
     /// What was just sent is no draft any more.
     fn sent_drafts(&mut self, request: &Request, cx: &mut Context<Self>) {
         let machine = self.host.machine_id().unwrap_or_default().to_owned();
+        self.keep_checks(request, cx);
         if request.creates() {
             if let Some(draft) = &self.draft {
                 drafts::forget(&machine, draft, |what| what == "goal", cx);

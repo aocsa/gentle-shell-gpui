@@ -99,6 +99,7 @@ pub fn text(id: impl Into<SharedString>, shown: impl Into<SharedString>) -> Text
         own: None,
         all: None,
         pressed: false,
+        code: false,
         style: StyleRefinement::default(),
     }
 }
@@ -110,10 +111,17 @@ pub struct Text {
     own: Option<Source>,
     all: Option<Source>,
     pressed: bool,
+    code: bool,
     style: StyleRefinement,
 }
 
 impl Text {
+    /// Its `code` spans are drawn as code. Only where nothing is selected.
+    pub fn with_code(mut self) -> Self {
+        self.code = true;
+        self
+    }
+
     /// What it copies, where that is not what is drawn.
     pub fn copies(mut self, own: Source) -> Self {
         self.own = Some(own);
@@ -163,6 +171,12 @@ impl RenderOnce for Text {
         let own = self.own.unwrap_or_else(|| of(self.shown.clone()));
         let element = div().id(self.id).max_w_full().refine_style(&self.style);
         let element = match self.pressed {
+            true if self.code => {
+                let (plain, spans) = gentle_core::markdown::code_spans(&self.shown);
+                let style = ui::inline_code();
+                let spans = spans.into_iter().map(|span| (span, style));
+                element.child(gpui_kit::StyledText::new(plain).with_highlights(spans))
+            }
             true => element.child(self.shown.clone()),
             false if window.text_style().text_overflow.is_some() => element.child(Cut {
                 text: self.shown.clone(),

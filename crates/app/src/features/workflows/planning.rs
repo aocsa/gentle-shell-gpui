@@ -322,6 +322,7 @@ impl WorkflowsView {
                 offer.text.clone(),
                 written == offer.text,
             );
+            choice.letter = char::from_digit(n as u32 + 10, 36);
             choice.what = offer.recommended.then(|| {
                 let said = text(cx, "workflows.session.recommended");
                 choice.written.push(said.clone());

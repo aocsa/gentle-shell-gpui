@@ -2068,12 +2068,17 @@ pub fn brand_mark(brand: gentle_core::provider_brand::Brand, size: Rems) -> gpui
 pub fn prose_style() -> gpui_kit::component::text::TextViewStyle {
     gpui_kit::component::text::TextViewStyle::default()
         .paragraph_gap(rems(1.))
-        .inline_code(gpui_kit::HighlightStyle {
-            color: Some(code_tint()),
-            background_color: Some(code_backing()),
-            ..Default::default()
-        })
+        .inline_code(inline_code())
         .code_block(prose_code_block())
+}
+
+/// How a code span looks in a text, wherever it is.
+pub fn inline_code() -> gpui_kit::HighlightStyle {
+    gpui_kit::HighlightStyle {
+        color: Some(code_tint()),
+        background_color: Some(code_backing()),
+        ..Default::default()
+    }
 }
 
 /// The solid backing of the agent's code spans (see [`prose_style`]),

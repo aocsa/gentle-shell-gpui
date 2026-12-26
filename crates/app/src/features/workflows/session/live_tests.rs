@@ -128,6 +128,7 @@ fn a_question_with_options_offers_them_and_sends_only_what_the_person_does(
         &[
             "ask-0-question",
             "ask-0-option-0-card",
+            "ask-0-option-0-letter",
             "ask-0-option-1-card",
             "ask-0-option-2-card",
             "ask-0-option-0-recommended",

@@ -421,6 +421,8 @@ pub(super) struct Implementation {
     pub chosen: bool,
     pub form: Option<LaunchForm>,
     planning: Option<String>,
+    /// The folder whose known commands the form was given.
+    checks_of: String,
     /// The plan "Build this plan" chose and the goal it wrote, which names it
     /// while the list of runs has not.
     planned: Option<(String, String)>,
@@ -622,6 +624,14 @@ impl WorkflowsView {
         let folder = self.folder.clone();
         self.implementation
             .prepare_launcher(&page.runs, folder, window, cx);
+        let at = self.folder.read(cx).value().to_string();
+        if self.implementation.checks_of != at
+            && let Some(form) = &self.implementation.form
+        {
+            let (checks, setup) = (form.checks.clone(), form.setup.clone());
+            self.write_checks(&at, &checks, &setup, window, cx);
+            self.implementation.checks_of = at;
+        }
         // However it was chosen, the runs are asked for now: the update that
         // brought this form may not have, and nothing else would.
         if !self.implementation.listed && self.selected.is_none() {

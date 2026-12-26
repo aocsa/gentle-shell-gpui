@@ -31,27 +31,36 @@ struct Marker {
 
 /// `None` for a question without options, or with any doubt about them: they
 /// start at a, follow in order, each once, all written the same way, after
-/// the question and up to the end of the text. Inside a line, the question
-/// ends before them: letters in the middle of a sentence number its parts.
+/// the question. A remark may follow the last one. Inside a line, the question
+/// ends before them: letters in the middle of a sentence number its parts, or
+/// name an option.
 pub fn asked(text: &str) -> Option<Asked> {
-    let markers = markers(&without_code(text))?;
+    let markers = options(text, markers(&without_code(text))?);
     let (first, last) = (markers.first()?, markers.last()?);
     let in_order = markers
         .iter()
         .enumerate()
         .all(|(n, m)| LETTERS.get(n) == Some(&m.letter) && m.lined == first.lined);
     let question = text[..first.at].trim();
-    // After the question mark that ends the options, a remark on all of it.
+    // After the sentence that ends the options, a remark on all of it; unless
+    // options have sentences of their own.
     let end = match last.lined {
         true => text.len(),
-        false => last.end + asks(&text[last.end..]),
+        false => last.end + sentence(&text[last.end..]).unwrap_or(text.len() - last.end),
     };
     let remark = text[end..].trim();
+    let mut starts = markers.iter().skip(1).map(|m| m.at);
+    let mut before = markers
+        .iter()
+        .filter_map(|m| Some(&text[m.end..starts.next()?]));
+    if !remark.is_empty() && before.any(|option| sentence(option.trim_end()).is_some()) {
+        return None;
+    }
     if markers.len() < 2
         || !in_order
         || question.is_empty()
         || !first.lined && !stops(&text[..first.at])
-        || !ends(&text[last.end..end], last.lined)
+        || !last.lined && text[last.end..end].trim().contains('\n')
         || remark.contains('\n')
     {
         return None;
@@ -169,32 +178,33 @@ fn stops(before: &str) -> bool {
             .ends_with(['?', ':', '.', '!', '？', '：'])
 }
 
-/// Where the last option ends: with the question mark a new sentence follows,
-/// else with the text.
-fn asks(last: &str) -> usize {
-    last.match_indices("? ")
-        .find(|(at, _)| {
-            let next = last[at + 1..].trim_start();
-            next.starts_with(|c: char| c.is_uppercase())
-        })
-        .map_or(last.len(), |(at, _)| at + 1)
+/// Where the first sentence of `said` ends, when another one follows it.
+fn sentence(said: &str) -> Option<usize> {
+    said.match_indices(['.', '?', '!']).find_map(|(at, _)| {
+        let next = said[at + 1..].strip_prefix(' ')?.trim_start();
+        let word = said[..at].rsplit(char::is_whitespace).next()?;
+        // "e.g. Postgres" goes on.
+        let short = word.contains('.') || matches!(word, "etc" | "vs" | "approx" | "p" | "ej");
+        let starts = next.starts_with(|c: char| c.is_uppercase() || matches!(c, '¿' | '¡'));
+        (starts && !short).then_some(at + 1)
+    })
 }
 
-/// Whether nothing but the last option follows its letter.
-fn ends(last: &str, lined: bool) -> bool {
-    if lined {
-        return true;
+/// The markers that start an option. One that repeats a letter in the middle
+/// of a sentence only names that option.
+fn options(text: &str, found: Vec<Marker>) -> Vec<Marker> {
+    let mut kept: Vec<Marker> = vec![];
+    for marker in found {
+        let before = text[..marker.at].trim_end();
+        let word = before.rsplit(char::is_whitespace).next().unwrap_or("");
+        let apart = marker.lined
+            || before.ends_with([';', ',', '.', '?', '!', ':', ')'])
+            || matches!(word, "or" | "and" | "o" | "y");
+        if apart || !kept.iter().any(|m| m.letter == marker.letter) {
+            kept.push(marker);
+        }
     }
-    let last = last.trim();
-    // A new line or a new sentence says something else.
-    let sentence = last.char_indices().any(|(at, c)| {
-        matches!(c, '.' | '?' | '!')
-            && last[at + 1..].starts_with(' ')
-            && last[at + 1..]
-                .trim_start()
-                .starts_with(|c: char| c.is_uppercase() || matches!(c, '¿' | '¡'))
-    });
-    !sentence && !last.contains('\n')
+    kept
 }
 
 /// One option's own words; `None` when what is there is no option, only a

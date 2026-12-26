@@ -91,16 +91,16 @@ fn anything_ambiguous_is_left_as_written() {
         "Which? (a) x; (b) y; (a) z",
         "Which? (a) x; (c) z",
         "Which? (a) x; (b) y; (d) z",
-        "Which? (a) x; (b) y. I would take (a) here.",
         // A mention of options, not the options.
         "Should we take (a) or (b)?",
         "Is it (a) or the other one, (b)?",
         // Nothing asks before them.
         "(a) x; (b) y",
         "a) x\nb) y",
-        // Text goes on after the last one.
-        "Which? (a) x; (b) y. Say why you chose it.",
+        // Text goes on under the last one, or options have sentences of
+        // their own: where the last one ends is not certain.
         "Which?\na) x\nb) y\n\nAnd why?",
+        "Which? (a) Keep it. It is small; (b) drop it. Old files break.",
         "Which? (a) x; (b) y\n\nThanks.",
         // Both forms together, or unclosed parentheses.
         "Which? (a) x\nb) y",
@@ -165,6 +165,57 @@ fn an_option_recommended_against_has_no_mark() {
         [
             offer("SQLite (recommended against)", false),
             offer("flat files", true),
+        ]
+    );
+}
+
+/// How the planner really asks: a remark after the last option.
+#[test]
+fn a_sentence_after_the_last_option_goes_with_the_question() {
+    let found = asked(
+        "How should each block be labelled? (a) A header line `file PATH` (recommended); (b) \
+         `==> PATH <==` headers in the style of `head`; (c) another layout, please give an \
+         example. A single-file run stays exactly as it is today.",
+    )
+    .unwrap();
+    assert_eq!(
+        found.question,
+        "How should each block be labelled?\n\nA single-file run stays exactly as it is today."
+    );
+    assert_eq!(
+        found.options,
+        [
+            offer("A header line `file PATH`", true),
+            offer("`==> PATH <==` headers in the style of `head`", false),
+            offer("another layout, please give an example", false),
+        ]
+    );
+    // An abbreviation ends nothing.
+    let found = asked("Which? (a) files; (b) a server, e.g. Postgres").unwrap();
+    assert_eq!(found.options[1], offer("a server, e.g. Postgres", false));
+    let found = asked("Which? (a) x; (b) y. I would take (a) here.").unwrap();
+    assert_eq!(found.question, "Which?\n\nI would take (a) here.");
+    assert_eq!(found.options, [offer("x", false), offer("y", false)]);
+}
+
+#[test]
+fn an_option_may_name_another_one() {
+    let found = asked(
+        "What shape should it have? (a) One object: {\"files\": [{\"file\": \"a.txt\"}]} \
+         (recommended); (b) a flat object for a single file and the shape in (a) for several; \
+         (c) one object per line.",
+    )
+    .unwrap();
+    assert_eq!(found.question, "What shape should it have?");
+    assert_eq!(
+        found.options,
+        [
+            offer("One object: {\"files\": [{\"file\": \"a.txt\"}]}", true),
+            offer(
+                "a flat object for a single file and the shape in (a) for several",
+                false
+            ),
+            offer("one object per line", false),
         ]
     );
 }

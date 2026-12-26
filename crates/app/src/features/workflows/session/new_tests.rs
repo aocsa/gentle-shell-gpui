@@ -729,3 +729,58 @@ fn build_this_plan_shows_its_plan_at_once_and_sends_it(cx: &mut TestAppContext) 
         assert_eq!(sent.borrow()[0].1["planning"], "p1", "{lists}");
     }
 }
+
+/// The commands are asked for once: the next form of the same folder starts
+/// with the ones that were accepted, and one of another folder does not.
+#[gpui_kit::test]
+fn a_project_is_checked_again_with_the_commands_it_was_built_with(cx: &mut TestAppContext) {
+    let sent = Sent::default();
+    let seen = sent.clone();
+    service::set(move |method, params| {
+        if params["key"].is_string() {
+            seen.borrow_mut().push((method.into(), params.clone()));
+            return Ok(implementation());
+        }
+        Ok(match method {
+            "templates.catalog" => json!([{"slug":"standard","version":1,"builtin":true}]),
+            "templates.get" => workflow("standard"),
+            "runs.list" => json!([]),
+            "runs.get" => implementation(),
+            "runs.events" => json!([]),
+            // Offered: it knows this method.
+            "implementation.diff" if params["id"].is_null() => json!({}),
+            _ => return Err(Error::Invalid),
+        })
+    });
+    for round in 0..2 {
+        let (view, cx) = page(cx);
+        let written = |cx: &mut VisualTestContext| {
+            view.read_with(cx, |v, cx| {
+                let form = v.implementation.form.as_ref().unwrap();
+                form.checks.read(cx).value().to_string()
+            })
+        };
+        let build = |folder: &str, cx: &mut VisualTestContext| {
+            view.update(cx, |v, cx| {
+                let prefill = Prefill::Build {
+                    folder: folder.into(),
+                    plan: "p1".into(),
+                    goal: "Build it".into(),
+                };
+                v.prefill(prefill, cx)
+            });
+            settle(cx);
+            settle(cx);
+        };
+        build("/code/sirius", cx);
+        if round == 0 {
+            assert_eq!(written(cx), "");
+            check(&view, cx);
+            click(cx, "start-ready");
+            settle(cx);
+            assert_eq!(sent.borrow().len(), 1);
+            continue;
+        }
+        assert_eq!(written(cx), "make test");
+    }
+}

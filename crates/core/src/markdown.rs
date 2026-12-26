@@ -63,6 +63,50 @@ pub fn fenced_blocks(text: &str, language: &str) -> Vec<FencedBlock> {
     blocks
 }
 
+/// A line of text without the backticks of its code spans, and where those
+/// spans are in it. A backtick nothing closes stays.
+pub fn code_spans(text: &str) -> (String, Vec<Range<usize>>) {
+    let mut plain = String::with_capacity(text.len());
+    let mut spans = Vec::new();
+    let mut rest = text;
+    while let Some(at) = rest.find('`') {
+        let ticks = rest[at..].bytes().take_while(|b| *b == b'`').count();
+        let inside = &rest[at + ticks..];
+        let mut from = 0;
+        let end = loop {
+            let Some(next) = inside[from..].find('`').map(|next| from + next) else {
+                break None;
+            };
+            let run = inside[next..].bytes().take_while(|b| *b == b'`').count();
+            if run == ticks {
+                break Some(next);
+            }
+            from = next + run;
+        };
+        let Some(end) = end else {
+            plain.push_str(&rest[..at + ticks]);
+            rest = inside;
+            continue;
+        };
+        plain.push_str(&rest[..at]);
+        let start = plain.len();
+        let code = &inside[..end];
+        // One space around code that starts or ends with a backtick.
+        let padded = code.len() > 2 && code.starts_with(' ') && code.ends_with(' ');
+        plain.push_str(if padded {
+            &code[1..code.len() - 1]
+        } else {
+            code
+        });
+        if plain.len() > start {
+            spans.push(start..plain.len());
+        }
+        rest = &inside[end + ticks..];
+    }
+    plain.push_str(rest);
+    (plain, spans)
+}
+
 /// `(offset, line)` with each line's ending included.
 fn line_spans(text: &str) -> impl Iterator<Item = (usize, &str)> {
     let mut at = 0;
@@ -102,6 +146,27 @@ mod tests {
             .into_iter()
             .map(|b| &text[b.source])
             .collect()
+    }
+
+    #[test]
+    fn code_spans_lose_their_backticks_and_are_found() {
+        let of = |text| {
+            let (plain, spans) = code_spans(text);
+            let spans: Vec<_> = spans.into_iter().map(|s| plain[s].to_owned()).collect();
+            (plain, spans)
+        };
+        assert_eq!(
+            of("As `file` and ``a`b``, é"),
+            (
+                "As file and a`b, é".into(),
+                vec!["file".into(), "a`b".into()]
+            )
+        );
+        for plain in ["none", "it`s", "``open `x", ""] {
+            let (said, spans) = of(plain);
+            assert_eq!(said, plain);
+            assert!(spans.is_empty(), "{plain}");
+        }
     }
 
     #[test]

@@ -219,10 +219,13 @@ impl WorkflowsView {
         {
             return;
         }
+        let (checks, setup) = (textarea(2, window, cx), textarea(1, window, cx));
+        let at = self.folder.read(cx).value().to_string();
+        self.write_checks(&at, &checks, &setup, window, cx);
         self.optimization.form = Some(BenchForm {
             repository: self.folder.clone(),
-            checks: textarea(2, window, cx),
-            setup: textarea(1, window, cx),
+            checks,
+            setup,
             benchmark: input("", window, cx),
             unit: input("ms", window, cx),
             runs: input("3", window, cx),

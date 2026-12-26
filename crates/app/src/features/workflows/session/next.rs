@@ -4,7 +4,8 @@
 use super::super::view::fill;
 use super::*;
 use crate::features::session::{Added, SessionView};
-use gentle_core::workflows::next::{as_words, run_context, title_line};
+use gentle_core::workflows::next::{as_words, run_context};
+use gentle_core::workflows::read::plain_title;
 use gentle_core::workflows::step::{Proposal, Step, Takes};
 use gentle_core::workflows::{field, list, literal, review::comments};
 use gpui_kit::component::input::{InputState, Textarea, TextareaState};
@@ -599,7 +600,7 @@ impl WorkflowsView {
             }
             let reviews = page.service.fixes && page.service.local_review(&page.catalog).is_some();
             if let Some(repo) = s.run.repository.as_ref().filter(|_| reviews) {
-                let title = literal(title_line(&s.run.goal));
+                let title = literal(&plain_title(&s.run.goal));
                 let prefill = Prefill::Review {
                     folder: repo.root.clone(),
                     base,
@@ -612,7 +613,7 @@ impl WorkflowsView {
         let builds =
             page.service.builtin(&page.catalog) || page.service.imported(&page.catalog).is_some();
         if s.finished_planning() && builds {
-            let title = literal(title_line(&s.run.goal));
+            let title = literal(&plain_title(&s.run.goal));
             let prefill = Prefill::Build {
                 folder: self.chat_folder(s).unwrap_or_default(),
                 plan: s.id.clone(),
