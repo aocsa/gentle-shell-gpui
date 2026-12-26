@@ -356,7 +356,9 @@ impl Workspace {
                     .cursor_pointer()
                     .hover(|d| d.bg(ui::surface_hover()))
                     .when(!self.popups_open(), |d| {
-                        d.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                        d.tooltip(move |window, cx| {
+                            ui::title_tooltip(tip.clone()).build(window, cx)
+                        })
                     })
                     .on_click(cx.listener(move |this, _, _, cx| this.toggle_bot(&open, cx)))
                     .on_mouse_down(
@@ -600,7 +602,7 @@ impl Workspace {
             .when(shown, |d| d.bg(ui::raised()))
             .when(!shown, |d| d.hover(|d| d.bg(ui::surface_hover())))
             .when(!self.popups_open(), |d| {
-                d.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                d.tooltip(move |window, cx| ui::title_tooltip(tip.clone()).build(window, cx))
             })
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.activate_assignment(&click, &id, window, cx)

@@ -473,7 +473,8 @@ impl Workspace {
                                             .when(!self.popups_open(), |d| {
                                                 let title = title.clone();
                                                 d.tooltip(move |window, cx| {
-                                                    Tooltip::new(title.clone()).build(window, cx)
+                                                    ui::title_tooltip(title.clone())
+                                                        .build(window, cx)
                                                 })
                                             })
                                             .child(title)

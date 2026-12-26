@@ -200,7 +200,7 @@ impl Workspace {
                 d.hover(|s| s.bg(ui::surface_hover()))
             })
             .when(!self.popups_open(), |d| {
-                d.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                d.tooltip(move |window, cx| ui::title_tooltip(tip.clone()).build(window, cx))
             })
             .when(tab.shown, |d| {
                 d.child(
@@ -267,7 +267,9 @@ impl Workspace {
                     // hovered, hiding this button the moment the pointer
                     // reaches it. Mouse-down (either button) and click stop propagation.
                     .hover(|s| s.bg(ui::surface_hover()).text_color(ui::fg()))
-                    .tooltip(move |window, cx| Tooltip::new(close_tip.clone()).build(window, cx))
+                    .tooltip(move |window, cx| {
+                        ui::title_tooltip(close_tip.clone()).build(window, cx)
+                    })
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
                     .on_click(cx.listener(move |this, _, window, cx| {
@@ -412,7 +414,7 @@ impl Workspace {
             .when(space.current, |d| d.bg(ui::raised()))
             .hover(|d| d.bg(ui::surface_hover()))
             .when(!self.popups_open(), |d| {
-                d.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                d.tooltip(move |window, cx| ui::title_tooltip(tip.clone()).build(window, cx))
             })
             .on_mouse_down(
                 MouseButton::Right,

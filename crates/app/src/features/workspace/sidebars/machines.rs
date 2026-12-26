@@ -909,7 +909,7 @@ impl Workspace {
             .cursor_pointer()
             .hover(|d| d.bg(ui::surface_hover()))
             .when(!self.popups_open(), |d| {
-                d.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                d.tooltip(move |window, cx| ui::title_tooltip(tip.clone()).build(window, cx))
             })
             .on_click(cx.listener(move |this, _, _, cx| {
                 // A search shows it open whatever its fold, kept for after.
@@ -1556,7 +1556,7 @@ impl Workspace {
             .when(shown, |d| d.bg(ui::raised()))
             .when(!shown, |d| d.hover(|d| d.bg(ui::surface_hover())))
             .when(!self.popups_open(), |d| {
-                d.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                d.tooltip(move |window, cx| ui::title_tooltip(tip.clone()).build(window, cx))
             })
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.on_open_remote_session(&remote::OpenSession(at.clone()), window, cx)
@@ -1605,7 +1605,9 @@ impl Workspace {
                             .group_hover("sidebar-remote-session", |s| s.visible())
                     })
                     .hover(|s| s.bg(ui::surface_hover()).text_color(ui::fg()))
-                    .tooltip(move |window, cx| Tooltip::new(close_tip.clone()).build(window, cx))
+                    .tooltip(move |window, cx| {
+                        ui::title_tooltip(close_tip.clone()).build(window, cx)
+                    })
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(cx.listener(move |_, _, window, cx| {
                         cx.stop_propagation();

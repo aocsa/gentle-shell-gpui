@@ -1215,6 +1215,12 @@ pub fn island(cx: &App) -> Div {
         }])
 }
 
+/// The tooltip of a tab or a sidebar row: a name can be as long as a goal or
+/// a path, so it wraps at a readable width.
+pub fn title_tooltip(text: impl Into<SharedString>) -> Tooltip {
+    Tooltip::new(text.into()).max_w(rems(420. / 16.))
+}
+
 /// A tooltip that stands off the UI behind it: the stock tooltip with the
 /// island's outline and a small soft shadow, so a glass popover surface does
 /// not blend into what it covers. Use it with `.tooltip(|window, cx|

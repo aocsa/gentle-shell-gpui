@@ -431,7 +431,7 @@ impl Workspace {
             .hover(|d| d.bg(ui::surface_hover()))
             .when(!self.popups_open(), |d| {
                 let title = title.clone();
-                d.tooltip(move |window, cx| Tooltip::new(title.clone()).build(window, cx))
+                d.tooltip(move |window, cx| ui::title_tooltip(title.clone()).build(window, cx))
             })
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.toggle_sidebar_project(toggle_name.as_ref(), cx);

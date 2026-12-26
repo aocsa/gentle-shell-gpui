@@ -1,6 +1,6 @@
 use std::{cell::RefCell, rc::Rc, time::Duration};
 
-use gpui_kit::component::WindowExt as _;
+use gpui_kit::component::{ActiveTheme as _, WindowExt as _};
 use gpui_kit::{Entity, Modifiers, TestAppContext, VisualTestContext, point, px, size};
 use serde_json::{Value, json};
 
@@ -943,6 +943,75 @@ fn a_gate_that_takes_no_note_is_not_asked_for_one(cx: &mut TestAppContext) {
         json!({"approved":"end","rejected":"end"}),
         "Is this good enough for the goal? Say what is wrong or missing, if anything.",
     );
+}
+
+/// The size of the tooltip that hovering `id` shows, in points.
+fn tooltip(cx: &mut VisualTestContext, id: &'static str) -> (f32, f32) {
+    cx.simulate_mouse_move(point(px(1300.), px(800.)), None, Modifiers::none());
+    settle(cx);
+    let at = cx
+        .debug_bounds(id)
+        .unwrap_or_else(|| panic!("missing {id}"));
+    cx.simulate_mouse_move(at.center(), None, Modifiers::none());
+    settle(cx);
+    cx.update(|window, cx| {
+        window.refresh();
+        _ = window.draw(cx);
+        let popover: gpui_kit::Background = cx.theme().tokens.popover.into();
+        let quads = window.painted_quads().into_iter();
+        let shown = quads.filter(|quad| quad.background == popover);
+        let sizes = shown.map(|quad| {
+            let scale = window.scale_factor();
+            let size = quad.bounds.size;
+            (size.width.0 / scale, size.height.0 / scale)
+        });
+        sizes
+            .max_by(|a, b| a.0.total_cmp(&b.0))
+            .unwrap_or_else(|| panic!("no tooltip over {id}"))
+    })
+}
+
+#[gpui_kit::test]
+fn a_long_title_wraps_in_its_tooltip(cx: &mut TestAppContext) {
+    let (workspace, mut cx, root) = open(cx);
+    cx.simulate_resize(size(px(1800.), px(1400.)));
+    let long = "Make the search of the in-memory tree faster without changing results. ";
+    let goal = long.repeat(6);
+    let template = json!({"entry":"gate","limits":{"maxAttemptsPerNode":3},"nodes":[
+        {"id":"gate","type":"agent","next":{"success":"end"}},{"id":"end"}]});
+    let run = json!({"id":"a","seq":3,"attempts":{},"artifacts":{},"attempt":"x",
+        "run":{"goal":goal,"status":"running","node":"gate","template":template,
+            "repository":{"root":root,"head":"a","branch":"topic"}}});
+    fake::set(move |method, _| {
+        Ok(match method {
+            "templates.catalog" => json!([]),
+            "templates.get" => template.clone(),
+            "runs.list" => json!([{"id":"a","goal":run["run"]["goal"],"status":"running"}]),
+            "runs.get" => run.clone(),
+            "runs.events" => json!([]),
+            _ => return Err(Error::Invalid),
+        })
+    });
+    let pane = workflow_tab(&workspace, &root, None, &mut cx);
+    let rem = cx.update(|window, _| f32::from(window.rem_size()));
+    let readable = 420. / 16. * rem;
+    let wraps = |(width, height): (f32, f32), id: &str| {
+        assert!(width <= readable + 1., "{id}: {width} over {readable}");
+        assert!(width > readable * 0.8, "{id}: {width}");
+        assert!(height > 3. * rem, "{id}: one line, {height}");
+    };
+    cx.update(|_, cx| workspace.update(cx, |ws, cx| ws.refresh_titles(cx)));
+    settle(&mut cx);
+    let title = workspace.read_with(&cx, |ws, _| ws.panes[&pane].title.to_string());
+    assert!(title.len() > 300, "{title}");
+    // The workflow's row in the list of tabs, and in the narrow rail.
+    wraps(tooltip(&mut cx, "sidebar-tab-0-0"), "row");
+    cx.update(|window, cx| {
+        workspace.update(cx, |ws, cx| ws.toggle_sidebar_compact(cx));
+        _ = window.draw(cx);
+    });
+    settle(&mut cx);
+    wraps(tooltip(&mut cx, "sidebar-tab-0-0"), "rail");
 }
 
 /// The next `open` the played machine hears.

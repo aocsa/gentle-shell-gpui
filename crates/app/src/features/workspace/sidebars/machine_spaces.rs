@@ -999,7 +999,7 @@ impl Workspace {
             .cursor_pointer()
             .hover(|d| d.bg(ui::surface_hover()))
             .when(!self.popups_open(), |d| {
-                d.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                d.tooltip(move |window, cx| ui::title_tooltip(tip.clone()).build(window, cx))
             })
             .when(!renaming, |d| {
                 let (machine, root) = (machine.clone(), root.clone());
