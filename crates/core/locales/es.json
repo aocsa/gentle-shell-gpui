@@ -5508,6 +5508,7 @@
   "workflows.read.formatted": "Con formato",
   "workflows.read.exactText": "Texto exacto",
   "workflows.read.exactNote": "Lo que se publica es el texto exacto.",
+  "workflows.read.staysOut": "Se quedan fuera",
   "workflows.read.bodyView": "Vista de la descripción",
   "workflows.read.generalThree": "Los tres generales",
   "workflows.read.foundNothing": "Nada que cambiar según {names}.",

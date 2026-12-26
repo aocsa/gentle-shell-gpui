@@ -95,7 +95,7 @@ fn written(s: &Snapshot, session: bool, cx: &App) -> BTreeMap<String, String> {
 
 impl WorkflowsView {
     /// Formatted to read, or the exact text that is published.
-    fn body_switch(&self, cx: &Context<Self>) -> Div {
+    pub(in crate::features::workflows) fn body_switch(&self, cx: &Context<Self>) -> Div {
         let labels = [
             text(cx, "workflows.read.formatted"),
             text(cx, "workflows.read.exactText"),

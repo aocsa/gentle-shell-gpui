@@ -87,6 +87,7 @@ impl WorkflowsView {
             .child(self.pr.entry("summary", text(cx, "workflows.summary")));
         let p = &self.pr.payload;
         if let Some(t) = s.post_ticket(p, self.pr.event) {
+            let formatted = self.reader().is_some() && !self.exact_body;
             let body = line(p, "body");
             let target = format!(
                 "@{} → {} #{} · {}",
@@ -113,8 +114,21 @@ impl WorkflowsView {
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(copy::text("pr-target-text", target)),
                 )
-                .child(copy::text("pr-exact", text(cx, "workflows.exact")))
-                .child(body);
+                .children(self.reader().map(|_| self.body_switch(cx)))
+                .child(copy::text(
+                    "pr-exact",
+                    text(
+                        cx,
+                        match formatted {
+                            true => "workflows.read.exactNote",
+                            false => "workflows.exact",
+                        },
+                    ),
+                ));
+            if formatted {
+                return d.child(self.post_formatted(preview, p, cx));
+            }
+            preview = preview.child(body);
             for (i, c) in list(&p["comments"]).iter().enumerate() {
                 let at = format!(
                     "#{} · {}:{} · {}",
@@ -148,6 +162,54 @@ impl WorkflowsView {
             d = d.child(preview);
         }
         d
+    }
+    /// What will be posted as GitHub shows it: the review's text, then each
+    /// comment under its place, and which ones stay out.
+    fn post_formatted(&self, mut preview: Div, p: &Value, cx: &Cx) -> Div {
+        // The mark the service finds its review by, which GitHub hides.
+        let body = field(p, "body");
+        let body = match body.trim_start().starts_with("<!--") {
+            true => body.split_once("-->").map_or("", |(_, rest)| rest),
+            false => body,
+        };
+        if !body.trim().is_empty() {
+            preview = preview.child(self.prose_or("pr-post-body", 0, body.trim(), cx));
+        }
+        for (i, c) in list(&p["comments"]).iter().enumerate() {
+            let at = c["line"].as_u64().unwrap_or_default();
+            let at = match c["start_line"].as_u64().filter(|start| *start != at) {
+                Some(start) => format!("{}:{start}–{at}", line(c, "path")),
+                None => format!("{}:{at}", line(c, "path")),
+            };
+            preview = preview.child(
+                v_flex()
+                    .gap_1()
+                    .min_w_0()
+                    .debug_selector(move || format!("pr-post-{i}"))
+                    .child(
+                        div()
+                            .font_family(ui::mono())
+                            .text_size(ui::code_rems(12.))
+                            .child(copy::text(format!("pr-post-at-{i}"), at)),
+                    )
+                    .child(self.prose_or("pr-post", i, field(c, "body"), cx)),
+            );
+        }
+        for (key, label) in [
+            ("inBody", "workflows.inBody"),
+            ("excluded", "workflows.read.staysOut"),
+        ] {
+            let ids: Vec<_> = list(&p[key])
+                .iter()
+                .map(|c| format!("#{}", c["id"]))
+                .collect();
+            if !ids.is_empty() {
+                let said = format!("{}: {}", text(cx, label), ids.join(", "));
+                let said = copy::text(format!("pr-post-{key}"), said);
+                preview = preview.child(div().text_xs().text_color(ui::muted()).child(said));
+            }
+        }
+        preview
     }
     pub(super) fn post_bar(
         &self,
