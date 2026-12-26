@@ -6,6 +6,7 @@ mod run;
 use super::diff::mono;
 use super::session::{Note, copy_button};
 use crate::shared::{button::ActionButton, copy, language::text, ui};
+use gentle_core::workflows::kinds;
 use gentle_core::workflows::read::{Who, gave_up, plain_title, reviewer_key};
 use gentle_core::workflows::{field, list, literal, optimization::leftovers};
 use gpui_kit::assets::IconName;
@@ -910,11 +911,16 @@ impl WorkflowsView {
         let row_id = run.id.clone();
         // What Copy all takes from the row.
         let mut whole = literal(&run.goal);
-        if let Some(name) = &run.template {
+        // A workflow the app knows goes by its card's name.
+        let workflow = run.template.as_deref().map(|name| {
+            let card = kinds::named(name, None);
+            card.map_or_else(|| name.to_owned(), |kind| text(cx, kind.name))
+        });
+        if let Some(name) = &workflow {
             whole = format!("{whole}\n{}", literal(name));
         }
         let whole = copy::of(whole);
-        let template = run.template.as_deref().map(|name| {
+        let template = workflow.as_deref().map(|name| {
             let id = run.id.clone();
             let shown = literal(name.lines().next().unwrap_or_default());
             let said = copy::text(format!("run-template-text-{id}"), shown)
@@ -923,7 +929,7 @@ impl WorkflowsView {
             div()
                 .debug_selector(move || format!("run-template-{id}"))
                 .min_w_0()
-                .max_w(rems(10.))
+                .max_w(rems(14.))
                 .truncate()
                 .text_xs()
                 .text_color(ui::muted())

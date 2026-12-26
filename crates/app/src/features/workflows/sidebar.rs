@@ -6,6 +6,7 @@ use super::view::fill;
 use super::*;
 use crate::shared::{button::ActionButton, copy, language::text, ui};
 use gentle_core::workflows::document::result_name;
+use gentle_core::workflows::kinds;
 use gentle_core::workflows::{
     Read, field, list, literal, review::comments, sidebar::*, step_words,
 };
@@ -141,17 +142,29 @@ fn made(made: Made, hash: fn(String) -> String, cx: &App) -> String {
 }
 
 impl WorkflowsView {
-    /// The workflow's own name, else the listed one, else its kind.
+    /// The card's name of a workflow the app knows, else its own.
     pub(super) fn workflow_name(&self, s: &Snapshot, cx: &App) -> String {
-        let template = &s.run.template;
-        let listed = self.page.as_ref().and_then(|page| {
+        let path = s.run.template.path_ids();
+        let card = self
+            .given_name(s)
+            .and_then(|name| kinds::named(name, Some(&path)));
+        card.map_or_else(|| self.template_name(s, cx), |kind| text(cx, kind.name))
+    }
+
+    /// What the template is called: in the run, else in the list.
+    fn given_name<'a>(&'a self, s: &'a Snapshot) -> Option<&'a str> {
+        let listed = || {
+            let page = self.page.as_ref()?;
             let run = page.runs.iter().find(|run| run.id == s.id)?;
             run.template.as_deref()
-        });
-        template
-            .name
-            .as_deref()
-            .or(listed)
+        };
+        s.run.template.name.as_deref().or_else(listed)
+    }
+
+    /// The template's own name, else the listed one, else its kind.
+    pub(super) fn template_name(&self, s: &Snapshot, cx: &App) -> String {
+        let template = &s.run.template;
+        self.given_name(s)
             .map(short)
             .or_else(|| template.kind().name_key().map(|key| text(cx, key)))
             .unwrap_or_else(|| text(cx, "workflows.session.title"))

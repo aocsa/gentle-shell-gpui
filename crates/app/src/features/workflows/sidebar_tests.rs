@@ -464,8 +464,9 @@ fn planning_reviews_and_publishing_are_told_from_their_own_state(cx: &mut TestAp
         ["Waiting for you to confirm topics"]
     );
     assert_eq!(of(&answers, "session-next"), [AHEAD, "Reject → End of run"]);
+    // A workflow the app knows goes by its card's name.
     let (name, _) = says(&local);
-    assert_eq!(name, "Local review");
+    assert_eq!(name, "Review my branch");
     let (name, answers) = says(&pull);
     assert_eq!(name, "PR review");
     assert_eq!(of(&answers, "session-where"), ["● Read"]);

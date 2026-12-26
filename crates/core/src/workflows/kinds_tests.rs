@@ -98,3 +98,44 @@ fn cards_take_one_two_or_three_columns() {
     assert_eq!(columns(566. / 16.), 3);
     assert_eq!(columns(1200. / 16.), 3);
 }
+
+#[test]
+fn a_runs_template_is_known_by_the_engines_name_and_its_steps() {
+    let path = |ids: &[&str]| ids.iter().map(|id| (*id).to_owned()).collect::<Vec<_>>();
+    let standard = path(&["plan", "approve", "implement", "review"]);
+    let slug = |name, path: Option<&[String]>| named(name, path).map(|kind| kind.slug);
+    for (name, known) in [
+        ("Planning", "planning"),
+        ("Implementation", "implementation"),
+        ("Local review", "local-review"),
+        ("PR review", "pr-review"),
+        ("Push & open PR", "push-pr"),
+        ("Benchmark optimization", "benchmark-optimization"),
+        ("Standard Development", "standard"),
+        ("Optimization", "optimization"),
+        // One published under the slug itself goes by it.
+        ("push-pr", "push-pr"),
+    ] {
+        // A list of runs sends no steps.
+        assert_eq!(slug(name, None), Some(known), "{name}");
+        let steps = path_of(known);
+        assert_eq!(slug(name, Some(&steps)), Some(known), "{name}");
+    }
+    assert_eq!(
+        slug("Standard Development", Some(&standard)),
+        Some("standard")
+    );
+    // Other steps, or another name, are another workflow.
+    assert_eq!(slug("Optimization", Some(&path(&["optimize"]))), None);
+    assert_eq!(slug("My own draft", Some(&standard)), None);
+    assert_eq!(slug("standard development", None), None);
+}
+
+fn path_of(slug: &str) -> Vec<String> {
+    of(slug)
+        .unwrap()
+        .path
+        .iter()
+        .map(|id| (*id).to_owned())
+        .collect()
+}

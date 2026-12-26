@@ -18,6 +18,8 @@ mod kept;
 mod live;
 #[path = "answers_tests.rs"]
 mod missing;
+#[path = "name_tests.rs"]
+mod named;
 #[path = "new_tests.rs"]
 mod new;
 #[path = "next_tests.rs"]

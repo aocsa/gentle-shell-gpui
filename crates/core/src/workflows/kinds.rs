@@ -12,6 +12,8 @@ pub struct Step {
 
 pub struct Kind {
     pub slug: &'static str,
+    /// The name the engine gives its template, which is what a run says.
+    pub template: &'static str,
     /// It works with text only: shown quieter, after the others.
     pub text_only: bool,
     pub name: &'static str,
@@ -39,9 +41,11 @@ const fn yours(key: &'static str) -> Step {
 }
 
 macro_rules! kind {
-    ($slug:literal, $text_only:literal, $key:literal, $icon:literal, $path:expr, $steps:expr) => {
+    ($slug:literal, $template:literal, $text_only:literal, $key:literal, $icon:literal,
+     $path:expr, $steps:expr) => {
         Kind {
             slug: $slug,
+            template: $template,
             text_only: $text_only,
             name: concat!("workflows.start.", $key, ".name"),
             about: concat!("workflows.start.", $key, ".about"),
@@ -88,6 +92,7 @@ const PR_STEPS: [Step; 5] = [
 pub static KINDS: [Kind; 8] = [
     kind!(
         "planning",
+        "Planning",
         false,
         "plan",
         "ListTodo",
@@ -114,6 +119,7 @@ pub static KINDS: [Kind; 8] = [
     ),
     kind!(
         "implementation",
+        "Implementation",
         false,
         "build",
         "Hammer",
@@ -128,6 +134,7 @@ pub static KINDS: [Kind; 8] = [
     ),
     kind!(
         "local-review",
+        "Local review",
         false,
         "branch",
         "GitBranch",
@@ -141,6 +148,7 @@ pub static KINDS: [Kind; 8] = [
     ),
     kind!(
         "pr-review",
+        "PR review",
         false,
         "pull",
         "GitPullRequest",
@@ -149,6 +157,7 @@ pub static KINDS: [Kind; 8] = [
     ),
     kind!(
         "push-pr",
+        "Push & open PR",
         false,
         "push",
         "Upload",
@@ -162,6 +171,7 @@ pub static KINDS: [Kind; 8] = [
     ),
     kind!(
         "benchmark-optimization",
+        "Benchmark optimization",
         false,
         "faster",
         "Gauge",
@@ -176,6 +186,7 @@ pub static KINDS: [Kind; 8] = [
     ),
     kind!(
         "standard",
+        "Standard Development",
         true,
         "draft",
         "FileText",
@@ -189,6 +200,7 @@ pub static KINDS: [Kind; 8] = [
     ),
     kind!(
         "optimization",
+        "Optimization",
         true,
         "improve",
         "Sparkles",
@@ -209,6 +221,15 @@ pub fn of(slug: &str) -> Option<&'static Kind> {
 /// The known workflow `slug` is: none once its steps were read and differ.
 pub fn known(slug: &str, path: Option<&[String]>) -> Option<&'static Kind> {
     of(slug).filter(|kind| path.is_none_or(|path| path == kind.path))
+}
+
+/// The known workflow behind a run's template, which says its name and sends no
+/// slug: the engine's name for it, or the slug itself, then the same match.
+pub fn named(name: &str, path: Option<&[String]>) -> Option<&'static Kind> {
+    let kind = KINDS
+        .iter()
+        .find(|kind| name == kind.template || name == kind.slug)?;
+    known(kind.slug, path)
 }
 
 /// Where the card of `slug` goes: one that is not here follows the known

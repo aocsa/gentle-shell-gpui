@@ -135,7 +135,8 @@ impl WorkflowsView {
             let said = text(cx, key).replace("{n}", &skipped.to_string());
             fact("about-skipped", "workflows.read.followUp", vec![said]);
         }
-        let workflow = self.workflow_name(s, cx);
+        // The details say which template it is, by its own name.
+        let workflow = self.template_name(s, cx);
         let workflow = match s.run.template.version.as_u64() {
             Some(n) => fill(
                 cx,
