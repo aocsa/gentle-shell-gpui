@@ -155,7 +155,8 @@ const SYSTEM_FOLDERS: [&str; 12] = [
 ];
 
 /// A quoted path with spaces, left out whole: not all of its words look like
-/// one. A quoted command, with flags, is read word by word.
+/// one. A quoted command, with flags, and a sentence that starts with a route
+/// are read word by word.
 fn quoted_paths(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     // Up to where `out` has it, and where a quote may open again.
@@ -177,7 +178,8 @@ fn quoted_paths(text: &str) -> String {
         let mut words = inner.split(' ');
         let path = words.next().is_some_and(outside)
             && inner.contains(' ')
-            && !words.any(|word| word.starts_with('-'));
+            && !words.any(|word| word.starts_with('-'))
+            && names_a_file(inner);
         if path && text[from + end..].starts_with(close) {
             out.push_str(&text[copied..from]);
             out.push_str("[path]");
@@ -188,6 +190,32 @@ fn quoted_paths(text: &str) -> String {
     }
     out.push_str(&text[copied..]);
     out
+}
+
+/// Whether words that start with a path name one file with spaces, rather
+/// than say something about a route such as "/api/users returns 404": they
+/// start in a folder of a system or away from `/`, the path goes on after a
+/// space, or they end in a file's extension.
+fn names_a_file(quoted: &str) -> bool {
+    let start = quoted.trim_start_matches(['*', '_']);
+    let goes_on = quoted
+        .split(' ')
+        .skip(1)
+        .any(|word| word.contains(['/', '\\']) && !word.starts_with('/'));
+    let last = quoted.rsplit(' ').next().unwrap_or_default();
+    let extension = last
+        .trim_end_matches(['.', ':', '!', '?'])
+        .rsplit_once('.')
+        .is_some_and(|(name, end)| {
+            !name.is_empty()
+                && end.len() <= 8
+                && end.bytes().all(|b| b.is_ascii_alphanumeric())
+                && end.bytes().any(|b| b.is_ascii_alphabetic())
+        });
+    !start.starts_with('/')
+        || SYSTEM_FOLDERS.iter().any(|f| start.starts_with(f))
+        || goes_on
+        || extension
 }
 
 /// How a key that says what it is starts.
@@ -512,6 +540,22 @@ mod tests {
             clean(r#""/code/sirius/My Files/a""#, Some("/code/sirius")),
             r#""./My Files/a""#
         );
+    }
+
+    #[test]
+    fn a_quoted_sentence_that_starts_with_a_route_keeps_its_words() {
+        for (text, expected) in [
+            (r#""/api/v1/users returns 404""#, r#""[path] returns 404""#),
+            ("`/api/v1/users returns 404`", "`[path] returns 404`"),
+            // A file named with spaces is still left out whole.
+            (r#""/Users/bob/My Documents/plan.docx""#, r#""[path]""#),
+            ("`/Users/bob/My Documents/plan.docx`", "`[path]`"),
+            (r#""/Users/bob/My Documents""#, r#""[path]""#),
+            ("'~/My Files/notes' here", "'[path]' here"),
+            (r#""/opt/My App/bin/run""#, r#""[path]""#),
+        ] {
+            assert_eq!(clean(text, None), expected, "{text}");
+        }
     }
 
     #[test]

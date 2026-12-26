@@ -31,7 +31,8 @@ struct Marker {
 
 /// `None` for a question without options, or with any doubt about them: they
 /// start at a, follow in order, each once, all written the same way, after
-/// the question and up to the end of the text.
+/// the question and up to the end of the text. Inside a line, the question
+/// ends before them: letters in the middle of a sentence number its parts.
 pub fn asked(text: &str) -> Option<Asked> {
     let markers = markers(&without_code(text))?;
     let (first, last) = (markers.first()?, markers.last()?);
@@ -40,7 +41,11 @@ pub fn asked(text: &str) -> Option<Asked> {
         .enumerate()
         .all(|(n, m)| LETTERS.get(n) == Some(&m.letter) && m.lined == first.lined);
     let question = text[..first.at].trim();
-    if markers.len() < 2 || !in_order || question.is_empty() || !ends(&text[last.end..], last.lined)
+    if markers.len() < 2
+        || !in_order
+        || question.is_empty()
+        || !first.lined && !stops(&text[..first.at])
+        || !ends(&text[last.end..], last.lined)
     {
         return None;
     }
@@ -144,6 +149,16 @@ fn markers(text: &[u8]) -> Option<Vec<Marker>> {
     (open == 0).then_some(found)
 }
 
+/// Whether what comes before an option is said in full: it ends in a stop, or
+/// in a new line.
+fn stops(before: &str) -> bool {
+    let before = before.trim_end_matches([' ', '\t']);
+    before.ends_with('\n')
+        || before
+            .trim_end_matches(['*', '_', ')', '"', '\'', '”'])
+            .ends_with(['?', ':', '.', '!', '？', '：'])
+}
+
 /// Whether nothing but the last option follows its letter.
 fn ends(last: &str, lined: bool) -> bool {
     if lined {
@@ -195,7 +210,8 @@ fn offer(written: &str) -> Option<Offer> {
             // With its reason, which stays with the option.
             recommended = [" ", ":", ",", ";"]
                 .iter()
-                .any(|next| lower.contains(&format!("({word}{next}")));
+                .any(|next| lower.contains(&format!("({word}{next}")))
+                && !lower.contains(&format!("({word} against"));
         }
         if recommended {
             text = trimmed(&text).replace("  ", " ");

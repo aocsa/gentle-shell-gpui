@@ -112,3 +112,37 @@ fn anything_ambiguous_is_left_as_written() {
         assert_eq!(asked(text), None, "{text:?}");
     }
 }
+
+#[test]
+fn an_enumeration_inside_a_sentence_is_not_a_choice() {
+    for text in [
+        "Should the cache, given (a) memory limits and (b) restart cost, persist to disk?",
+        "Do you want me to (a) add the flag and (b) update the docs?",
+    ] {
+        assert_eq!(asked(text), None, "{text:?}");
+    }
+    // Options follow what was asked: after a stop, or on a line of their own.
+    for before in [
+        "Which store?",
+        "Pick one:",
+        "Pick one.",
+        "**Which?**",
+        "Stores\n",
+    ] {
+        let text = format!("{before} (a) SQLite; (b) flat files");
+        assert_eq!(asked(&text).map(|a| a.options.len()), Some(2), "{text:?}");
+    }
+}
+
+#[test]
+fn an_option_recommended_against_has_no_mark() {
+    let found =
+        asked("Which? (a) SQLite (recommended against); (b) flat files (recommended)").unwrap();
+    assert_eq!(
+        found.options,
+        [
+            offer("SQLite (recommended against)", false),
+            offer("flat files", true),
+        ]
+    );
+}
