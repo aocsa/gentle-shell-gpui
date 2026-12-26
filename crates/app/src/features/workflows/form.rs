@@ -28,7 +28,7 @@ pub(super) struct Form {
 impl Form {
     pub(super) fn new(
         t: &Template,
-        workspace: &str,
+        folder: Entity<InputState>,
         remote: bool,
         window: &mut Window,
         cx: &mut Context<WorkflowsView>,
@@ -50,9 +50,7 @@ impl Form {
             base: t
                 .local_review()
                 .then(|| field("main".into(), String::new())),
-            repository: t
-                .needs_repository()
-                .then(|| field(workspace.into(), String::new())),
+            repository: t.needs_repository().then_some(folder),
             fields: t
                 .params
                 .iter()
@@ -130,9 +128,6 @@ impl Form {
 
     pub(super) fn render(&self, t: &Template, branches: bool, cx: &Context<WorkflowsView>) -> Div {
         let mut column = v_flex().gap_2();
-        if let Some(repo) = &self.repository {
-            column = column.child(repository_field(repo, self.remote, cx));
-        }
         if let Some(base) = &self.base {
             let label = text(cx, "workflows.localBase");
             let said = copy::text("form-base", label.clone());
@@ -208,10 +203,11 @@ pub(super) fn repository_field(
     cx: &Context<WorkflowsView>,
 ) -> Div {
     let field = repo.clone();
-    let label = text(cx, "workflows.repository");
+    let label = text(cx, "workflows.start.folderPath");
     let pick = ActionButton::new("workflow-pick")
         .copyable()
         .small()
+        .debug_selector(|| "workflow-pick".into())
         .label(text(cx, "workspace.open_folder"))
         .on_click(cx.listener(move |_, _, window, cx| {
             let field = field.clone();

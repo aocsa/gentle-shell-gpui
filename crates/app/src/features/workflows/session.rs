@@ -119,7 +119,7 @@ pub(super) struct Session {
     /// A start was refused: it named a folder outside the workspace.
     elsewhere: bool,
     /// The pane's own width, once drawn.
-    width: Option<Pixels>,
+    pub(super) width: Option<Pixels>,
     /// The title it was saved with, shown until its run is read.
     saved_title: Option<String>,
     /// What the person opened in the thread.
@@ -358,6 +358,7 @@ impl WorkflowsView {
         {
             session.thread.show_current();
         }
+        self.land(window, cx);
         let width = self.session.as_ref().and_then(|s| s.width);
         let wide = width.is_some_and(|w| rail_fits(f32::from(w), f32::from(window.rem_size())));
         let weak = cx.entity().downgrade();
@@ -449,6 +450,20 @@ impl WorkflowsView {
                 }))
                 .child(column),
         )
+    }
+
+    /// A new workflow's tab opens with the keyboard in the goal.
+    fn land(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let new = self.session.as_ref().is_some_and(|s| !s.resume);
+        if !self.landed
+            && new
+            && self.selected.is_none()
+            && self.page.is_some()
+            && self.focus.is_focused(window)
+        {
+            self.landed = true;
+            self.goal.focus_handle(cx).focus(window, cx);
+        }
     }
 
     /// Before a run is bound: start one, or choose one to resume.

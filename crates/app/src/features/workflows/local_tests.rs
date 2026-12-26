@@ -214,7 +214,7 @@ const POSTING: [&str; 8] = [
 fn a_local_review_starts_from_a_repository_a_base_branch_and_a_goal(cx: &mut TestAppContext) {
     let service = serve(vec![]);
     let (view, cx) = open(cx);
-    shown(cx, &["workflow-repository", "workflow-base", "local-note", "start-disabled"]);
+    shown(cx, &["workflow-folder", "workflow-base", "local-note", "start-disabled"]);
     let set = |cx: &mut VisualTestContext, goal: bool, value: &str| {
         cx.update(|w, cx| {
             view.update(cx, |v, cx| {

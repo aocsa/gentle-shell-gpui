@@ -209,21 +209,6 @@ impl WorkflowsView {
         self.bench_chosen(page) || page.template.optimization == true && !self.builtin_chosen(page)
     }
 
-    pub(super) fn optimization_option(&self, cx: &Context<Self>) -> ActionButton {
-        ActionButton::new("workflow-optimization")
-            .copyable()
-            .small()
-            .debug_selector(|| "workflow-optimization".into())
-            .selected(self.optimization.chosen)
-            .label(text(cx, "workflows.optName"))
-            .on_click(cx.listener(|view, _, window, cx| {
-                view.goal.focus_handle(cx).focus(window, cx);
-                view.optimization.chosen = true;
-                view.implementation.chosen = false;
-                cx.notify();
-            }))
-    }
-
     pub(super) fn prepare_optimization_launcher(
         &mut self,
         window: &mut Window,
@@ -234,9 +219,8 @@ impl WorkflowsView {
         {
             return;
         }
-        let workspace = self.workspace.clone();
         self.optimization.form = Some(BenchForm {
-            repository: input(&workspace, window, cx),
+            repository: self.folder.clone(),
             checks: textarea(2, window, cx),
             setup: textarea(1, window, cx),
             benchmark: input("", window, cx),
@@ -288,7 +272,7 @@ impl WorkflowsView {
     pub(super) fn optimization_launcher(
         &self,
         page: &Page,
-        options: Div,
+        chooser: Div,
         cx: &Context<Self>,
     ) -> Div {
         let note = |selector: &'static str, key: &'static str| {
@@ -297,17 +281,14 @@ impl WorkflowsView {
                 .debug_selector(move || selector.into())
                 .child(copy::text(format!("{selector}-text"), text(cx, key)))
         };
-        let card = ui::card()
-            .gap_2()
-            .p_3()
+        let shell = v_flex()
             .flex_none()
+            .gap_3()
             .debug_selector(|| "opt-form".into())
-            .child(copy::label("opt-template", text(cx, "workflows.template")))
-            .child(options)
-            .child(note("opt-about", "workflows.optAbout").text_color(ui::muted()))
-            .child(note("opt-access", "workflows.optAccess").text_color(ui::warning()));
+            .child(chooser);
+        let access = note("opt-access", "workflows.optAccess").text_color(ui::warning());
         let Some(form) = &self.optimization.form else {
-            return card;
+            return shell.child(access);
         };
         let labelled = |id: &'static str, key: &'static str, state: &Entity<InputState>| {
             let label = text(cx, key);
@@ -356,28 +337,8 @@ impl WorkflowsView {
             || self.sending
             || self.failure.is_some()
             || self.choice.as_ref() != Some(&page.revision);
-        let start = ActionButton::new("workflow-start")
-            .copyable()
-            .primary()
-            .small()
-            .label(text(
-                cx,
-                if self.creating {
-                    "workflows.creating"
-                } else {
-                    "workflows.start"
-                },
-            ))
-            .disabled(disabled)
-            .debug_selector(move || {
-                if disabled {
-                    "start-disabled"
-                } else {
-                    "start-ready"
-                }
-                .into()
-            })
-            .on_click(cx.listener(|view, event: &ClickEvent, window, cx| {
+        let start = self.start_button(disabled, cx).on_click(cx.listener(
+            |view, event: &ClickEvent, window, cx| {
                 if event.click_count() <= 1
                     && let Some(page) = &view.page
                     && view.optimizing(page)
@@ -389,11 +350,12 @@ impl WorkflowsView {
                         cx,
                     );
                 }
-            }));
-        let there = self.host.remote();
-        card.child(form::repository_field(&form.repository, there, cx))
-            .child(copy::label("opt-goal", text(cx, "workflows.goal")))
-            .child(Textarea::new(&self.goal).h(rems(5.)))
+            },
+        ));
+        let details = start::details_card()
+            .child(self.goal_field("workflows.goal", 5., cx))
+            .child(self.folder_row(cx))
+            .child(access)
             .child(commands_field(
                 "opt-checks",
                 "workflows.implChecks",
@@ -539,14 +501,17 @@ impl WorkflowsView {
             .when(params.is_none() && filled, |card| {
                 card.child(note("opt-invalid", "workflows.optInvalid").text_color(ui::warning()))
             })
-            .child(
-                h_flex().flex_wrap().gap_2().child(start).child(
-                    div()
-                        .flex_1()
-                        .min_w(rems(12.))
-                        .child(copy::text("opt-pinned", text(cx, "workflows.implPinned"))),
-                ),
-            )
+            .child(start::start_row(
+                start,
+                ("note-agents", "workflows.start.note.agents"),
+                None,
+                &[
+                    ("note-measures", "workflows.optAbout"),
+                    ("note-committedWork", "workflows.implPinned"),
+                ],
+                cx,
+            ));
+        shell.child(details)
     }
 
     /// A decision is sent only for what the current snapshot still asks, and an

@@ -95,22 +95,22 @@ const IMPORTS: [(Kind, &str, &str); 4] = [
     (
         Kind::Planning,
         "import-missing-planning",
-        "workflows.importPlanning",
+        "workflows.start.plan.name",
     ),
     (
         Kind::LocalReview,
         "import-missing-local-review",
-        "workflows.importLocal",
+        "workflows.start.branch.name",
     ),
     (
         Kind::PullRequest,
         "import-missing-pr-review",
-        "workflows.importPr",
+        "workflows.start.pull.name",
     ),
     (
         Kind::Publish,
         "import-missing-push-pr",
-        "workflows.importPush",
+        "workflows.start.push.name",
     ),
 ];
 
@@ -133,7 +133,12 @@ pub(super) struct Service {
     reads: BTreeMap<String, Turns>,
     /// Custom revisions already read, which never change.
     templates: BTreeMap<(String, u64), Kind>,
+    /// Their own names and the ids of their steps, for the cards.
+    shapes: BTreeMap<(String, u64), Shape>,
 }
+
+/// A template's own name, when it has one, and the ids of its steps.
+pub(super) type Shape = (Option<String>, Vec<String>);
 
 impl Service {
     /// What it offers, without any run's turns.
@@ -165,7 +170,13 @@ impl Service {
 
     pub fn learn_kind(&mut self, revision: &Revision, template: &Template) {
         let key = (revision.slug.clone(), revision.version);
+        let shape = (template.name.clone(), template.path_ids());
+        self.shapes.insert(key.clone(), shape);
         self.templates.insert(key, template.kind());
+    }
+
+    pub fn shape(&self, revision: &Revision) -> Option<&Shape> {
+        self.shapes.get(&(revision.slug.clone(), revision.version))
     }
 
     /// Take what the service offers and count the turns of the run shown;
@@ -410,6 +421,11 @@ pub(super) struct Implementation {
     pub chosen: bool,
     pub form: Option<LaunchForm>,
     planning: Option<String>,
+    /// The plan "Build this plan" chose and the goal it wrote, which names it
+    /// while the list of runs has not.
+    planned: Option<(String, String)>,
+    /// The runs were asked for, to list the finished plans.
+    listed: bool,
     /// Completed runs already asked: whether each is a finished Planning run.
     plans: BTreeMap<String, bool>,
     plans_task: Option<Task<()>>,
@@ -439,22 +455,19 @@ pub(super) fn textarea(
 
 impl Implementation {
     /// The finished Planning run a new one builds.
-    pub(super) fn plan_with(&mut self, run: &str) {
+    pub(super) fn plan_with(&mut self, run: &str, goal: &str) {
         self.planning = Some(run.to_owned());
+        self.planned = Some((run.to_owned(), goal.to_owned()));
     }
 
     fn prepare_launcher(
         &mut self,
         runs: &[Summary],
-        workspace: &str,
+        repository: Entity<InputState>,
         window: &mut Window,
         cx: &mut Context<WorkflowsView>,
     ) {
         if self.form.is_none() {
-            let repository =
-                cx.new(|cx| InputState::new(window, cx).default_value(literal(workspace)));
-            cx.subscribe(&repository, |_, _, _: &InputEvent, cx| cx.notify())
-                .detach();
             self.form = Some(LaunchForm {
                 repository,
                 checks: textarea(2, window, cx),
@@ -589,42 +602,35 @@ impl WorkflowsView {
             || page.template.implementation == true && !self.bench_chosen(page)
     }
 
-    pub(super) fn implementation_option(&self, cx: &Context<Self>) -> ActionButton {
-        ActionButton::new("workflow-implementation")
-            .copyable()
-            .small()
-            .debug_selector(|| "workflow-implementation".into())
-            .selected(self.implementation.chosen)
-            .label(text(cx, "workflows.implName"))
-            .on_click(cx.listener(|view, _, window, cx| {
-                view.goal.focus_handle(cx).focus(window, cx);
-                view.implementation.chosen = true;
-                view.optimization.chosen = false;
-                cx.notify();
-            }))
-    }
-
     pub(super) fn prepare_implementation_launcher(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(page) = &self.page
-            && self.implementing(page)
-        {
-            self.implementation
-                .prepare_launcher(&page.runs, &self.workspace, window, cx);
+        let Some(page) = &self.page else {
+            return;
+        };
+        if !self.implementing(page) {
+            self.implementation.listed = false;
+            return;
+        }
+        let folder = self.folder.clone();
+        self.implementation
+            .prepare_launcher(&page.runs, folder, window, cx);
+        // However it was chosen, the runs are asked for now: the update that
+        // brought this form may not have, and nothing else would.
+        if !self.implementation.listed && self.selected.is_none() {
+            self.implementation.listed = true;
+            self.generation += 1;
+            self.refresh(cx);
         }
     }
 
     /// `implementation.create` as filled in, while it can be accepted.
     fn implementation_params(&self, page: &Page, cx: &App) -> Option<Value> {
         let form = self.implementation.form.as_ref()?;
-        let planning = self
-            .implementation
-            .planning
-            .as_deref()
-            .filter(|id| page.runs.iter().any(|r| r.id == *id));
+        // What is shown as chosen is what is sent.
+        let planning = self.implementation.planning.as_deref();
         let imported = (page.template.implementation == true && !self.builtin_chosen(page))
             .then_some((page.revision.slug.as_str(), page.revision.version));
         let params = create_params(
@@ -639,101 +645,107 @@ impl WorkflowsView {
         with_check_host(params, host.as_deref())
     }
 
+    /// Which finished plan is built, when there is one to choose.
+    fn plan_row(&self, page: &Page, cx: &Context<Self>) -> Option<Div> {
+        let short = |goal: &str| {
+            let goal = literal(goal);
+            match goal.chars().count() > 40 {
+                true => format!("{}…", goal.chars().take(40).collect::<String>()),
+                false => goal,
+            }
+        };
+        let chosen = self.implementation.planning.as_ref();
+        let mut plans: Vec<(String, String)> = page
+            .runs
+            .iter()
+            .filter(|r| self.implementation.plans.get(&r.id) == Some(&true))
+            .map(|r| {
+                let goal = gentle_core::workflows::next::title_line(&r.goal);
+                (r.id.clone(), short(goal))
+            })
+            .collect();
+        if let Some((id, goal)) = &self.implementation.planned
+            && !plans.iter().any(|(listed, _)| listed == id)
+        {
+            let said = text(cx, "workflows.next.buildGoal");
+            let (before, after) = said.split_once("{title}").unwrap_or_default();
+            let title = goal
+                .strip_prefix(before)
+                .and_then(|rest| rest.strip_suffix(after));
+            plans.insert(0, (id.clone(), short(title.unwrap_or(goal))));
+        }
+        if plans.is_empty() {
+            return None;
+        }
+        let option = |name: String, label: String, plan: Option<String>| {
+            let selected = chosen == plan.as_ref();
+            let selector = name.clone();
+            let mark = name.replace("impl-plan-", "impl-plan-chosen-");
+            let button = ActionButton::new(SharedString::from(name))
+                .copyable()
+                .small()
+                .debug_selector(move || selector)
+                .selected(selected)
+                .label(label)
+                .on_click(cx.listener(move |view, _, _, cx| {
+                    view.implementation.planning = plan.clone();
+                    cx.notify();
+                }));
+            div()
+                .when(selected, |d| d.debug_selector(move || mark))
+                .child(button)
+        };
+        let none = option(
+            "impl-plan-none".into(),
+            text(cx, "workflows.implNoPlanning"),
+            None,
+        );
+        let each = plans
+            .into_iter()
+            .enumerate()
+            .map(|(i, (id, title))| option(format!("impl-plan-{i}"), title, Some(id)));
+        Some(
+            v_flex()
+                .gap_1()
+                .min_w_0()
+                .debug_selector(|| "impl-planning".into())
+                .child(copy::label(
+                    "impl-planning-label",
+                    text(cx, "workflows.start.planToBuild"),
+                ))
+                .child(h_flex().flex_wrap().gap_2().child(none).children(each)),
+        )
+    }
+
     pub(super) fn implementation_launcher(
         &self,
         page: &Page,
-        options: Div,
+        chooser: Div,
         cx: &Context<Self>,
     ) -> Div {
-        let card = ui::card()
-            .gap_2()
-            .p_3()
+        let shell = v_flex()
             .flex_none()
+            .gap_3()
             .debug_selector(|| "impl-form".into())
-            .child(copy::label("impl-template", text(cx, "workflows.template")))
-            .child(options)
-            .child(
-                div()
-                    .text_color(ui::muted())
-                    .child(copy::text("impl-about", text(cx, "workflows.implAbout"))),
-            )
-            .child(
-                div()
-                    .debug_selector(|| "impl-access".into())
-                    .text_color(ui::warning())
-                    .child(copy::text(
-                        "impl-access-text",
-                        text(cx, "workflows.implAccess"),
-                    )),
-            );
+            .child(chooser);
+        let access = div()
+            .debug_selector(|| "impl-access".into())
+            .text_color(ui::warning())
+            .child(copy::text(
+                "impl-access-text",
+                text(cx, "workflows.implAccess"),
+            ));
         let Some(form) = &self.implementation.form else {
-            return card;
+            return shell.child(access);
         };
-        let mut plans = h_flex().flex_wrap().gap_2().child(
-            ActionButton::new("impl-plan-none")
-                .copyable()
-                .small()
-                .debug_selector(|| "impl-plan-none".into())
-                .selected(self.implementation.planning.is_none())
-                .label(text(cx, "workflows.implNoPlanning"))
-                .on_click(cx.listener(|view, _, _, cx| {
-                    view.implementation.planning = None;
-                    cx.notify();
-                })),
-        );
-        let finished = page
-            .runs
-            .iter()
-            .filter(|r| self.implementation.plans.get(&r.id) == Some(&true));
-        for (i, run) in finished.enumerate() {
-            let id = run.id.clone();
-            let goal = literal(gentle_core::workflows::next::title_line(&run.goal));
-            let label = if goal.chars().count() > 40 {
-                format!("{}…", goal.chars().take(40).collect::<String>())
-            } else {
-                goal
-            };
-            plans = plans.child(
-                ActionButton::new(("impl-plan", i))
-                    .copyable()
-                    .small()
-                    .debug_selector(move || format!("impl-plan-{i}"))
-                    .selected(self.implementation.planning.as_ref() == Some(&id))
-                    .label(label)
-                    .on_click(cx.listener(move |view, _, _, cx| {
-                        view.implementation.planning = Some(id.clone());
-                        cx.notify();
-                    })),
-            );
-        }
         let params = self.implementation_params(page, cx);
         let disabled = params.is_none()
             || self.poll_error.is_some()
             || self.sending
             || self.failure.is_some()
             || self.choice.as_ref() != Some(&page.revision);
-        let start = ActionButton::new("workflow-start")
-            .copyable()
-            .primary()
-            .small()
-            .label(text(
-                cx,
-                if self.creating {
-                    "workflows.creating"
-                } else {
-                    "workflows.start"
-                },
-            ))
-            .disabled(disabled)
-            .debug_selector(move || {
-                if disabled {
-                    "start-disabled"
-                } else {
-                    "start-ready"
-                }
-                .into()
-            })
-            .on_click(cx.listener(|view, event: &ClickEvent, window, cx| {
+        let start = self.start_button(disabled, cx).on_click(cx.listener(
+            |view, event: &ClickEvent, window, cx| {
                 if event.click_count() <= 1
                     && let Some(page) = &view.page
                     && view.implementing(page)
@@ -745,12 +757,15 @@ impl WorkflowsView {
                         cx,
                     );
                 }
-            }));
+            },
+        ));
         let need_check = commands_missing(&form.checks, &form.setup, cx);
-        let remote = self.host.remote();
-        card.child(form::repository_field(&form.repository, remote, cx))
-            .child(copy::label("impl-goal", text(cx, "workflows.goal")))
-            .child(Textarea::new(&self.goal).h(rems(6.)))
+        let details = start::details_card()
+            .child(self.goal_field("workflows.goal", 5., cx))
+            .child(self.folder_row(cx))
+            // It decides what is built, so it comes before how it is checked.
+            .children(self.plan_row(page, cx))
+            .child(access)
             .child(commands_field(
                 "impl-checks",
                 "workflows.implChecks",
@@ -783,19 +798,17 @@ impl WorkflowsView {
                     cx,
                 ))
             })
-            .child(copy::label(
-                "impl-planning",
-                text(cx, "workflows.implPlanning"),
-            ))
-            .child(plans)
-            .child(
-                h_flex().flex_wrap().gap_2().child(start).child(
-                    div()
-                        .flex_1()
-                        .min_w(rems(12.))
-                        .child(copy::text("impl-pinned", text(cx, "workflows.implPinned"))),
-                ),
-            )
+            .child(start::start_row(
+                start,
+                ("note-agents", "workflows.start.note.agents"),
+                None,
+                &[
+                    ("note-private", "workflows.implAbout"),
+                    ("note-committedWork", "workflows.implPinned"),
+                ],
+                cx,
+            ));
+        shell.child(details)
     }
 
     /// A decision is sent only for what the current snapshot still asks, and an

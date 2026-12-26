@@ -1,0 +1,731 @@
+//! The page of a new workflow: one card for each workflow, what will happen,
+//! the goal, the folder and Start.
+use super::*;
+use crate::features::workflows::session::Prefill;
+use crate::platform::workflows::fake as service;
+use gpui_kit::{AppContext as _, Bounds, Focusable as _, KeyUpEvent, Keystroke, Pixels};
+
+type Sent = Rc<RefCell<Vec<(String, Value)>>>;
+
+const SLUGS: [&str; 9] = [
+    "standard",
+    "optimization",
+    "planning",
+    "implementation",
+    "local-review",
+    "pr-review",
+    "push-pr",
+    "benchmark-optimization",
+    "mine",
+];
+
+fn steps(ids: &[(&str, &str)]) -> Vec<Value> {
+    let mut nodes: Vec<Value> = ids
+        .iter()
+        .enumerate()
+        .map(|(i, (id, kind))| {
+            let next = ids.get(i + 1).map_or("end", |(id, _)| id);
+            let route = match *kind {
+                "approval" => "approved",
+                "review-gate" => "launch",
+                "items" => "confirmed",
+                _ => "success",
+            };
+            json!({"id":id,"type":kind,"next":{route:next}})
+        })
+        .collect();
+    nodes.push(json!({"id":"end","type":"terminal"}));
+    nodes
+}
+
+fn workflow(slug: &str) -> Value {
+    let agent = |ids: &[&'static str]| ids.iter().map(|id| (*id, "agent")).collect::<Vec<_>>();
+    let (path, extra): (Vec<(&str, &str)>, Value) = match slug {
+        "standard" => (
+            agent(&["plan", "approve", "implement", "review"]),
+            json!({}),
+        ),
+        "optimization" => (
+            agent(&["baseline", "optimize", "approve", "review"]),
+            json!({}),
+        ),
+        "planning" => (
+            agent(&[
+                "clarify",
+                "topics-confirm",
+                "research",
+                "architect",
+                "design",
+                "diagram-second-pass",
+                "proposal",
+                "accept",
+            ]),
+            json!({"planning":true,"repository":"read"}),
+        ),
+        "implementation" => (
+            vec![("implement", "implementation")],
+            json!({"implementation":true,"repository":"read"}),
+        ),
+        "benchmark-optimization" => (
+            vec![("optimize", "optimization")],
+            json!({"optimization":true,"repository":"read"}),
+        ),
+        "local-review" => (
+            agent(&[
+                "choose",
+                "reviewers",
+                "consolidate",
+                "critique",
+                "defend",
+                "critic-round",
+                "defend-2",
+                "critic-round-2",
+                "review",
+            ]),
+            json!({"review":true,"repository":"read"}),
+        ),
+        "pr-review" => (
+            agent(&[
+                "pull-request",
+                "choose",
+                "reviewers",
+                "consolidate",
+                "critique",
+                "defend",
+                "critic-round",
+                "defend-2",
+                "critic-round-2",
+                "review",
+            ]),
+            json!({"review":true,"repository":"pull-request"}),
+        ),
+        "push-pr" => (
+            agent(&["pr-rounds", "prepare", "review", "open-pr", "publish"]),
+            json!({"repository":true}),
+        ),
+        _ => (
+            vec![("think", "agent"), ("sign-off", "approval")],
+            json!({"name":"House rules"}),
+        ),
+    };
+    let mut template = json!({"entry":path[0].0,"limits":{"maxAttemptsPerNode":1},
+        "nodes":steps(&path)});
+    template
+        .as_object_mut()
+        .unwrap()
+        .extend(extra.as_object().unwrap().clone());
+    template
+}
+
+/// A service that offers every workflow of `catalog` as (slug, version), and
+/// records what it is asked to create.
+fn offering(catalog: Vec<(&'static str, u64)>) -> Sent {
+    let sent = Sent::default();
+    service::set(scripted(catalog, sent.clone()));
+    sent
+}
+
+fn scripted(
+    catalog: Vec<(&'static str, u64)>,
+    seen: Sent,
+) -> impl FnMut(&str, &Value) -> Result<Value, Error> {
+    move |method, params| {
+        if params["key"].is_string() {
+            let mut params = params.clone();
+            params.as_object_mut().unwrap().remove("key");
+            seen.borrow_mut().push((method.into(), params));
+            return Err(Error::Invalid);
+        }
+        Ok(match method {
+            "templates.catalog" => Value::from(
+                catalog
+                    .iter()
+                    .map(|(slug, version)| {
+                        let builtin = *version == 1 && *slug == "standard";
+                        json!({"slug":slug,"version":version,"builtin":builtin})
+                    })
+                    .collect::<Vec<_>>(),
+            ),
+            "templates.get" => workflow(params["slug"].as_str().unwrap()),
+            "runs.list" => json!([]),
+            "implementation.diff" if params["id"].is_null() => json!({}),
+            _ => return Err(Error::Invalid),
+        })
+    }
+}
+
+fn all() -> Vec<(&'static str, u64)> {
+    SLUGS.iter().map(|slug| (*slug, 1)).collect()
+}
+
+fn pane(
+    cx: &mut TestAppContext,
+    width: f32,
+    height: f32,
+) -> (Entity<WorkflowsView>, &mut VisualTestContext) {
+    cx.update(gpui_kit::init);
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let host = crate::features::workflows::Host::local();
+        WorkflowsView::session(host, "/code/sirius".into(), None, false, window, cx)
+    });
+    cx.simulate_resize(size(px(width), px(height)));
+    settle(cx);
+    settle(cx);
+    (view, cx)
+}
+
+fn page(cx: &mut TestAppContext) -> (Entity<WorkflowsView>, &mut VisualTestContext) {
+    pane(cx, 700., 1800.)
+}
+
+fn at(cx: &mut VisualTestContext, id: &'static str) -> Bounds<Pixels> {
+    cx.debug_bounds(id)
+        .unwrap_or_else(|| panic!("{id} is not shown"))
+}
+
+/// The accessibility node of the element `id`: its role, name and state.
+fn aria(cx: &mut VisualTestContext, id: &str) -> Value {
+    cx.simulate_accessibility_activation();
+    cx.update(|window, _| window.refresh());
+    settle(cx);
+    let tree: Value = cx
+        .update(|window, _| window.debug_a11y_tree_json())
+        .and_then(|json| serde_json::from_str(&json).ok())
+        .expect("an accessibility tree");
+    let element = format!("Name(\"{id}\")");
+    tree["nodes"]
+        .as_object()
+        .and_then(|nodes| nodes.values().find(|node| node["element_id"] == *element))
+        .map(|node| node["aria"].clone())
+        .unwrap_or_else(|| panic!("no node for {id}"))
+}
+
+fn name(cx: &mut VisualTestContext, id: &str) -> String {
+    aria(cx, id)["label"].as_str().unwrap_or_default().into()
+}
+
+fn goal(view: &Entity<WorkflowsView>, cx: &mut VisualTestContext) -> (String, String) {
+    view.read_with(cx, |v, cx| {
+        let goal = v.goal.read(cx);
+        (
+            goal.value().to_string(),
+            goal.presentation().placeholder().to_string(),
+        )
+    })
+}
+
+fn write(view: &Entity<WorkflowsView>, cx: &mut VisualTestContext, words: &'static str) {
+    cx.update(|window, cx| {
+        view.update(cx, |v, cx| {
+            v.goal.update(cx, |s, cx| s.set_value(words, window, cx));
+        })
+    });
+    settle(cx);
+}
+
+/// Types `path` in the folder field, opening it first when it is folded.
+fn folder(view: &Entity<WorkflowsView>, cx: &mut VisualTestContext, path: &'static str) {
+    if cx.debug_bounds("workflow-repository").is_none() {
+        click(cx, "workflow-folder-change");
+    }
+    cx.update(|window, cx| {
+        view.update(cx, |v, cx| {
+            v.folder.update(cx, |s, cx| s.set_value(path, window, cx));
+        })
+    });
+    settle(cx);
+}
+
+fn choose(cx: &mut VisualTestContext, id: &'static str) {
+    click(cx, id);
+    settle(cx);
+}
+
+/// Each key down and up: a control is pressed when its key is let go.
+fn press(cx: &mut VisualTestContext, keys: &'static str) {
+    for key in keys.split(' ') {
+        cx.simulate_keystrokes(key);
+        cx.simulate_event(KeyUpEvent {
+            keystroke: Keystroke::parse(key).unwrap(),
+        });
+        settle(cx);
+    }
+}
+
+const MAIN: [&str; 7] = [
+    "template-planning",
+    "template-implementation",
+    "template-local-review",
+    "template-pr-review",
+    "template-push-pr",
+    "template-benchmark-optimization",
+    "template-mine",
+];
+const TEXT: [&str; 2] = ["template-standard", "template-optimization"];
+
+/// D7.1
+#[gpui_kit::test]
+fn each_workflow_is_a_card_with_its_name_and_what_comes_out(cx: &mut TestAppContext) {
+    offering(all());
+    let (_, cx) = page(cx);
+    shown(cx, &["workflow-question", "workflow-text-only"]);
+    let names = [
+        "Plan a change",
+        "Build a change",
+        "Review my branch",
+        "Review a pull request",
+        "Push and open a pull request",
+        "Make it faster",
+        "House rules",
+        "Draft and review a text",
+        "Improve a text",
+    ];
+    for (id, expected) in MAIN.iter().chain(&TEXT).zip(names) {
+        assert_eq!(name(cx, id), expected);
+        assert_eq!(aria(cx, id)["role"], "RadioButton", "{id}");
+    }
+    let about = aria(cx, "template-planning")["description"].clone();
+    assert_eq!(about, "A written proposal you accept");
+    // Reading order, the text ones after the rest.
+    let order: Vec<_> = MAIN
+        .iter()
+        .chain(&TEXT)
+        .map(|id| {
+            let origin = at(cx, id).origin;
+            (origin.y.as_f32() as i32, origin.x.as_f32() as i32)
+        })
+        .collect();
+    assert!(order.is_sorted(), "{order:?}");
+    assert!(at(cx, "workflow-text-only").top() > at(cx, "template-mine").bottom());
+    // No version while each is there once.
+    hidden(cx, &["workflow-version-planning-1"]);
+}
+
+/// D7.1: an older service, or a model not asked yet, offers its own graphs.
+#[gpui_kit::test]
+fn the_built_in_graphs_are_cards_too(cx: &mut TestAppContext) {
+    offering(vec![("standard", 1)]);
+    let (_, cx) = page(cx);
+    assert_eq!(name(cx, "workflow-implementation"), "Build a change");
+    choose(cx, "workflow-implementation");
+    shown(cx, &["workflow-picked-implementation", "impl-form"]);
+    hidden(cx, &["template-picked-standard"]);
+}
+
+/// D7.1
+#[gpui_kit::test]
+fn a_workflow_there_twice_shows_its_versions_and_changed_steps_their_own_name(
+    cx: &mut TestAppContext,
+) {
+    offering(vec![
+        ("planning", 1),
+        ("standard", 2),
+        ("standard", 3),
+        ("push-pr", 2),
+    ]);
+    let (_, cx) = page(cx);
+    shown(
+        cx,
+        &["workflow-version-standard-2", "workflow-version-standard-3"],
+    );
+    hidden(
+        cx,
+        &["workflow-version-planning-1", "workflow-version-push-pr-2"],
+    );
+}
+
+/// D7.2
+#[gpui_kit::test]
+fn choosing_marks_the_card_and_keeps_the_goal_and_folder(cx: &mut TestAppContext) {
+    offering(all());
+    let (view, cx) = page(cx);
+    choose(cx, "template-planning");
+    write(&view, cx, "Retry the uploads");
+    folder(&view, cx, "/code/other");
+    for (card, mark) in [
+        ("template-local-review", "template-picked-local-review"),
+        ("template-implementation", "template-picked-implementation"),
+        (
+            "template-benchmark-optimization",
+            "template-picked-benchmark-optimization",
+        ),
+        ("template-push-pr", "template-picked-push-pr"),
+    ] {
+        choose(cx, card);
+        shown(cx, &[mark]);
+        hidden(cx, &["template-picked-planning"]);
+        assert_eq!(aria(cx, card)["toggled"], "True", "{card}");
+        assert_eq!(goal(&view, cx).0, "Retry the uploads", "{card}");
+        let typed = view.read_with(cx, |v, cx| v.folder.read(cx).value().to_string());
+        assert_eq!(typed, "/code/other", "{card}");
+    }
+}
+
+/// D7.3
+#[gpui_kit::test]
+fn under_the_cards_the_steps_say_which_wait_for_you(cx: &mut TestAppContext) {
+    offering(all());
+    let (_, cx) = page(cx);
+    choose(cx, "template-planning");
+    shown(cx, &["workflow-happens"]);
+    assert_eq!(name(cx, "workflow-step-0"), "Questions · you");
+    assert_eq!(name(cx, "workflow-step-2"), "Research");
+    assert_eq!(name(cx, "workflow-step-7"), "Accept · you");
+    assert!(cx.debug_bounds("workflow-step-8").is_none());
+    assert!(at(cx, "workflow-happens").top() > at(cx, "template-optimization").bottom());
+    // A workflow the app does not know shows its own steps.
+    choose(cx, "template-mine");
+    assert_eq!(name(cx, "workflow-step-0"), "Think");
+    assert_eq!(name(cx, "workflow-step-1"), "Sign off · you");
+    assert!(cx.debug_bounds("workflow-step-2").is_none());
+}
+
+/// D7.3, D7.6: the chips wrap and are never clipped.
+#[gpui_kit::test]
+fn the_steps_and_cards_fit_a_narrow_pane_in_one_column(cx: &mut TestAppContext) {
+    offering(all());
+    let (_, cx) = pane(cx, 420., 900.);
+    choose(cx, "template-planning");
+    let cards: Vec<_> = MAIN.iter().chain(&TEXT).map(|id| at(cx, id)).collect();
+    assert!(cards.windows(2).all(|two| two[1].top() >= two[0].bottom()));
+    assert!(cards.iter().all(|card| card.left() == cards[0].left()));
+    assert!(cards.iter().all(|card| card.right() <= px(420.)));
+    for step in ["workflow-step-0", "workflow-step-5", "workflow-step-7"] {
+        assert!(at(cx, step).right() <= px(420.), "{step}");
+    }
+}
+
+/// D7.6: the Workflows screen shows the same cards, and fits them too.
+#[gpui_kit::test]
+fn the_workflows_screen_fits_its_cards_in_a_narrow_window(cx: &mut TestAppContext) {
+    offering(all());
+    cx.update(gpui_kit::init);
+    let (_, cx) =
+        cx.add_window_view(|window, cx| WorkflowsView::new("/code/sirius".into(), window, cx));
+    cx.simulate_resize(size(px(420.), px(1800.)));
+    settle(cx);
+    let cards: Vec<_> = MAIN.iter().map(|id| at(cx, id)).collect();
+    assert!(cards.iter().all(|card| card.left() == cards[0].left()));
+}
+
+/// D7.6: the pane of an 1100 by 860 window.
+#[gpui_kit::test]
+fn six_workflows_take_two_rows_and_the_goal_needs_no_scrolling(cx: &mut TestAppContext) {
+    offering(SLUGS[..8].iter().map(|slug| (*slug, 1)).collect());
+    let (_, cx) = pane(cx, 690., 780.);
+    choose(cx, "template-planning");
+    let mut rows: Vec<_> = MAIN[..6]
+        .iter()
+        .map(|id| at(cx, id).top().as_f32() as i32)
+        .collect();
+    rows.dedup();
+    assert!(rows.len() <= 2, "{rows:?}");
+    assert!(at(cx, "workflow-goal").bottom() <= px(780.));
+}
+
+/// D7.4
+#[gpui_kit::test]
+fn the_goal_comes_first_then_the_folder_then_what_the_workflow_needs(cx: &mut TestAppContext) {
+    offering(all());
+    let (view, cx) = page(cx);
+    for (card, example) in [
+        (
+            "template-planning",
+            "Add retries with backoff to the HTTP client",
+        ),
+        (
+            "template-implementation",
+            "Add a --json flag to the report command",
+        ),
+        (
+            "template-local-review",
+            "Check the new retry logic for races",
+        ),
+        ("template-pr-review", "octo/demo#42"),
+        (
+            "template-push-pr",
+            "Open a PR for the retry changes, mention the new flag",
+        ),
+        (
+            "template-benchmark-optimization",
+            "Make parsing large CSV files faster",
+        ),
+        ("template-standard", "Release notes for version 2.0"),
+        (
+            "template-optimization",
+            "Shorten this error message and keep the next step",
+        ),
+        ("template-mine", "Say what you want done"),
+    ] {
+        choose(cx, card);
+        assert_eq!(goal(&view, cx).1, example, "{card}");
+    }
+    choose(cx, "template-implementation");
+    // One quiet row: the field and its picker come with "Change".
+    hidden(cx, &["workflow-repository"]);
+    let order = [
+        "workflow-goal",
+        "workflow-folder",
+        "impl-checks",
+        "workflow-start-row",
+    ];
+    let tops: Vec<_> = order.iter().map(|id| at(cx, id).top()).collect();
+    assert!(tops.is_sorted(), "{tops:?}");
+    shown(cx, &["workflow-folder-name", "workflow-folder-path"]);
+    click(cx, "workflow-folder-change");
+    shown(cx, &["workflow-repository", "workflow-pick"]);
+    // A folder that cannot be used is shown in its field.
+    folder(&view, cx, "relative");
+    click(cx, "workflow-folder-change");
+    shown(cx, &["workflow-repository", "start-disabled"]);
+}
+
+/// D7.5
+#[gpui_kit::test]
+fn start_says_one_true_sentence_and_the_rest_quietly(cx: &mut TestAppContext) {
+    offering(all());
+    let (_, cx) = page(cx);
+    let notes = [
+        "note-runs",
+        "note-creates",
+        "note-agents",
+        "note-readsPull",
+        "note-committed",
+        "note-nothingPosted",
+        "note-lastCommit",
+        "note-noBuild",
+        "note-textOnly",
+        "note-private",
+        "note-measures",
+    ];
+    for (card, said) in [
+        ("template-planning", &["note-runs", "note-noBuild"][..]),
+        ("template-implementation", &["note-agents", "note-private"]),
+        (
+            "template-local-review",
+            &["note-nothingPosted", "note-committed"],
+        ),
+        ("template-pr-review", &["note-readsPull"]),
+        ("template-push-pr", &["note-creates", "note-lastCommit"]),
+        (
+            "template-benchmark-optimization",
+            &["note-agents", "note-measures"],
+        ),
+        ("template-standard", &["note-creates", "note-textOnly"]),
+    ] {
+        choose(cx, card);
+        shown(cx, said);
+        let unsaid: Vec<_> = notes.into_iter().filter(|n| !said.contains(n)).collect();
+        hidden(cx, &unsaid);
+    }
+    choose(cx, "template-implementation");
+    shown(cx, &["impl-access"]);
+}
+
+/// The same choices send the same request as before.
+#[gpui_kit::test]
+fn a_card_and_a_typed_folder_create_the_same_run(cx: &mut TestAppContext) {
+    let sent = offering(all());
+    let (view, cx) = page(cx);
+    choose(cx, "template-planning");
+    write(&view, cx, "Retry the uploads");
+    folder(&view, cx, "/code/sirius/");
+    choose(cx, "template-push-pr");
+    choose(cx, "template-planning");
+    click(cx, "start-ready");
+    settle(cx);
+    assert_eq!(
+        *sent.borrow(),
+        [(
+            "runs.create".to_string(),
+            json!({"template":"planning","version":1,"repository":"/code/sirius/",
+                "goal":"Retry the uploads"})
+        )]
+    );
+}
+
+/// The goal has the keyboard as soon as the tab opens, and Tab reaches the
+/// cards, which Space and Enter choose.
+#[gpui_kit::test]
+fn the_keyboard_writes_the_goal_and_chooses_a_card(cx: &mut TestAppContext) {
+    offering(all());
+    // In a window of the kit, where Tab walks the controls.
+    cx.update(gpui_kit::init);
+    let built = Rc::new(RefCell::new(None));
+    let slot = built.clone();
+    let opening = cx.update(|cx| {
+        gpui_kit::open_window(gpui_kit::WindowOptions::default(), cx, move |window, cx| {
+            let view = cx.new(|cx| {
+                let host = crate::features::workflows::Host::local();
+                WorkflowsView::session(host, "/code/sirius".into(), None, false, window, cx)
+            });
+            *slot.borrow_mut() = Some(view.clone());
+            view
+        })
+    });
+    let (handle, _) = cx.foreground_executor().block_test(opening).unwrap();
+    let view: Entity<WorkflowsView> = built.borrow().clone().unwrap();
+    let mut cx = VisualTestContext::from_window(handle, cx);
+    let cx = &mut cx;
+    cx.simulate_resize(size(px(700.), px(1800.)));
+    settle(cx);
+    settle(cx);
+    // As the workspace opens a tab.
+    cx.update(|window, cx| view.focus_handle(cx).focus(window, cx));
+    settle(cx);
+    let typing = |cx: &mut VisualTestContext| {
+        cx.update(|window, cx| {
+            let goal = view.read(cx).goal.clone();
+            goal.focus_handle(cx).is_focused(window)
+        })
+    };
+    assert!(typing(cx));
+    // Backwards from the goal: the last card is just before it.
+    press(cx, "shift-tab space");
+    shown(cx, &["template-picked-optimization"]);
+    // Choosing leaves the keyboard in the goal.
+    assert!(typing(cx));
+    press(cx, "shift-tab shift-tab enter");
+    shown(cx, &["template-picked-standard"]);
+    assert_eq!(goal(&view, cx).0, "");
+}
+
+/// D7.7: what the machine offered last is drawn before it answers again.
+#[gpui_kit::test]
+fn a_new_tab_shows_the_cards_before_the_machine_answers(cx: &mut TestAppContext) {
+    service::set_at("me@zeno", scripted(all(), Sent::default()));
+    cx.update(gpui_kit::init);
+    let zeno = |window: &mut gpui_kit::Window, cx: &mut gpui_kit::Context<WorkflowsView>| {
+        let host = crate::features::workflows::Host::machine("ssh://me@zeno");
+        WorkflowsView::session(host, "/srv/sirius".into(), None, false, window, cx)
+    };
+    let (_, first) = cx.add_window_view(zeno);
+    first.simulate_resize(size(px(700.), px(1800.)));
+    settle(first);
+    shown(first, &["template-planning"]);
+    service::set_at("me@zeno", |_, _| Err(Error::Invalid));
+    let (_, cx) = cx.add_window_view(zeno);
+    cx.simulate_resize(size(px(700.), px(1800.)));
+    cx.update(|window, cx| {
+        _ = window.draw(cx);
+    });
+    shown(
+        cx,
+        &[
+            "workflow-question",
+            "template-planning",
+            "template-mine",
+            "workflow-goal",
+        ],
+    );
+}
+
+/// A service with one finished Planning run, "Retries", which `lists` says is
+/// among its runs or not; `reads` records what it is asked.
+fn planned(catalog: &'static [&'static str], lists: bool) -> (Sent, Rc<RefCell<Vec<String>>>) {
+    let sent = Sent::default();
+    let reads = Rc::new(RefCell::new(Vec::new()));
+    let (seen, asked) = (sent.clone(), reads.clone());
+    service::set(move |method, params| {
+        if params["key"].is_string() {
+            let mut params = params.clone();
+            params.as_object_mut().unwrap().remove("key");
+            seen.borrow_mut().push((method.into(), params));
+            return Err(Error::Invalid);
+        }
+        asked.borrow_mut().push(method.into());
+        Ok(match method {
+            "templates.catalog" => Value::from(
+                catalog
+                    .iter()
+                    .map(|slug| json!({"slug":slug,"version":1,"builtin":*slug == "standard"}))
+                    .collect::<Vec<_>>(),
+            ),
+            "templates.get" => workflow(params["slug"].as_str().unwrap()),
+            "runs.list" if lists => json!([{"id":"p1","goal":"# Retries","status":"completed"}]),
+            "runs.list" => json!([]),
+            "runs.get" => json!({"id":"p1","seq":9,"attempts":{},"artifacts":{},
+                "structured":{"proposal":{}},
+                "run":{"goal":"# Retries","node":"done","status":"completed",
+                    "template":workflow("planning")}}),
+            "implementation.diff" if params["id"].is_null() => json!({}),
+            _ => return Err(Error::Invalid),
+        })
+    });
+    (sent, reads)
+}
+
+/// Writes a check, without which nothing is built.
+fn check(view: &Entity<WorkflowsView>, cx: &mut VisualTestContext) {
+    cx.update(|window, cx| {
+        view.update(cx, |v, cx| {
+            let checks = v.implementation.form.as_ref().unwrap().checks.clone();
+            checks.update(cx, |s, cx| s.set_value("make test", window, cx));
+        })
+    });
+    settle(cx);
+}
+
+#[gpui_kit::test]
+fn build_chosen_by_hand_lists_the_finished_plans(cx: &mut TestAppContext) {
+    for (catalog, card) in [
+        (&["standard"][..], "workflow-implementation"),
+        (
+            &["standard", "implementation"][..],
+            "template-implementation",
+        ),
+    ] {
+        planned(catalog, true);
+        let (_, cx) = page(cx);
+        choose(cx, card);
+        shown(cx, &["impl-plan-chosen-none", "impl-plan-0"]);
+        assert_eq!(name(cx, "impl-plan-0"), "Retries", "{card}");
+        // What is built is decided before how it is checked.
+        assert!(at(cx, "impl-planning").bottom() <= at(cx, "impl-checks").top());
+    }
+}
+
+/// The other forms cost what they did: no list of runs is asked for.
+#[gpui_kit::test]
+fn a_plain_form_asks_for_no_runs(cx: &mut TestAppContext) {
+    let (_, reads) = planned(&["standard", "planning", "push-pr"], true);
+    let (_, cx) = page(cx);
+    choose(cx, "template-planning");
+    choose(cx, "template-push-pr");
+    assert!(!reads.borrow().iter().any(|method| method == "runs.list"));
+}
+
+#[gpui_kit::test]
+fn build_this_plan_shows_its_plan_at_once_and_sends_it(cx: &mut TestAppContext) {
+    for (catalog, lists) in [
+        (&["standard"][..], true),
+        (&["standard"][..], false),
+        (&["standard", "implementation"][..], true),
+    ] {
+        let (sent, _) = planned(catalog, lists);
+        let (view, cx) = page(cx);
+        view.update(cx, |v, cx| {
+            let prefill = Prefill::Build {
+                folder: "/code/sirius".into(),
+                plan: "p1".into(),
+                goal: "Build the plan: Retries".into(),
+            };
+            v.prefill(prefill, cx)
+        });
+        settle(cx);
+        settle(cx);
+        shown(cx, &["impl-planning", "impl-plan-chosen-0"]);
+        hidden(cx, &["impl-plan-chosen-none", "impl-plan-1"]);
+        assert_eq!(name(cx, "impl-plan-0"), "Retries", "{lists}");
+        // Picking none leaves it there to pick again.
+        click(cx, "impl-plan-none");
+        shown(cx, &["impl-plan-chosen-none", "impl-plan-0"]);
+        click(cx, "impl-plan-0");
+        shown(cx, &["impl-plan-chosen-0"]);
+        check(&view, cx);
+        click(cx, "start-ready");
+        settle(cx);
+        assert_eq!(sent.borrow()[0].0, "implementation.create");
+        assert_eq!(sent.borrow()[0].1["planning"], "p1", "{lists}");
+    }
+}

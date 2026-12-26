@@ -9,7 +9,7 @@ use gentle_core::workflows::{literal, optimization::leftovers};
 use gpui_kit::assets::IconName;
 use gpui_kit::base::ElementExt as _;
 use gpui_kit::component::scroll::ScrollableElement as _;
-use gpui_kit::component::{Icon, Selectable as _, Sizable as _, h_flex, input::Textarea, v_flex};
+use gpui_kit::component::{Icon, Sizable as _, h_flex, input::Textarea, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 pub(super) use proposal::{activity_line, job_title};
 pub(super) use run::drives_itself;
@@ -167,7 +167,7 @@ pub(super) fn left_behind(prefix: &'static str, value: &Value, cx: &App) -> Opti
 }
 
 /// Which workflows this service does not have yet, and the command that adds one.
-fn import_hint(page: &Page, machine: Option<String>, cx: &App) -> Option<Div> {
+pub(super) fn import_hint(page: &Page, machine: Option<String>, cx: &App) -> Option<Div> {
     let missing = page.service.missing_imports(&page.catalog);
     let last = missing.len().checked_sub(1)?;
     let names = missing.iter().enumerate().map(|(i, (id, key))| {
@@ -218,283 +218,6 @@ fn runs_heading(count: usize, cx: &App) -> String {
 }
 
 impl WorkflowsView {
-    pub(super) fn launcher(&self, page: &Page, cx: &Context<Self>) -> Div {
-        let mut options = h_flex().flex_wrap().gap_2();
-        // Marked as picked at once, though its page is still to be read.
-        let chosen = self.choice.as_ref().unwrap_or(&page.revision);
-        for (i, item) in page.catalog.iter().enumerate() {
-            let revision = item.clone();
-            let slug = item.slug.clone();
-            let picked = item == chosen && !self.builtin_chosen(page) && !self.bench_chosen(page);
-            let button = ActionButton::new(("template", i))
-                .copyable()
-                .small()
-                .debug_selector(move || format!("template-{slug}"))
-                .selected(picked)
-                .label(format!("{} · #{}", literal(&item.slug), item.version))
-                .on_click(cx.listener(move |view, _, window, cx| {
-                    // What is typed stays; the cursor goes to it.
-                    view.goal.focus_handle(cx).focus(window, cx);
-                    view.implementation.chosen = false;
-                    view.optimization.chosen = false;
-                    view.choice = Some(revision.clone());
-                    view.generation += 1;
-                    view.refresh(cx);
-                    cx.notify();
-                }));
-            let selector = format!("template-picked-{}", item.slug);
-            options = options.child(match picked {
-                true => div()
-                    .debug_selector(move || selector)
-                    .child(button)
-                    .into_any_element(),
-                false => button.into_any_element(),
-            });
-        }
-        // A run may still be pinned to an older revision. Edit the latest.
-        let latest = page
-            .catalog
-            .iter()
-            .filter(|r| r.slug == page.revision.slug)
-            .max_by_key(|r| r.version)
-            .unwrap_or(&page.revision)
-            .clone();
-        let edit = ActionButton::new("workflow-edit")
-            .copyable()
-            .small()
-            .debug_selector(|| "workflow-edit".into())
-            .label(text(cx, "workflows.edit"))
-            .disabled(
-                self.sending
-                    || self.failure.is_some()
-                    || self.choice.as_ref() != Some(&page.revision),
-            )
-            .on_click(cx.listener(move |v, _, window, cx| {
-                let request = Request {
-                    method: "templates.get".into(),
-                    params: json!(latest),
-                };
-                v.send(Some(request), window, cx);
-            }));
-        // The built-in Implementation graph is not a template of the catalog.
-        // A session has no editor: closing its tab would drop a draft unasked.
-        if self.session.is_none() && !self.builtin_chosen(page) && !self.bench_chosen(page) {
-            options = options.child(edit);
-        }
-        if page.service.builtin(&page.catalog) {
-            options = options.child(self.implementation_option(cx));
-        }
-        if page.service.builtin_optimization(&page.catalog) {
-            options = options.child(self.optimization_option(cx));
-        }
-        if let Some(hint) = import_hint(page, self.host.name(cx), cx) {
-            options = v_flex().gap_2().min_w_0().child(options).child(hint);
-        }
-        // What shows below is still the last template's; Start waits.
-        if chosen != &page.revision && self.poll_error.is_none() {
-            let said = text(cx, "workflows.loadingTemplate");
-            let loading = self
-                .waiting("loading-template", said)
-                .debug_selector(|| "template-loading".into());
-            options = v_flex().gap_2().min_w_0().child(options).child(loading);
-        }
-        if self.implementing(page) {
-            return self.implementation_launcher(page, options, cx);
-        }
-        if self.optimizing(page) {
-            return self.optimization_launcher(page, options, cx);
-        }
-        // The built-in template of this name measures nothing: say so where
-        // measured optimization could be meant.
-        let drafts_only = page.service.optimization
-            && page.revision.builtin
-            && page.revision.slug == "optimization";
-        let phases = page.template.main_path().join(" → ");
-        let form = &self.forms[&page.form_key()];
-        let pull = page.template.repository == "pull-request";
-        let local = page.template.local_review();
-        let valid = form.params(page, cx).is_some()
-            && (!pull
-                || gentle_core::workflows::review::valid_pull(self.goal.read(cx).value().as_ref()));
-        let disabled = !valid
-            || self.poll_error.is_some()
-            || self.sending
-            || self.failure.is_some()
-            || self.choice.as_ref() != Some(&page.revision)
-            || self.goal.read(cx).value().to_string().trim().is_empty();
-        // Where the first step is an agent's, Start goes on by itself.
-        // Only a Planning run goes on until it needs the person.
-        let starts = page.template.planning
-            && page.template.nodes.iter().any(|node| {
-                node.id == page.template.entry
-                    && matches!(node.r#type.as_str(), "agent" | "fanout" | "items")
-            });
-        let text_only = !local
-            && !pull
-            && page.template.repository != "read"
-            && !page.template.needs_repository();
-        let link = gentle_core::workflows::review::pull_link(self.goal.read(cx).value().as_ref())
-            .filter(|_| text_only);
-        let revision = page.revision.clone();
-        let start = ActionButton::new("workflow-start")
-            .copyable()
-            .primary()
-            .small()
-            .label(text(
-                cx,
-                if self.creating {
-                    "workflows.creating"
-                } else {
-                    "workflows.start"
-                },
-            ))
-            .disabled(disabled)
-            .debug_selector(move || {
-                if disabled {
-                    "start-disabled"
-                } else {
-                    "start-ready"
-                }
-                .into()
-            })
-            .on_click(cx.listener(move |view, event: &ClickEvent, window, cx| {
-                let goal = view.goal.read(cx).value().to_string();
-                if event.click_count() <= 1
-                    && !goal.trim().is_empty()
-                    && let Some(page) = &view.page
-                    && page.revision == revision
-                    && let Some(request) = view.forms[&page.form_key()].create(page, goal, cx)
-                {
-                    view.send(Some(request), window, cx);
-                }
-            }));
-        ui::card()
-            .gap_2()
-            .p_3()
-            .flex_none()
-            .child(copy::label(
-                "launcher-template",
-                text(cx, "workflows.template"),
-            ))
-            .child(options)
-            .child(
-                div()
-                    .text_color(ui::muted())
-                    .child(copy::text("launcher-phases", literal(&phases))),
-            )
-            .when(drafts_only, |card| {
-                card.child(
-                    div()
-                        .debug_selector(|| "opt-draft-note".into())
-                        .text_color(ui::warning())
-                        .child(copy::text(
-                            "launcher-draft-note",
-                            text(cx, "workflows.optDraftNote"),
-                        )),
-                )
-            })
-            .when(
-                page.template.needs_repository() || page.template.params.is_some(),
-                |card| card.child(form.render(&page.template, page.service.fixes, cx)),
-            )
-            .child(copy::label(
-                "launcher-goal",
-                text(
-                    cx,
-                    if pull {
-                        "workflows.prRef"
-                    } else {
-                        "workflows.goal"
-                    },
-                ),
-            ))
-            .child(Textarea::new(&self.goal).h(if pull { rems(3.) } else { rems(6.) }))
-            .when(pull && !valid, |c| {
-                c.child(div().text_color(ui::warning()).child(copy::text(
-                    "launcher-example",
-                    text(cx, "workflows.example"),
-                )))
-            })
-            .when_some(link, |card, link| {
-                card.child(self.pull_hint(page, link, cx))
-            })
-            .child(
-                h_flex().gap_2().child(start).child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .when(local, |note| note.debug_selector(|| "local-note".into()))
-                        .when(starts, |note| {
-                            note.debug_selector(|| "launch-note-starts".into())
-                        })
-                        .child(copy::text(
-                            "launcher-note",
-                            text(
-                                cx,
-                                if local {
-                                    "workflows.localNote"
-                                } else if pull {
-                                    "workflows.noTurn"
-                                } else if page.template.repository == "read" {
-                                    match starts {
-                                        true => "workflows.readOnlyStarts",
-                                        false => "workflows.readOnly",
-                                    }
-                                } else if page.template.needs_repository() {
-                                    match starts {
-                                        true => "workflows.pinStarts",
-                                        false => "workflows.pin",
-                                    }
-                                } else {
-                                    match starts {
-                                        true => "workflows.draftStarts",
-                                        false => "workflows.draft",
-                                    }
-                                },
-                            ),
-                        )),
-                ),
-            )
-    }
-
-    /// A text-only workflow cannot open a pull request: offer the one that can.
-    fn pull_hint(&self, page: &Page, link: String, cx: &Context<Self>) -> Div {
-        let review = page
-            .catalog
-            .iter()
-            .filter(|r| r.slug == "pr-review")
-            .max_by_key(|r| r.version)
-            .cloned();
-        v_flex()
-            .gap_2()
-            .min_w_0()
-            .debug_selector(|| "pull-hint".into())
-            .child(
-                div()
-                    .text_color(ui::warning())
-                    .child(copy::text("pull-hint-text", text(cx, "workflows.pullHint"))),
-            )
-            .when_some(review, |hint, review| {
-                hint.child(
-                    h_flex().child(
-                        ActionButton::new("pull-hint-use")
-                            .copyable()
-                            .small()
-                            .debug_selector(|| "pull-hint-use".into())
-                            .label(text(cx, "workflows.pullHintUse"))
-                            .on_click(cx.listener(move |view, _, window, cx| {
-                                view.choice = Some(review.clone());
-                                let link = link.clone();
-                                view.goal.update(cx, |s, cx| s.set_value(link, window, cx));
-                                view.generation += 1;
-                                view.refresh(cx);
-                                cx.notify();
-                            })),
-                    ),
-                )
-            })
-    }
-
     /// One of the run's actions as the footer offers it now, or `None` for one
     /// with no button.
     pub(super) fn action_button(
@@ -983,9 +706,16 @@ impl WorkflowsView {
         self.prepare_optimization_launcher(window, cx);
         if let Some(page) = &self.page {
             let remote = self.host.remote();
-            self.forms.entry(page.form_key()).or_insert_with(|| {
-                form::Form::new(&page.template, &self.workspace, remote, window, cx)
-            });
+            let folder = self.folder.clone();
+            self.forms
+                .entry(page.form_key())
+                .or_insert_with(|| form::Form::new(&page.template, folder, remote, window, cx));
+        }
+        self.show_example(window, cx);
+        if self.session.is_none() {
+            // The screen is as wide as the window, up to 52 rems.
+            let most = rems(52.).to_pixels(window.rem_size());
+            self.screen_width = Some(window.viewport_size().width.min(most));
         }
     }
 

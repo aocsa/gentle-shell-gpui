@@ -872,9 +872,21 @@ computer.
 
 - **New workflow** shows the same launcher as the Workflows screen, without
   **Edit template**: templates are edited on that screen, which asks before it
-  drops a draft. A picked template is marked at once and says it is loading;
+  drops a draft. A picked workflow is marked at once and says it is loading;
   **Start** waits for its page. It starts runs only in the workspace's folder; a launcher
-  naming another repository is refused with a note.
+  naming another repository is refused with a note. The tab opens with the
+  keyboard in the goal.
+- **The launcher** asks what you want to do and shows one card for each
+  workflow, the text-only ones last and quieter. Under them, the steps that will
+  happen, those that wait for you marked. Then the goal (with an example of what
+  the chosen workflow takes), the folder as one row with **Change**, what only
+  that workflow needs, and **Start**. `gentle_core::workflows::kinds` is the one
+  table of names, lines, icons and steps; a slug it does not know, or one whose
+  steps differ, shows the template's own name and steps. Tab leaves the text
+  boxes of the launcher, so the keyboard reaches every card and field.
+- **Plan to build** (Implementation) lists the finished Planning runs, whose
+  list is read as soon as Implementation is chosen; **Build this plan** shows
+  its plan as chosen at once.
 - **Resume workflow** lists the runs whose pinned repository root is the
   workspace folder (compared canonically). `runs.list` names no repository, so
   each listed run is read once with `runs.get`; one that can't be read is not

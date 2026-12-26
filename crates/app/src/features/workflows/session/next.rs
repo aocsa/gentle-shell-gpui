@@ -237,7 +237,7 @@ impl WorkflowsView {
         };
         match &prefill {
             Prefill::Build { plan, goal, .. } => {
-                self.implementation.plan_with(plan);
+                self.implementation.plan_with(plan, goal);
                 self.goal
                     .update(cx, |s, cx| s.set_value(goal.clone(), window, cx));
             }

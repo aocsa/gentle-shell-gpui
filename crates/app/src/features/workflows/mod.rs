@@ -6,7 +6,7 @@ use crate::platform::workflows::{
 use gentle_core::workflows::{
     Event, Revision, Snapshot, Summary, Template, default_run, names_parents, order_runs,
 };
-use gpui_kit::component::input::{InputEvent, TextareaState};
+use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 use gpui_kit::*;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
@@ -26,6 +26,7 @@ mod review;
 mod session;
 mod sidebar;
 mod standing;
+mod start;
 mod timing;
 mod view;
 
@@ -558,6 +559,14 @@ pub struct WorkflowsView {
     runs_shown: Option<(String, usize)>,
     editor: Option<editor::TemplateEditor>,
     goal: Entity<TextareaState>,
+    /// The folder a new run works in, whichever workflow is chosen.
+    folder: Entity<InputState>,
+    /// Its field and picker are asked for.
+    folder_open: bool,
+    /// How wide the Workflows screen is; a session measures its own pane.
+    screen_width: Option<Pixels>,
+    /// The keyboard went to the goal when the tab was opened.
+    landed: bool,
     artifacts: std::collections::BTreeMap<String, Entity<TextareaState>>,
     page: Option<Page>,
     choice: Option<Revision>,
@@ -593,6 +602,10 @@ impl WorkflowsView {
             }
         })
         .detach();
+        let start = gentle_core::workflows::literal(&workspace);
+        let folder = cx.new(|cx| InputState::new(window, cx).default_value(start));
+        cx.subscribe(&folder, |_, _, _: &InputEvent, cx| cx.notify())
+            .detach();
         let poll = cx.spawn(async move |this, cx| {
             while this.update(cx, |view, cx| view.tick(cx)).is_ok() {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
@@ -646,6 +659,10 @@ impl WorkflowsView {
             runs_shown: None,
             editor: None,
             goal,
+            folder,
+            folder_open: false,
+            screen_width: None,
+            landed: false,
             artifacts: Default::default(),
             page: None,
             choice: None,

@@ -11,6 +11,9 @@ mod fix_tests;
 pub mod implementation;
 #[cfg(test)]
 mod implementation_tests;
+pub mod kinds;
+#[cfg(test)]
+mod kinds_tests;
 mod local;
 #[cfg(test)]
 mod local_tests;

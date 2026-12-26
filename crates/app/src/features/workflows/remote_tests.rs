@@ -279,7 +279,7 @@ fn a_remote_launcher_starts_in_the_machines_folder(cx: &mut TestAppContext) {
     let local = here();
     let zeno = machine("me@zeno", vec![]);
     let (view, cx) = open(cx, "ssh://me@zeno", None, false);
-    assert!(cx.debug_bounds("workflow-repository").is_some());
+    assert!(cx.debug_bounds("workflow-folder").is_some());
     assert!(cx.debug_bounds("session-context").is_some());
     cx.update(|window, cx| {
         view.update(cx, |v, cx| {
