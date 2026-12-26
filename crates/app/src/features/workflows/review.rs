@@ -331,6 +331,10 @@ impl Review {
                 d.child(
                     div()
                         .id(SharedString::from(format!("pr-{key}")))
+                        .debug_selector({
+                            let selector = format!("pr-{key}-field");
+                            move || selector
+                        })
                         .aria_label(label)
                         .child(Textarea::new(f)),
                 )

@@ -46,6 +46,8 @@ struct Service {
     catalog: Value,
     /// What `review.coverage` answers.
     coverage: Value,
+    /// What `review.payload` answers instead of a bare one.
+    payload: Option<Value>,
     context: String,
     /// Takes fix rounds.
     fixes: bool,
@@ -65,6 +67,7 @@ fn serve(run: Value) -> Rc<RefCell<Service>> {
         catalog: json!({"reviewers":[{"key":"tests","label":"Reviewer: Tests",
             "focus":"Tests"}],"exclude":[],"withheld":[]}),
         coverage: json!({"items":[],"unaccounted":[],"withheld":[]}),
+        payload: None,
         context: "{\"files\":[]}".into(),
         fixes: false,
         reviews: false,
@@ -126,6 +129,7 @@ fn serve(run: Value) -> Rc<RefCell<Service>> {
                 #[cfg(not(unix))]
                 return Err(Error::Invalid);
             }
+            "review.payload" if s.payload.is_some() => s.payload.clone().unwrap(),
             "review.payload" => json!({"target":{"repo":"a/b","number":1},"viewer":"me",
                 "event":params["event"],"marker":"m","body":"m","hash":"h","comments":[]}),
             _ => return Err(Error::Invalid),
@@ -620,6 +624,78 @@ fn a_pull_request_review_is_previewed_and_posted_from_the_dock(cx: &mut TestAppC
     assert!(sent(&service).is_empty());
     decide(cx, "review.post");
     assert!(sent(&service).is_empty(), "posting is asked twice");
+    decide(cx, "review.post");
+    assert_eq!(
+        sent(&service),
+        one(
+            "review.post",
+            json!({"id":"a","seq":3,"event":"COMMENT","summary":"","hash":"h"})
+        )
+    );
+}
+
+#[gpui_kit::test]
+fn a_review_to_post_is_read_formatted_with_its_exact_text_one_press_away(cx: &mut TestAppContext) {
+    let service = serve(edit(local_review("review"), |run| {
+        run.as_object_mut().unwrap().remove("localReview");
+        run["run"]["template"]["repository"] = json!("pull-request");
+        run["pullRequest"] = json!({"repo":"a/b","number":1,"viewer":"me","ownPullRequest":true});
+    }));
+    let body = "<!-- gw:mark -->\n## Summary\n\nRetries **once**, in `upload`.  \n\n- one\n- two";
+    let comment = "Say **why** it stops at `1`.\n\n```suggestion\nretry(2)\n```";
+    service.borrow_mut().payload = Some(json!({"target":{"repo":"a/b","number":1},"viewer":"me",
+        "event":"COMMENT","marker":"gw:mark","body":body,"hash":"h","inline":[{"id":7}],
+        "comments":[{"path":"src/a.rs","line":12,"start_line":10,"side":"RIGHT","body":comment}]}));
+    let (_, cx) = open(cx);
+    click(cx, "COMMENT");
+    decide(cx, "review.payload");
+    // The summary and each comment are documents, under their place.
+    shown(
+        cx,
+        &[
+            "pr-payload",
+            "pr-post-body-doc-0",
+            "pr-post-0",
+            "pr-post-doc-0",
+        ],
+    );
+    let drawn = |cx: &mut VisualTestContext| {
+        crate::shared::copy::drawn::take();
+        cx.update(|window, _| window.refresh());
+        settle(cx);
+        crate::shared::copy::drawn::take()
+    };
+    let formatted = drawn(cx);
+    assert!(formatted.iter().any(|text| text.shown == "src/a.rs:10–12"));
+    assert!(!formatted.iter().any(|text| text.shown.contains("gw:mark")));
+    // A document's own Copy button holds it whole, which shows nothing.
+    let written = formatted
+        .iter()
+        .filter(|text| !text.path.ends_with(".copy"));
+    assert!(
+        !written
+            .map(|text| text.shown.as_ref())
+            .any(|shown| shown == body || shown == comment),
+        "the exact text waits for its press"
+    );
+    // One press on the switch's second choice.
+    let switch = cx.debug_bounds("publication-view").expect("the switch");
+    let exact = gpui_kit::point(switch.right() - px(12.), switch.center().y);
+    cx.simulate_click(exact, Modifiers::none());
+    settle(cx);
+    hidden(cx, &["pr-post-body-doc-0", "pr-post-doc-0"]);
+    let words = drawn(cx);
+    for whole in [body, comment] {
+        let found = words.iter().find(|text| text.shown == whole);
+        assert_eq!(found.map(|text| text.source.as_ref()), Some(whole));
+    }
+    assert!(
+        words
+            .iter()
+            .any(|text| text.shown == "#7 · src/a.rs:10–12 · RIGHT")
+    );
+    assert!(sent(&service).is_empty(), "reading sends nothing");
+    decide(cx, "review.post");
     decide(cx, "review.post");
     assert_eq!(
         sent(&service),

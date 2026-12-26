@@ -419,7 +419,7 @@ impl Snapshot {
         let phases = list(&i["phases"]);
         let at = i["phase"].as_u64().map(|at| at as usize);
         let phase = |n: usize, mark| Step {
-            label: Label::Name(literal(&read::plain_title(field(&phases[n], "title")))),
+            label: Label::Name(self.phase_name(n).unwrap_or_default()),
             mark,
         };
         if self.ended() {

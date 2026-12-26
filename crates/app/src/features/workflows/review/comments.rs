@@ -198,24 +198,58 @@ impl Review {
         }
         Some(("comments.edit", args))
     }
+    /// One of a comment's fields as a choice; it holds the value sent, as a
+    /// written one does.
+    fn choices(
+        &self,
+        key: &'static str,
+        label: &'static str,
+        options: &[(&'static str, &'static str)],
+        cx: &Cx,
+    ) -> Div {
+        let current = self.value(key, cx);
+        let each = options.iter().map(|&(value, said)| {
+            let pick = move |v: &mut WorkflowsView, w: &mut Window, cx: &mut Cx| {
+                v.drop_post();
+                if let Some(field) = v.pr.fields.get(key) {
+                    field.update(cx, |field, cx| field.set_value(value, w, cx));
+                }
+            };
+            button(cx, format!("pr-{key}-{value}"), text(cx, said), pick).selected(current == value)
+        });
+        let each: Vec<_> = each.collect();
+        v_flex()
+            .min_w_0()
+            .gap_1()
+            .child(copy::text(format!("pr-{key}-label"), text(cx, label)))
+            .child(h_flex().flex_wrap().gap_2().children(each))
+    }
     fn editor(&self, c: &Value, cx: &Cx) -> Div {
         let mut d = v_flex().gap_1().min_w_0().p_2().bg(ui::well());
         if c.is_null() {
-            for (key, label) in [
-                ("file", "workflows.prFile"),
-                ("line", "workflows.prLine"),
-                ("side", "workflows.side"),
-            ] {
+            for (key, label) in [("file", "workflows.prFile"), ("line", "workflows.prLine")] {
                 d = d.child(self.entry(key, text(cx, label)));
             }
+            let sides = [
+                ("RIGHT", "workflows.sideNew"),
+                ("LEFT", "workflows.sideOld"),
+            ];
+            d = d.child(self.choices("side", "workflows.side", &sides, cx));
         }
         for (key, label) in [
             ("title", "workflows.draftTitle"),
             ("body", "workflows.prBody"),
-            ("severity", "workflows.severity"),
         ] {
             d = d.child(self.entry(key, text(cx, label)));
         }
+        // The ones the service takes: a comment has one of them.
+        let severities = [
+            ("blocking", "workflows.severityBlocking"),
+            ("major", "workflows.severityMajor"),
+            ("minor", "workflows.severityMinor"),
+            ("nit", "workflows.severityNit"),
+        ];
+        d = d.child(self.choices("severity", "workflows.severity", &severities, cx));
         let current = conflict(c, &self.rows);
         if let Some(row) = current {
             let latest = row.clone();

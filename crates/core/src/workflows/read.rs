@@ -300,13 +300,59 @@ impl Snapshot {
         (!title.is_empty()).then(|| format!("#{number} {}", literal(&title)))
     }
 
-    /// The title a "Phase x of y" line says of phase `at`: none where the run
-    /// has only that phase and its title is the run's own.
-    pub fn phase_title(&self, at: usize) -> Option<String> {
+    /// The goal's first line, where phase `at` is the only one and its title
+    /// is how that line begins.
+    fn goal_behind(&self, at: usize) -> Option<String> {
         let phases = list(&self.implementation["phases"]);
-        let title = literal(&plain_title(field(phases.get(at)?, "title")));
-        let repeats = phases.len() == 1 && title == literal(&plain_title(&self.run.goal));
+        let title = field(phases.get(at)?, "title");
+        let line = self.run.goal.trim().lines().next().unwrap_or_default();
+        // The engine names the phase so, without control characters.
+        let line = line.replace(|c: char| c.is_control(), " ");
+        let begins = phases.len() == 1 && !title.is_empty() && line.starts_with(title);
+        begins.then_some(line)
+    }
+
+    /// The title a "Phase x of y" line says of phase `at`: none where it only
+    /// says the goal over it again.
+    pub fn phase_title(&self, at: usize) -> Option<String> {
+        let title = self.phase_name(at)?;
+        let repeats = self.goal_behind(at).is_some()
+            || list(&self.implementation["phases"]).len() == 1
+                && title == literal(&plain_title(&self.run.goal));
         (!title.is_empty() && !repeats).then_some(title)
+    }
+
+    /// Phase `at`'s title as a name. A build without a plan has one phase named
+    /// after its goal, cut wherever the engine's limit fell: that one is cut at
+    /// a word.
+    pub fn phase_name(&self, at: usize) -> Option<String> {
+        let phases = list(&self.implementation["phases"]);
+        let title = field(phases.get(at)?, "title");
+        let said = self.goal_behind(at).map(|line| at_a_word(&line, title));
+        let said = said.unwrap_or_else(|| title.to_owned());
+        Some(literal(&plain_title(&said)))
+    }
+}
+
+/// The engine's longest phase title, in the units JavaScript counts.
+const PHASE_TITLE: usize = 256;
+
+/// `title`, how `line` begins, with "…" after its last whole word where the
+/// engine cut it; all of `line` where there is no word to stop at.
+fn at_a_word(line: &str, title: &str) -> String {
+    let rest = &line[title.len()..];
+    // A character outside the basic plane takes the limit's last two units.
+    if rest.is_empty() || title.encode_utf16().count() < PHASE_TITLE - 1 {
+        return title.to_owned();
+    }
+    let whole = rest.starts_with(char::is_whitespace) || title.ends_with(char::is_whitespace);
+    let cut = match whole {
+        true => Some(title),
+        false => title.rsplit_once(char::is_whitespace).map(|(head, _)| head),
+    };
+    match cut.map(str::trim_end).filter(|cut| !cut.is_empty()) {
+        Some(cut) => format!("{cut}…"),
+        None => line.to_owned(),
     }
 }
 

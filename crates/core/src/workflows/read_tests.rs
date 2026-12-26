@@ -1,4 +1,5 @@
 use super::*;
+use crate::workflows::sidebar::Label;
 use serde_json::json;
 
 fn run(change: impl FnOnce(&mut serde_json::Value)) -> Snapshot {
@@ -332,4 +333,59 @@ fn the_result_of_agent_steps_is_what_the_last_review_read() {
         });
         assert!(!s.of_agent_steps(), "{kind}");
     }
+}
+
+#[test]
+fn the_only_phase_named_after_a_long_goal_is_never_cut_in_a_word() {
+    // As the engine names it: the goal's first line, cut at 256.
+    let goal = "Make every upload retry twice when the network drops. ".repeat(6);
+    let title: String = goal.chars().take(256).collect();
+    assert!(
+        !title.ends_with(' ') && goal.as_bytes()[256] != b' ',
+        "{title}"
+    );
+    let built = |goal: &str, titles: &[&str]| {
+        run(|run| {
+            run["run"]["goal"] = json!(goal);
+            run["run"]["status"] = json!("completed");
+            let phases: Vec<_> = titles.iter().map(|t| json!({"title":t})).collect();
+            run["implementation"] = json!({"status":"completed","phase":0,"phases":phases});
+        })
+    };
+    let names = |s: &Snapshot| -> Vec<String> {
+        let steps = s.steps(&[]).into_iter();
+        steps
+            .map(|step| match step.label {
+                Label::Name(name) => name,
+                Label::Key(key) => key.into(),
+            })
+            .collect()
+    };
+    let one = built(&format!("{goal}\n\nMore about it."), &[&title]);
+    // The line under the goal does not say it again.
+    assert_eq!(one.phase_title(0), None);
+    let [name] = names(&one).try_into().unwrap();
+    let cut = name.strip_suffix('…').expect(&name);
+    assert!(
+        goal.starts_with(cut) && goal[cut.len()..].starts_with([' ', '.']),
+        "{name}"
+    );
+    assert!(cut.len() > 240, "{name}");
+    // A title that is its own, or one of several phases, stays as it is.
+    assert_eq!(names(&built(&goal, &["Store"])), ["Store"]);
+    assert_eq!(
+        built(&goal, &["Store"]).phase_title(0).as_deref(),
+        Some("Store")
+    );
+    let two = built(&goal, &[&title, "More"]);
+    assert_eq!(names(&two)[0], title);
+    assert_eq!(two.phase_title(0).as_deref(), Some(title.as_str()));
+    // A short goal is its own name, whole.
+    assert_eq!(
+        names(&built("Faster find", &["Faster find"])),
+        ["Faster find"]
+    );
+    // Not cut inside a word, even where there is no other to keep.
+    let word = "x".repeat(300);
+    assert_eq!(names(&built(&word, &[&word[..256]])), [word.clone()]);
 }

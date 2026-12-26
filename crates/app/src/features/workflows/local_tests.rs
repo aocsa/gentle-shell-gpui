@@ -326,6 +326,59 @@ fn drafts_are_curated_and_finished_without_any_way_to_post(cx: &mut TestAppConte
     assert_eq!(sent(&service)[0].0, "review.choose");
 }
 
+/// Type into one of the comment form's fields.
+fn write(cx: &mut VisualTestContext, field: &'static str, text: &str) {
+    click(cx, field);
+    cx.simulate_input(text);
+    settle(cx);
+}
+
+#[gpui_kit::test]
+fn the_side_and_severity_of_your_own_comment_are_chosen(cx: &mut TestAppContext) {
+    let service = serve(vec![local("review", "waiting_approval")]);
+    let (view, cx) = open(cx);
+    let add = |cx: &mut VisualTestContext, chosen: &[&'static str]| {
+        poll(&view, cx);
+        click(cx, "pr-add");
+        // Chosen, not typed: there is no field to write them in.
+        shown(cx, &["pr-side-RIGHT", "pr-side-LEFT", "pr-severity-blocking", "pr-severity-major",
+            "pr-severity-minor", "pr-severity-nit"]);
+        hidden(cx, &["pr-side-field", "pr-severity-field"]);
+        write(cx, "pr-file-field", "src/app.py");
+        write(cx, "pr-line-field", "2");
+        write(cx, "pr-title-field", "Adds twice");
+        write(cx, "pr-body-field", "Say why");
+        for id in chosen {
+            click(cx, id);
+        }
+        click(cx, "pr-save");
+    };
+    let request = |severity: &str, side: &str| {
+        (
+            "comments.add".to_string(),
+            json!({"id":"a","revision":0,"comment":null,"title":"Adds twice","body":"Say why",
+                "severity":severity,"file":"src/app.py","line":2,"side":side}),
+        )
+    };
+    add(cx, &[]);
+    assert_eq!(sent(&service), [request("minor", "RIGHT")]);
+    add(cx, &["pr-side-LEFT", "pr-severity-blocking"]);
+    assert_eq!(sent(&service), [request("blocking", "LEFT")]);
+    add(cx, &["pr-severity-nit", "pr-side-LEFT", "pr-side-RIGHT"]);
+    assert_eq!(sent(&service), [request("nit", "RIGHT")]);
+    // A comment that is there keeps its severity unless another is chosen.
+    poll(&view, cx);
+    click(cx, "pr-edit-1");
+    hidden(cx, &["pr-side-RIGHT"]);
+    click(cx, "pr-save");
+    assert_eq!(sent(&service)[0].1["severity"], "major");
+    poll(&view, cx);
+    click(cx, "pr-edit-1");
+    click(cx, "pr-severity-minor");
+    click(cx, "pr-save");
+    assert_eq!(sent(&service)[0].1["severity"], "minor");
+}
+
 #[cfg(unix)]
 #[gpui_kit::test]
 fn the_comments_are_copied_and_saved_as_review_md(cx: &mut TestAppContext) {
