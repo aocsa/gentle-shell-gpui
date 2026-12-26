@@ -1285,8 +1285,7 @@ impl WorkflowsView {
             .map(|next| Request::new(next, json!({"id":run.id,"seq":run.seq})))
     }
 
-    /// The run and step of an accepted `runs.retry` of the run on screen. A
-    /// review goes on by its own rule.
+    /// The run and step of an accepted `runs.retry` of the run on screen.
     fn tried_again(
         &self,
         sent: &Request,
@@ -1295,7 +1294,7 @@ impl WorkflowsView {
         let run = answer.as_ref().ok()?;
         let shown = self.selected.as_deref() == Some(run.id.as_str())
             && sent.params["id"] == run.id.as_str();
-        let followed = sent.method == "runs.retry" && shown && !run.reviewing();
+        let followed = sent.method == "runs.retry" && shown;
         followed.then(|| (run.id.clone(), run.run.node.clone()))
     }
 

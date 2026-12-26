@@ -656,7 +656,11 @@ impl Snapshot {
             "paused" if self.reason.as_deref() == Some("operator pause") => {
                 actions.push("runs.resume");
             }
-            "paused" if self.held_agent().is_some() && self.spent_tries().is_none() => {
+            "paused"
+                if self.next_turns.is_none()
+                    && self.held_agent().is_some()
+                    && self.spent_tries().is_none() =>
+            {
                 actions.push("runs.retry");
             }
             "running" | "waiting_approval" | "paused" => {}
@@ -668,8 +672,8 @@ impl Snapshot {
         actions
     }
 
-    /// The agent step a run without `nextTurns` is held at, where `runs.retry`
-    /// takes it but for its tries.
+    /// The agent step a run is held at, where `runs.retry` takes it but for its
+    /// tries. With `nextTurns` its own rules offer that.
     fn held_agent(&self) -> Option<&Node> {
         let most = self.run.template.limits.transitions;
         let held = self.run.status == "paused"
@@ -677,7 +681,6 @@ impl Snapshot {
                 .reason
                 .as_deref()
                 .is_some_and(|r| r != "operator pause")
-            && self.next_turns.is_none()
             && self.attempt.is_none()
             && self.questions.is_empty()
             && most.is_none_or(|most| self.run.transitions < most);

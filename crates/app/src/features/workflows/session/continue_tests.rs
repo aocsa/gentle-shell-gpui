@@ -413,7 +413,7 @@ fn a_held_planning_step_goes_on_the_same_way(cx: &mut TestAppContext) {
 
 /// A review goes on by its own rule, which a retry here does not change.
 #[gpui_kit::test]
-fn a_retried_review_step_is_not_followed(cx: &mut TestAppContext) {
+fn a_retried_review_step_goes_on_too(cx: &mut TestAppContext) {
     let review = |run: Value| {
         edit(run, |run| {
             run["run"]["template"]["repository"] = json!("pull-request")
@@ -433,7 +433,35 @@ fn a_retried_review_step_is_not_followed(cx: &mut TestAppContext) {
         run["run"]["node"] = json!("research")
     });
     shows(&script, cx, passed);
-    assert_eq!(methods(&script), ["runs.retry"]);
+    assert_eq!(methods(&script), ["runs.retry", "runs.continue"]);
+}
+
+#[gpui_kit::test]
+fn a_plan_out_of_tries_says_so(cx: &mut TestAppContext) {
+    let spent = edit(
+        planning("agent", json!({"nextTurns":0,"reason":"timeout"})),
+        |run| {
+            run["run"]["status"] = json!("paused");
+            let node = run["run"]["node"].as_str().unwrap().to_owned();
+            let most = run["run"]["template"]["limits"]["maxAttemptsPerNode"].clone();
+            run["attempts"] = json!({ node: most });
+        },
+    );
+    let script = scripted(spent.clone(), spent);
+    let (_, cx) = open(cx);
+    hidden(cx, &["runs.retry"]);
+    crate::shared::copy::drawn::take();
+    cx.update(|window, _| window.refresh());
+    settle(cx);
+    let said: Vec<_> = crate::shared::copy::drawn::take()
+        .into_iter()
+        .map(|text| text.shown.to_string())
+        .collect();
+    assert!(
+        said.iter().any(|text| text.contains("has used its")),
+        "{said:?}"
+    );
+    assert!(methods(&script).is_empty());
 }
 
 #[gpui_kit::test]
