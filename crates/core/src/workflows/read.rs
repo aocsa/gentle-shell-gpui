@@ -194,6 +194,65 @@ pub fn is_pr_store(folder: &str) -> bool {
         })
 }
 
+/// Who the engine's question says gave up.
+#[derive(Debug, PartialEq)]
+pub enum Who<'a> {
+    Reviewer(&'a str),
+    Task(&'a str),
+    /// The agent that splits the work into tasks.
+    Breakdown,
+    Other,
+}
+
+/// An agent that gave no answer the engine could read, after all its tries.
+#[derive(Debug, PartialEq)]
+pub struct GaveUp<'a> {
+    pub who: Who<'a>,
+    pub times: u64,
+    pub why: &'a str,
+}
+
+/// Read `KEY did not finish N times: WHY`, also behind the words of a change
+/// that is held. Any other wording is none, and is shown as sent.
+pub fn gave_up(reason: &str) -> Option<GaveUp<'_>> {
+    let word = |text: &str| !text.is_empty() && !text.contains(char::is_whitespace);
+    let held = |head: &str| {
+        let id = head
+            .strip_prefix("change ")
+            .and_then(|h| h.strip_suffix(' '));
+        head.is_empty() || id.is_some_and(word)
+    };
+    let said = match reason.split_once("won but is not clean: ") {
+        Some((head, said)) if held(head) => said,
+        _ => reason,
+    };
+    let (key, rest) = said.split_once(" did not finish ")?;
+    let (times, why) = rest.split_once(" times: ")?;
+    let times = times.parse().ok()?;
+    if !word(key) || why.trim().is_empty() {
+        return None;
+    }
+    let task = |name| match name {
+        "breakdown" | "@breakdown" => Who::Breakdown,
+        name if str::starts_with(name, '@') => Who::Other,
+        name => Who::Task(name),
+    };
+    let who = match key.split_once(':') {
+        None => task(key),
+        Some((_, "")) => return None,
+        Some(("review", reviewer)) => Who::Reviewer(reviewer),
+        Some(("implement" | "write_tests" | "repair", name)) => task(name),
+        Some(_) => Who::Other,
+    };
+    Some(GaveUp { who, times, why })
+}
+
+/// Whether a change is held only because a review did not finish: nothing
+/// blocking is open.
+pub fn unfinished_review(reason: &str, findings: &Value) -> bool {
+    reason.contains("did not finish") && list(findings).is_empty()
+}
+
 impl Snapshot {
     /// The reviewers' findings of a build as (reviewer, its place among that
     /// reviewer's, finding): what must be fixed first, then the notes, each in

@@ -5,7 +5,7 @@ use super::super::findings;
 use super::super::session::{
     Choice, Look, Note, Reader, baselined, choice_card, choose_all, code, dragged,
 };
-use super::super::view::{copied_row, fill, left_behind, line};
+use super::super::view::{copied_row, fill, left_behind, line, plain_reason};
 use super::*;
 use crate::shared::copy;
 use gentle_core::transcript::NoticeLevel;
@@ -13,7 +13,7 @@ use gentle_core::workflows::optimization::{
     Direction, Machine, Standing, Verdict, bar_key, current_standing, difference, measured_on,
     number, timed, unknown_fields, verdict,
 };
-use gentle_core::workflows::read::plain_title;
+use gentle_core::workflows::read::{plain_title, unfinished_review};
 use gentle_core::workflows::sidebar::optimization_stage;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::Icon;
@@ -233,6 +233,14 @@ fn decision(
         Verdict::TooNoisy => ("noisy", "workflows.optNoisy", ui::muted()),
         Verdict::FailedChecks => ("checks", "workflows.optFailedChecks", ui::danger()),
         Verdict::NotBuilt => ("unbuilt", "workflows.optNotBuilt", ui::warning()),
+        // Held by a review that never answered: nobody objected.
+        Verdict::NotClean if unfinished_review(field(change, "reason"), &change["findings"]) => {
+            let key = match timed {
+                true => "workflows.optNotReviewed",
+                false => "workflows.optNotReviewedBetter",
+            };
+            ("notclean", key, ui::muted())
+        }
         Verdict::NotClean if !timed => ("notclean", "workflows.optNotCleanBetter", ui::muted()),
         Verdict::NotClean => ("notclean", "workflows.optNotClean", ui::muted()),
         Verdict::Uncounted if !timed => ("uncounted", "workflows.optBetterUncounted", ui::muted()),
@@ -1354,11 +1362,22 @@ impl WorkflowsView {
         change["kept"] = false.into();
         let metric = &o["metric"];
         let time = timed(field(metric, "unit"), field(metric, "better"));
+        let unclean = &current["unclean"];
+        let unfinished = unfinished_review(field(unclean, "reason"), &unclean["findings"]);
         let (tag, title, word) = match standing {
             Standing::Reviewing => (
                 "reviewing",
                 "workflows.optNowReviewing",
                 ("review", "workflows.optUnderReview"),
+            ),
+            Standing::Objected if unfinished => (
+                "unfinished",
+                if time {
+                    "workflows.optNowUnfinished"
+                } else {
+                    "workflows.optNowUnfinishedBetter"
+                },
+                ("unfinished", "workflows.optUnfinished"),
             ),
             Standing::Objected => (
                 "objected",
@@ -1511,7 +1530,10 @@ impl WorkflowsView {
                     "opt-question-title",
                     text(cx, "workflows.implQuestion"),
                 )))
-                .child(self.prose_or("opt-question", 0, &question.reason, cx));
+                .child({
+                    let reason = plain_reason(cx, s, &question.reason);
+                    self.prose_or("opt-question", 0, &reason, cx)
+                });
             if question.kind == "unclean" && self.session.is_none() {
                 asked = asked.child(self.opt_comment("workflows.optRetryHint", cx));
             }
@@ -1720,7 +1742,8 @@ impl WorkflowsView {
                 );
                 line("opt-asked-objections", said)
             } else {
-                div().child(self.prose_or("opt-asked", 0, &question.reason, cx))
+                let reason = plain_reason(cx, s, &question.reason);
+                div().child(self.prose_or("opt-asked", 0, &reason, cx))
             };
             said.push(
                 div()

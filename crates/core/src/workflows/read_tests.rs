@@ -222,3 +222,59 @@ fn a_model_is_named_without_its_provider() {
     assert_eq!(model_name("open/meta/llama"), "meta/llama");
     assert_eq!(model_name("claude-opus-5-5"), "claude-opus-5-5");
 }
+
+#[test]
+fn an_agent_that_gave_up_is_read_out_of_the_reason() {
+    let why = "Return valid JSON without duplicate keys";
+    for (reason, who) in [
+        (
+            "review:frugality did not finish 3 times: ",
+            Who::Reviewer("frugality"),
+        ),
+        (
+            "change p1 won but is not clean: review:race did not finish 3 times: ",
+            Who::Reviewer("race"),
+        ),
+        (
+            "won but is not clean: api did not finish 3 times: ",
+            Who::Task("api"),
+        ),
+        ("implement:api did not finish 3 times: ", Who::Task("api")),
+        ("write_tests:api did not finish 3 times: ", Who::Task("api")),
+        ("repair:api did not finish 3 times: ", Who::Task("api")),
+        ("breakdown did not finish 3 times: ", Who::Breakdown),
+        ("@breakdown did not finish 3 times: ", Who::Breakdown),
+        ("repair:@integration did not finish 3 times: ", Who::Other),
+        ("measure:now did not finish 3 times: ", Who::Other),
+    ] {
+        let said = format!("{reason}{why}");
+        let expected = GaveUp { who, times: 3, why };
+        assert_eq!(gave_up(&said), Some(expected), "{said}");
+    }
+    // Anything worded otherwise stays as it is.
+    for reason in [
+        "not clean after 5 review rounds",
+        "agent did not finish",
+        "the last agent did not finish 3 times: x",
+        "review:race did not finish 3 times",
+        "review:race did not finish many times: x",
+        "review:race did not finish 3 times: ",
+        "review: did not finish 3 times: x",
+        "it won but is not clean: review:race did not finish 3 times: x",
+        "",
+    ] {
+        assert_eq!(gave_up(reason), None, "{reason}");
+    }
+}
+
+#[test]
+fn a_review_is_unfinished_only_where_nothing_blocking_is_open() {
+    let reason = "won but is not clean: review:race did not finish 3 times: x";
+    assert!(unfinished_review(reason, &json!([])));
+    assert!(unfinished_review(reason, &Value::Null));
+    assert!(!unfinished_review(reason, &json!([{"reviewer":"race"}])));
+    assert!(!unfinished_review(
+        "won but is not clean: race: a: b",
+        &json!([])
+    ));
+}

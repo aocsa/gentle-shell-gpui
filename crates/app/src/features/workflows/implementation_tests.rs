@@ -447,6 +447,34 @@ fn retry_answers_the_question_shown_with_an_optional_comment(cx: &mut TestAppCon
 }
 
 #[gpui_kit::test]
+fn a_question_of_an_agent_that_gave_up_reads_in_plain_words(cx: &mut TestAppContext) {
+    let mut run = asking("q1", "attempts");
+    let i = &mut run["implementation"];
+    i["tasks"] = json!([{"id":"api","title":"Add the endpoint"}]);
+    i["question"]["reason"] = json!("write_tests:api did not finish 3 times: No tests ran");
+    let service = serve(vec![run.clone()]);
+    let (view, cx) = open(cx);
+    let said = |cx: &mut VisualTestContext| {
+        crate::shared::copy::drawn::take();
+        cx.update(|window, _| window.refresh());
+        settle(cx);
+        let texts = crate::shared::copy::drawn::take().into_iter();
+        texts.map(|text| text.shown.to_string()).collect::<Vec<_>>()
+    };
+    let drawn = said(cx);
+    let plain = "The agent for Add the endpoint gave no usable answer in 3 tries: No tests ran";
+    assert!(drawn.iter().any(|text| text == plain), "{drawn:?}");
+    assert!(!drawn.iter().any(|text| text.contains("did not finish")), "{drawn:?}");
+    // Worded otherwise, the reason stays as sent.
+    run["seq"] = json!(9);
+    run["implementation"]["question"]["reason"] = json!("api did not finish: No tests ran");
+    service.borrow_mut().runs[0] = run;
+    poll(&view, cx);
+    let drawn = said(cx);
+    assert!(drawn.iter().any(|text| text == "api did not finish: No tests ran"), "{drawn:?}");
+}
+
+#[gpui_kit::test]
 fn progress_shows_turns_tasks_output_findings_and_controls(cx: &mut TestAppContext) {
     let service = serve(vec![working()]);
     service.borrow_mut().records = vec![json!({"n":2,"kind":"turn","data":{}}), json!({"n":5,"kind":"turn","data":{}})];

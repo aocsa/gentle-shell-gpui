@@ -2,7 +2,7 @@
 use super::super::diff::mono;
 use super::super::findings;
 use super::super::session::Note;
-use super::super::view::{copied_row, fill, line};
+use super::super::view::{copied_row, fill, line, plain_reason};
 use super::*;
 use crate::shared::copy;
 use gentle_core::workflows::read::{automatic_check, is_litter, must_fix, plain_title};
@@ -239,7 +239,10 @@ impl WorkflowsView {
                     "impl-question-title",
                     text(cx, "workflows.implQuestion"),
                 )))
-                .child(self.prose_or("impl-question", 0, &question.reason, cx));
+                .child({
+                    let reason = plain_reason(cx, s, &question.reason);
+                    self.prose_or("impl-question", 0, &reason, cx)
+                });
             if question.kind != "service" && self.session.is_none() {
                 asked = asked.child(self.comment_box("workflows.implRetryHint", cx));
             }
@@ -1013,7 +1016,10 @@ impl WorkflowsView {
                     .when(note == Note::Inline, |d| {
                         d.max_h(rems(4.)).overflow_y_scroll()
                     })
-                    .child(self.prose_or("impl-asked", 0, &question.reason, cx))
+                    .child({
+                        let reason = plain_reason(cx, s, &question.reason);
+                        self.prose_or("impl-asked", 0, &reason, cx)
+                    })
                     .into_any_element(),
             );
             row = row.child(

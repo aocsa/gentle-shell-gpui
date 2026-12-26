@@ -974,6 +974,97 @@ fn going_on_without_it_is_asked_twice_and_keeps_nothing(cx: &mut TestAppContext)
     });
 }
 
+/// The words drawn inside `id`.
+fn worded(cx: &mut VisualTestContext, id: &'static str) -> String {
+    let at = bounds(cx, id);
+    crate::shared::copy::drawn::take();
+    cx.update(|window, _| window.refresh());
+    settle(cx);
+    let texts = crate::shared::copy::drawn::take().into_iter();
+    let inside = texts.filter(|text| at.contains(&text.bounds.center()));
+    let mut words: Vec<String> = inside.map(|text| text.shown.to_string()).collect();
+    words.dedup();
+    words.join("\n")
+}
+
+/// A win held because a reviewer gave no usable answer, and nothing else.
+fn unreviewed() -> Value {
+    let mut s = unclean();
+    let why = "won but is not clean: review:frugality did not finish 3 times: \
+               Return valid JSON without duplicate keys";
+    let o = &mut s["optimization"];
+    o["current"]["unclean"] = json!({"reason":why,"findings":[]});
+    o["question"]["reason"] = json!(format!("change p1 {why}"));
+    s
+}
+
+const PLAIN: &str = "The frugality reviewer gave no usable answer in 3 tries: \
+                     Return valid JSON without duplicate keys";
+
+#[cfg(unix)]
+#[gpui_kit::test]
+fn a_win_whose_review_did_not_finish_says_so_in_plain_words(cx: &mut TestAppContext) {
+    let service = serve(vec![unreviewed()]);
+    let (view, cx) = open(cx);
+    assert_eq!(
+        worded(cx, "opt-now-title-unfinished"),
+        "Faster, but its review is not finished"
+    );
+    assert_eq!(worded(cx, "opt-now-verdict-0-unfinished"), "Review not finished");
+    assert!(worded(cx, "opt-question").contains(PLAIN), "{}", worded(cx, "opt-question"));
+    assert_eq!(worded(cx, "opt-asked"), PLAIN);
+    assert_eq!(worded(cx, "opt-skip"), "Drop this change");
+    click(&view, cx, "opt-skip");
+    assert_eq!(worded(cx, "opt-skip-confirm"), "Confirm: drop this change");
+    assert!(sent(&service).is_empty());
+    click(&view, cx, "opt-skip-confirm");
+    assert_eq!(sent(&service), [("optimization.skip".to_string(), json!({"id":"o","question":"q7"}))]);
+}
+
+#[gpui_kit::test]
+fn a_change_dropped_unreviewed_or_objected_to_says_which(cx: &mut TestAppContext) {
+    let mut run = offered();
+    let mut unreviewed = change("p1", "won_not_clean", "passed", 100, 80, 20.);
+    unreviewed["reason"] = json!("won but is not clean: review:race did not finish 3 times: x");
+    unreviewed["findings"] = json!([]);
+    let mut objected = change("p2", "won_not_clean", "passed", 100, 80, 20.);
+    objected["reason"] = json!("won but is not clean: race: src/a: b; it did not finish");
+    objected["findings"] = json!([finding()]);
+    run["optimization"]["changes"] = json!([unreviewed, objected]);
+    let mut skipped = current("running", "build");
+    skipped["optimization"]["current"]["skipped"] = json!(true);
+    let service = serve(vec![run]);
+    let (view, cx) = open(cx);
+    assert_eq!(
+        worded(cx, "opt-verdict-0-notclean"),
+        "Faster, but not kept: its review did not finish"
+    );
+    assert_eq!(
+        worded(cx, "opt-verdict-1-notclean"),
+        "Faster, but not kept: reviewers still objected"
+    );
+    skipped["seq"] = json!(20);
+    service.borrow_mut().runs[0] = skipped;
+    poll(&view, cx);
+    assert_eq!(
+        worded(cx, "opt-now-title-skipped"),
+        "Measured, not kept: you dropped it"
+    );
+}
+
+/// The same words where the metric is not a time.
+#[gpui_kit::test]
+fn an_unfinished_review_of_a_better_number_is_not_called_faster(cx: &mut TestAppContext) {
+    let mut s = unreviewed();
+    s["optimization"]["metric"] = json!({"unit":"ops","better":"higher"});
+    serve(vec![s]);
+    let (_, cx) = open(cx);
+    assert_eq!(
+        worded(cx, "opt-now-title-unfinished"),
+        "Better, but its review is not finished"
+    );
+}
+
 #[gpui_kit::test]
 fn other_questions_take_no_comment_and_offer_no_skip(cx: &mut TestAppContext) {
     let mut s = current("asking", "build");

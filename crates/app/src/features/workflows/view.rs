@@ -6,7 +6,8 @@ mod run;
 use super::diff::mono;
 use super::session::{Note, copy_button};
 use crate::shared::{button::ActionButton, copy, language::text, ui};
-use gentle_core::workflows::{literal, optimization::leftovers};
+use gentle_core::workflows::read::{Who, gave_up, plain_title, reviewer_key};
+use gentle_core::workflows::{field, list, literal, optimization::leftovers};
 use gpui_kit::assets::IconName;
 use gpui_kit::base::ElementExt as _;
 use gpui_kit::component::scroll::ScrollableElement as _;
@@ -142,6 +143,51 @@ pub(super) fn fill(cx: &App, key: &'static str, values: &[(&str, String)]) -> St
     values
         .iter()
         .fold(text(cx, key), |out, (name, value)| out.replace(name, value))
+}
+
+/// A question's reason in plain words where the engine's say that an agent
+/// gave up; any other stays as sent.
+pub(super) fn plain_reason(cx: &App, s: &Snapshot, reason: &str) -> String {
+    let Some(found) = gave_up(reason) else {
+        return reason.to_owned();
+    };
+    let (key, name) = match found.who {
+        Who::Reviewer(reviewer) => {
+            let name = match reviewer_key(reviewer) {
+                Some(key) => inside(text(cx, key)),
+                None => literal(reviewer),
+            };
+            ("workflows.read.gaveUpReviewer", name)
+        }
+        Who::Task(id) => {
+            let tasks = list(&s.implementation["tasks"]);
+            let task = tasks.iter().find(|task| task["id"] == id);
+            let title = task.map_or("", |task| field(task, "title"));
+            let title = plain_title(title);
+            let name = if title.is_empty() { id } else { &title };
+            ("workflows.read.gaveUpTask", literal(name))
+        }
+        Who::Breakdown => ("workflows.read.gaveUpSplit", String::new()),
+        Who::Other => ("workflows.read.gaveUpAgent", String::new()),
+    };
+    let values = [
+        ("{name}", name),
+        ("{n}", found.times.to_string()),
+        ("{reason}", found.why.to_owned()),
+    ];
+    fill(cx, key, &values)
+}
+
+/// A catalog word as it reads inside a sentence: an initialism keeps its
+/// capitals.
+fn inside(word: String) -> String {
+    let mut rest = word.chars();
+    match (rest.next(), rest.clone().next()) {
+        (Some(first), Some(second)) if second.is_lowercase() => {
+            first.to_lowercase().chain(rest).collect()
+        }
+        _ => word,
+    }
 }
 
 /// A name and its value on a row, with its Copy button: the value may be shown
