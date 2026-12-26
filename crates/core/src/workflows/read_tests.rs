@@ -278,3 +278,58 @@ fn a_review_is_unfinished_only_where_nothing_blocking_is_open() {
         &json!([])
     ));
 }
+
+#[test]
+fn the_result_of_agent_steps_is_what_the_last_review_read() {
+    let text = |routes: &[&str], artifacts: &[&str]| {
+        let events: Vec<Event> = routes
+            .iter()
+            .enumerate()
+            .map(|(n, kind)| Event {
+                seq: n as u64 + 1,
+                kind: (*kind).into(),
+            })
+            .collect();
+        let s = run(|run| {
+            run["seq"] = json!(20);
+            run["attempts"] = json!({"write":1,"review":1});
+            for name in artifacts {
+                run["artifacts"][name] = json!("x");
+            }
+            run["run"]["template"] = json!({"entry":"write","limits":{"maxAttemptsPerNode":3},
+                "nodes":[
+                {"id":"write","type":"agent","output":"text","next":{"success":"review"}},
+                {"id":"review","type":"agent","input":"text","output":"notes",
+                    "next":{"success":"end"}},
+                {"id":"end","type":"terminal"}]});
+        });
+        assert!(s.of_agent_steps());
+        s.result(&events)
+            .map(|(result, by)| (result.to_owned(), by.map(str::to_owned)))
+    };
+    let found = |result: &str, by: Option<&str>| Some((result.into(), by.map(str::to_owned)));
+    let routes = ["success", "success"];
+    assert_eq!(
+        text(&routes, &["text", "notes"]),
+        found("text", Some("notes"))
+    );
+    // Only the first step ran: what it made.
+    assert_eq!(text(&routes[..1], &["text"]), found("text", None));
+    // No events yet: the last step the run says it tried.
+    assert_eq!(text(&[], &["text", "notes"]), found("text", Some("notes")));
+    assert_eq!(text(&routes, &[]), None);
+    // A run that plans, builds, measures or publishes is another kind.
+    for kind in [
+        "publish",
+        "fanout",
+        "implementation",
+        "optimization",
+        "review-gate",
+    ] {
+        let s = run(|run| {
+            run["run"]["template"]["nodes"] =
+                json!([{"id":"a","type":kind,"next":{"success":"end"}}]);
+        });
+        assert!(!s.of_agent_steps(), "{kind}");
+    }
+}

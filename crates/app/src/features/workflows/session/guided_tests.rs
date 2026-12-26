@@ -26,6 +26,8 @@ mod next;
 mod noted;
 #[path = "reading_tests.rs"]
 mod reading;
+#[path = "result_tests.rs"]
+mod result;
 #[path = "side_tests.rs"]
 mod side;
 #[path = "start_tests.rs"]

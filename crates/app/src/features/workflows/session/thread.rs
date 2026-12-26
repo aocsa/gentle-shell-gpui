@@ -72,6 +72,9 @@ pub(super) struct Layout<'a> {
     rest: Vec<&'a str>,
     /// The step an ended run's final outputs came from, when they lead.
     last: Option<&'a Node>,
+    /// Under the result of an ended run of agent steps, each folded: what
+    /// else it made, what was said of the result first.
+    after: Vec<&'a str>,
 }
 
 /// Whether the goal is one line, which the pane's title then already says.
@@ -342,6 +345,20 @@ impl WorkflowsView {
                 None => rest.push(name),
             }
         }
+        // An ended run of agent steps leads with what its last review read,
+        // whichever step made it.
+        let mut after = vec![];
+        let result = (s.ended() && s.of_agent_steps())
+            .then(|| s.result(events))
+            .flatten();
+        if let Some((result, review)) = result {
+            for step in &mut finished {
+                after.append(&mut step.outputs);
+            }
+            after.append(&mut rest);
+            current = after.extract_if(.., |name| *name == result).collect();
+            after.sort_by_key(|name| Some(*name) != review);
+        }
         // An ended run leads with what its last step made, where nothing else
         // would stand for its result.
         let mut last = None;
@@ -360,6 +377,7 @@ impl WorkflowsView {
             current,
             rest,
             last,
+            after,
         }
     }
 
@@ -389,6 +407,8 @@ impl WorkflowsView {
         };
         let (output, folds) = if let Some(output) = first(&layout.current, is) {
             (output, vec![])
+        } else if let Some(output) = first(&layout.after, is) {
+            (output, vec![(format!("after:{output}"), false)])
         } else if let Some(output) = first(&layout.rest, is) {
             let folds = if tucked(s, &layout) {
                 vec![
@@ -478,6 +498,16 @@ impl WorkflowsView {
                         let Some(session) = &mut view.session else {
                             return;
                         };
+                        // A step with nothing in it has only its padding: no
+                        // room is made under it, and nothing above is scrolled
+                        // away.
+                        if bounds.size.height <= window.rem_size() {
+                            if session.room.replace(px(0.)) != Some(px(0.)) {
+                                cx.notify();
+                                window.on_next_frame(|window, _| window.refresh());
+                            }
+                            return;
+                        }
                         // What the thread pads under the step counts too. With
                         // nothing above it, the step is at the top as it is.
                         let under = match preceded {
@@ -949,8 +979,13 @@ impl WorkflowsView {
                 cx,
             )
         });
+        let result = s.ended() && s.of_agent_steps();
         let heading = self
             .step_heading(s, cx)
+            .or_else(|| {
+                let leads = result && s.result(events).is_some();
+                leads.then(|| text(cx, "workflows.session.result"))
+            })
             .or_else(|| layout.last.map(|node| literal(&node.name())));
         let at = s.run.node.clone();
         let step = heading.clone().map(|name| {
@@ -981,6 +1016,33 @@ impl WorkflowsView {
             .children(step)
             .children(proposal)
             .children(self.outputs(s, heading.as_deref(), &layout.current, cx))
+            .children(layout.after.iter().map(|name| {
+                let named = result_name(&literal(name));
+                let line = Line {
+                    marked: false,
+                    name: named.clone(),
+                    end: None,
+                    open: None,
+                };
+                let body = || {
+                    let shown = self.outputs(s, Some(&named), &[*name], cx);
+                    v_flex().min_w_0().children(shown)
+                };
+                self.fold(&format!("after:{name}"), line, false, body, cx)
+            }))
+            // With nothing made, how it ended.
+            .children((result && self.artifacts.is_empty()).then(|| {
+                let key = match s.run.status.as_str() {
+                    "completed" => "workflows.session.endedEmpty",
+                    "failed" => "workflows.session.endedFailed",
+                    _ => "workflows.session.endedCancelled",
+                };
+                div()
+                    .debug_selector(|| "session-ended-words".into())
+                    .min_w_0()
+                    .text_color(ui::muted())
+                    .child(copy::text("ended", text(cx, key)))
+            }))
             .child(self.anchored("now", self.now_card(s, false, cx), cx));
         let thread = v_flex()
             .w_full()

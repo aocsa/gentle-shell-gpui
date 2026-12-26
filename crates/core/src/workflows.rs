@@ -250,6 +250,9 @@ pub struct Node {
     pub max: Value,
     #[serde(default, deserialize_with = "routes")]
     pub next: BTreeMap<String, String>,
+    /// The artifact an agent's step writes.
+    #[serde(default, deserialize_with = "optional_text")]
+    pub output: Option<String>,
 }
 
 fn optional_text<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
@@ -765,6 +768,48 @@ impl Snapshot {
         }
         done.remove(self.run.node.as_str());
         done
+    }
+
+    /// Whether every step of the run is an agent's or a person's: not one that
+    /// plans, builds, reviews a branch, measures or publishes.
+    pub fn of_agent_steps(&self) -> bool {
+        !self.run.template.planning
+            && self
+                .run
+                .template
+                .phases()
+                .all(|n| matches!(n.r#type.as_str(), "" | "agent" | "approval" | "loop"))
+    }
+
+    /// The result of such a run, and what was said of it: the input of the
+    /// last agent step that ran where it names an artifact, else what that
+    /// step made.
+    pub fn result(&self, events: &[Event]) -> Option<(&str, Option<&str>)> {
+        let agent = |node: &&Node| matches!(node.r#type.as_str(), "" | "agent");
+        let ran = self
+            .replay(events)
+            .filter_map(|(taken, _)| self.node(taken?.1))
+            .filter(agent)
+            .last()
+            // The events may not be read yet.
+            .or_else(|| {
+                let tried = |n: &&Node| self.attempts.get(&n.id).is_some_and(|&n| n > 0);
+                self.run
+                    .template
+                    .phases()
+                    .filter(agent)
+                    .filter(tried)
+                    .last()
+            })?;
+        let made = |name: &Option<String>| {
+            let found = self.artifacts.get_key_value(name.as_deref()?)?;
+            Some(found.0.as_str())
+        };
+        let output = made(&ran.output);
+        match made(&ran.input) {
+            Some(input) => Some((input, output)),
+            None => Some((output?, None)),
+        }
     }
 }
 
