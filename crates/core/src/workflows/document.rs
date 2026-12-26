@@ -1,6 +1,8 @@
 //! An agent's output shown as a document: which outputs are Markdown, their
 //! text made safe to render, and where a long one folds.
-use super::nesting::{MAX_BYTES, MAX_NESTING, deeper_than_the_limit, once, plainly_shallow, read};
+use super::nesting::{
+    MAX_BYTES, MAX_NESTING, Ready, deeper_than_the_limit, once, plainly_shallow, read,
+};
 use super::{literal, step_words};
 use crate::markdown::literal_html;
 use serde_json::Value;
@@ -94,8 +96,17 @@ fn marked(line: &str) -> bool {
 /// no deeper than [`MAX_NESTING`], whole or folded to its [`head`]. `None` for
 /// a text that cannot be made so, or not soon enough.
 pub fn markdown_literal(source: &str) -> Option<String> {
+    match markdown_ready(source) {
+        Ready::Text(text) => Some(text),
+        Ready::NotYet | Ready::AsWritten => None,
+    }
+}
+
+/// [`markdown_literal`], telling a text that is still being read, on a busy
+/// computer, from one that stays as written.
+pub fn markdown_ready(source: &str) -> Ready {
     if source.len() > MAX_BYTES {
-        return None;
+        return Ready::AsWritten;
     }
     // A mark of its encoding at the start is no part of the text.
     let clean = literal(source.trim_start_matches('\u{feff}'));
@@ -117,7 +128,7 @@ pub fn markdown_literal(source: &str) -> Option<String> {
     }
     out.push_str(rest);
     if plainly_shallow(&out) && !out.contains('<') {
-        return Some(out);
+        return Ready::Text(out);
     }
     once(out, prepared)
 }

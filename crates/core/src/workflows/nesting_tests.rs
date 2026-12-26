@@ -1,5 +1,6 @@
-use super::document::markdown_literal;
-use super::nesting::{MAX_BYTES, MAX_NESTING, nests_too_deep};
+use super::document::{markdown_literal, markdown_ready};
+use super::nesting::{MAX_BYTES, MAX_NESTING, Ready, nests_too_deep, within};
+use std::time::{Duration, Instant};
 
 /// Each way the parser recurses, `levels` deep.
 fn nested(levels: usize) -> Vec<(&'static str, String)> {
@@ -315,7 +316,58 @@ fn a_long_ordinary_plan_with_images_and_tags_is_a_document() {
         ```rust\nfn main() {}\n```\n\n";
     let plan = step.repeat(200 * 1024 / step.len());
     assert!(plan.len() > 190 * 1024);
-    assert!(markdown_literal(&plan).is_some());
+    // The tests beside this one can keep it waiting.
+    let ready = loop {
+        match markdown_ready(&plan) {
+            Ready::NotYet => std::thread::sleep(Duration::from_millis(50)),
+            ready => break ready,
+        }
+    };
+    assert!(matches!(ready, Ready::Text(_)));
+}
+
+/// On a busy computer an ordinary text can take longer than a person should
+/// wait. Nobody waits for it twice, and it is a document once it is read.
+#[test]
+fn a_text_read_late_is_a_document_when_asked_again() {
+    fn late(text: String) -> Option<String> {
+        std::thread::sleep(Duration::from_millis(400));
+        Some(text)
+    }
+    let ask = || {
+        let (patience, give_up) = (Duration::from_millis(50), Duration::from_secs(60));
+        within("read late".into(), late, patience, give_up)
+    };
+    assert_eq!(ask(), Ready::NotYet);
+    let again = Instant::now();
+    assert_eq!(ask(), Ready::NotYet);
+    assert!(again.elapsed() < Duration::from_millis(40));
+    let until = Instant::now() + Duration::from_secs(20);
+    let ready = loop {
+        match ask() {
+            Ready::NotYet if Instant::now() < until => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            ready => break ready,
+        }
+    };
+    assert_eq!(ready, Ready::Text("read late".into()));
+}
+
+#[test]
+fn a_text_never_read_in_time_is_given_up_for_good() {
+    fn stuck(text: String) -> Option<String> {
+        std::thread::sleep(Duration::from_secs(3));
+        Some(text)
+    }
+    let ask = || {
+        let short = Duration::from_millis(50);
+        within("never read".into(), stuck, short, short)
+    };
+    assert_eq!(ask(), Ready::AsWritten);
+    let again = Instant::now();
+    assert_eq!(ask(), Ready::AsWritten);
+    assert!(again.elapsed() < Duration::from_millis(40));
 }
 
 /// A text that takes longer than a document may is given up once: it is not

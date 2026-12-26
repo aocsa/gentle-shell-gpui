@@ -941,8 +941,10 @@ computer.
   does nothing. Before it is rendered, the text is parsed with the renderer's
   options on a thread of its own (`gentle_core::workflows::nesting`): what
   nests more than 32 levels deep (the view's parser overflows a worker's 512 KiB
-  stack from 108), is over 256 KiB, makes the parser panic or is not ready
-  within one second shows as written, and is not read again. The view is never
+  stack from 108), is over 256 KiB, makes the parser panic or is not read
+  within ten seconds shows as written, and is not read again. The window waits
+  one second at most, once: what a busy computer reads later shows as written
+  until it is ready, and as a document then. The view is never
   given a text that starts with the one it shows, which it would read only from
   its last block. Selected text copies.
   Past 200 lines or 16,000 bytes, **Show all** says how many lines are

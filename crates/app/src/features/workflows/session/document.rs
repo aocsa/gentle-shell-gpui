@@ -6,8 +6,9 @@ use super::super::view::fill;
 use super::*;
 use crate::features::browser::external;
 use crate::shared::{button::ActionButton, language::text, ui};
-use gentle_core::workflows::document::{head, is_markdown, link, markdown_literal};
+use gentle_core::workflows::document::{head, is_markdown, link, markdown_ready};
 use gentle_core::workflows::literal;
+use gentle_core::workflows::nesting::Ready;
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
 use gpui_kit::component::text::{TextView, TextViewStyle};
 use gpui_kit::component::{ActiveTheme as _, WindowExt as _, v_flex};
@@ -139,14 +140,20 @@ impl Reader {
             return made.clone();
         }
         // Ready only if it is safe to render, whole and folded.
-        let made = is_markdown(name, source)
-            .then(|| markdown_literal(source))
-            .flatten()
-            .map(|full| {
+        let ready = match is_markdown(name, source) {
+            true => markdown_ready(source),
+            false => Ready::AsWritten,
+        };
+        let made = match ready {
+            Ready::Text(full) => {
                 let head = head(&full).map(|(head, left)| (whole(head), left));
                 let full = whole(&full);
-                Rc::new(Made { full, head })
-            });
+                Some(Rc::new(Made { full, head }))
+            }
+            Ready::AsWritten => None,
+            // Asked for again when the view is next drawn.
+            Ready::NotYet => return None,
+        };
         self.made
             .borrow_mut()
             .insert(place.clone(), (source.to_owned(), made.clone()));

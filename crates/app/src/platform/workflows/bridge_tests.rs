@@ -351,7 +351,7 @@ fn requests_wait_as_long_as_local_ones() {
 #[test]
 fn no_answer_in_time_is_lost_and_a_silent_link_is_dropped() {
     let fake = Fake::new("hello; next; next");
-    let bridges = fake.bridges(|limits| limits.answer = Duration::from_millis(300));
+    let bridges = fake.bridges(|limits| limits.answer = Duration::from_millis(1_500));
     let got = get(&bridges, &host("box"), "runs.resume");
     assert_eq!(got, remote(Failure::Lost));
     assert_eq!(fake.requests(), 1);

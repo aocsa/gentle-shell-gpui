@@ -13,7 +13,7 @@ use std::collections::{HashMap, HashSet};
 use std::hash::{Hash as _, Hasher as _};
 use std::sync::mpsc::sync_channel;
 use std::sync::{Arc, Condvar, LazyLock, Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// The deepest text rendered as Markdown. On the 512 KiB stack of a dispatch
 /// worker, where the view parses a long text, the parser of gpui-base 1.0.0
@@ -30,8 +30,8 @@ pub const MAX_BYTES: usize = 256 * 1024;
 /// used: only what the parser touches is ever backed by memory.
 const STACK: usize = 256 << 20;
 
-/// All that a document's measuring may take while the person waits. The
-/// parser's time grows faster than a deep text does.
+/// How long the person waits for a document's measuring. The parser's time
+/// grows faster than a deep text does.
 const PATIENCE: Duration = Duration::from_secs(1);
 
 /// Whether `text` may nest past [`MAX_NESTING`], or holds an image, whose own
@@ -69,11 +69,23 @@ fn deep_thread(work: impl FnOnce() + Send + 'static) {
         .spawn(work);
 }
 
+/// A text that a busy computer takes this long to read is given up for good.
+const GIVE_UP: Duration = Duration::from_secs(10);
+
+/// What came of making a text safe to render.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Ready {
+    Text(String),
+    /// Still being read: it shows as written, and can be asked for again.
+    NotYet,
+    AsWritten,
+}
+
 /// One text being made ready, and what came of it.
-#[derive(Default)]
 struct Job {
     answer: Mutex<Option<Option<String>>>,
     done: Condvar,
+    started: Instant,
 }
 
 static RUNNING: LazyLock<Mutex<HashMap<String, Arc<Job>>>> = LazyLock::new(Default::default);
@@ -86,7 +98,6 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 /// Ends a job, also when its work panics or its thread never starts.
 struct Ending {
-    text: String,
     job: Arc<Job>,
     answer: Option<String>,
 }
@@ -95,26 +106,39 @@ impl Drop for Ending {
     fn drop(&mut self) {
         *lock(&self.job.answer) = Some(self.answer.take());
         self.job.done.notify_all();
-        lock(&RUNNING).remove(&self.text);
     }
 }
 
-/// What `work` makes of `text` on a deep stack, within [`PATIENCE`]. A text it
-/// refused or did not finish in time is never read again, and one still being
-/// read gets no second thread.
-pub(super) fn once(text: String, work: fn(String) -> Option<String>) -> Option<String> {
+/// What `work` makes of `text` on a deep stack. Only the first to ask waits,
+/// for [`PATIENCE`]; what is ready later is there for whoever asks again. A
+/// text it refused, or did not finish by [`GIVE_UP`], is never read again, and
+/// one still being read gets no second thread.
+pub(super) fn once(text: String, work: fn(String) -> Option<String>) -> Ready {
+    within(text, work, PATIENCE, GIVE_UP)
+}
+
+pub(super) fn within(
+    text: String,
+    work: fn(String) -> Option<String>,
+    patience: Duration,
+    give_up: Duration,
+) -> Ready {
     let mut hasher = DefaultHasher::new();
     text.hash(&mut hasher);
     let key = hasher.finish();
     if lock(&REFUSED).contains(&key) {
-        return None;
+        return Ready::AsWritten;
     }
     let (job, start) = {
         let mut running = lock(&RUNNING);
         match running.get(&text) {
             Some(job) => (job.clone(), false),
             None => {
-                let job = Arc::new(Job::default());
+                let job = Arc::new(Job {
+                    answer: Mutex::default(),
+                    done: Condvar::new(),
+                    started: Instant::now(),
+                });
                 running.insert(text.clone(), job.clone());
                 (job, true)
             }
@@ -122,28 +146,31 @@ pub(super) fn once(text: String, work: fn(String) -> Option<String>) -> Option<S
     };
     if start {
         let ending = Ending {
-            text: text.clone(),
             job: job.clone(),
             answer: None,
         };
+        let text = text.clone();
         deep_thread(move || {
             // It ends the job when it drops, after the work or in its panic.
             let mut ending = ending;
             ending.answer = work(text);
         });
     }
+    let patience = if start { patience } else { Duration::ZERO };
     let waited = job
         .done
-        .wait_timeout_while(lock(&job.answer), PATIENCE, |answer| answer.is_none());
-    let answer = waited
-        .unwrap_or_else(PoisonError::into_inner)
-        .0
-        .clone()
-        .flatten();
-    if answer.is_none() {
+        .wait_timeout_while(lock(&job.answer), patience, |answer| answer.is_none());
+    let answer = waited.unwrap_or_else(PoisonError::into_inner).0.clone();
+    let ready = match answer {
+        Some(Some(text)) => Ready::Text(text),
+        None if job.started.elapsed() < give_up => return Ready::NotYet,
+        _ => Ready::AsWritten,
+    };
+    if ready == Ready::AsWritten {
         lock(&REFUSED).insert(key);
     }
-    answer
+    lock(&RUNNING).remove(&text);
+    ready
 }
 
 /// The characters a level can start with. Each level takes one of them, but
