@@ -563,6 +563,19 @@ impl Snapshot {
         })
     }
 
+    /// An approval that can be sent back with a note. Where nothing else can
+    /// be approved there, the note is the person's choice.
+    pub fn takes_note(&self) -> bool {
+        self.current()
+            .is_some_and(|n| n.r#type == "approval" && n.next.contains_key("rework"))
+    }
+
+    /// Whether a reviewer that asks for changes leads to the current step.
+    pub fn changes_were_requested(&self) -> bool {
+        let mut nodes = self.run.template.nodes.iter();
+        nodes.any(|n| n.next.get("changes_requested") == Some(&self.run.node))
+    }
+
     pub fn actions(&self) -> Vec<&str> {
         // Only the optimization run that owns it may drive it.
         if self.builds_change() {

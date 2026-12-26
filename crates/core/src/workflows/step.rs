@@ -160,6 +160,10 @@ impl Snapshot {
             let notes = self.requires_note();
             return (Takes::Decision { notes }, turn());
         }
+        // Only sent back: the note says what to change.
+        if has("rework") && self.takes_note() && !self.requires_note() {
+            return (Takes::Note, turn());
+        }
         (Takes::Nothing, turn())
     }
 }

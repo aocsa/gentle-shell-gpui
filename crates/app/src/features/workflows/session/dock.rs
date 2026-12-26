@@ -100,7 +100,7 @@ impl Session {
 }
 
 impl WorkflowsView {
-    fn note(&self, s: &Snapshot) -> Note {
+    pub(in crate::features::workflows) fn note(&self, s: &Snapshot) -> Note {
         match &self.session {
             None => Note::Inline,
             Some(session) if session.noting.as_deref() == Some(&gate(s)) => Note::Open,
@@ -190,7 +190,7 @@ impl WorkflowsView {
         }
         let (field, _) = self.planning.fields.first()?;
         let help = text(cx, "workflows.session.noteHelp");
-        (open && s.requires_note()).then(|| {
+        (open && s.takes_note()).then(|| {
             v_flex()
                 .min_w_0()
                 .gap_1()
@@ -239,7 +239,7 @@ impl WorkflowsView {
             if s.opt_offer().is_some() {
                 return (ask("workflows.session.askAnother"), None);
             }
-            if s.requires_note() {
+            if s.takes_note() {
                 return (
                     ask("workflows.session.whatChanges"),
                     self.follows(s, "rework", cx),
@@ -370,7 +370,7 @@ impl WorkflowsView {
         let mut phases = s.run.template.phases();
         let agent =
             phases.any(|n| n.id == *next && matches!(n.r#type.as_str(), "agent" | "fanout"));
-        match agent && s.next_turns.is_some() {
+        match agent {
             true => Some(text(cx, goes)),
             false => leads(s, on, moves, ends, cx),
         }
@@ -482,17 +482,23 @@ impl WorkflowsView {
                 .into_iter()
                 .filter(|action| offered.contains(action))
                 .collect();
-            let writing = note == Note::Open && s.requires_note() && shown.contains(&"rework");
+            let writing = note == Note::Open && s.takes_note() && shown.contains(&"rework");
             if writing {
                 row = row.children(self.send_changes(s, cx).map(ActionButton::primary));
             }
             let mut main = !writing;
             for action in &shown {
+                if *action == "rework" && writing {
+                    continue;
+                }
+                // Where the note is optional, one press goes without it and
+                // another button writes it.
+                let optional = *action == "rework" && s.takes_note() && !s.requires_note();
                 let button = if *action == "rework" && s.requires_note() {
-                    if writing {
-                        continue;
-                    }
                     Some(self.note_opener(s, "workflows.rework", cx))
+                } else if optional && s.changes_were_requested() {
+                    let label = text(cx, "workflows.session.fixPoints");
+                    self.action_button(s, action, cx).map(|b| b.label(label))
                 } else if *action == "confirmed" {
                     let label = self.topics_label(cx);
                     self.action_button(s, action, cx).map(|b| b.label(label))
@@ -502,6 +508,9 @@ impl WorkflowsView {
                 if let Some(button) = button {
                     row = row.child(if main { button.primary() } else { button });
                     main = false;
+                }
+                if optional {
+                    row = row.child(self.note_opener(s, "workflows.session.addNote", cx));
                 }
             }
             if writing {

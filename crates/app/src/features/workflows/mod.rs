@@ -782,7 +782,7 @@ impl WorkflowsView {
             };
             return Some((what, self.optimization.comment.clone()?));
         }
-        let noted = s.run.status == "waiting_approval" && s.requires_note();
+        let noted = s.run.status == "waiting_approval" && s.takes_note();
         let (field, _) = self.planning.fields.first().filter(|_| noted)?;
         Some((about("rework"), field.clone()))
     }

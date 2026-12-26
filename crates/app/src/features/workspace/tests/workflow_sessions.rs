@@ -794,6 +794,157 @@ fn proposed_answers_can_be_edited_in_the_step_first(cx: &mut TestAppContext) {
     assert_eq!(sent.1["answers"], json!(["SQLite 3", "30 days"]));
 }
 
+/// A text run "a" of `root` whose reviewer asked for changes. Sent back, it
+/// works again.
+fn serve_reviewed(root: String) -> Asked {
+    let asked = Rc::new(RefCell::new(Vec::new()));
+    let seen = asked.clone();
+    let template = json!({"repository":"read","entry":"implement",
+        "limits":{"maxAttemptsPerNode":3},"nodes":[
+        {"id":"implement","type":"agent","next":{"success":"review"}},
+        {"id":"review","type":"agent",
+            "next":{"success":"end","changes_requested":"needs_attention"}},
+        {"id":"needs_attention","type":"approval","input":"review",
+            "next":{"rework":"implement","cancel":"end"}},
+        {"id":"end","type":"terminal"}]});
+    let run = json!({"id":"a","seq":3,"attempts":{},"artifacts":{"review":"Name the file."},
+        "run":{"goal":"Goal a","status":"waiting_approval","node":"needs_attention",
+            "template":template,"repository":{"root":root,"head":"base1","branch":"main"}}});
+    let run = Rc::new(RefCell::new(run));
+    fake::set(move |method: &str, params: &Value| {
+        if params["key"].is_string() {
+            let mut said = params.clone();
+            said.as_object_mut().unwrap().remove("key");
+            seen.borrow_mut().push((method.to_owned(), said));
+            let mut run = run.borrow_mut();
+            run["seq"] = json!(run["seq"].as_u64().unwrap() + 1);
+            run["run"]["status"] = json!("running");
+            run["run"]["node"] = json!("implement");
+            return Ok(run.clone());
+        }
+        Ok(match method {
+            "templates.catalog" => json!([]),
+            "templates.get" => template.clone(),
+            "runs.list" => json!([{"id":"a","goal":"Goal a","status":"waiting_approval"}]),
+            "runs.get" => run.borrow().clone(),
+            "runs.events" => json!([]),
+            _ => return Err(Error::Invalid),
+        })
+    });
+    asked
+}
+
+/// The words drawn inside `id`.
+fn worded(cx: &mut VisualTestContext, id: &'static str) -> Vec<String> {
+    let at = cx
+        .debug_bounds(id)
+        .unwrap_or_else(|| panic!("missing {id}"));
+    crate::shared::copy::drawn::take();
+    cx.update(|window, _| window.refresh());
+    settle(cx);
+    let mut words: Vec<String> = crate::shared::copy::drawn::take()
+        .into_iter()
+        .filter(|text| at.contains(&text.bounds.center()))
+        .map(|text| text.shown.to_string())
+        .collect();
+    words.dedup();
+    words
+}
+
+#[gpui_kit::test]
+fn a_note_the_chat_proposes_for_a_reviewed_text_is_sent_once(cx: &mut TestAppContext) {
+    let (workspace, mut cx, root) = open(cx);
+    cx.simulate_resize(size(px(1800.), px(1400.)));
+    let asked = serve_reviewed(root.to_string_lossy().into_owned());
+    let workflow = workflow_tab(&workspace, &root, None, &mut cx);
+    press(&mut cx, "suggest-0");
+    let [(_, chat)] = chats(&workspace, workflow, &cx).try_into().ok().unwrap();
+    let said = taken(&chat, &mut cx);
+    assert!(
+        said.starts_with("Read the review and the text. What should the next version change?"),
+        "{said}"
+    );
+    let step = said.split("\"step\":\"").nth(1).unwrap();
+    let step = step.split('"').next().unwrap();
+    let reply = format!("```run-answer\n{{\"step\":\"{step}\",\"note\":\"Name the file\"}}\n```");
+    replies(&chat, &reply, &mut cx);
+    assert_eq!(worded(&mut cx, "proposal-send"), ["Request these changes"]);
+    assert!(asked.borrow().is_empty(), "an agent's words send nothing");
+    // Editing opens the step's own note box with the text, and sends nothing.
+    press(&mut cx, "proposal-edit");
+    assert!(cx.debug_bounds("workflow-note").is_some());
+    cx.simulate_keystrokes("end");
+    cx.simulate_input(" first");
+    settle(&mut cx);
+    assert!(asked.borrow().is_empty(), "editing sends nothing");
+    press(&mut cx, "session-back");
+    // The card sends its own note, with the box closed.
+    press(&mut cx, "proposal-send");
+    let sent = asked.borrow().clone();
+    assert_eq!(
+        sent[0],
+        (
+            "approvals.respond".to_owned(),
+            json!({"id":"a","seq":3,"decision":"rework","note":"Name the file"})
+        )
+    );
+    let methods: Vec<_> = sent.iter().map(|(method, _)| method.as_str()).collect();
+    assert_eq!(methods, ["approvals.respond", "runs.continue"]);
+    assert!(cx.debug_bounds("proposal-send").is_none());
+}
+
+/// A text run "a" of `root` that waits at its gate, with these routes.
+fn serve_gate(root: String, next: Value) {
+    let template = json!({"repository":"read","entry":"draft",
+        "limits":{"maxAttemptsPerNode":3},"nodes":[
+        {"id":"draft","type":"agent","next":{"success":"gate"}},
+        {"id":"gate","type":"approval","input":"plan","next":next},
+        {"id":"end","type":"terminal"}]});
+    let run = json!({"id":"a","seq":3,"attempts":{},"artifacts":{"plan":"Draft"},
+        "run":{"goal":"Goal a","status":"waiting_approval","node":"gate",
+            "template":template,"repository":{"root":root,"head":"base1","branch":"main"}}});
+    fake::set(move |method: &str, _: &Value| {
+        Ok(match method {
+            "templates.catalog" => json!([]),
+            "templates.get" => template.clone(),
+            "runs.list" => json!([{"id":"a","goal":"Goal a","status":"waiting_approval"}]),
+            "runs.get" => run.clone(),
+            "runs.events" => json!([]),
+            _ => return Err(Error::Invalid),
+        })
+    });
+}
+
+fn asks_if_good_enough(cx: &mut TestAppContext, next: Value, message: &str) {
+    let (workspace, mut cx, root) = open(cx);
+    cx.simulate_resize(size(px(1800.), px(1400.)));
+    serve_gate(root.to_string_lossy().into_owned(), next);
+    let workflow = workflow_tab(&workspace, &root, None, &mut cx);
+    press(&mut cx, "suggest-0");
+    let [(_, chat)] = chats(&workspace, workflow, &cx).try_into().ok().unwrap();
+    let said = taken(&chat, &mut cx);
+    assert_eq!(said.split("\n\n---\n").next(), Some(message), "{said}");
+}
+
+#[gpui_kit::test]
+fn a_gate_that_takes_a_note_is_asked_for_one(cx: &mut TestAppContext) {
+    asks_if_good_enough(
+        cx,
+        json!({"approved":"end","rework":"draft","rejected":"end"}),
+        "Is this good enough for the goal? Say what you would change, and propose the \
+         note to send.",
+    );
+}
+
+#[gpui_kit::test]
+fn a_gate_that_takes_no_note_is_not_asked_for_one(cx: &mut TestAppContext) {
+    asks_if_good_enough(
+        cx,
+        json!({"approved":"end","rejected":"end"}),
+        "Is this good enough for the goal? Say what is wrong or missing, if anything.",
+    );
+}
+
 /// The next `open` the played machine hears.
 #[cfg(unix)]
 fn next_open(cx: &mut VisualTestContext, incoming: &async_channel::Receiver<Value>) -> Value {

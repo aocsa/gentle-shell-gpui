@@ -290,7 +290,7 @@ fn a_request_for_changes_is_asked_in_the_words_of_its_button(cx: &mut TestAppCon
         asked(&view, cx, gate()),
         (
             "What should change?".to_owned(),
-            Some("Sending your note moves the run to Draft.".to_owned())
+            Some("Sending your note continues the run until it needs you.".to_owned())
         )
     );
     // One line of help over the field, and the other answers stay.

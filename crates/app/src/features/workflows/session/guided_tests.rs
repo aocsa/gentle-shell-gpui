@@ -22,6 +22,8 @@ mod missing;
 mod new;
 #[path = "next_tests.rs"]
 mod next;
+#[path = "note_tests.rs"]
+mod noted;
 #[path = "reading_tests.rs"]
 mod reading;
 #[path = "side_tests.rs"]
@@ -1033,10 +1035,19 @@ fn the_dock_says_what_an_answer_does_only_where_the_run_does(cx: &mut TestAppCon
         let got = asked(&view, cx, run);
         assert_eq!((got.0.as_str(), got.1.as_deref()), (ask, does));
     };
+    // Every run goes on by itself to an agent; only another step is named.
     says(
         gate(),
         "Do you approve this?",
-        Some("Approving moves the run to Ship."),
+        Some("Approving continues the run until it needs you."),
+    );
+    says(
+        edit(gate(), |run| {
+            run["run"]["template"]["nodes"][2] = json!({"id":"ship","type":"approval",
+                "label":"Sign","next":{"approved":"end"}});
+        }),
+        "Do you approve this?",
+        Some("Approving moves the run to Sign."),
     );
     says(
         edit(gate(), |run| {

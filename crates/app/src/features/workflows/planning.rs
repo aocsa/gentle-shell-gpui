@@ -99,7 +99,7 @@ impl Planning {
                     item["complexity"] == "complex",
                 ));
             }
-        } else if s.requires_note() && s.actions().contains(&"rework") {
+        } else if s.takes_note() && s.actions().contains(&"rework") {
             self.fields.push((input(String::new(), window, cx), false));
         }
         self.proposed = proposed;
@@ -154,12 +154,14 @@ impl Planning {
                 });
                 params["items"] = Value::Array(items.collect());
             }
-            "rework" if s.requires_note() => {
+            "rework" if s.takes_note() => {
                 let note = values();
-                if !complete(&note, 1) {
+                let empty = note.iter().all(|note| note.trim().is_empty());
+                if complete(&note, 1) {
+                    params["note"] = json!(note[0]);
+                } else if s.requires_note() || !empty {
                     return None;
                 }
-                params["note"] = json!(note[0]);
             }
             _ => {}
         }
@@ -194,8 +196,10 @@ impl Planning {
                 )
             } else if let Some(q) = s.questions.get(i) {
                 ("workflow-answer", literal(q))
-            } else {
+            } else if s.requires_note() {
                 ("workflow-note", text(cx, "workflows.note"))
+            } else {
+                ("workflow-note", text(cx, "workflows.session.whatChanges"))
             };
             let entry = div()
                 .id((selector, i))

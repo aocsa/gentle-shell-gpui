@@ -699,13 +699,21 @@ impl WorkflowsView {
                 ("workflows.suggest.risks", "workflows.suggest.risksSays"),
                 ("workflows.suggest.smaller", "workflows.suggest.smallerSays"),
             ],
-            Takes::Decision { .. } => &[("workflows.suggest.text", "workflows.suggest.textSays")],
+            Takes::Decision { notes: true } => {
+                &[("workflows.suggest.text", "workflows.suggest.textSays")]
+            }
+            Takes::Decision { .. } => {
+                &[("workflows.suggest.text", "workflows.suggest.textOnlySays")]
+            }
             Takes::Note if s.offer().is_some() => &[
                 ("workflows.suggest.change", "workflows.suggest.changeSays"),
                 ("workflows.suggest.look", "workflows.suggest.lookSays"),
             ],
             Takes::Note if s.opt_offer().is_some() => {
                 &[("workflows.suggest.numbers", "workflows.suggest.numbersSays")]
+            }
+            Takes::Note if s.takes_note() && !s.requires_note() => {
+                &[("workflows.suggest.next", "workflows.suggest.nextSays")]
             }
             Takes::Note => &[("workflows.suggest.stopped", "workflows.suggest.stoppedSays")],
             Takes::Pick => &[("workflows.suggest.first", "workflows.suggest.firstSays")],

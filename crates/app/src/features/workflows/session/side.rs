@@ -498,7 +498,7 @@ impl WorkflowsView {
                 .filter(|_| opens || unclean)
                 .map(|input| (input, opens));
         }
-        (s.requires_note() && s.actions().contains(&"rework"))
+        (s.takes_note() && s.actions().contains(&"rework"))
             .then(|| self.planning.fields.first())
             .flatten()
             .map(|(input, _)| (input.clone(), true))

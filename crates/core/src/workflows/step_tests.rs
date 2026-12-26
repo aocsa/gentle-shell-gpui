@@ -107,6 +107,35 @@ fn a_text_to_publish_can_be_sent_back_where_the_service_takes_it() {
     assert_eq!(takes(&old), Some(Takes::Nothing));
 }
 
+/// The gate of a text whose reviewer asked for changes.
+fn reviewed() -> Snapshot {
+    let next = json!({"rework":"implement","cancel":"cancelled"});
+    at(
+        json!({"id":"needs_attention","type":"approval","next":next}),
+        |v| {
+            v["run"]["template"]["planning"] = json!(false);
+            v["run"]["template"]["nodes"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"id":"review","type":"agent",
+                    "next":{"success":"end","changes_requested":"needs_attention"}}));
+        },
+    )
+}
+
+#[test]
+fn a_reviewed_text_takes_a_note_it_does_not_require() {
+    let s = reviewed();
+    assert_eq!(takes(&s), Some(Takes::Note));
+    assert!(s.takes_note() && !s.requires_note());
+    assert!(s.changes_were_requested());
+    let guide = s.waiting_step().unwrap().guide();
+    assert!(guide.contains("\"note\""), "{guide}");
+    // Where a note is required it is taken too, and no reviewer led here.
+    assert!(plan(|_| {}).takes_note() && !plan(|_| {}).changes_were_requested());
+    assert!(!publishing(false, "a").takes_note());
+}
+
 #[test]
 fn a_step_is_the_same_until_it_is_another_one() {
     let first = id(&asked(json!(["Why?"])));

@@ -20,7 +20,7 @@ pub(super) struct Shown {
     id: String,
     seq: u64,
     action: String,
-    params: Option<Value>,
+    pub(super) params: Option<Value>,
     ticket: Option<Ticket>,
     /// The publication preview was read: this press confirms.
     publishing: bool,
@@ -320,11 +320,22 @@ impl WorkflowsView {
 
     /// What pressing `action` would do, as the run stands now.
     pub(super) fn shown_action(&self, s: &Snapshot, action: &str, cx: &App) -> Shown {
+        let optional = action == "rework" && s.takes_note() && !s.requires_note();
+        let params = match optional.then(|| self.note(s)) {
+            // One press sends no note: a draft stays behind "Add a note".
+            Some(Note::Closed) => Some(json!({"id":s.id,"seq":s.seq})),
+            // The note box sends what is written in it.
+            Some(Note::Open) => self
+                .planning
+                .params(s, action, cx)
+                .filter(|params| params["note"].is_string()),
+            _ => self.planning.params(s, action, cx),
+        };
         Shown {
             id: s.id.clone(),
             seq: s.seq,
             action: action.to_owned(),
-            params: self.planning.params(s, action, cx),
+            params,
             ticket: s.ticket(),
             publishing: action == "publish" && self.pending.is_some(),
             confirming: self

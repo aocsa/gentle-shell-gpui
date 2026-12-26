@@ -342,6 +342,11 @@ impl WorkflowsView {
                 send: Some((say("workflows.ask.approve"), true)),
                 ..Default::default()
             },
+            Takes::Note if noted() && s.takes_note() && !s.requires_note() => Offer {
+                send: Some((say("workflows.ask.sendChanges"), true)),
+                edit: Some("workflows.ask.edit"),
+                why: None,
+            },
             Takes::Decision { notes: true } if noted() => Offer {
                 send: Some((say("workflows.ask.sendChanges"), true)),
                 edit: Some("workflows.ask.edit"),
@@ -456,13 +461,13 @@ impl WorkflowsView {
     /// Whether the note of this step sits behind a button of the dock.
     fn note_opens(&self, s: &Snapshot) -> bool {
         let read = |ticket: Option<Ticket>| ticket.is_some() && self.pending == ticket;
-        s.requires_note() || s.pick_list().is_some() || read(s.offer()) || read(s.opt_offer())
+        s.takes_note() || s.pick_list().is_some() || read(s.offer()) || read(s.opt_offer())
     }
 
     /// Where the note of the step on screen is written.
     fn note_of_run(&self) -> Option<Entity<gpui_kit::component::input::TextareaState>> {
         let (s, _) = self.on_screen()?;
-        if s.requires_note() {
+        if s.takes_note() {
             return self.planning.fields.first().map(|(field, _)| field.clone());
         }
         match s.implementation.is_null() {
@@ -525,10 +530,10 @@ impl WorkflowsView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let publishes = self.on_screen().is_some_and(|(s, _)| s.requires_note());
+        let sends_back = self.on_screen().is_some_and(|(s, _)| s.takes_note());
         let action = match step.takes {
-            // A text to publish goes back like any other.
-            Takes::Note if publishes => Some("rework"),
+            // A text to publish, or one a reviewer read, goes back like any other.
+            Takes::Note if sends_back => Some("rework"),
             Takes::Answers(_) => Some("answers.submit"),
             Takes::Topics(_) => Some("confirmed"),
             Takes::Decision { .. } if found.approve => Some("approved"),
@@ -538,7 +543,14 @@ impl WorkflowsView {
         if let Some(action) = action {
             let shown = self.on_screen().map(|(s, _)| {
                 let offered = s.actions().contains(&action);
-                offered.then(|| self.shown_action(s, action, cx))
+                offered.then(|| {
+                    let mut shown = self.shown_action(s, action, cx);
+                    // The card sends its note with the note box closed too.
+                    if step.takes == Takes::Note {
+                        shown.params = self.planning.params(s, action, cx);
+                    }
+                    shown
+                })
             });
             let Some(shown) = shown.flatten().filter(|shown| shown.ready()) else {
                 return false;
