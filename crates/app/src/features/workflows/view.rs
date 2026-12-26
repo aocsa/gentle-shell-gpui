@@ -880,7 +880,7 @@ impl WorkflowsView {
                     .child(
                         copy::text(
                             format!("run-goal-{}", run.id),
-                            literal(gentle_core::workflows::next::title_line(&run.goal)),
+                            literal(&gentle_core::workflows::read::plain_title(&run.goal)),
                         )
                         .copies(copy::of(literal(&run.goal)))
                         .all(Some(whole.clone()))

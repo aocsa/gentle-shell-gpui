@@ -419,7 +419,7 @@ impl Snapshot {
         let phases = list(&i["phases"]);
         let at = i["phase"].as_u64().map(|at| at as usize);
         let phase = |n: usize, mark| Step {
-            label: Label::Name(literal(field(&phases[n], "title"))),
+            label: Label::Name(literal(&read::plain_title(field(&phases[n], "title")))),
             mark,
         };
         if self.ended() {
@@ -485,7 +485,7 @@ impl Snapshot {
             && !phases.is_empty()
         {
             steps.push(match phases.get(phase as usize + 1) {
-                Some(next) => Label::Name(literal(field(next, "title"))),
+                Some(next) => Label::Name(literal(&read::plain_title(field(next, "title")))),
                 None => Label::Key("workflows.session.nextBranch"),
             });
         }

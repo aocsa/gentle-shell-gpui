@@ -169,14 +169,18 @@ impl WorkflowsView {
             let i = &s.implementation;
             let phases = list(&i["phases"]);
             if let Some(at) = i["phase"].as_u64()
-                && let Some(phase) = phases.get(at as usize)
+                && (at as usize) < phases.len()
             {
                 let position = [
                     ("{x}", (at + 1).to_string()),
                     ("{y}", phases.len().to_string()),
                 ];
                 let position = fill(cx, "workflows.implPhase", &position);
-                rows.push(format!("{position}: {}", literal(field(phase, "title"))).into());
+                let row = match s.phase_title(at as usize) {
+                    Some(title) => format!("{position}: {title}"),
+                    None => position,
+                };
+                rows.push(row.into());
             }
         }
         rows.extend(s.steps(events).into_iter().map(|step| Row {

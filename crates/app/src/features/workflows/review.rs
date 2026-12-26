@@ -408,7 +408,10 @@ impl WorkflowsView {
                 ));
             }
             d = d.child(row);
-            if self.pr.expanded || list(&p["incomplete"]).is_empty() && p["mergeBase"].is_string() {
+            // A session's Run details say a starting commit that was confirmed.
+            let told = self.session.is_some() && p["mergeBaseConfirmed"] == true;
+            let whole = list(&p["incomplete"]).is_empty() && p["mergeBase"].is_string();
+            if self.pr.expanded || whole && !told {
                 let base = format!(
                     "{}: {} · {}",
                     text(cx, "workflows.baseConfirmed"),

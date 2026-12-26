@@ -5482,5 +5482,6 @@
   "workflows.checksOn": "Ejecutar las comprobaciones en",
   "workflows.checksOnNote": "La preparación y las comprobaciones se ejecutan allí, sobre una copia privada del commit que se borra después, con el acceso de tu usuario.",
   "workflows.checksOnInvalid": "Escribe un alias de host SSH, sin usuario ni opciones.",
-  "workflows.checksOnUsed": "La preparación y las comprobaciones se ejecutan en el host SSH {host}."
+  "workflows.checksOnUsed": "La preparación y las comprobaciones se ejecutan en el host SSH {host}.",
+  "workflows.read.pullRequest": "Pull request"
 }

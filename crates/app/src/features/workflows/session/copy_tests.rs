@@ -17,7 +17,7 @@ fn clear(cx: &mut VisualTestContext) {
     cx.update(|_, cx| cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(NOTHING.into())));
 }
 
-fn clipboard(cx: &mut VisualTestContext) -> String {
+pub(super) fn clipboard(cx: &mut VisualTestContext) -> String {
     cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()))
         .unwrap_or_default()
 }
@@ -29,7 +29,7 @@ fn frame(cx: &mut VisualTestContext) {
     });
 }
 
-fn bounds(cx: &mut VisualTestContext, id: &str) -> Bounds<Pixels> {
+pub(super) fn bounds(cx: &mut VisualTestContext, id: &str) -> Bounds<Pixels> {
     let id: &'static str = String::leak(id.to_owned());
     cx.debug_bounds(id)
         .unwrap_or_else(|| panic!("missing {id}"))
@@ -58,7 +58,7 @@ fn press_copy(cx: &mut VisualTestContext) -> String {
 }
 
 /// Drag over all of `id`, then copy.
-fn selected(cx: &mut VisualTestContext, id: &str) -> String {
+pub(super) fn selected(cx: &mut VisualTestContext, id: &str) -> String {
     let all = bounds(cx, id);
     drag(
         cx,
@@ -83,16 +83,16 @@ fn menu_at(cx: &mut VisualTestContext, at: Point<Pixels>, item: usize) -> String
     clipboard(cx)
 }
 
-const COPY: usize = 0;
-const COPY_ALL: usize = 1;
+pub(super) const COPY: usize = 0;
+pub(super) const COPY_ALL: usize = 1;
 
-fn menu(cx: &mut VisualTestContext, id: &str, item: usize) -> String {
+pub(super) fn menu(cx: &mut VisualTestContext, id: &str, item: usize) -> String {
     let at = bounds(cx, id).center();
     menu_at(cx, at, item)
 }
 
 /// The block `id` shows its Copy button under the pointer only; press it.
-fn hovered(cx: &mut VisualTestContext, id: &str) -> String {
+pub(super) fn hovered(cx: &mut VisualTestContext, id: &str) -> String {
     let button: &'static str = String::leak(format!("{id}-copy"));
     cx.simulate_mouse_move(point(px(1.), px(1.)), None, Modifiers::none());
     frame(cx);

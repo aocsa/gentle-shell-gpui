@@ -5,6 +5,7 @@ use super::super::view::{fill, line};
 use super::*;
 use crate::shared::copy;
 use gentle_core::workflows::document::is_markdown;
+use gentle_core::workflows::read::plain_title;
 use gentle_core::workflows::sidebar::implementation_stage;
 
 /// `id` is for a heading drawn more than once.
@@ -76,7 +77,7 @@ impl WorkflowsView {
             .children(self.child_of(s, cx));
         let phases = list(&i["phases"]);
         if let Some(index) = i["phase"].as_u64()
-            && let Some(phase) = phases.get(index as usize)
+            && (index as usize) < phases.len()
         {
             let position = fill(
                 cx,
@@ -86,13 +87,11 @@ impl WorkflowsView {
                     ("{y}", phases.len().to_string()),
                 ],
             );
-            card = card.child(
-                line(
-                    "impl-phase",
-                    format!("{position}: {}", literal(field(phase, "title"))),
-                )
-                .font_weight(FontWeight::SEMIBOLD),
-            );
+            let said = match s.phase_title(index as usize) {
+                Some(title) => format!("{position}: {title}"),
+                None => position,
+            };
+            card = card.child(line("impl-phase", said).font_weight(FontWeight::SEMIBOLD));
         }
         if !finished {
             card = card.child(line(
@@ -298,7 +297,7 @@ impl WorkflowsView {
                 format!(
                     "{}: {} · {}",
                     literal(id),
-                    literal(field(task, "title")),
+                    literal(&plain_title(field(task, "title"))),
                     task_state(cx, s.task_state(id))
                 ),
             ));

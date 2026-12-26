@@ -5,6 +5,7 @@ use super::*;
 use crate::shared::{button::ActionButton, copy, language::text, ui};
 use gentle_core::paths::folder_name;
 use gentle_core::workflows::literal;
+use gentle_core::workflows::read::is_pr_store;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::Icon;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
@@ -97,10 +98,13 @@ impl WorkflowsView {
             None if run.is_none() => self.repository(),
             None => None,
         };
-        // A machine that can't be reached was never asked for a folder.
+        // A machine that can't be reached was never asked for a folder. A pull
+        // request review is about its repository, never the engine's copy.
+        let pull = run.and_then(Snapshot::pull_repository);
         let folder = folder
-            .filter(|folder| !folder.is_empty())
-            .map(|folder| ("{folder}", literal(folder_name(&folder))));
+            .filter(|folder| !folder.is_empty() && !is_pr_store(folder))
+            .map(|folder| literal(folder_name(&folder)));
+        let folder = pull.or(folder).map(|folder| ("{folder}", folder));
         let workflow = run.map(|s| ("{workflow}", self.workflow_name(s, cx)));
         let machine = self.host.name(cx).map(|machine| ("{machine}", machine));
         let line = match (&workflow, &folder, &machine) {

@@ -5482,5 +5482,6 @@
   "workflows.checksOn": "Run checks on",
   "workflows.checksOnNote": "Setup and checks run there, on a private copy of the commit that is removed afterwards, with your user's access.",
   "workflows.checksOnInvalid": "Enter an SSH host alias, without user or options.",
-  "workflows.checksOnUsed": "Setup and checks run on the SSH host {host}."
+  "workflows.checksOnUsed": "Setup and checks run on the SSH host {host}.",
+  "workflows.read.pullRequest": "Pull request"
 }

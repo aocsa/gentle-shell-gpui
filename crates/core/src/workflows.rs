@@ -32,6 +32,7 @@ mod options_tests;
 mod planning;
 #[cfg(test)]
 mod planning_tests;
+pub mod read;
 pub mod review;
 #[cfg(test)]
 mod review_tests;
@@ -122,7 +123,7 @@ pub fn name_runs(what: &str, runs: &[Summary]) -> String {
     runs.iter()
         .filter(|run| !run.id.is_empty())
         .fold(what.to_owned(), |said, run| {
-            let goal = next::title_line(&run.goal);
+            let goal = read::plain_title(&run.goal);
             said.replace(&run.id, &format!("\u{201c}{goal}\u{201d}"))
         })
 }

@@ -58,6 +58,8 @@ pub(super) struct WorkflowTab {
     pub title: SharedString,
     /// The folder there it is about; empty while none is chosen.
     pub folder: String,
+    /// The repository of the pull request it reviews, once its run says it.
+    pub pull: Option<String>,
 }
 
 impl MachineList {
@@ -3738,16 +3740,22 @@ mod tests {
 
     /// A workflow service on `box` with run "a" of the repository `root`.
     fn play_workflows(root: &str) -> Heard {
+        play_run(root, |_| {})
+    }
+
+    /// [`play_workflows`], with run "a" as `change` leaves it.
+    fn play_run(root: &str, change: fn(&mut serde_json::Value)) -> Heard {
         use crate::platform::workflows::{Error, fake};
         let heard = Heard::default();
         for destination in ["me@box", "ssh://me@box"] {
             let heard = heard.clone();
             let template = serde_json::json!({"entry":"gate","limits":{"maxAttemptsPerNode":3},
                 "nodes":[{"id":"gate","type":"agent","next":{"success":"end"}},{"id":"end"}]});
-            let run = serde_json::json!({"id":"a","seq":3,"attempts":{},"artifacts":{},
+            let mut run = serde_json::json!({"id":"a","seq":3,"attempts":{},"artifacts":{},
                 "attempt":"x","run":{"goal":"Goal a","status":"running","node":"gate",
                     "template":template,
                     "repository":{"root":root,"head":"a","branch":"topic"}}});
+            change(&mut run);
             fake::set_at(destination, move |method, params| {
                 let id = params["id"].as_str().unwrap_or_default();
                 heard.borrow_mut().push(format!("{method} {id}"));
@@ -3764,6 +3772,73 @@ mod tests {
             });
         }
         heard
+    }
+
+    /// The names screen readers hear.
+    fn heard_names(cx: &mut VisualTestContext) -> Vec<String> {
+        cx.simulate_accessibility_activation();
+        cx.update(|window, _| window.refresh());
+        draw(cx);
+        let tree: serde_json::Value = cx
+            .update(|window, _| window.debug_a11y_tree_json())
+            .and_then(|json| serde_json::from_str(&json).ok())
+            .expect("an accessibility tree");
+        let nodes = tree["nodes"].as_object().unwrap().values();
+        nodes
+            .filter_map(|node| node["aria"]["label"].as_str())
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// A pull request review lists under the repository it reviews, never under
+    /// the engine's copy of it, also before its run says which one that is.
+    #[gpui_kit::test]
+    fn a_remote_pull_request_review_lists_under_its_repository(cx: &mut TestAppContext) {
+        use super::super::super::{PaneKind, SavedPane};
+        const STORE: &str = "/var/gw/pr-bdeae438-0fa0-4dfb-a99d-f1fa20dac784";
+
+        cx.executor().allow_parking();
+        play_run(STORE, |run| {
+            run["run"]["template"]["repository"] = "pull-request".into();
+            run["pullRequest"] = serde_json::json!({"repo":"aocsa/btree_project","number":13});
+        });
+        let (workspace, mut cx, saved, scratch, _received) = served(cx, "pr", Vec::new());
+        open_workflow(&workspace, &saved.fingerprint, STORE, &mut cx);
+        let names = heard_names(&mut cx);
+        assert!(names.iter().any(|name| name == "PR review"), "{names:?}");
+        assert!(
+            !names.iter().any(|name| name.starts_with("pr-")),
+            "{names:?}"
+        );
+        let pane = SavedPane {
+            kind: PaneKind::Workflow,
+            cwd: scratch.0.clone(),
+            path: None,
+            session: None,
+            title: None,
+            served: None,
+            run: Some("a".into()),
+            machine: Some(saved.fingerprint.clone()),
+            repository: Some(STORE.into()),
+            draft: None,
+        };
+        cx.update(|window, cx| {
+            workspace.update(cx, |ws, cx| {
+                let id = ws.restore_pane_in_space(0, &pane, window, cx).unwrap();
+                ws.push_pane_tab(id, window, cx);
+                ws.focus_pane(id, window, cx);
+            })
+        });
+        settle(&mut cx);
+        let names = heard_names(&mut cx);
+        assert!(
+            names.iter().any(|name| name == "aocsa/btree_project"),
+            "{names:?}"
+        );
+        assert!(
+            !names.iter().any(|name| name.starts_with("pr-")),
+            "{names:?}"
+        );
     }
 
     /// Let the workflow sessions read, and draw.

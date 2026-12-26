@@ -19,7 +19,7 @@ pub(super) use document::{Look, Reader};
 use gentle_core::paths::folder_name;
 use gentle_core::transcript::NoticeLevel;
 use gentle_core::workflows::bridge::same_remote_folder;
-use gentle_core::workflows::next::title_line;
+use gentle_core::workflows::read::plain_title;
 use gentle_core::workflows::{RAIL_REMS, Summary, literal, rail_fits};
 use gpui_kit::base::ElementExt as _;
 use gpui_kit::component::{Sizable as _, h_flex, v_flex};
@@ -301,6 +301,12 @@ impl WorkflowsView {
         }
     }
 
+    /// The pull request's repository, of the run shown that reviews one: what
+    /// its workspace calls the engine's copy it works in.
+    pub fn pull_repository(&self) -> Option<String> {
+        self.shown_run()?.pull_repository()
+    }
+
     pub fn set_saved_title(&mut self, title: Option<String>) {
         if let Some(session) = &mut self.session {
             session.saved_title = title;
@@ -315,7 +321,7 @@ impl WorkflowsView {
     /// The name of its run, as read or else as saved.
     pub fn run_title(&self) -> Option<String> {
         if let Some(run) = self.shown_run() {
-            return Some(literal(title_line(&run.run.goal)));
+            return Some(literal(&plain_title(&run.run.goal)));
         }
         self.session.as_ref()?.saved_title.clone()
     }

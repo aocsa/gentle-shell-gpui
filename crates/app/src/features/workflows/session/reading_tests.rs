@@ -6,6 +6,8 @@ use super::*;
 mod copy;
 #[path = "option_tests.rs"]
 mod options;
+#[path = "read_tests.rs"]
+mod read;
 #[path = "safety_tests.rs"]
 mod safety;
 use gpui_kit::{AppContext as _, MouseButton, WindowOptions, point};

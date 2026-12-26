@@ -3,7 +3,7 @@
 use super::super::view::{activity_line, drives_itself, fill, job_title};
 use super::*;
 use crate::shared::{button::ActionButton, copy, language::text, ui};
-use gentle_core::workflows::{list, literal, sidebar::result_key};
+use gentle_core::workflows::{list, literal, read::is_pr_store, sidebar::result_key};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{Icon, WindowExt as _, v_flex};
@@ -64,12 +64,33 @@ impl WorkflowsView {
                 vec![name, literal(id)],
             );
         }
-        if let Some(repo) = &s.run.repository {
+        let pull = s.pull_repository();
+        if let Some(repository) = &pull {
+            let number = s.pull_request["number"].as_u64();
+            let number = number.map(|n| format!(" #{n}")).unwrap_or_default();
             fact(
-                "about-folder",
-                "workflows.session.aboutFolder",
-                vec![literal(&repo.root)],
+                "about-pull",
+                "workflows.read.pullRequest",
+                vec![format!("{repository}{number}")],
             );
+            if let Some(commit) = s.pull_request["mergeBase"].as_str() {
+                let confirmed = match s.pull_request["mergeBaseConfirmed"] == true {
+                    true => "workflows.yes",
+                    false => "workflows.no",
+                };
+                let said = format!("{} · {}", text(cx, confirmed), literal(commit));
+                fact("about-merge-base", "workflows.baseConfirmed", vec![said]);
+            }
+        }
+        if let Some(repo) = &s.run.repository {
+            // The engine's copy of a pull request is no folder of the person's.
+            if pull.is_none() && !is_pr_store(&repo.root) {
+                fact(
+                    "about-folder",
+                    "workflows.session.aboutFolder",
+                    vec![literal(&repo.root)],
+                );
+            }
             let at = |commit: String| {
                 let at = [("{branch}", literal(&repo.branch)), ("{commit}", commit)];
                 fill(cx, "workflows.session.aboutAt", &at)

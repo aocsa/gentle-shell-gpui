@@ -20,6 +20,7 @@ use crate::features::terminal::{INITIAL_GRID, TerminalView};
 use crate::features::workspaces::MachineItem;
 use crate::platform::workflows::Target;
 use gentle_core::remote_machines::{self as machines, Placement, SessionStatus, Tone};
+use gentle_core::workflows::read::is_pr_store;
 
 /// Whether this computer's folders compare without case: its own file
 /// system doesn't tell `Repo` from `repo` apart. Another machine's folders
@@ -35,6 +36,21 @@ fn saved_workflow(pane: &SavedPane) -> Option<(&str, &str)> {
     let machine = pane.machine.as_deref()?;
     let folder = pane.repository.as_deref().unwrap_or_default();
     (pane.kind == PaneKind::Workflow).then_some((machine, folder))
+}
+
+/// The engine's copy of a pull request is named after its store: its row says
+/// the repository under review instead, and whether it was such a copy.
+fn name_pr_store(folder: &mut machines::Folder, rows: &[InFolder], cx: &App) -> bool {
+    if !is_pr_store(&folder.path) {
+        return false;
+    }
+    let pull = rows.iter().find_map(|row| match row {
+        InFolder::Workflow(tab) => tab.pull.clone(),
+        InFolder::Session(_) => None,
+    });
+    folder.name = pull.unwrap_or_else(|| language::text(cx, "workflows.importPr"));
+    folder.path = folder.name.clone();
+    true
 }
 
 /// A row of a folder's group.
@@ -225,6 +241,7 @@ impl Workspace {
                             slot: WorkflowSlot::Restored { tab: tab.id, leaf },
                             title: super::saved_title(pane, cx),
                             folder: folder.to_owned(),
+                            pull: None,
                         });
                 }
             }
@@ -236,10 +253,12 @@ impl Workspace {
                         .push((pane, terminal));
                 }
                 if let Some((owner, folder)) = self.workflow_there(pane, cx) {
+                    let view = self.panes.get(&pane).and_then(|p| p.workflow_view());
                     workflows.entry(owner).or_default().push(WorkflowTab {
                         slot: WorkflowSlot::Open(pane),
                         title: self.pane_title(pane),
                         folder,
+                        pull: view.and_then(|view| view.read(cx).pull_repository()),
                     });
                 }
             }
@@ -417,7 +436,11 @@ impl Workspace {
                         .map(|tab| (Some(tab.folder.clone()), InFolder::Workflow(tab))),
                 )
                 .collect();
-            let (folders, loose) = machines::group_by_folder(rows, ignore_case);
+            let (mut folders, loose) = machines::group_by_folder(rows, ignore_case);
+            let stores: Vec<bool> = folders
+                .iter_mut()
+                .map(|group| name_pr_store(&mut group.folder, &group.sessions, cx))
+                .collect();
             let connected = connection == MachineState::Connected;
             for (n, group) in folders.into_iter().enumerate() {
                 let key = format!("{}\u{1}{}", saved.fingerprint, group.folder.key);
@@ -447,7 +470,8 @@ impl Workspace {
                     key,
                     &group.folder,
                     (count, folder_open, tone),
-                    connected.then(|| (saved.fingerprint.clone(), ids)),
+                    // A pull request's copy is no folder to start in.
+                    (connected && !stores[n]).then(|| (saved.fingerprint.clone(), ids)),
                     cx,
                 ));
                 if !folder_open {
