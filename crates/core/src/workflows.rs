@@ -781,9 +781,8 @@ impl Snapshot {
                 .all(|n| matches!(n.r#type.as_str(), "" | "agent" | "approval" | "loop"))
     }
 
-    /// The result of such a run, and what was said of it: the input of the
-    /// last agent step that ran where it names an artifact, else what that
-    /// step made.
+    /// The result of such a run, and what was said of it: what the last agent
+    /// step made or, when that step reviews, the text it read and its verdict.
     pub fn result(&self, events: &[Event]) -> Option<(&str, Option<&str>)> {
         let agent = |node: &&Node| matches!(node.r#type.as_str(), "" | "agent");
         let ran = self
@@ -806,7 +805,9 @@ impl Snapshot {
             Some(found.0.as_str())
         };
         let output = made(&ran.output);
-        match made(&ran.input) {
+        // Only a review stands behind what it read; a writer's text is its own.
+        let read = ran.next.contains_key("changes_requested");
+        match made(&ran.input).filter(|_| read || output.is_none()) {
             Some(input) => Some((input, output)),
             None => Some((output?, None)),
         }

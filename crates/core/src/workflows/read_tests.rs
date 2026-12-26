@@ -281,7 +281,7 @@ fn a_review_is_unfinished_only_where_nothing_blocking_is_open() {
 }
 
 #[test]
-fn the_result_of_agent_steps_is_what_the_last_review_read() {
+fn the_result_of_agent_steps_is_the_last_text_or_what_its_review_read() {
     let text = |routes: &[&str], artifacts: &[&str]| {
         let events: Vec<Event> = routes
             .iter()
@@ -293,15 +293,17 @@ fn the_result_of_agent_steps_is_what_the_last_review_read() {
             .collect();
         let s = run(|run| {
             run["seq"] = json!(20);
-            run["attempts"] = json!({"write":1,"review":1});
+            run["attempts"] = json!({"draft":1,"write":1,"review":1});
             for name in artifacts {
                 run["artifacts"][name] = json!("x");
             }
-            run["run"]["template"] = json!({"entry":"write","limits":{"maxAttemptsPerNode":3},
+            run["run"]["template"] = json!({"entry":"draft","limits":{"maxAttemptsPerNode":3},
                 "nodes":[
-                {"id":"write","type":"agent","output":"text","next":{"success":"review"}},
+                {"id":"draft","type":"agent","output":"first","next":{"success":"write"}},
+                {"id":"write","type":"agent","input":"first","output":"text",
+                    "next":{"success":"review"}},
                 {"id":"review","type":"agent","input":"text","output":"notes",
-                    "next":{"success":"end"}},
+                    "next":{"success":"end","changes_requested":"write"}},
                 {"id":"end","type":"terminal"}]});
         });
         assert!(s.of_agent_steps());
@@ -309,15 +311,14 @@ fn the_result_of_agent_steps_is_what_the_last_review_read() {
             .map(|(result, by)| (result.to_owned(), by.map(str::to_owned)))
     };
     let found = |result: &str, by: Option<&str>| Some((result.into(), by.map(str::to_owned)));
-    let routes = ["success", "success"];
-    assert_eq!(
-        text(&routes, &["text", "notes"]),
-        found("text", Some("notes"))
-    );
-    // Only the first step ran: what it made.
-    assert_eq!(text(&routes[..1], &["text"]), found("text", None));
+    let routes = ["success", "success", "success"];
+    let all = ["first", "text", "notes"];
+    assert_eq!(text(&routes, &all), found("text", Some("notes")));
+    // Ended before its review: the newest text, not the one it was made from.
+    assert_eq!(text(&routes[..2], &all[..2]), found("text", None));
+    assert_eq!(text(&routes[..1], &all[..1]), found("first", None));
     // No events yet: the last step the run says it tried.
-    assert_eq!(text(&[], &["text", "notes"]), found("text", Some("notes")));
+    assert_eq!(text(&[], &all), found("text", Some("notes")));
     assert_eq!(text(&routes, &[]), None);
     // A run that plans, builds, measures or publishes is another kind.
     for kind in [
