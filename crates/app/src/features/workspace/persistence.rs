@@ -10,6 +10,64 @@ impl Workspace {
             .unwrap_or_else(|| self.root())
     }
 
+    /// Another machine's workflow session in pane `id`: that machine's key,
+    /// and the folder there it is about (the shown run's repository, else
+    /// the one chosen; empty while there is none). `None` for every other
+    /// pane, a workflow of this computer among them.
+    pub(super) fn workflow_there(&self, id: PaneId, cx: &App) -> Option<(String, String)> {
+        let view = self.panes.get(&id)?.workflow_view()?;
+        let view = view.read(cx);
+        Some((view.machine()?.to_owned(), view.repository()?))
+    }
+
+    /// [`Self::workflow_there`] of the focused pane.
+    pub(super) fn focused_workflow_there(&self, cx: &App) -> Option<(String, String)> {
+        self.workflow_there(self.focused_pane()?, cx)
+    }
+
+    /// Another machine's project the focused pane is about, a workflow's or
+    /// an agent's: its machine's key and folder there, empty while unknown.
+    pub(super) fn focused_project_there(&self, cx: &App) -> Option<(String, String)> {
+        self.focused_workflow_there(cx).or_else(|| {
+            let pane = self.panes.get(&self.focused_pane()?)?;
+            let at = pane.session.as_ref()?.read(cx).remote_session()?;
+            if at.machine == gentle_core::remote_machines::THIS_MACHINE {
+                return None;
+            }
+            let folder = crate::features::remote::session_cwd(at, cx);
+            let folder = folder.map(|f| f.to_string_lossy().into_owned());
+            Some((at.machine.clone(), folder.unwrap_or_default()))
+        })
+    }
+
+    /// The folder on its machine of another machine's workflow session in
+    /// pane `id` (`None`: any other pane), when that machine's server
+    /// `offers` what reads it there; else `Some(None)`, never this
+    /// computer's instead.
+    fn workflow_folder(
+        &self,
+        id: PaneId,
+        offers: fn(&crate::features::remote::Runner, &App) -> Option<bool>,
+        cx: &App,
+    ) -> Option<Option<crate::features::git::Folder>> {
+        let (machine, path) = self.workflow_there(id, cx)?;
+        Some(
+            crate::features::remote::machine_folder(&machine, &path, cx)
+                .filter(|there| there.machine().and_then(|on| offers(on, cx)) == Some(true)),
+        )
+    }
+
+    /// Why Git shows nothing for another machine's workflow session: no
+    /// folder chosen there yet, else what an agent's tab says.
+    fn workflow_why(&self, (machine, path): (String, String), cx: &App) -> String {
+        let name = crate::features::remote::machine_name(&machine, cx);
+        if path.is_empty() {
+            crate::shared::language::text(cx, "remote.workflow_no_folder").replace("{}", &name)
+        } else {
+            crate::features::remote::conversation_only(&name)
+        }
+    }
+
     /// Where the focused pane's Git runs when its agent follows another
     /// machine's session: there (`Ok`, its session's folder), when that
     /// machine's server runs it, else why not (`Err`, today's
@@ -20,7 +78,14 @@ impl Workspace {
         &self,
         cx: &App,
     ) -> Option<Result<crate::features::git::Folder, String>> {
-        let pane = self.panes.get(&self.focused_pane()?)?;
+        let id = self.focused_pane()?;
+        let pane = self.panes.get(&id)?;
+        if let Some(there) = self.workflow_folder(id, crate::features::remote::offers_exec, cx) {
+            return Some(match there {
+                Some(folder) => Ok(self.tab_remote_root(folder)),
+                None => Err(self.workflow_why(self.workflow_there(id, cx)?, cx)),
+            });
+        }
         // A diff or file of a machine's folder, or a shell there, keeps Git
         // on that machine while it is still in the list (once removed,
         // nothing asks it) and its server runs git (a diff's always does).
@@ -59,15 +124,16 @@ impl Workspace {
     }
 
     /// The other machine the focused pane works on (its key), while it is
-    /// in the list: its agent's session's, its shell's, or the one its diff
-    /// or file is of; `None` for a pane of this computer.
+    /// in the list: its agent's session's, its shell's, its workflow's, or
+    /// the one its diff or file is of; `None` for a pane of this computer.
     pub(super) fn focused_machine(&self, cx: &App) -> Option<String> {
-        let pane = self.panes.get(&self.focused_pane()?)?;
+        let id = self.focused_pane()?;
+        let pane = self.panes.get(&id)?;
         let relay = pane.terminal_view().and_then(|view| {
             let (machine, _) = view.read(cx).relay_terminal()?;
             Some(machine.to_string())
         });
-        let fingerprint = match relay {
+        let fingerprint = match relay.or_else(|| Some(self.workflow_there(id, cx)?.0)) {
             Some(fingerprint) => fingerprint,
             None => match pane.machine_folder(cx) {
                 Some(folder) => folder.machine()?.fingerprint().to_string(),
@@ -95,7 +161,11 @@ impl Workspace {
     /// files; `None` otherwise. A folder of that machine picked for the tab
     /// replaces those ([`Self::tab_remote_root`]).
     pub(super) fn focused_remote_files(&self, cx: &App) -> Option<crate::features::git::Folder> {
-        let pane = self.panes.get(&self.focused_pane()?)?;
+        let id = self.focused_pane()?;
+        let pane = self.panes.get(&id)?;
+        if let Some(there) = self.workflow_folder(id, crate::features::remote::offers_files, cx) {
+            return there.map(|folder| self.tab_remote_root(folder));
+        }
         if let Some(folder) = pane.machine_folder(cx) {
             let machine = folder.machine()?;
             if crate::features::remote::offers_files(machine, cx) != Some(true) {
@@ -121,7 +191,11 @@ impl Workspace {
     /// that machine is in the list and its server reads its Engram; `None`
     /// otherwise.
     pub(super) fn focused_remote_memory(&self, cx: &App) -> Option<crate::features::git::Folder> {
-        let pane = self.panes.get(&self.focused_pane()?)?;
+        let id = self.focused_pane()?;
+        let pane = self.panes.get(&id)?;
+        if let Some(there) = self.workflow_folder(id, crate::features::remote::offers_engram, cx) {
+            return there;
+        }
         if let Some(folder) = pane.machine_folder(cx) {
             let machine = folder.machine()?;
             if crate::features::remote::offers_engram(machine, cx) != Some(true) {

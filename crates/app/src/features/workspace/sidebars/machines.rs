@@ -10,7 +10,7 @@
 //! whose folder holds its own (`remote_machines::place_sessions`), where
 //! opening it gives a tab attached to it and its × stops it.
 
-use super::machine_spaces::MachineList;
+use super::machine_spaces::{MachineList, WorkflowTab};
 use super::parts::{INDENT, ROW};
 use super::*;
 use crate::features::remote::{
@@ -25,6 +25,15 @@ use gentle_core::remote_machines::{self as machines, Placement, SessionStatus, T
 /// system doesn't tell `Repo` from `repo` apart. Another machine's folders
 /// compare as its own system says (`Machine::ignore_case`).
 const IGNORE_CASE: bool = cfg!(any(windows, target_os = "macos"));
+
+/// The key of a folder row's `+` menu.
+const FOLDER_ADD_MENU: &str = "machine-folder-add-menu";
+
+/// A row of a folder's group.
+enum InFolder {
+    Session(ListedSession),
+    Workflow(WorkflowTab),
+}
 
 /// One of this machine's sessions no tab holds, as the sidebar lists it.
 pub(super) struct Detached {
@@ -117,7 +126,7 @@ impl Workspace {
     /// Pick the repository on `machine` with its folder explorer, then open
     /// the session. A machine with no workflow service to reach opens it at
     /// once, which says why.
-    pub(super) fn pick_machine_workflow(
+    pub(in super::super) fn pick_machine_workflow(
         &mut self,
         machine: &str,
         name: &str,
@@ -129,8 +138,9 @@ impl Workspace {
             self.open_machine_workflow(machine, "", resume, window, cx);
             return;
         }
+        let start = self.shown_folder_on(machine, cx);
         let (id, name) = (machine.to_owned(), name.to_owned());
-        let view = cx.new(|cx| ExplorerView::remote(id.clone(), name, None, window, cx).picking());
+        let view = cx.new(|cx| ExplorerView::remote(id.clone(), name, start, window, cx).picking());
         let subscription = cx.subscribe_in(
             &view,
             window,
@@ -145,6 +155,16 @@ impl Workspace {
             },
         );
         self.show_overlay(Overlay::Explorer(view), subscription, window, cx);
+    }
+
+    /// The explorer the machine's `+` opens for New agent: from the folder
+    /// the focused tab shows there, when that tab is on `machine`.
+    fn ask_machine_folder(&mut self, machine: String, window: &mut Window, cx: &mut Context<Self>) {
+        if self.focused_machine(cx).as_ref() == Some(&machine) {
+            self.browse_focused_machine(machine, window, cx);
+        } else {
+            self.open_remote_explorer(machine, None, window, cx);
+        }
     }
 
     /// Move only a standalone relay terminal's row, or a workflow session's of
@@ -175,7 +195,7 @@ impl Workspace {
         let query = self.tab_search.read(cx).value().trim().to_lowercase();
         let found = |text: &str| query.is_empty() || text.to_lowercase().contains(&query);
         let mut open_terminals: HashMap<_, Vec<_>> = HashMap::new();
-        let mut workflows: HashMap<String, Vec<(PaneId, SharedString)>> = HashMap::new();
+        let mut workflows: HashMap<String, Vec<WorkflowTab>> = HashMap::new();
         for pane in self
             .spaces
             .iter()
@@ -188,11 +208,14 @@ impl Workspace {
                     .or_default()
                     .push((pane, terminal));
             }
-            if let Some(owner) = self.machine_workflow(pane, cx).map(str::to_owned) {
+            if let Some((owner, folder)) = self.workflow_there(pane, cx) {
                 let title = self.pane_title(pane);
-                if found(&title) {
-                    workflows.entry(owner).or_default().push((pane, title));
-                }
+                let tab = WorkflowTab {
+                    pane,
+                    title,
+                    folder,
+                };
+                workflows.entry(owner).or_default().push(tab);
             }
         }
         let machines: Vec<Listed> = state
@@ -234,9 +257,9 @@ impl Workspace {
                         .map(|(pane, _)| (*pane, self.pane_title(*pane)))
                         .collect(),
                     detached,
+                    workflows: workflows.remove(fingerprint).unwrap_or_default(),
                 };
                 (named
-                    || workflows.contains_key(fingerprint)
                     || self.machine_spaces.named_on(fingerprint, found)
                     || !listing.clone().matching(found).is_empty()
                     || machine
@@ -337,12 +360,12 @@ impl Workspace {
                     sessions,
                     open,
                     detached,
+                    workflows,
                 },
             ) = self.machine_space_rows(ix, &saved, &connection, listing, search, cx);
             let has_spaces = !spaces.is_empty();
             guide = guide.children(spaces);
-            let workflows = workflows.remove(saved.fingerprint.as_str());
-            if total == 0 && !has_spaces && inventory_known && workflows.is_none() {
+            if total == 0 && !has_spaces && inventory_known {
                 guide = guide.child(
                     Self::quiet_row(
                         language::text(cx, "workspace.sidebar.no_sessions"),
@@ -351,67 +374,85 @@ impl Workspace {
                     .debug_selector(|| "machine-no-sessions".into()),
                 );
             }
-            // The sessions no workspace holds group by the folder each one
-            // runs in on that machine, as this computer's group by
-            // workspace; the ones
-            // whose server didn't say where they run list flat, as they
-            // always did.
-            let (folders, loose) = machines::group_by_folder(
-                sessions
-                    .into_iter()
-                    .map(|session| (session.cwd.clone(), session))
-                    .collect(),
-                ignore_case,
-            );
+            // The sessions and workflow tabs no workspace holds group by the
+            // folder each one is in on that machine, as this computer's group
+            // by workspace; the ones with no folder said or chosen list flat.
+            let rows = sessions
+                .into_iter()
+                .map(|session| (session.cwd.clone(), InFolder::Session(session)))
+                .chain(
+                    workflows
+                        .into_iter()
+                        .map(|tab| (Some(tab.folder.clone()), InFolder::Workflow(tab))),
+                )
+                .collect();
+            let (folders, loose) = machines::group_by_folder(rows, ignore_case);
+            let connected = connection == MachineState::Connected;
             for (n, group) in folders.into_iter().enumerate() {
                 let key = format!("{}\u{1}{}", saved.fingerprint, group.folder.key);
                 let folder_open = searching || !self.remote_closed.contains(&key);
                 let count = group.sessions.len();
+                let held = || {
+                    group.sessions.iter().filter_map(|row| match row {
+                        InFolder::Session(session) => Some(session),
+                        InFolder::Workflow(_) => None,
+                    })
+                };
                 let tone = machines::folder_tone(
-                    group
-                        .sessions
-                        .iter()
-                        .filter_map(|session| session.status.as_ref().map(|status| status.tone)),
+                    held().filter_map(|session| session.status.as_ref().map(|status| status.tone)),
                 );
+                let ids: Vec<String> = held().map(|session| session.id.clone()).collect();
                 guide = guide.child(self.remote_folder_row(
+                    (ix, n),
                     key,
                     &group.folder,
-                    count,
-                    folder_open,
-                    tone,
+                    (count, folder_open, tone),
+                    connected.then(|| (saved.fingerprint.clone(), ids)),
                     cx,
                 ));
                 if !folder_open {
                     continue;
                 }
                 let mut nested = Self::indent_guide();
-                for (m, session) in group.sessions.into_iter().enumerate() {
-                    let at = session.at(&saved);
-                    nested = nested.child(self.remote_session_row(
-                        format!("{ix}-{n}-{m}"),
-                        at,
-                        session.status,
-                        None,
-                        cx,
-                    ));
+                for (m, row) in group.sessions.into_iter().enumerate() {
+                    nested = match row {
+                        InFolder::Session(session) => nested.child(self.remote_session_row(
+                            format!("{ix}-{n}-{m}"),
+                            session.at(&saved),
+                            session.status,
+                            None,
+                            cx,
+                        )),
+                        InFolder::Workflow(tab) => {
+                            nested.child(self.workflow_row(tab.pane, tab.title, cx))
+                        }
+                    };
                 }
                 guide = guide.child(nested);
             }
-            for (n, session) in loose.into_iter().enumerate() {
-                let at = session.at(&saved);
-                guide = guide.child(self.remote_session_row(
-                    format!("{ix}-loose-{n}"),
-                    at,
-                    session.status,
-                    None,
-                    cx,
-                ));
+            let mut flows = Vec::new();
+            let mut n = 0;
+            for row in loose {
+                match row {
+                    InFolder::Session(session) => {
+                        let at = session.at(&saved);
+                        guide = guide.child(self.remote_session_row(
+                            format!("{ix}-loose-{n}"),
+                            at,
+                            session.status,
+                            None,
+                            cx,
+                        ));
+                        n += 1;
+                    }
+                    InFolder::Workflow(tab) => flows.push(tab),
+                }
             }
             for (pane, title) in open {
                 guide = guide.child(self.open_terminal_row(pane, title, cx));
             }
-            for (pane, title) in workflows.into_iter().flatten() {
-                guide = guide.child(self.workflow_row(pane, title, cx));
+            for tab in flows {
+                guide = guide.child(self.workflow_row(tab.pane, tab.title, cx));
             }
             for info in detached {
                 guide = guide.child(self.detached_terminal_row(&saved.fingerprint, info, cx));
@@ -440,7 +481,7 @@ impl Workspace {
 
     /// A workflow session of this machine open in pane `pane`: a click shows
     /// it, and its × closes the tab, never the run.
-    fn workflow_row(
+    pub(super) fn workflow_row(
         &self,
         pane: PaneId,
         title: SharedString,
@@ -648,17 +689,19 @@ impl Workspace {
     }
 
     /// A folder of another machine as a row: a chevron that opens or closes
-    /// its sessions, its name, and how many it holds. The row a workspace of
+    /// its rows, its name, how many it holds and, with `start` (its machine
+    /// connected, and the ids of its sessions), a `+` and a right click that
+    /// start an agent, terminal or workflow in it. The row a workspace of
     /// this computer gets, without what only this computer's has (its badge,
-    /// its menu, the tabs to drop on it). Its tooltip says where the folder
-    /// is, which tells two of the same name apart.
+    /// the tabs to drop on it). Its tooltip says where the folder is, which
+    /// tells two of the same name apart.
     fn remote_folder_row(
         &self,
+        (ix, n): (usize, usize),
         key: String,
         folder: &machines::Folder,
-        sessions: usize,
-        open: bool,
-        tone: Option<Tone>,
+        (rows, open, tone): (usize, bool, Option<Tone>),
+        start: Option<(String, Vec<String>)>,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let tip: SharedString = folder.path.clone().into();
@@ -672,6 +715,7 @@ impl Workspace {
             .aria_label(folder.name.clone())
             .aria_description(super::folder_description(&folder.path, tone, cx))
             .aria_expanded(open)
+            .debug_selector(move || format!("sidebar-remote-folder-{ix}-{n}"))
             .flex_none()
             .w_full()
             .h(rems(ROW / 16.))
@@ -720,8 +764,51 @@ impl Workspace {
                     .font_family(ui::mono())
                     .text_size(ui::code_rems(ui::SIDEBAR_METADATA_SIZE))
                     .text_color(ui::faint())
-                    .child(sessions.to_string()),
+                    .debug_selector(move || format!("sidebar-remote-folder-{ix}-{n}-holds-{rows}"))
+                    .child(rows.to_string()),
             )
+            .when_some(start, |d, (machine, ids)| {
+                let at = (machine, folder.path.clone());
+                let menu_open = self.menu_open(FOLDER_ADD_MENU)
+                    && self.machine_spaces.add_menu.as_ref() == Some(&at);
+                let menu = Rc::new(
+                    move |this: &mut Self,
+                          position: Point<Pixels>,
+                          window: &mut Window,
+                          cx: &mut Context<Self>| {
+                        let last = this.latest_session(&at.0, &ids, cx);
+                        let there = (at.0.as_str(), at.1.as_str());
+                        this.open_machine_add_menu(
+                            FOLDER_ADD_MENU,
+                            there,
+                            last,
+                            position,
+                            window,
+                            cx,
+                        );
+                    },
+                );
+                let right = menu.clone();
+                let id = format!("sidebar-remote-folder-new-{ix}-{n}");
+                let open = move |this: &mut Self,
+                                 position,
+                                 window: &mut Window,
+                                 cx: &mut Context<Self>| {
+                    menu(this, position, window, cx)
+                };
+                d.on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                        cx.stop_propagation();
+                        right(this, event.position, window, cx);
+                    }),
+                )
+                .child(
+                    self.row_add_button(id.into(), menu_open, open, cx)
+                        .debug_selector(move || format!("sidebar-remote-folder-new-{ix}-{n}"))
+                        .test_support(),
+                )
+            })
     }
 
     /// One of this machine's detached sessions as a row.
@@ -984,9 +1071,8 @@ impl Workspace {
                                             .on_click(
                                                 move |_, window, cx| {
                                                     let _ = agent.update(cx, |this, cx| {
-                                                        this.open_remote_explorer(
+                                                        this.ask_machine_folder(
                                                             agent_machine.clone(),
-                                                            None,
                                                             window,
                                                             cx,
                                                         )

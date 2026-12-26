@@ -261,6 +261,16 @@ impl Workspace {
             PaletteAction::Memory => self.open_memory(None, Default::default(), window, cx),
             PaletteAction::Docs => self.open_docs(window, cx),
             PaletteAction::History => {
+                // Another machine's workflow: its history is there.
+                if self.focused_workflow_there(cx).is_some() {
+                    match self.focused_remote_git(cx) {
+                        Some(Ok(folder)) => self.show_git_history(folder, window, cx),
+                        _ => {
+                            self.refuse_for_remote(None, window, cx);
+                        }
+                    }
+                    return;
+                }
                 let cwd = self.active_cwd(cx);
                 self.open_history(cwd, window, cx)
             }
@@ -370,7 +380,14 @@ impl Workspace {
                     tab.update(cx, |s, cx| s.run_prompt(format!("/{name}"), cx));
                 }
             }
-            PaletteAction::Screen(screen) => self.open_screen(screen, tab, window, cx),
+            PaletteAction::Screen(screen) => {
+                // No other tab's agent stands in for another machine's
+                // workflow: its changes would be read as that workflow's.
+                let tab = tab.filter(|_| {
+                    !matches!(screen, Screen::Changes) || self.focused_workflow_there(cx).is_none()
+                });
+                self.open_screen(screen, tab, window, cx)
+            }
             PaletteAction::GoToTab(id) => self.go_to_tab(id, window, cx),
             PaletteAction::SwitchWorkspace(index) => self.switch_workspace(index, window, cx),
             PaletteAction::RenameWorkspace { index, name } => {
@@ -1418,6 +1435,10 @@ impl Workspace {
                 Some(Some(Ok(folder))) => {
                     let machine = folder.machine().map_or("", |machine| machine.name());
                     let reason = crate::features::remote::here_only(machine, cx);
+                    window.push_notification(Notification::info(reason), cx);
+                    return;
+                }
+                Some(Some(Err(reason))) if self.focused_workflow_there(cx).is_some() => {
                     window.push_notification(Notification::info(reason), cx);
                     return;
                 }

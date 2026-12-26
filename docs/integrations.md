@@ -1022,13 +1022,21 @@ back to this computer.
 
 - **Start and resume.** A machine row's **+** (shown while its Gentle Shell
   server is connected) asks for the repository with that machine's folder
-  explorer; a machine workspace's **+** uses its folder. Neither needs an
+  explorer, from the focused tab's folder when that tab is on the machine; a
+  machine workspace's **+** and a folder row's use their folder. None needs an
   ordinary session there. A paired or tailnet machine's **+** opens the tab at
   once, with no explorer: the launcher takes the folder typed, and **Resume**
   lists every run under **Runs of other folders**. The tab is one of the shown
   local workspace's, listed under the machine in the vertical sidebar; its
   subtitle reads "Planning in sirius on zeno-01" and **Run details** names the
   machine and its address.
+- **Its folder.** While such a tab is focused, Files, Git, history and Memory
+  follow that machine as for a remote agent's tab, on the shown run's
+  repository, else the folder chosen; without one, or while the server doesn't
+  offer what reads it, they say why and never show this computer's. **New
+  agent**, **New terminal** and the title bar's workflow entries start there
+  too (the workflow entries also with a remote agent's tab focused). It lists under its folder in the sidebar (`workspace/persistence.rs`
+  `workflow_there`).
 - **Transport.** `gentle-workflows bridge` (protocol 1) and newline-delimited
   JSON both ways (`core/workflows/bridge.rs`, `platform/workflows/bridge.rs`),
   one link per machine, shared by all its requests. Where the app is connected

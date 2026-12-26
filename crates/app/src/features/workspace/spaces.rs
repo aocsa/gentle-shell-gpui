@@ -352,13 +352,23 @@ impl Workspace {
     }
 
     /// [`Self::open_workflow_session`] of the workspace shown, which the
-    /// launch folder becomes while none is open.
+    /// launch folder becomes while none is open; with another machine's
+    /// workflow or agent focused, one there in its folder.
     pub(super) fn open_workflow_here(
         &mut self,
         resume: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Some((machine, folder)) = self.focused_project_there(cx) {
+            if folder.is_empty() {
+                let name = crate::features::remote::machine_name(&machine, cx);
+                self.pick_machine_workflow(&machine, &name, resume, window, cx);
+            } else {
+                self.open_machine_workflow(&machine, &folder, resume, window, cx);
+            }
+            return;
+        }
         if self.spaces.is_empty() {
             self.show_folder(self.root(), window, cx);
         }
@@ -416,6 +426,11 @@ impl Workspace {
     pub fn choose_root(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(fingerprint) = self.focused_machine(cx) {
             self.browse_focused_machine(fingerprint, window, cx);
+            return;
+        }
+        // A workflow of a machine no longer listed: this computer's folders
+        // aren't its.
+        if self.focused_workflow_there(cx).is_some() {
             return;
         }
         let paths = cx.prompt_for_paths(PathPromptOptions {

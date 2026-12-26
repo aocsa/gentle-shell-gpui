@@ -360,7 +360,7 @@ svg marker path{fill:var(--accent)}
 
 <details><summary>A new entry in a + menu, or new text</summary>
 <ol>
-<li>Menu: <code>AddMenu</code> in <code>features/workspace/menu.rs</code>. The machine's own + is in <code>sidebars/machines.rs</code>, and its workspaces' + in <code>sidebars/machine_spaces.rs</code>.</li>
+<li>Menu: <code>AddMenu</code> in <code>features/workspace/menu.rs</code>. The machine's own + and its folder rows' + are in <code>sidebars/machines.rs</code>, and its workspaces' + in <code>sidebars/machine_spaces.rs</code>.</li>
 <li>Opening the tab: <code>open_workflow_session</code> or <code>open_machine_workflow</code> in <code>spaces.rs</code>.</li>
 <li>Text: the same key in <code>crates/core/locales/en.json</code> and <code>es.json</code>, read with <code>text(cx, key)</code>.</li>
 </ol></details>
@@ -388,7 +388,7 @@ node scripts/check-locales.mjs                          # both languages</code><
 <li>A paired or tailnet machine runs workflows only through its server, and its folder is typed. Windows can't reach a remote service.</li>
 <li>The + on a machine appears only while its Gentle Shell server is connected, because that is how you pick a folder.</li>
 <li>The engine doesn't say which repository a run in the list belongs to, so finding that out costs an extra request per run.</li>
-<li>The Files and Git panels keep showing the local folder beside a remote tab. Splitting a remote tab stays on its machine, but choosing “New agent pane” or “New terminal pane” there can open one on this computer.</li>
+<li>The Files and Git panels follow a remote workflow tab's repository, where the machine's Gentle Shell server reads files and runs Git. Splitting the tab stays on its machine, but choosing “New agent pane” there can open one on this computer.</li>
 <li>On a slow connection, the first load can take up to a minute. The tab keeps trying by itself.</li>
 <li>The command that starts the bridge exists twice, in the app and in the engine's <code>cli/ssh.ts</code>. Change both.</li>
 <li>Setup, check and benchmark commands run without a sandbox, with the rights of the user who runs the service.</li>

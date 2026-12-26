@@ -3174,6 +3174,39 @@ pub fn terminal_folder(
     (!cwd.is_empty()).then(|| crate::features::backend::Folder::on(machine.runner.clone(), cwd))
 }
 
+/// The folder `path` of the machine whose key is `fingerprint`, while it is
+/// in the list; `None` for no folder, or a machine no longer there.
+pub fn machine_folder(
+    fingerprint: &str,
+    path: &str,
+    cx: &App,
+) -> Option<crate::features::backend::Folder> {
+    let machine = cx
+        .try_global::<Remote>()?
+        .machines
+        .list
+        .iter()
+        .find(|machine| machine.saved.fingerprint == fingerprint)?;
+    (!path.is_empty()).then(|| crate::features::backend::Folder::on(machine.runner.clone(), path))
+}
+
+/// The name of the machine whose key is `fingerprint`; the key itself once
+/// it is no longer in the list.
+pub fn machine_name(fingerprint: &str, cx: &App) -> String {
+    cx.try_global::<Remote>()
+        .and_then(|remote| {
+            remote
+                .machines
+                .list
+                .iter()
+                .find(|machine| machine.saved.fingerprint == fingerprint)
+        })
+        .map_or_else(
+            || fingerprint.to_owned(),
+            |machine| machine.saved.name.clone(),
+        )
+}
+
 /// What `can` says of the machine `runner` reaches while it is still in
 /// the list, that same machine; `None` once it was removed.
 fn offers(runner: &Runner, can: impl Fn(&Machine) -> bool, cx: &App) -> Option<bool> {

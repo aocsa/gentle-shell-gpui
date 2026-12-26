@@ -61,6 +61,10 @@ impl Workspace {
         if self.ask_for_workspace(window, cx) {
             return;
         }
+        if let Some((machine, folder)) = self.focused_workflow_there(cx) {
+            self.start_machine_agent(&machine, &folder, window, cx);
+            return;
+        }
         let cwd = self.active_cwd(cx);
         self.open_tab(PaneKind::Agent, cwd, None, None, window, cx);
     }

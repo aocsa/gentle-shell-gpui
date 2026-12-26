@@ -1226,13 +1226,16 @@ impl Workspace {
 
     /// The folder the shown tab works in, when that tab works on machine
     /// `target`.
-    fn shown_folder_on(&self, target: &str, cx: &App) -> Option<String> {
+    pub(super) fn shown_folder_on(&self, target: &str, cx: &App) -> Option<String> {
         let pane = self.panes.get(&self.focused_pane()?)?;
         match self.focused_machine(cx) {
             None if target == THIS_MACHINE => {
                 Some(self.pane_cwd(pane, cx).to_string_lossy().into_owned())
             }
             Some(machine) if machine == target => {
+                if let Some((_, folder)) = self.focused_workflow_there(cx) {
+                    return Some(folder).filter(|folder| !folder.is_empty());
+                }
                 let at = pane.session.as_ref()?.read(cx).remote_session()?.clone();
                 remote::session_cwd(&at, cx)
                     .map(|folder| crate::features::explorer::remote_path(&folder))

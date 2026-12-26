@@ -855,6 +855,12 @@ impl Workspace {
         use crate::features::remote;
         let pane = self.panes.get(&id)?;
         let home = || "~".to_owned();
+        if let Some((machine, folder)) = self.workflow_there(id, cx) {
+            let name = remote::machine_name(&machine, cx);
+            let start = remote::terminal_machine(&machine, &name, cx)
+                .map(|_| if folder.is_empty() { home() } else { folder });
+            return Some(Some((machine, start)));
+        }
         if let Some(session) = &pane.session {
             let Some(at) = session.read(cx).remote_session() else {
                 return Some(None);
@@ -1513,6 +1519,16 @@ impl Workspace {
         source: Option<&Entity<SessionView>>,
         cx: &App,
     ) -> Option<String> {
+        // Another machine's workflow, with no agent asking: as its own tab.
+        if source.is_none() && self.focused_workflow_there(cx).is_some() {
+            return Some(match self.focused_remote_git(cx)? {
+                Ok(folder) => {
+                    let machine = folder.machine().map_or("", |machine| machine.name());
+                    crate::features::remote::here_only(machine, cx)
+                }
+                Err(reason) => reason,
+            });
+        }
         let at = self.remote_at(source, cx)?;
         // Its machine may run its Git, which none of these screens is.
         Some(match crate::features::remote::session_folder(&at, cx) {

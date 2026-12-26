@@ -310,7 +310,10 @@ impl Workspace {
         }
         let wanted = match remote {
             Some(Ok(folder)) => Some(folder),
-            _ if shown.is_remote() => Some(crate::features::git::Folder::here(self.root())),
+            // Another machine's workflow never swaps to this computer's.
+            _ if shown.is_remote() && self.focused_workflow_there(cx).is_none() => {
+                Some(crate::features::git::Folder::here(self.root()))
+            }
             _ => None,
         };
         if let Some(folder) = wanted.filter(|folder| *folder != shown) {
