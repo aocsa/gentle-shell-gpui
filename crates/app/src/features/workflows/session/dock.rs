@@ -11,6 +11,9 @@ use gentle_core::workflows::{field, list, literal, sidebar::*};
 use gpui_kit::component::scroll::ScrollbarMode;
 use gpui_kit::component::{h_flex, input::Textarea, v_flex};
 
+/// The least a side question's answer keeps in a short pane.
+const ANSWER_REMS: f32 = 4.;
+
 /// How a gate's note is written.
 #[derive(Clone, Copy, PartialEq)]
 pub(in crate::features::workflows) enum Note {
@@ -42,7 +45,7 @@ const DECISIONS: [&str; 14] = [
 ];
 
 /// The gate on screen: a note opened for another one stays closed.
-fn gate(s: &Snapshot) -> String {
+pub(super) fn gate(s: &Snapshot) -> String {
     [
         s.id.as_str(),
         s.run.node.as_str(),
@@ -124,26 +127,31 @@ impl WorkflowsView {
             .label(text(cx, label))
             .disabled(self.sending || self.failure.is_some() || self.poll_error.is_some())
             .on_click(cx.listener(move |view, _, window, cx| {
-                let field = view
-                    .implementation
-                    .comment
-                    .as_ref()
-                    .filter(|_| view.shows(|s| !s.implementation.is_null()))
-                    .or(view
-                        .optimization
-                        .comment
-                        .as_ref()
-                        .filter(|_| view.shows(|s| !s.optimization.is_null())))
-                    .or(view.planning.fields.first().map(|(field, _)| field))
-                    .cloned();
-                if let Some(session) = &mut view.session {
-                    session.noting = Some(shown.clone());
-                }
-                if let Some(field) = field {
-                    field.focus_handle(cx).focus(window, cx);
-                }
-                cx.notify();
+                view.open_note(shown.clone(), window, cx);
             }))
+    }
+
+    /// Open the note of the gate `shown` and focus its field.
+    pub(super) fn open_note(&mut self, shown: String, window: &mut Window, cx: &mut Context<Self>) {
+        let field = self
+            .implementation
+            .comment
+            .as_ref()
+            .filter(|_| self.shows(|s| !s.implementation.is_null()))
+            .or(self
+                .optimization
+                .comment
+                .as_ref()
+                .filter(|_| self.shows(|s| !s.optimization.is_null())))
+            .or(self.planning.fields.first().map(|(field, _)| field))
+            .cloned();
+        if let Some(session) = &mut self.session {
+            session.noting = Some(shown);
+        }
+        if let Some(field) = field {
+            field.focus_handle(cx).focus(window, cx);
+        }
+        cx.notify();
     }
 
     fn shows(&self, what: impl Fn(&Snapshot) -> bool) -> bool {
@@ -524,6 +532,16 @@ impl WorkflowsView {
         } else {
             words.extend(info);
         }
+        // A side question's answer is read above the decision and gives way
+        // before it.
+        let answer = self.side_card(s, events, cx).map(|answer| {
+            div()
+                .id("side-answer")
+                .min_w_0()
+                .min_h(rems(ANSWER_REMS))
+                .overflow_y_scroll()
+                .child(answer)
+        });
         let scroll = self.session.as_ref().map(|session| &session.docked.1);
         let words = scroll.filter(|_| !words.is_empty()).map(|scroll| {
             div()
@@ -555,9 +573,15 @@ impl WorkflowsView {
         // The question, the buttons, a little of the words, and the space
         // around them: below this the thread gives way instead.
         let floor = self.session.as_ref().and_then(|session| {
-            let [ask, buttons] = session.fixed;
-            let around = if words.is_some() { least + 0.5 } else { 0. } + 3.25;
-            (buttons > px(0.)).then(|| ask + buttons + rem * around + px(2.))
+            let [ask, buttons, line] = session.fixed;
+            let around = if words.is_some() { least + 0.5 } else { 0. }
+                + if answer.is_some() {
+                    ANSWER_REMS + 0.5
+                } else {
+                    0.
+                }
+                + 3.25;
+            (buttons > px(0.)).then(|| ask + buttons + line + rem * around + px(2.))
         });
         let card = ui::card()
             .min_h_0()
@@ -570,6 +594,7 @@ impl WorkflowsView {
             .gap_2()
             .text_sm()
             .text_color(ui::fg())
+            .children(answer)
             .child(
                 div()
                     .debug_selector(|| "session-ask".into())
@@ -589,8 +614,11 @@ impl WorkflowsView {
                     .children(estimate)
                     .child(Self::measure_dock(1, cx)),
             );
-        // The side-question line (S9b) goes here, under the decision. It must
-        // never feed the decision above it.
+        // The side-question line, under the decision, which it never feeds.
+        let card = card.children(
+            self.side_line(cx)
+                .map(|line| line.relative().flex_none().child(Self::measure_dock(2, cx))),
+        );
         // The gap keeps the scrolling thread off the dock.
         let mut dock = v_flex()
             .min_h(floor.unwrap_or_default())
@@ -598,6 +626,7 @@ impl WorkflowsView {
             .px_4()
             .pt_2()
             .pb_3()
+            .on_key_down(cx.listener(Self::side_key))
             .child(card);
         // In a short pane the dock's words give way first, then the thread.
         dock.style().flex_shrink = Some(GIVES_WAY);

@@ -30,6 +30,7 @@ pub mod session;
 pub mod sessions;
 pub mod settings;
 pub mod setup;
+pub mod side_question;
 pub mod terminal;
 pub mod tower;
 pub mod updates;

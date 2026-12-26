@@ -364,3 +364,13 @@ fn unticked_topics_stay_unticked_while_the_list_is_the_same(cx: &mut TestAppCont
     settle(cx);
     shown(cx, &["topic-0-picked", "topic-1-picked"]);
 }
+
+#[gpui_kit::test]
+fn agent_text_the_parser_panics_on_still_shows(cx: &mut TestAppContext) {
+    let service = serve(edit(gate(), |run| {
+        run["artifacts"] = json!({"plan":"# Plan\n\n+ <!--\n2. "});
+    }));
+    let (_, cx) = open(cx);
+    shown(cx, &["session-dock"]);
+    assert!(sent(&service).is_empty());
+}

@@ -49,7 +49,12 @@ pub fn literal_html(text: &str) -> Cow<'_, str> {
     // Text before `from` is final.
     let mut from = 0;
     loop {
-        let Ok(root) = markdown::to_mdast(&text, &options) else {
+        // The parser panics on some malformed text, which must not take the
+        // app down: it is kept as written.
+        let parsed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            markdown::to_mdast(&text, &options)
+        }));
+        let Ok(Ok(root)) = parsed else {
             return text;
         };
         let (mut html, mut raw) = (Vec::new(), Vec::new());
@@ -320,6 +325,12 @@ fn keep_line_breaks(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn text_the_parser_panics_on_is_kept_as_written() {
+        let source = "+ <!--\n2. ";
+        assert_eq!(literal_html(source), source);
+    }
 
     #[test]
     fn html_block_makes_embedded_fence_literal() {
