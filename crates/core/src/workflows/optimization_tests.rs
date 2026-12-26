@@ -775,3 +775,63 @@ fn only_a_duration_that_should_drop_is_asked_to_be_faster() {
         assert_eq!(bar_key(unit, better), key, "{unit} {better}");
     }
 }
+
+#[test]
+fn the_files_a_command_names_are_the_ones_agents_may_not_change() {
+    let named = |commands: &[&str]| super::optimization::named_files(commands);
+    assert_eq!(
+        named(&[
+            "python3 bench/run.py --size 12.5",
+            "./tool.sh data/a.txt | tee out"
+        ]),
+        ["bench/run.py", "tool.sh", "data/a.txt"]
+    );
+    assert_eq!(
+        named(&["python3 wordcount.py", "python3 wordcount.py --top 3"]),
+        ["wordcount.py"]
+    );
+    assert!(
+        named(&[
+            "make -s bench",
+            "cargo bench --bench=v1",
+            "curl https://x.org/a.txt"
+        ])
+        .is_empty()
+    );
+}
+
+#[test]
+fn ideas_that_all_touch_a_protected_file_name_it() {
+    let run = |rejected: serde_json::Value, proposals: serde_json::Value| -> super::Snapshot {
+        serde_json::from_value(
+            serde_json::json!({"id":"a","seq":1,"attempts":{},"artifacts":{},
+            "run":{"goal":"g","status":"waiting_approval","node":"optimize",
+                "template":{"entry":"optimize","limits":{"maxAttemptsPerNode":1},"nodes":[
+                {"id":"optimize","type":"optimization"}]}},
+            "optimization":{"status":"picking","list":"l","proposals":proposals,
+                "rejected":rejected}}),
+        )
+        .unwrap()
+    };
+    let held = |file: &str| {
+        serde_json::json!({"title":"x","reason":format!("{file}: protected: your benchmark \
+            or same-output command names it, or you named it with protect")})
+    };
+    let both = serde_json::json!([held("a.py"), held("a.py"), held("b.py")]);
+    assert_eq!(
+        run(both, serde_json::json!([])).protected_from_ideas(),
+        ["a.py", "b.py"]
+    );
+    // Another reason among them, or an idea to pick: nothing to explain.
+    let mixed = serde_json::json!([held("a.py"), {"title":"y","reason":"no gain expected"}]);
+    assert!(
+        run(mixed, serde_json::json!([]))
+            .protected_from_ideas()
+            .is_empty()
+    );
+    let some = run(
+        serde_json::json!([held("a.py")]),
+        serde_json::json!([{"id":"p1"}]),
+    );
+    assert!(some.protected_from_ideas().is_empty());
+}

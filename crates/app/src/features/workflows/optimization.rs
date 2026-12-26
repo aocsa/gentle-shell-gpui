@@ -393,6 +393,25 @@ impl WorkflowsView {
             .when(extras, |card| {
                 card.child(labelled("opt-same", "workflows.optSame", &form.same_output))
             })
+            .children({
+                // Said before it starts: naming a file protects it.
+                let commands = [&form.benchmark, &form.same_output];
+                let commands = commands.map(|field| field.read(cx).value().to_string());
+                let files = gentle_core::workflows::optimization::named_files(&[
+                    &commands[0],
+                    &commands[1],
+                ]);
+                (!files.is_empty()).then(|| {
+                    let said = text(cx, "workflows.read.namedFiles");
+                    let said = said.replace("{files}", &literal(&files.join(", ")));
+                    div()
+                        .min_w_0()
+                        .debug_selector(|| "opt-named-files".into())
+                        .text_xs()
+                        .text_color(ui::muted())
+                        .child(copy::text("opt-named-files-text", said))
+                })
+            })
             .child(
                 h_flex()
                     .flex_wrap()

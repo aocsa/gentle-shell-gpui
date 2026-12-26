@@ -5508,6 +5508,8 @@
   "workflows.read.formatted": "Con formato",
   "workflows.read.exactText": "Texto exacto",
   "workflows.read.exactNote": "Lo que se publica es el texto exacto.",
+  "workflows.read.ideasProtected": "Los agentes no pueden cambiar {files}: lo nombra tu benchmark, el comando de salida idéntica o la lista protegida. Para permitirlo, empieza de nuevo con un script que lo ejecute y nombra solo el script.",
+  "workflows.read.namedFiles": "Los agentes no pueden cambiar lo que nombran estos comandos: {files}. Para acelerar uno de ellos, nombra en su lugar un script que lo ejecute.",
   "workflows.read.staysOut": "Se quedan fuera",
   "workflows.read.bodyView": "Vista de la descripción",
   "workflows.read.generalThree": "Los tres generales",

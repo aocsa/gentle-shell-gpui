@@ -311,8 +311,52 @@ impl Bench<'_> {
     }
 }
 
+/// The files the benchmark and same-output commands name, by their words: the
+/// service lets no change touch them.
+pub fn named_files(commands: &[&str]) -> Vec<String> {
+    let mut files: Vec<String> = vec![];
+    let breaks = |c: char| c.is_whitespace() || ";&|()<>\"'`=".contains(c);
+    for word in commands.iter().flat_map(|command| command.split(breaks)) {
+        let word = word.trim_start_matches("./");
+        let name = word.rsplit('/').next().unwrap_or_default();
+        let Some((stem, extension)) = name.rsplit_once('.') else {
+            continue;
+        };
+        let is_file = !word.starts_with('-')
+            && !word.contains("//")
+            && !stem.is_empty()
+            && (1..=5).contains(&extension.len())
+            && extension.bytes().all(|b| b.is_ascii_alphanumeric())
+            && extension.bytes().any(|b| b.is_ascii_alphabetic());
+        if is_file && !files.iter().any(|file| file == word) {
+            files.push(word.to_owned());
+        }
+    }
+    files
+}
+
 impl Snapshot {
     /// The list of proposed changes waiting for a choice.
+    /// The files that kept every idea from being offered, when each one would
+    /// change a file the person's own commands or list protect.
+    pub fn protected_from_ideas(&self) -> Vec<&str> {
+        let o = &self.optimization;
+        let rejected = list(&o["rejected"]);
+        if self.pick_list().is_none() || !list(&o["proposals"]).is_empty() {
+            return vec![];
+        }
+        let mut files = vec![];
+        for idea in rejected {
+            let Some((file, _)) = field(idea, "reason").split_once(": protected: ") else {
+                return vec![];
+            };
+            if !files.contains(&file) {
+                files.push(file);
+            }
+        }
+        files
+    }
+
     pub fn pick_list(&self) -> Option<&str> {
         (self.run.status == "waiting_approval" && self.optimization["status"] == "picking")
             .then(|| field(&self.optimization, "list"))

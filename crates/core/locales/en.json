@@ -5508,6 +5508,8 @@
   "workflows.read.formatted": "Formatted",
   "workflows.read.exactText": "Exact text",
   "workflows.read.exactNote": "The exact text is what gets published.",
+  "workflows.read.ideasProtected": "Agents may not change {files}: your benchmark, same-output command or protected list names it. To let them, start again with a script that runs it, and name only the script.",
+  "workflows.read.namedFiles": "Agents may not change what these commands name: {files}. To make one of them faster, name a script that runs it instead.",
   "workflows.read.staysOut": "Stays out",
   "workflows.read.bodyView": "Description view",
   "workflows.read.generalThree": "General three",

@@ -375,6 +375,10 @@ impl WorkflowsView {
                 .map(str::to_owned),
             );
         }
+        for idea in list(&s.optimization["rejected"]) {
+            let (title, reason) = (field(idea, "title"), field(idea, "reason"));
+            lines.push(format!("Not offered: {title} ({reason})"));
+        }
         if self.pr.key.0 == s.id {
             for reviewer in list(&self.pr.catalog["reviewers"]) {
                 let key = field(reviewer, "key");

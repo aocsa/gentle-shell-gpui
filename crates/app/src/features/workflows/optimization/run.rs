@@ -784,6 +784,16 @@ impl WorkflowsView {
                     "opt-no-proposals",
                     text(cx, "workflows.optNoProposals"),
                 ));
+                // What the person can do about it, when it is their commands.
+                let files = s.protected_from_ideas();
+                if !files.is_empty() {
+                    let values = [("{files}", literal(&files.join(", ")))];
+                    let said = fill(cx, "workflows.read.ideasProtected", &values);
+                    card = card.child(
+                        copy::notice("opt-protected-ideas", NoticeLevel::Warning, &said, cx)
+                            .debug_selector(|| "opt-protected-ideas".into()),
+                    );
+                }
             }
             for proposal in proposals {
                 card = if self.session.is_some() {
@@ -805,7 +815,9 @@ impl WorkflowsView {
         if rejected.is_empty() {
             return None;
         }
-        let open = self.optimization.open.contains("rejected");
+        // With nothing to pick, why not is what there is to read.
+        let nothing = s.pick_list().is_some() && list(&s.optimization["proposals"]).is_empty();
+        let open = self.optimization.open.contains("rejected") != nothing;
         let count = [("{n}", rejected.len().to_string())];
         let toggle = ActionButton::new("opt-not-offered")
             .copyable()
