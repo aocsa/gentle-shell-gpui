@@ -1,7 +1,16 @@
 //! Pane creation, preview placement, focus, splits, closing and swapping.
 
 use super::*;
+use crate::features::workflows::Host;
 use crate::shared::language;
+
+/// Where a workflow session works.
+pub(super) enum WorkflowAt {
+    /// This computer, in the pane's folder.
+    Here,
+    /// The machine listed as `id`, in the repository as it spells it.
+    Machine { id: String, repository: String },
+}
 
 impl Workspace {
     /// Puts a freshly built file, diff or history pane in the current tab: it
@@ -408,20 +417,26 @@ impl Workspace {
         }
     }
 
-    /// A workflow session of the folder `cwd`, bound to `run` when it was
-    /// saved with one. `resume` lists runs instead of starting one.
+    /// A workflow session whose pane is in `cwd`, working where `at` says,
+    /// bound to `run` when it was saved with one. `resume` lists runs instead
+    /// of starting one.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn new_workflow_pane(
         &mut self,
         cwd: PathBuf,
+        at: WorkflowAt,
         run: Option<String>,
         title: Option<String>,
         resume: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> PaneId {
-        let root = cwd.to_str().unwrap_or_default().to_owned();
+        let (host, root) = match at {
+            WorkflowAt::Here => (Host::local(), cwd.to_str().unwrap_or_default().to_owned()),
+            WorkflowAt::Machine { id, repository } => (Host::machine(&id), repository),
+        };
         let view = cx.new(|cx| {
-            let mut view = WorkflowsView::session(root, run, resume, window, cx);
+            let mut view = WorkflowsView::session(host, root, run, resume, window, cx);
             view.set_saved_title(title);
             view
         });
@@ -887,9 +902,15 @@ impl Workspace {
             // starts shown agents after the new tab has been inserted.
             PaneKind::Agent => Some(self.new_agent_pane(target, prompt, resume, false, window, cx)),
             PaneKind::Browser => None, // Only an existing stage can become a browser pane.
-            PaneKind::Workflow => {
-                Some(self.new_workflow_pane(target, None, None, false, window, cx))
-            }
+            PaneKind::Workflow => Some(self.new_workflow_pane(
+                target,
+                WorkflowAt::Here,
+                None,
+                None,
+                false,
+                window,
+                cx,
+            )),
             PaneKind::Terminal
             | PaneKind::File
             | PaneKind::History
@@ -944,11 +965,20 @@ impl Workspace {
         };
         let id = match saved.kind {
             PaneKind::Browser => return None,
-            // Its folder and run stay as saved: no other one stands in.
+            // Its machine, folder and run stay as saved: no other one
+            // stands in, and another machine's is never this computer's.
             PaneKind::Workflow => {
                 let (run, title) = (saved.run.clone(), saved.title.clone());
+                let at = match &saved.machine {
+                    Some(id) => WorkflowAt::Machine {
+                        id: id.clone(),
+                        repository: saved.repository.clone().unwrap_or_default(),
+                    },
+                    None => WorkflowAt::Here,
+                };
                 return Some(self.new_workflow_pane(
                     saved.cwd.clone(),
+                    at,
                     run,
                     title,
                     false,
@@ -2644,6 +2674,8 @@ mod tests {
                     title: None,
                     served: None,
                     run: None,
+                    machine: None,
+                    repository: None,
                 }),
                 pinned: false,
                 focused: 0,
@@ -2908,6 +2940,8 @@ mod tests {
             title: Some("Saved conversation".into()),
             served: None,
             run: None,
+            machine: None,
+            repository: None,
         };
         let space = Space::new("shop".into(), std::env::temp_dir());
         with_workspace(cx, vec![space], 0, move |workspace, window, cx| {
@@ -2936,6 +2970,8 @@ mod tests {
             served: None,
             title: None,
             run: None,
+            machine: None,
+            repository: None,
         };
         let space = Space::new("shop".into(), root.clone());
         with_workspace(cx, vec![space], 0, move |workspace, window, cx| {

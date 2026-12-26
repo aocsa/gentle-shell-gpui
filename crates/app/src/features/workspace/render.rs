@@ -1335,6 +1335,8 @@ pub(super) mod tests {
                         title: Some(format!("A terminal tab with a long title {id}")),
                         served: None,
                         run: None,
+                        machine: None,
+                        repository: None,
                     }),
                     pinned: false,
                     focused: 0,

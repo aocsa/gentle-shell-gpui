@@ -1,5 +1,5 @@
 //! The overlay observes an independently managed local service. Never drive a run on a poll.
-use crate::platform::workflows::{Error, call};
+use crate::platform::workflows::{Error, Failure, Target, call_on};
 use gentle_core::workflows::{
     Event, Revision, Snapshot, Summary, Template, default_run, names_parents, order_runs,
 };
@@ -15,11 +15,19 @@ mod editor;
 mod form;
 mod implementation;
 mod optimization;
+mod place;
 mod planning;
 mod review;
 mod session;
 mod sidebar;
 mod view;
+
+pub use place::Host;
+
+/// The longest wait, in polls, between asks of a machine that does not answer.
+const LONGEST_WAIT: u32 = 30;
+/// A remote view nobody sees asks once in this many polls.
+const UNSEEN_EVERY: u32 = 10;
 
 struct Page {
     catalog: Vec<Revision>,
@@ -32,22 +40,23 @@ struct Page {
 
 impl Page {
     fn load(
+        target: &Target,
         choice: Option<Revision>,
         selected: Option<String>,
         // A session never picks a run by itself.
         attach_default: bool,
         seen: implementation::Service,
     ) -> Result<Self, Error> {
-        let mut catalog: Vec<Revision> = call("templates.catalog", json!({}))?;
+        let mut catalog: Vec<Revision> = call_on(target, "templates.catalog", json!({}))?;
         let revision = choice
             .or_else(|| catalog.first().cloned())
             .ok_or(Error::Invalid)?;
-        let template = call("templates.get", json!(revision))?;
+        let template = call_on(target, "templates.get", json!(revision))?;
         // Publishing another revision must not silently change the reviewed draft.
         if !catalog.contains(&revision) {
             catalog.push(revision.clone());
         }
-        let mut runs: Vec<Summary> = call("runs.list", json!({}))?;
+        let mut runs: Vec<Summary> = call_on(target, "runs.list", json!({}))?;
         // Chosen before reordering: the service lists the newest first.
         let shown = selected.or_else(|| {
             default_run(&runs)
@@ -56,18 +65,20 @@ impl Page {
         });
         order_runs(&mut runs);
         let detail = if let Some(id) = shown {
-            let mut snapshot: Snapshot = call("runs.get", json!({"id":id}))?;
+            let mut snapshot: Snapshot = call_on(target, "runs.get", json!({"id":id}))?;
             if snapshot.id != id {
                 return Err(Error::Invalid);
             }
             snapshot.parents_named = names_parents(&runs);
-            let mut events: Vec<Event> = call("runs.events", json!({"id":id,"after":0}))?;
+            let mut events: Vec<Event> =
+                call_on(target, "runs.events", json!({"id":id,"after":0}))?;
             events.retain(|e| e.seq <= snapshot.seq);
             Some((snapshot, events))
         } else {
             None
         };
         let service = implementation::Service::load(
+            target,
             &catalog,
             &template,
             detail.as_ref().map(|(s, _)| s),
@@ -137,6 +148,14 @@ impl Request {
 }
 
 pub struct WorkflowsView {
+    /// Where its service runs, for the view's whole life.
+    host: Host,
+    /// Polls to let pass before asking a silent machine again.
+    skip: u32,
+    wait: u32,
+    /// Whether it was drawn since the last poll, and for how many polls not.
+    drawn: bool,
+    unseen: u32,
     /// Set when this view is a workflow session's pane, not the overlay.
     session: Option<session::Session>,
     /// Used by a session's pane only.
@@ -186,7 +205,12 @@ pub struct Changed;
 impl EventEmitter<Changed> for WorkflowsView {}
 
 impl WorkflowsView {
+    /// The Workflows screen, of this computer's service.
     pub fn new(workspace: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self::on(Host::local(), workspace, window, cx)
+    }
+
+    fn on(host: Host, workspace: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let goal = cx.new(|cx| TextareaState::new(window, cx).auto_grow(3, 6));
         cx.subscribe(&goal, |_, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
@@ -195,11 +219,16 @@ impl WorkflowsView {
         })
         .detach();
         let poll = cx.spawn(async move |this, cx| {
-            while this.update(cx, |view, cx| view.refresh(cx)).is_ok() {
+            while this.update(cx, |view, cx| view.tick(cx)).is_ok() {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
             }
         });
         Self {
+            host,
+            skip: 0,
+            wait: 0,
+            drawn: true,
+            unseen: 0,
             session: None,
             sidebar: sidebar::Sidebar::new(cx),
             focus: cx.focus_handle(),
@@ -238,10 +267,37 @@ impl WorkflowsView {
         }
     }
 
+    /// A poll. A silent machine is asked less and less often, and a remote
+    /// view nobody sees rarely; a read still pending is never doubled.
+    fn tick(&mut self, cx: &mut Context<Self>) {
+        if self.host.remote() {
+            self.unseen = match std::mem::take(&mut self.drawn) {
+                true => 0,
+                false => self.unseen.saturating_add(1),
+            };
+            if self.skip > 0 {
+                self.skip -= 1;
+                return;
+            }
+            if self.unseen > 1 && !self.unseen.is_multiple_of(UNSEEN_EVERY) {
+                return;
+            }
+        }
+        self.refresh(cx);
+    }
+
     fn refresh(&mut self, cx: &mut Context<Self>) {
         if self.refreshing || self.sending {
             return;
         }
+        let target = match self.host.target(cx) {
+            Ok(target) => target,
+            Err(error) => {
+                self.missed_poll(error);
+                cx.notify();
+                return;
+            }
+        };
         self.refreshing = true;
         let generation = self.generation;
         let choice = self.choice.clone();
@@ -257,8 +313,8 @@ impl WorkflowsView {
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    let mut page = Page::load(choice, selected, attach_default, seen)?;
-                    let places = places.map(|places| places.sort(&mut page.runs));
+                    let mut page = Page::load(&target, choice, selected, attach_default, seen)?;
+                    let places = places.map(|places| places.sort(&target, &mut page.runs));
                     Ok((page, places))
                 })
                 .await;
@@ -273,6 +329,7 @@ impl WorkflowsView {
                         if let Some((session, places)) = view.session.as_mut().zip(places) {
                             session.places = places;
                         }
+                        (view.skip, view.wait) = (0, 0);
                         view.accept_page(page)
                     }
                     Err(error) => view.missed_poll(error),
@@ -309,6 +366,10 @@ impl WorkflowsView {
         // Only an identical fresh ticket may resume the reveal.
         self.queue_preview(self.pending.clone().or_else(|| self.review.clone()));
         self.poll_error = Some(error);
+        if self.host.remote() {
+            self.wait = (self.wait * 2).clamp(1, LONGEST_WAIT);
+            self.skip = self.wait;
+        }
     }
 
     fn accept_page(&mut self, page: Page) {
@@ -367,6 +428,9 @@ impl WorkflowsView {
             return None;
         }
         let retry = request.is_none();
+        if retry && self.unsure() {
+            return None;
+        }
         let request = request.or_else(|| self.failure.take().map(|f| f.0))?;
         if retry && request.method.starts_with("review.") {
             return None;
@@ -419,6 +483,14 @@ impl WorkflowsView {
         self.sending = true;
         self.failure = None;
         Some(request)
+    }
+
+    /// The failed action may have been done: its run is read again, and only
+    /// a new decision, or a creation under its own key, sends anything.
+    fn unsure(&self) -> bool {
+        self.failure
+            .as_ref()
+            .is_some_and(|(request, error)| error.may_be_done() && !request.creates())
     }
 
     fn finish(
@@ -495,7 +567,10 @@ impl WorkflowsView {
     }
 
     fn send(&mut self, request: Option<Request>, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(request) = self.begin(request) else {
+        let target = self.host.target(cx).ok();
+        let Some((target, request)) =
+            target.and_then(|target| Some((target, self.begin(request)?)))
+        else {
             self.refresh(cx);
             cx.notify();
             return;
@@ -505,7 +580,7 @@ impl WorkflowsView {
             let (request, result) = cx
                 .background_executor()
                 .spawn(async move {
-                    let result = call::<Value>(&request.method, request.params.clone());
+                    let result = call_on::<Value>(&target, &request.method, request.params.clone());
                     (request, result)
                 })
                 .await;
@@ -513,8 +588,13 @@ impl WorkflowsView {
                 if request.method.starts_with("templates.") {
                     view.finish_template(request, result, window, cx);
                 } else {
+                    let remote = view.host.remote();
                     let snapshot = result.and_then(|value| {
-                        serde_json::from_value(value).map_err(|_| Error::Invalid)
+                        serde_json::from_value(value).map_err(|_| match remote {
+                            // Answered, so done, in words this app can't read.
+                            true => Error::Remote(Failure::Invalid),
+                            false => Error::Invalid,
+                        })
                     });
                     view.finish(request, snapshot, window, cx);
                 }

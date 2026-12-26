@@ -1168,12 +1168,17 @@ impl Workspace {
                     let open = remote::OpenSession(at);
                     Rc::new(move |this, window, cx| this.on_open_remote_session(&open, window, cx))
                 });
+        let workflow = |existing: bool| -> AddMenuAction {
+            let (machine, root) = (machine.to_owned(), root.to_owned());
+            Rc::new(move |this, window, cx| {
+                this.open_machine_workflow(&machine, &root, existing, window, cx)
+            })
+        };
         let actions = AddMenu {
             agent,
             terminal,
             resume,
-            // Workflows run on this computer only.
-            workflows: None,
+            workflows: Some([workflow(false), workflow(true)]),
         };
         self.open_add_menu(ADD_MENU, position, actions, window, cx);
         self.machine_spaces.add_menu = Some((machine.to_owned(), root.to_owned()));
@@ -2060,7 +2065,7 @@ mod tests {
     }
 
     /// With no session inside the workspace, Continue last session can't
-    /// be picked: the last item that can is New agent.
+    /// be picked: the item after New chat is New workflow.
     #[gpui_kit::test]
     fn continue_last_session_is_unavailable_with_none_inside(cx: &mut TestAppContext) {
         let sessions = vec![listed("outside", Some("/srv/other"))];
@@ -2070,10 +2075,62 @@ mod tests {
                 ws.add_machine_space(&saved.fingerprint, "/srv/app", cx)
             })
         });
-        pick_from_plus(&workspace, "up enter", &mut cx);
-        let (open, before) = sent(&received, "open");
-        assert_eq!(open["cwd"], "/srv/app");
+        pick_from_plus(&workspace, "down down enter", &mut cx);
+        assert_eq!(
+            workflow_tab(&workspace, &cx),
+            (
+                Some("ssh://me@box".into()),
+                Some("/srv/app".into()),
+                "New workflow".into()
+            )
+        );
+        let before = sent_until_now(&saved.fingerprint, &received, &mut cx);
         assert!(before.iter().all(|message| message["type"] != "attach"));
+    }
+
+    /// The last tab of the shown workspace: the machine and repository it is
+    /// saved with, and its title.
+    fn workflow_tab(
+        workspace: &Entity<Workspace>,
+        cx: &VisualTestContext,
+    ) -> (Option<String>, Option<String>, String) {
+        workspace.read_with(cx, |ws, cx| {
+            let pane = ws.spaces[0].tabs.last().unwrap().leaves()[0];
+            let saved = ws.saved_pane(pane, cx).unwrap();
+            assert_eq!(saved.kind, super::super::super::PaneKind::Workflow);
+            (
+                saved.machine,
+                saved.repository,
+                ws.panes[&pane].title.to_string(),
+            )
+        })
+    }
+
+    /// Resume workflow is the last item: it opens a session of that
+    /// repository on the machine, listed under it and not under the local
+    /// workspace holding the tab.
+    #[gpui_kit::test]
+    fn a_machine_workspace_plus_resumes_a_workflow_under_its_machine(cx: &mut TestAppContext) {
+        let (workspace, mut cx, saved, _scratch, _received) = served(cx, "resume", Vec::new());
+        cx.update(|_, cx| {
+            workspace.update(cx, |ws, cx| {
+                ws.add_machine_space(&saved.fingerprint, "/srv/app", cx)
+            })
+        });
+        pick_from_plus(&workspace, "up enter", &mut cx);
+        assert_eq!(
+            workflow_tab(&workspace, &cx),
+            (
+                Some("ssh://me@box".into()),
+                Some("/srv/app".into()),
+                "Resume workflow".into()
+            )
+        );
+        assert!(cx.debug_bounds("open-machine-workflow").is_some());
+        assert!(
+            cx.debug_bounds("sidebar-tab-0-0").is_none(),
+            "a machine's workflow listed under this computer's workspace"
+        );
     }
 
     /// A local workspace's `+` menu still offers New agent, New terminal

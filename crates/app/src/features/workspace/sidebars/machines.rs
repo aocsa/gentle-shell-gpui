@@ -18,6 +18,7 @@ use crate::features::remote::{
 };
 use crate::features::terminal::{INITIAL_GRID, TerminalView};
 use crate::features::workspaces::MachineItem;
+use crate::platform::workflows::Target;
 use gentle_core::remote_machines::{self as machines, Placement, SessionStatus, Tone};
 
 /// Whether this computer's folders compare without case: its own file
@@ -75,13 +76,89 @@ impl Workspace {
         Some((terminal.relay_machine()?, terminal))
     }
 
-    /// Move only a standalone relay terminal's row, and only while its
-    /// owner actually has a Machines group. Mixed tabs remain navigable.
+    /// The machine the workflow session in `pane` works on, if another's.
+    fn machine_workflow<'a>(&self, pane: PaneId, cx: &'a App) -> Option<&'a str> {
+        let view = self.panes.get(&pane)?.workflow_view()?;
+        view.read(cx).machine()
+    }
+
+    /// The `+` item that starts, or resumes, a workflow on a machine.
+    fn machine_workflow_item(
+        weak: WeakEntity<Self>,
+        (machine, name): (&str, &str),
+        resume: bool,
+        cx: &App,
+    ) -> PopupMenuItem {
+        let (icon, label, detail) = match resume {
+            false => (
+                PaneKind::Workflow.icon(),
+                "workflows.session.new",
+                "workspace.machines.workflow_detail",
+            ),
+            true => (
+                IconName::RotateCcwClock,
+                "workflows.session.resume",
+                "workspace.machines.resume_workflow_detail",
+            ),
+        };
+        let label = language::text(cx, label);
+        let detail = language::text(cx, detail).replace("{}", name);
+        let (machine, name) = (machine.to_owned(), name.to_owned());
+        PopupMenuItem::element(move |_, _| {
+            super::super::view::menu_row(icon, label.clone(), detail.clone(), None)
+        })
+        .on_click(move |_, window, cx| {
+            let _ = weak.update(cx, |this, cx| {
+                this.pick_machine_workflow(&machine, &name, resume, window, cx)
+            });
+        })
+    }
+
+    /// Pick the repository on `machine` with its folder explorer, then open
+    /// the session. A machine with no workflow service to reach opens it at
+    /// once, which says why.
+    pub(super) fn pick_machine_workflow(
+        &mut self,
+        machine: &str,
+        name: &str,
+        resume: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if Target::machine(machine).is_err() {
+            self.open_machine_workflow(machine, "", resume, window, cx);
+            return;
+        }
+        let (id, name) = (machine.to_owned(), name.to_owned());
+        let view = cx.new(|cx| ExplorerView::remote(id.clone(), name, None, window, cx).picking());
+        let subscription = cx.subscribe_in(
+            &view,
+            window,
+            move |this, _, event: &ExplorerEvent, window, cx| match event {
+                ExplorerEvent::Pick(picked) => {
+                    this.close_overlay(window, cx);
+                    let root = crate::features::explorer::remote_path(picked);
+                    this.open_machine_workflow(&id, &root, resume, window, cx);
+                }
+                ExplorerEvent::Close => this.close_overlay(window, cx),
+                _ => {}
+            },
+        );
+        self.show_overlay(Overlay::Explorer(view), subscription, window, cx);
+    }
+
+    /// Move only a standalone relay terminal's row, or a workflow session's of
+    /// another machine, and only while its owner actually has a Machines
+    /// group. Mixed tabs remain navigable.
     pub(super) fn tab_lists_under_machine(&self, tab: &TabState, cx: &App) -> bool {
         let Some(PaneTree::Leaf(pane)) = tab.built_tree() else {
             return false;
         };
-        let Some((owner, _)) = self.relay_terminal(*pane, cx) else {
+        let owner = self
+            .relay_terminal(*pane, cx)
+            .map(|(owner, _)| owner)
+            .or_else(|| self.machine_workflow(*pane, cx));
+        let Some(owner) = owner else {
             return false;
         };
         remote::get(cx).is_some_and(|state| {
@@ -98,6 +175,7 @@ impl Workspace {
         let query = self.tab_search.read(cx).value().trim().to_lowercase();
         let found = |text: &str| query.is_empty() || text.to_lowercase().contains(&query);
         let mut open_terminals: HashMap<_, Vec<_>> = HashMap::new();
+        let mut workflows: HashMap<String, Vec<(PaneId, SharedString)>> = HashMap::new();
         for pane in self
             .spaces
             .iter()
@@ -109,6 +187,12 @@ impl Workspace {
                     .entry(owner)
                     .or_default()
                     .push((pane, terminal));
+            }
+            if let Some(owner) = self.machine_workflow(pane, cx).map(str::to_owned) {
+                let title = self.pane_title(pane);
+                if found(&title) {
+                    workflows.entry(owner).or_default().push((pane, title));
+                }
             }
         }
         let machines: Vec<Listed> = state
@@ -152,6 +236,7 @@ impl Workspace {
                     detached,
                 };
                 (named
+                    || workflows.contains_key(fingerprint)
                     || self.machine_spaces.named_on(fingerprint, found)
                     || !listing.clone().matching(found).is_empty()
                     || machine
@@ -256,7 +341,8 @@ impl Workspace {
             ) = self.machine_space_rows(ix, &saved, &connection, listing, search, cx);
             let has_spaces = !spaces.is_empty();
             guide = guide.children(spaces);
-            if total == 0 && !has_spaces && inventory_known {
+            let workflows = workflows.remove(saved.fingerprint.as_str());
+            if total == 0 && !has_spaces && inventory_known && workflows.is_none() {
                 guide = guide.child(
                     Self::quiet_row(
                         language::text(cx, "workspace.sidebar.no_sessions"),
@@ -324,6 +410,9 @@ impl Workspace {
             for (pane, title) in open {
                 guide = guide.child(self.open_terminal_row(pane, title, cx));
             }
+            for (pane, title) in workflows.into_iter().flatten() {
+                guide = guide.child(self.workflow_row(pane, title, cx));
+            }
             for info in detached {
                 guide = guide.child(self.detached_terminal_row(&saved.fingerprint, info, cx));
             }
@@ -349,6 +438,30 @@ impl Workspace {
         Some(section)
     }
 
+    /// A workflow session of this machine open in pane `pane`: a click shows
+    /// it, and its × closes the tab, never the run.
+    fn workflow_row(
+        &self,
+        pane: PaneId,
+        title: SharedString,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        Self::terminal_row(
+            ("open-machine-workflow", pane).into(),
+            (
+                PaneKind::Workflow.icon(),
+                "workspace.machines.close_workflow",
+            ),
+            title,
+            self.focused_pane() == Some(pane),
+            move |this, window, cx| this.close_pane(pane, window, cx),
+            cx,
+        )
+        .debug_selector(|| "open-machine-workflow".into())
+        .on_click(cx.listener(move |this, _, window, cx| this.reveal_pane(pane, window, cx)))
+        .test_support()
+    }
+
     /// A relay terminal open in pane `pane`, titled `title`: a click shows
     /// it, or attaches it again when its connection dropped.
     pub(super) fn open_terminal_row(
@@ -363,6 +476,7 @@ impl Workspace {
         });
         Self::terminal_row(
             ("open-relay-terminal", pane).into(),
+            (IconName::SquareTerminal, "terminal.relay.end"),
             title.clone(),
             self.focused_pane() == Some(pane),
             move |this, window, cx| this.close_pane(pane, window, cx),
@@ -886,6 +1000,23 @@ impl Workspace {
                                             machine_name.clone(),
                                             cx,
                                         ))
+                                        .separator()
+                                        .label(language::text(
+                                            cx,
+                                            "workspace.menu.workflow_sessions",
+                                        ))
+                                        .item(Self::machine_workflow_item(
+                                            weak.clone(),
+                                            (&fingerprint, &machine_name),
+                                            false,
+                                            cx,
+                                        ))
+                                        .item(Self::machine_workflow_item(
+                                            weak.clone(),
+                                            (&fingerprint, &machine_name),
+                                            true,
+                                            cx,
+                                        ))
                                 })
                                 .on_open_change(|open, window, cx| {
                                     crate::features::browser::popover_open(
@@ -978,6 +1109,7 @@ impl Workspace {
         let dragged = (fingerprint.clone(), MachineItem::Terminal(terminal.clone()));
         Self::terminal_row(
             id.into(),
+            (IconName::SquareTerminal, "terminal.relay.end"),
             label.clone(),
             false,
             move |_, window, cx| match remote::close_detached_terminal(&owner, &terminal, cx) {
@@ -1012,13 +1144,14 @@ impl Workspace {
 
     fn terminal_row(
         id: ElementId,
+        (icon, close): (IconName, &'static str),
         label: SharedString,
         shown: bool,
         end: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let tip = label.clone();
-        let close_tip = language::text(cx, "terminal.relay.end");
+        let close_tip = language::text(cx, close);
         h_flex()
             .id(id)
             .role(Role::Button)
@@ -1034,7 +1167,7 @@ impl Workspace {
             .when(!shown, |d| d.hover(|d| d.bg(ui::surface_hover())))
             .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
             .child(
-                Icon::new(IconName::SquareTerminal)
+                Icon::new(icon)
                     .xsmall()
                     .text_color(if shown { ui::fg() } else { ui::muted() }),
             )
@@ -3363,6 +3496,92 @@ pub(super) mod launcher_tests {
         }
     }
 
+    /// The machine's `+` also starts and resumes workflows, with no ordinary
+    /// session there: an SSH machine asks for the repository with its folder
+    /// explorer, any other says why it has no workflows.
+    #[gpui_kit::test]
+    fn a_machine_plus_starts_and_resumes_workflows_there(cx: &mut TestAppContext) {
+        let scratch = Scratch(std::env::temp_dir().join(format!(
+            "gentle-workflow-launcher-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        )));
+        std::fs::create_dir_all(&scratch.0).unwrap();
+        let (workspace, mut cx) =
+            drawn_workspace(cx, Space::new("app".into(), scratch.0.clone()), 1280., 1.);
+        let click = |cx: &mut VisualTestContext, selector| {
+            let at = cx.debug_bounds(selector).expect(selector).center();
+            cx.simulate_click(at, gpui_kit::Modifiers::none());
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                let _ = window.draw(cx);
+            });
+        };
+        let ssh = SavedMachine::over_ssh(&SshAddress::parse("ssh://me@zeno").unwrap());
+        let (connection, _relay) = relay_pair();
+        cx.update(|window, cx| {
+            remote::load(
+                Some(scratch.0.join("settings.json")),
+                Some(scratch.0.join("remote")),
+                false,
+                cx,
+            );
+            let hello = pi_rpc::remote::plain::hello();
+            remote::serve_machine(ssh.clone(), connection, &hello, Vec::new(), cx);
+            workspace.update(cx, |ws, cx| ws.set_tab_layout(TabLayout::Vertical, cx));
+            let _ = window.draw(cx);
+        });
+        let last = |cx: &mut VisualTestContext| {
+            workspace.read_with(cx, |ws, cx| {
+                let pane = ws.spaces[0].tabs.last()?.leaves()[0];
+                let saved = ws.saved_pane(pane, cx)?;
+                Some((saved.machine, saved.repository))
+            })
+        };
+        for label in ["New workflow", "Resume workflow"] {
+            click(&mut cx, "machine-launcher");
+            click(&mut cx, label);
+            let picker = workspace.read_with(&cx, |ws, _| match &ws.overlay {
+                Some((Overlay::Explorer(view), _)) => view.clone(),
+                _ => panic!("{label} opened no folder explorer"),
+            });
+            cx.update(|_, cx| {
+                picker.update(cx, |_, cx| {
+                    cx.emit(crate::features::explorer::ExplorerEvent::Pick(
+                        "/srv/sirius".into(),
+                    ))
+                })
+            });
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                let _ = window.draw(cx);
+            });
+            assert_eq!(
+                last(&mut cx),
+                Some((Some("ssh://me@zeno".into()), Some("/srv/sirius".into()))),
+                "{label}"
+            );
+        }
+        assert_eq!(workspace.read_with(&cx, |ws, _| ws.spaces[0].tabs.len()), 2);
+        assert!(cx.debug_bounds("open-machine-workflow").is_some());
+        assert!(cx.debug_bounds("machine-no-sessions").is_none());
+
+        // A tailnet machine: no explorer, the session says why at once.
+        let tailnet =
+            SavedMachine::over_tailnet(&TailnetAddress::parse("tailscale://box").unwrap());
+        cx.update(|window, cx| {
+            workspace.update(cx, |ws, cx| {
+                ws.pick_machine_workflow(&tailnet.fingerprint, "box", false, window, cx)
+            });
+        });
+        cx.run_until_parked();
+        assert!(workspace.read_with(&cx, |ws, _| ws.overlay.is_none()));
+        assert_eq!(
+            last(&mut cx),
+            Some((Some("tailscale://box:47471".into()), Some(String::new())))
+        );
+    }
+
     fn exercise_launcher(cx: &mut TestAppContext, saved: SavedMachine, enabled: bool) {
         let scratch = Scratch(std::env::temp_dir().join(format!(
             "gentle-relay-launcher-{}-{:?}",
@@ -3499,6 +3718,8 @@ mod tests {
                     title: Some(served.into()),
                     served: Some(served.into()),
                     run: None,
+                    machine: None,
+                    repository: None,
                 }),
                 pinned: false,
                 focused: 0,
@@ -4261,6 +4482,8 @@ mod tests {
                     title: Some("held".into()),
                     served: Some("held".into()),
                     run: None,
+                    machine: None,
+                    repository: None,
                 }),
                 pinned: false,
                 focused: 0,
@@ -4968,6 +5191,8 @@ mod tests {
                     title: Some("here".into()),
                     served: None,
                     run: None,
+                    machine: None,
+                    repository: None,
                 }),
                 pinned: false,
                 focused: 0,
@@ -5365,6 +5590,8 @@ mod tests {
                     title: Some("here".into()),
                     served: None,
                     run: None,
+                    machine: None,
+                    repository: None,
                 }),
                 pinned: false,
                 focused: 0,
@@ -5474,6 +5701,8 @@ mod tests {
                 title: Some("here".into()),
                 served: None,
                 run: None,
+                machine: None,
+                repository: None,
             })
         };
         let mut space = Space::new("app".into(), root.clone());
@@ -5779,6 +6008,8 @@ mod tests {
                     title: Some("here".into()),
                     served: None,
                     run: None,
+                    machine: None,
+                    repository: None,
                 }),
                 pinned: false,
                 focused: 0,

@@ -179,19 +179,22 @@ impl Optimization {
     }
 }
 
-/// The machine the app itself runs on, as this platform calls it.
-fn here(cx: &App) -> String {
-    text(
-        cx,
-        if cfg!(target_os = "macos") {
-            "workflows.optHereMac"
-        } else {
-            "workflows.optHere"
-        },
-    )
-}
-
 impl WorkflowsView {
+    /// The machine the service runs on: the one named, or this one as this
+    /// platform calls it.
+    fn here(&self, cx: &App) -> String {
+        self.host.name(cx).unwrap_or_else(|| {
+            text(
+                cx,
+                if cfg!(target_os = "macos") {
+                    "workflows.optHereMac"
+                } else {
+                    "workflows.optHere"
+                },
+            )
+        })
+    }
+
     pub(super) fn bench_chosen(&self, page: &Page) -> bool {
         self.optimization.chosen && page.service.builtin_optimization(&page.catalog)
     }
@@ -378,7 +381,8 @@ impl WorkflowsView {
                     );
                 }
             }));
-        card.child(form::repository_field(&form.repository, cx))
+        let there = self.host.remote();
+        card.child(form::repository_field(&form.repository, there, cx))
             .child(ui::section_label(text(cx, "workflows.goal")))
             .child(Textarea::new(&self.goal).h(rems(5.)))
             .child(commands_field(
@@ -459,7 +463,13 @@ impl WorkflowsView {
                 h_flex()
                     .flex_wrap()
                     .gap_2()
-                    .child(choice("opt-local", here(cx), !form.remote, remote, false))
+                    .child(choice(
+                        "opt-local",
+                        self.here(cx),
+                        !form.remote,
+                        remote,
+                        false,
+                    ))
                     .child(choice(
                         "opt-remote",
                         text(cx, "workflows.optRemote"),
@@ -471,12 +481,22 @@ impl WorkflowsView {
             .when(form.remote, |card| {
                 let card = card.child(labelled("opt-host", "workflows.optHost", &form.host));
                 if !extras {
+                    let said = match self.host.name(cx) {
+                        Some(machine) => {
+                            text(cx, "workflows.optRemoteNoteThere").replace("{machine}", &machine)
+                        }
+                        None => text(cx, "workflows.optRemoteNote"),
+                    };
                     return card.child(
-                        note("opt-remote-note", "workflows.optRemoteNote")
-                            .text_color(ui::warning()),
+                        div()
+                            .min_w_0()
+                            .debug_selector(|| "opt-remote-note".into())
+                            .text_color(ui::warning())
+                            .child(said),
                     );
                 }
-                let note = text(cx, "workflows.optRemoteNoteHost").replace("{where}", &here(cx));
+                let note =
+                    text(cx, "workflows.optRemoteNoteHost").replace("{where}", &self.here(cx));
                 card.child(
                     div()
                         .min_w_0()
@@ -498,7 +518,7 @@ impl WorkflowsView {
                         ))
                         .child(choice(
                             "opt-checks-here",
-                            text(cx, "workflows.optChecksHere").replace("{where}", &here(cx)),
+                            text(cx, "workflows.optChecksHere").replace("{where}", &self.here(cx)),
                             form.checks_here,
                             checks_here,
                             true,

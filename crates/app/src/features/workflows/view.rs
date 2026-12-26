@@ -1,4 +1,5 @@
 use super::*;
+use crate::platform::workflows::{Failure, NoTarget};
 mod proposal;
 mod publication;
 mod run;
@@ -33,7 +34,33 @@ impl Shown {
 }
 
 pub(super) fn message(error: &Error, cx: &App) -> String {
+    message_at(error, None, cx)
+}
+
+/// `message`, naming the machine the request was for.
+fn message_at(error: &Error, machine: Option<String>, cx: &App) -> String {
+    let there = |line: &'static str, why: &str| {
+        let machine = machine
+            .clone()
+            .unwrap_or_else(|| text(cx, "workflows.thatMachine"));
+        let said = fill(cx, line, &[("{machine}", machine), ("{why}", literal(why))]);
+        said.trim_end().to_owned()
+    };
     match error {
+        Error::Remote(failure) => match failure {
+            Failure::Unreachable(why) => there("workflows.remote.unreachable", why),
+            Failure::NotInstalled => there("workflows.remote.notInstalled", ""),
+            Failure::NotRunning(why) => there("workflows.remote.notRunning", why),
+            Failure::Incompatible(_) => there("workflows.remote.incompatible", ""),
+            Failure::Lost => there("workflows.remote.lost", ""),
+            Failure::Invalid => there("workflows.remote.invalid", ""),
+            Failure::TooLarge => there("workflows.remote.tooLarge", ""),
+            Failure::Busy => there("workflows.remote.busy", ""),
+            Failure::Service(message) => literal(message),
+        },
+        Error::Place(NoTarget::NotSsh) => there("workflows.remote.notSsh", ""),
+        Error::Place(NoTarget::Refused) => there("workflows.remote.refused", ""),
+        Error::Place(NoTarget::Removed) => there("workflows.remote.removed", ""),
         #[cfg(unix)]
         Error::Offline => text(cx, "workflows.offline"),
         #[cfg(unix)]
@@ -111,7 +138,7 @@ pub(super) fn left_behind(prefix: &'static str, value: &Value, cx: &App) -> Opti
 }
 
 /// Which workflows this service does not have yet, and the command that adds one.
-fn import_hint(page: &Page, cx: &App) -> Option<Div> {
+fn import_hint(page: &Page, machine: Option<String>, cx: &App) -> Option<Div> {
     let missing = page.service.missing_imports(&page.catalog);
     let last = missing.len().checked_sub(1)?;
     let names = missing.iter().enumerate().map(|(i, (id, key))| {
@@ -130,7 +157,10 @@ fn import_hint(page: &Page, cx: &App) -> Option<Div> {
                     .child(text(cx, "workflows.importMissing"))
                     .children(names),
             )
-            .child(div().min_w_0().child(text(cx, "workflows.importHow")))
+            .child(div().min_w_0().child(match machine {
+                Some(machine) => fill(cx, "workflows.importHowThere", &[("{machine}", machine)]),
+                None => text(cx, "workflows.importHow"),
+            }))
             .child(
                 div()
                     .min_w_0()
@@ -208,7 +238,7 @@ impl WorkflowsView {
         if page.service.builtin_optimization(&page.catalog) {
             options = options.child(self.optimization_option(cx));
         }
-        if let Some(hint) = import_hint(page, cx) {
+        if let Some(hint) = import_hint(page, self.host.name(cx), cx) {
             options = v_flex().gap_2().min_w_0().child(options).child(hint);
         }
         if self.implementing(page) {
@@ -692,6 +722,20 @@ impl WorkflowsView {
 }
 
 impl WorkflowsView {
+    pub(super) fn say(&self, error: &Error, cx: &App) -> String {
+        message_at(error, self.host.name(cx), cx)
+    }
+
+    /// That the failed action may have been done, while the machine is away.
+    pub(super) fn unsure_notice(&self, cx: &App) -> Option<Div> {
+        let (_, error) = self.failure.as_ref().filter(|_| self.unsure())?;
+        Some(
+            div()
+                .debug_selector(|| "workflow-unsure".into())
+                .child(self.say(error, cx)),
+        )
+    }
+
     /// The error of a request or of the first read, with its ways out.
     pub(super) fn trouble(&self, cx: &Context<Self>) -> Option<Div> {
         let error = self.failure.as_ref().map(|f| &f.1).or_else(|| {
@@ -716,11 +760,16 @@ impl WorkflowsView {
         Some(
             v_flex()
                 .gap_3()
-                .child(message(error, cx))
+                .child(
+                    div()
+                        .debug_selector(|| "workflow-trouble".into())
+                        .child(self.say(error, cx)),
+                )
                 .child(
                     h_flex()
                         .gap_2()
-                        .child(retry)
+                        // An action that may have been done is not sent again.
+                        .when(!self.unsure(), |row| row.child(retry))
                         .when(self.failure.is_some(), |row| {
                             row.child(
                                 ActionButton::new("dismiss")
@@ -741,9 +790,10 @@ impl WorkflowsView {
         self.prepare_implementation_launcher(window, cx);
         self.prepare_optimization_launcher(window, cx);
         if let Some(page) = &self.page {
-            self.forms
-                .entry(page.form_key())
-                .or_insert_with(|| form::Form::new(&page.template, &self.workspace, window, cx));
+            let remote = self.host.remote();
+            self.forms.entry(page.form_key()).or_insert_with(|| {
+                form::Form::new(&page.template, &self.workspace, remote, window, cx)
+            });
         }
     }
 
@@ -951,6 +1001,7 @@ impl WorkflowsView {
 
 impl Render for WorkflowsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.drawn = true;
         if self.session.is_some() {
             return self.render_session(window, cx).into_any_element();
         }
@@ -1104,6 +1155,10 @@ mod tests {
 
     mod session_tests {
         include!("session_tests.rs");
+    }
+
+    mod remote_tests {
+        include!("remote_tests.rs");
     }
 
     mod implementation_tests {

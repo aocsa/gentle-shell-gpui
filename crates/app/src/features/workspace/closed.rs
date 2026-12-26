@@ -441,6 +441,8 @@ mod tests {
                 title: None,
                 served: None,
                 run: None,
+                machine: None,
+                repository: None,
             }),
             pinned: false,
             focused: 0,
@@ -684,6 +686,8 @@ mod tests {
                 served: None,
                 title: None,
                 run: None,
+                machine: None,
+                repository: None,
             };
             ws.closed.push(Closed {
                 space: 0,
@@ -810,6 +814,8 @@ mod tests {
             session: None,
             title: None,
             run: None,
+            machine: None,
+            repository: None,
         }
     }
 

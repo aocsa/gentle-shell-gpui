@@ -1,6 +1,7 @@
 //! Local review: the pinned branch, and the comments as `review.md`. It shares
 //! the draft screens with pull requests and has nothing to post.
 use super::*;
+use crate::platform::workflows::{Target, call_on};
 use std::path::PathBuf;
 
 /// What became of the last copy or save.
@@ -12,10 +13,10 @@ pub(in crate::features::workflows) enum Export {
 }
 
 /// What `gw save` reads: the active comments and the latest coverage.
-fn read_report(id: &str) -> Result<(Value, Value), Error> {
+fn read_report(target: &Target, id: &str) -> Result<(Value, Value), Error> {
     Ok((
-        call("comments.list", json!({"id":id}))?,
-        call("review.coverage", json!({"id":id}))?,
+        call_on(target, "comments.list", json!({"id":id}))?,
+        call_on(target, "review.coverage", json!({"id":id}))?,
     ))
 }
 
@@ -177,9 +178,10 @@ impl WorkflowsView {
         self.pr.export = None;
         cx.spawn(async move |this, cx| {
             let run = id.clone();
+            let target = super::super::place::target(&this, cx);
             let data = cx
                 .background_executor()
-                .spawn(async move { read_report(&run) })
+                .spawn(async move { read_report(&target?, &run) })
                 .await;
             _ = this.update(cx, |v, cx| {
                 let export = match v.report(&id, data) {
@@ -214,9 +216,10 @@ impl WorkflowsView {
                 return;
             };
             let run = id.clone();
+            let target = super::super::place::target(&this, cx);
             let data = cx
                 .background_executor()
-                .spawn(async move { read_report(&run) })
+                .spawn(async move { read_report(&target?, &run) })
                 .await;
             let report = this.update(cx, |v, _| v.report(&id, data));
             let export = match report {

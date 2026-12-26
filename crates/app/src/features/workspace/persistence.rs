@@ -308,6 +308,8 @@ impl Workspace {
                 .as_ref()
                 .and_then(|session| session.read(cx).served().map(str::to_string)),
             run,
+            machine: workflow.and_then(|view| view.machine().map(str::to_owned)),
+            repository: workflow.and_then(|view| view.repository()),
         })
     }
 
@@ -491,6 +493,8 @@ mod tests {
             title: None,
             served: None,
             run: None,
+            machine: None,
+            repository: None,
         }
     }
 

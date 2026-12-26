@@ -1,7 +1,7 @@
 //! The decision dock: what is asked, in words, and the buttons that answer it.
 //! Every button is the Workflows screen's own, so what is sent, what is asked
 //! twice and what is refused stay the same.
-use super::super::view::{drives_itself, fill, message};
+use super::super::view::{drives_itself, fill};
 use super::thread::READABLE_REMS;
 use super::*;
 use super::{GIVES_WAY, Session};
@@ -56,7 +56,7 @@ pub(super) fn gate(s: &Snapshot) -> String {
     .join("\u{1f}")
 }
 
-/// The machine is named once runs can be on another one.
+/// Another machine is named.
 fn unreachable(machine: Option<&str>, cx: &App) -> String {
     match machine {
         Some(machine) => fill(
@@ -427,9 +427,10 @@ impl WorkflowsView {
         let mut row = h_flex().flex_wrap().gap_2();
         let (ask, does) = if let Some(error) = &self.poll_error {
             info.push(
-                ui::notice_card(NoticeLevel::Warning, &message(error, cx))
+                ui::notice_card(NoticeLevel::Warning, &self.say(error, cx))
                     .debug_selector(|| "workflow-connection".into()),
             );
+            info.extend(self.unsure_notice(cx));
             // Only reads again: nothing that failed is sent from here.
             row = row.child(
                 ActionButton::new("session-retry")
@@ -440,7 +441,7 @@ impl WorkflowsView {
                     .on_click(cx.listener(|view, _, _, cx| view.refresh(cx))),
             );
             (
-                unreachable(None, cx),
+                unreachable(self.host.name(cx).as_deref(), cx),
                 Some(text(cx, "workflows.session.lastState")),
             )
         } else if let Some(action) = cancelling {

@@ -17,6 +17,8 @@ fn sample() -> SavedState {
         title: None,
         served: None,
         run: None,
+        machine: None,
+        repository: None,
     };
     let terminal = SavedPane {
         kind: PaneKind::Terminal,
@@ -26,6 +28,8 @@ fn sample() -> SavedState {
         title: None,
         served: None,
         run: None,
+        machine: None,
+        repository: None,
     };
     let file = SavedPane {
         kind: PaneKind::File,
@@ -35,6 +39,8 @@ fn sample() -> SavedState {
         title: None,
         served: None,
         run: None,
+        machine: None,
+        repository: None,
     };
     SavedState {
         version: VERSION,
@@ -585,5 +591,22 @@ fn a_workflow_session_pane_keeps_its_run_and_older_panes_still_read() {
     assert_eq!(
         written,
         serde_json::json!({"kind":"workflow","cwd":"/a","run":"r1"})
+    );
+}
+
+/// A file saved before workflows ran on other machines still loads, and a
+/// remote session keeps its machine and that machine's spelling of the folder.
+#[test]
+fn a_remote_workflow_pane_keeps_its_machine_and_repository() {
+    let old: SavedPane =
+        serde_json::from_str(r#"{"kind":"workflow","cwd":"/a","run":"r1"}"#).unwrap();
+    assert_eq!((old.machine, old.repository), (None, None));
+    let text = r#"{"kind":"workflow","cwd":"/a","run":"r1","machine":"ssh://me@zeno","repository":"/srv/s"}"#;
+    let pane: SavedPane = serde_json::from_str(text).unwrap();
+    assert_eq!(pane.machine.as_deref(), Some("ssh://me@zeno"));
+    assert_eq!(pane.repository.as_deref(), Some("/srv/s"));
+    assert_eq!(
+        serde_json::to_value(&pane).unwrap(),
+        serde_json::from_str::<serde_json::Value>(text).unwrap()
     );
 }

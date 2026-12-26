@@ -19,8 +19,9 @@ impl WorkflowsView {
         self.pr.query(
             cx,
             0,
-            move |id| {
-                call(
+            move |target, id| {
+                call_on(
+                    &target,
                     "review.payload",
                     json!({"id":id,"event":event,"summary":summary}),
                 )

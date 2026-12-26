@@ -46,6 +46,13 @@ pub struct SavedPane {
     /// that run or nothing, never another one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run: Option<String>,
+    /// The machine a workflow session's service runs on, by its key in the
+    /// machine list; none: this computer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine: Option<String>,
+    /// The repository on that machine, as it spells it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repository: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

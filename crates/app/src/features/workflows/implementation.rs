@@ -3,7 +3,7 @@
 use super::diff::{Merged, Source};
 use super::*;
 use crate::platform::workflows::{
-    offers_bench_extras, offers_check_host, offers_fixes, offers_implementation,
+    Target, call_on, offers_bench_extras, offers_check_host, offers_fixes, offers_implementation,
     offers_optimization,
 };
 use crate::shared::{button::ActionButton, language::text, ui};
@@ -26,14 +26,15 @@ pub(super) struct Turns {
 }
 
 impl Turns {
-    fn read(method: &str, id: &str, seen: Option<Turns>) -> Result<Self, Error> {
+    fn read(target: &Target, method: &str, id: &str, seen: Option<Turns>) -> Result<Self, Error> {
         let mut turns = seen.filter(|t| t.id == id).unwrap_or(Turns {
             id: id.into(),
             after: 0,
             count: 0,
         });
         loop {
-            let page: Value = call(
+            let page: Value = call_on(
+                target,
                 method,
                 json!({"id":id,"after":turns.after,"limit":200,"kind":"turn"}),
             )?;
@@ -54,7 +55,11 @@ impl Turns {
 }
 
 /// The analysts' turns, and those of every run that builds a change.
-fn optimization_turns(s: &Snapshot, reads: &mut BTreeMap<String, Turns>) -> Result<u64, Error> {
+fn optimization_turns(
+    target: &Target,
+    s: &Snapshot,
+    reads: &mut BTreeMap<String, Turns>,
+) -> Result<u64, Error> {
     let o = &s.optimization;
     let mut builds: Vec<&str> = list(&o["changes"])
         .iter()
@@ -71,7 +76,7 @@ fn optimization_turns(s: &Snapshot, reads: &mut BTreeMap<String, Turns>) -> Resu
     );
     let mut total = 0;
     for (method, run) in runs {
-        let turns = Turns::read(method, run, reads.get(run).cloned())?;
+        let turns = Turns::read(target, method, run, reads.get(run).cloned())?;
         total += turns.count;
         reads.insert(run.to_owned(), turns);
     }
@@ -125,18 +130,19 @@ pub(super) struct Service {
 
 impl Service {
     pub fn load(
+        target: &Target,
         catalog: &[Revision],
         template: &Template,
         detail: Option<&Snapshot>,
         seen: Service,
     ) -> Self {
-        let implementation = offers_implementation();
+        let implementation = offers_implementation(target);
         let mut templates = seen.templates;
         for revision in catalog.iter().filter(|r| implementation && !r.builtin) {
             let key = (revision.slug.clone(), revision.version);
             // A revision that cannot be read now is asked again at the next poll.
             if !templates.contains_key(&key)
-                && let Ok(template) = call::<Template>("templates.get", json!(revision))
+                && let Ok(template) = call_on::<Template>(target, "templates.get", json!(revision))
             {
                 templates.insert(key, template.kind());
             }
@@ -145,21 +151,23 @@ impl Service {
         let fixes = detail.is_some_and(|s| s.fix_of().is_some())
             || implementation
                 && (template.local_review() || detail.is_some_and(Snapshot::local))
-                && offers_fixes();
+                && offers_fixes(target);
         let mut reads = seen.reads;
         let agent_turns = detail
             .filter(|s| s.optimization.is_object())
-            .and_then(|s| optimization_turns(s, &mut reads).ok());
-        let optimization = offers_optimization();
+            .and_then(|s| optimization_turns(target, s, &mut reads).ok());
+        let optimization = offers_optimization(target);
         Self {
             implementation,
             fixes,
-            check_host: implementation && offers_check_host(),
+            check_host: implementation && offers_check_host(target),
             optimization,
-            bench_extras: optimization && offers_bench_extras(),
+            bench_extras: optimization && offers_bench_extras(target),
             turns: detail
                 .filter(|s| s.implementation.is_object())
-                .and_then(|s| Turns::read("implementation.records", &s.id, seen.turns).ok()),
+                .and_then(|s| {
+                    Turns::read(target, "implementation.records", &s.id, seen.turns).ok()
+                }),
             agent_turns,
             reads,
             templates,
@@ -248,6 +256,8 @@ impl CheckPlace {
 pub(super) fn check_place_field(
     prefix: &'static str,
     place: &CheckPlace,
+    // The machine the service is on, when it isn't this computer.
+    there: Option<String>,
     slot: fn(&mut WorkflowsView) -> Option<&mut CheckPlace>,
     cx: &Context<WorkflowsView>,
 ) -> Div {
@@ -270,11 +280,16 @@ pub(super) fn check_place_field(
         let selector = format!("{prefix}-where-{part}");
         div().min_w_0().debug_selector(move || selector.clone())
     };
-    let here = if cfg!(target_os = "macos") {
-        "workflows.optHereMac"
-    } else {
-        "workflows.optHere"
-    };
+    let here = there.unwrap_or_else(|| {
+        text(
+            cx,
+            if cfg!(target_os = "macos") {
+                "workflows.optHereMac"
+            } else {
+                "workflows.optHere"
+            },
+        )
+    });
     let block = v_flex()
         .gap_1()
         .min_w_0()
@@ -283,7 +298,7 @@ pub(super) fn check_place_field(
             h_flex()
                 .flex_wrap()
                 .gap_2()
-                .child(choice("here", text(cx, here), false))
+                .child(choice("here", here, false))
                 .child(choice("ssh", text(cx, "workflows.optRemote"), true)),
         );
     if !place.remote {
@@ -396,13 +411,17 @@ impl Implementation {
             return;
         }
         self.plans_task = Some(cx.spawn(async move |this, cx| {
+            let target = super::place::target(&this, cx);
             let found = cx
                 .background_executor()
                 .spawn(async move {
+                    let Ok(target) = target else {
+                        return Vec::new();
+                    };
                     unknown
                         .into_iter()
                         .filter_map(|id| {
-                            match call::<Snapshot>("runs.get", json!({"id":id})) {
+                            match call_on::<Snapshot>(&target, "runs.get", json!({"id":id})) {
                                 Ok(run) => Some((run.id == id && run.finished_planning(), id)),
                                 // A run this app cannot read is not offered.
                                 Err(Error::Invalid) => Some((false, id)),
@@ -649,7 +668,8 @@ impl WorkflowsView {
                 }
             }));
         let need_check = commands_missing(&form.checks, &form.setup, cx);
-        card.child(form::repository_field(&form.repository, cx))
+        let remote = self.host.remote();
+        card.child(form::repository_field(&form.repository, remote, cx))
             .child(ui::section_label(text(cx, "workflows.goal")))
             .child(Textarea::new(&self.goal).h(rems(6.)))
             .child(commands_field(
@@ -676,6 +696,7 @@ impl WorkflowsView {
                 card.child(check_place_field(
                     "impl",
                     &form.place,
+                    self.host.name(cx),
                     |v| v.implementation.form.as_mut().map(|f| &mut f.place),
                     cx,
                 ))

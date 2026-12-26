@@ -122,7 +122,7 @@ fn open<'a>(
     cx.update(gpui_kit::init);
     let (root, bound) = (root.to_owned(), bound.map(str::to_owned));
     let (view, cx) = cx.add_window_view(|window, cx| {
-        WorkflowsView::session(root, bound, resume, window, cx)
+        WorkflowsView::session(crate::features::workflows::Host::local(), root, bound, resume, window, cx)
     });
     cx.simulate_resize(size(px(1200.), px(1400.)));
     settle(cx);
@@ -435,7 +435,7 @@ fn new_and_resume_are_chosen_from_the_keyboard(cx: &mut TestAppContext) {
     let opening = cx.update(|cx| {
         gpui_kit::open_window(gpui_kit::WindowOptions::default(), cx, move |window, cx| {
             let view =
-                cx.new(|cx| WorkflowsView::session(root.clone(), None, false, window, cx));
+                cx.new(|cx| WorkflowsView::session(crate::features::workflows::Host::local(), root.clone(), None, false, window, cx));
             *slot.borrow_mut() = Some(view.clone());
             view
         })

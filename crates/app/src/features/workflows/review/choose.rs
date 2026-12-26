@@ -42,7 +42,7 @@ impl Review {
             self.query(
                 cx,
                 300,
-                move |_| call("review.preview", args),
+                move |target, _| call_on(&target, "review.preview", args),
                 |v, data, _| v.pr.preview = data,
             );
         }

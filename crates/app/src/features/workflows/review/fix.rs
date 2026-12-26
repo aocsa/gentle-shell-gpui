@@ -381,6 +381,7 @@ impl WorkflowsView {
             card = card.child(check_place_field(
                 "fix",
                 &form.place,
+                self.host.name(cx),
                 |v| v.pr.fix.as_mut().map(|f| &mut f.place),
                 cx,
             ));
