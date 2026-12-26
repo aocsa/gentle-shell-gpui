@@ -1047,7 +1047,8 @@ impl Render for WorkflowsView {
             }
             body = body
                 .when(!active || self.launcher_open, |body| {
-                    body.child(self.launcher(page, cx).min_w_0())
+                    let (form, start) = self.launcher(page, cx);
+                    body.child(form.min_w_0().child(start))
                 })
                 .child(
                     copy::label("runs-heading", runs_heading(page.runs.len(), cx))

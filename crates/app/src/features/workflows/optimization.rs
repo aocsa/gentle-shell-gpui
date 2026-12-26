@@ -277,7 +277,7 @@ impl WorkflowsView {
         page: &Page,
         chooser: Div,
         cx: &Context<Self>,
-    ) -> Div {
+    ) -> (Div, Div) {
         let note = |selector: &'static str, key: &'static str| {
             div()
                 .min_w_0()
@@ -291,7 +291,7 @@ impl WorkflowsView {
             .child(chooser);
         let access = note("opt-access", "workflows.optAccess").text_color(ui::warning());
         let Some(form) = &self.optimization.form else {
-            return shell.child(access);
+            return (shell.child(access), div());
         };
         let labelled = |id: &'static str, key: &'static str, state: &Entity<InputState>| {
             let label = text(cx, key);
@@ -503,18 +503,18 @@ impl WorkflowsView {
             })
             .when(params.is_none() && filled, |card| {
                 card.child(note("opt-invalid", "workflows.optInvalid").text_color(ui::warning()))
-            })
-            .child(start::start_row(
-                start,
-                ("note-agents", "workflows.start.note.agents"),
-                None,
-                &[
-                    ("note-measures", "workflows.optAbout"),
-                    ("note-committedWork", "workflows.implPinned"),
-                ],
-                cx,
-            ));
-        shell.child(details)
+            });
+        let start = start::start_row(
+            start,
+            ("note-agents", "workflows.start.note.agents"),
+            None,
+            &[
+                ("note-measures", "workflows.optAbout"),
+                ("note-committedWork", "workflows.implPinned"),
+            ],
+            cx,
+        );
+        (shell.child(details), start)
     }
 
     /// A decision is sent only for what the current snapshot still asks, and an

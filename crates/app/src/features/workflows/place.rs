@@ -41,6 +41,15 @@ impl Host {
         self.machine.is_some()
     }
 
+    /// Whether two paths of this host name one folder.
+    pub(super) fn same_folder(&self, a: &str, b: &str) -> bool {
+        use crate::features::workspaces::root_key;
+        match self.remote() {
+            true => gentle_core::workflows::bridge::same_remote_folder(a, b),
+            false => root_key(a.into()) == root_key(b.into()),
+        }
+    }
+
     /// Where a call made now goes; why nowhere, otherwise. A machine removed
     /// from the list is not called again.
     pub(super) fn target(&self, cx: &App) -> Result<Target, Error> {

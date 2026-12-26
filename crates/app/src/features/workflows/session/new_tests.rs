@@ -784,3 +784,47 @@ fn a_project_is_checked_again_with_the_commands_it_was_built_with(cx: &mut TestA
         assert_eq!(written(cx), "make test");
     }
 }
+
+/// A long form scrolls under Start, which is always there to press; and it
+/// lists the plans of its own folder.
+#[gpui_kit::test]
+fn start_stays_in_sight_and_only_this_projects_plans_are_listed(cx: &mut TestAppContext) {
+    service::set(move |method, params| {
+        let plan = |id: &str, root: &str| json!({"id":id,"goal":format!("# Plan {id}"),"status":"completed","root":root});
+        Ok(match method {
+            "templates.catalog" => json!([{"slug":"standard","version":1,"builtin":true}]),
+            "templates.get" => workflow("standard"),
+            "runs.list" => json!([
+                plan("p1", "/code/other"),
+                plan("p2", "/code/sirius"),
+                plan("p3", "/code/other")
+            ]),
+            "runs.get" => json!({"id":params["id"],"seq":9,"attempts":{},"artifacts":{},
+                "structured":{"proposal":{}},
+                "run":{"goal":"# Plan","node":"done","status":"completed",
+                    "template":workflow("planning")}}),
+            "implementation.diff" if params["id"].is_null() => json!({}),
+            _ => return Err(Error::Invalid),
+        })
+    });
+    let (view, cx) = pane(cx, 700., 600.);
+    view.update(cx, |v, cx| {
+        let prefill = Prefill::Build {
+            folder: "/code/sirius".into(),
+            plan: "p2".into(),
+            goal: "Build the plan: Plan p2".into(),
+        };
+        v.prefill(prefill, cx)
+    });
+    settle(cx);
+    settle(cx);
+    let start = at(cx, "start-disabled");
+    assert!(start.bottom() <= px(600.), "{start:?}");
+    let body = at(cx, "workflows-body");
+    assert!(start.top() >= body.bottom(), "{start:?} {body:?}");
+    cx.simulate_resize(size(px(700.), px(1800.)));
+    settle(cx);
+    shown(cx, &["impl-plan-chosen-0"]);
+    assert_eq!(name(cx, "impl-plan-0"), "Plan p2");
+    hidden(cx, &["impl-plan-1"]);
+}

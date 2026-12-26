@@ -513,7 +513,9 @@ pub(super) fn start_row(
 }
 
 impl WorkflowsView {
-    pub(super) fn launcher(&self, page: &Page, cx: &Context<Self>) -> Div {
+    /// The form of the chosen workflow, and apart from it the row with
+    /// Start, which a session keeps in sight.
+    pub(super) fn launcher(&self, page: &Page, cx: &Context<Self>) -> (Div, Div) {
         let chooser = self.chooser(page, cx);
         if self.implementing(page) {
             return self.implementation_launcher(page, chooser, cx);
@@ -629,9 +631,11 @@ impl WorkflowsView {
             })
             .when(local || page.template.params.is_some(), |card| {
                 card.child(form.render(&page.template, page.service.fixes, cx))
-            })
-            .child(start_row(start, said, mark, &quiet, cx));
-        v_flex().flex_none().gap_3().child(chooser).child(details)
+            });
+        (
+            v_flex().flex_none().gap_3().child(chooser).child(details),
+            start_row(start, said, mark, &quiet, cx),
+        )
     }
 
     /// The one primary button of the page.

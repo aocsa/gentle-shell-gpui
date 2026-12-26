@@ -428,6 +428,8 @@ pub(super) struct Implementation {
     planned: Option<(String, String)>,
     /// The runs were asked for, to list the finished plans.
     listed: bool,
+    /// The runs of the form's folder.
+    asked: BTreeSet<String>,
     /// Completed runs already asked: whether each is a finished Planning run.
     plans: BTreeMap<String, bool>,
     plans_task: Option<Task<()>>,
@@ -622,8 +624,16 @@ impl WorkflowsView {
             return;
         }
         let folder = self.folder.clone();
+        // The plans of the folder it builds in, and of no other project.
+        let at = folder.read(cx).value().to_string();
+        let here = |run: &&Summary| {
+            let root = run.root.as_deref();
+            root.is_none_or(|root| self.host.same_folder(root, &at))
+        };
+        let runs: Vec<Summary> = page.runs.iter().filter(here).cloned().collect();
+        self.implementation.asked = runs.iter().map(|run| run.id.clone()).collect();
         self.implementation
-            .prepare_launcher(&page.runs, folder, window, cx);
+            .prepare_launcher(&runs, folder, window, cx);
         let at = self.folder.read(cx).value().to_string();
         if self.implementation.checks_of != at
             && let Some(form) = &self.implementation.form
@@ -673,10 +683,13 @@ impl WorkflowsView {
         let mut plans: Vec<(String, String)> = page
             .runs
             .iter()
-            .filter(|r| self.implementation.plans.get(&r.id) == Some(&true))
+            .filter(|r| {
+                self.implementation.asked.contains(&r.id)
+                    && self.implementation.plans.get(&r.id) == Some(&true)
+            })
             .map(|r| {
-                let goal = gentle_core::workflows::next::title_line(&r.goal);
-                (r.id.clone(), short(goal))
+                let goal = gentle_core::workflows::read::plain_title(&r.goal);
+                (r.id.clone(), short(&goal))
             })
             .collect();
         if let Some((id, goal)) = &self.implementation.planned
@@ -737,7 +750,7 @@ impl WorkflowsView {
         page: &Page,
         chooser: Div,
         cx: &Context<Self>,
-    ) -> Div {
+    ) -> (Div, Div) {
         let shell = v_flex()
             .flex_none()
             .gap_3()
@@ -751,7 +764,7 @@ impl WorkflowsView {
                 text(cx, "workflows.implAccess"),
             ));
         let Some(form) = &self.implementation.form else {
-            return shell.child(access);
+            return (shell.child(access), div());
         };
         let params = self.implementation_params(page, cx);
         let disabled = params.is_none()
@@ -812,18 +825,18 @@ impl WorkflowsView {
                     |v| v.implementation.form.as_mut().map(|f| &mut f.place),
                     cx,
                 ))
-            })
-            .child(start::start_row(
-                start,
-                ("note-agents", "workflows.start.note.agents"),
-                None,
-                &[
-                    ("note-private", "workflows.implAbout"),
-                    ("note-committedWork", "workflows.implPinned"),
-                ],
-                cx,
-            ));
-        shell.child(details)
+            });
+        let start = start::start_row(
+            start,
+            ("note-agents", "workflows.start.note.agents"),
+            None,
+            &[
+                ("note-private", "workflows.implAbout"),
+                ("note-committedWork", "workflows.implPinned"),
+            ],
+            cx,
+        );
+        (shell.child(details), start)
     }
 
     /// A decision is sent only for what the current snapshot still asks, and an

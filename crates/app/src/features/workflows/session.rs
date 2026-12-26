@@ -407,6 +407,26 @@ impl WorkflowsView {
             Some((s, events)) => self.conversation(s, events, cx),
             None => self.unbound(cx),
         };
+        // Start stays in sight under its form, however long that is.
+        let start = self
+            .page
+            .as_ref()
+            .filter(|page| {
+                let new = self.session.as_ref().is_some_and(|s| !s.resume);
+                run.is_none() && self.selected.is_none() && new && !page.revision.slug.is_empty()
+            })
+            .map(|page| {
+                let (_, start) = self.launcher(page, cx);
+                div()
+                    .flex_none()
+                    .min_w_0()
+                    .px_4()
+                    .pt_2()
+                    .pb_3()
+                    .text_sm()
+                    .text_color(ui::fg())
+                    .child(start)
+            });
         let column = v_flex()
             .flex_1()
             .min_w_0()
@@ -432,7 +452,8 @@ impl WorkflowsView {
             .children(run.map(|(s, events)| {
                 self.dock(s, events, window.rem_size(), cx)
                     .contain_text_selection("session-dock-selection")
-            }));
+            }))
+            .children(start);
         // Reversed: the sidebar is drawn on the right, and Tab reaches it
         // straight from its toggle, as in a narrow pane.
         root.child(header).child(
@@ -544,7 +565,8 @@ impl WorkflowsView {
             if page.revision.slug.is_empty() {
                 return body.child(self.loading(cx));
             }
-            return body.child(self.launcher(page, cx).min_w_0());
+            let (form, _) = self.launcher(page, cx);
+            return body.child(form.min_w_0());
         }
         let runs = |keep: fn(&Place) -> bool| {
             page.runs
