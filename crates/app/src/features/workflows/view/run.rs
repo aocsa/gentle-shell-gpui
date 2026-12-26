@@ -204,7 +204,8 @@ impl WorkflowsView {
                     )),
             );
         }
-        if s.run.status == "waiting_approval" && !s.reviewing() && !drives_itself(s) {
+        // A session also names failed reviewers: their step is folded away.
+        if s.run.status == "waiting_approval" && (session || !s.reviewing()) && !drives_itself(s) {
             // A session's dock asks, and says what a loop's rounds cost.
             if !session && s.current().is_some_and(|n| n.r#type == "loop") {
                 now = now.child(text(cx, "workflows.exhausted"));

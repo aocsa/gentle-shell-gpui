@@ -19,6 +19,8 @@ pub(super) struct Planning {
     pub fields: Vec<(Entity<TextareaState>, bool)>,
     /// Topics a session unticked: they are not confirmed.
     left_out: BTreeSet<EntityId>,
+    /// The step and the list of topics a session's fields were made from.
+    proposed: Option<(String, Vec<Value>)>,
     pub section: usize,
     pub saved: Option<bool>,
 }
@@ -39,7 +41,14 @@ fn input(
 }
 
 impl Planning {
-    pub fn prepare(&mut self, s: &Snapshot, window: &mut Window, cx: &mut Context<WorkflowsView>) {
+    /// `keeps` for a session, whose picks outlast a new reading of the same list.
+    pub fn prepare(
+        &mut self,
+        s: &Snapshot,
+        keeps: bool,
+        window: &mut Window,
+        cx: &mut Context<WorkflowsView>,
+    ) {
         let kind = s.current().map_or("", |n| n.r#type.as_str());
         let key = (s.id.clone(), s.seq, kind.to_string());
         if key == self.key {
@@ -49,11 +58,22 @@ impl Planning {
             *self = Self::default();
         }
         self.key = key;
-        self.fields.clear();
-        self.left_out.clear();
         cx.default_global::<Answers>()
             .0
             .retain(|(id, n, _, _), _| id != &s.id || *n >= s.history.len());
+        let proposed = (kind == "items" && keeps).then(|| {
+            let name = s.current().and_then(|n| n.input.as_ref());
+            let items = name.map_or(&[][..], |name| list(&s.structured[name]["items"]));
+            (s.run.node.clone(), items.to_vec())
+        });
+        // While the proposed list is the same, the ticks, levels, names and
+        // added topics stay.
+        if proposed.is_some() && proposed == self.proposed {
+            return;
+        }
+        self.proposed = None;
+        self.fields.clear();
+        self.left_out.clear();
         if s.run.status != "waiting_approval" {
             return;
         }
@@ -87,6 +107,7 @@ impl Planning {
         } else if s.requires_note() && s.actions().contains(&"rework") {
             self.fields.push((input(String::new(), window, cx), false));
         }
+        self.proposed = proposed;
     }
 
     /// Each ticked topic's name and whether it is complex.

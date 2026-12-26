@@ -128,15 +128,19 @@ impl WorkflowsView {
         }
         d
     }
-    pub(super) fn post_bar(&self, s: &Snapshot, cx: &Cx) -> Div {
-        let mut bar = v_flex().gap_1();
+    pub(super) fn post_bar(
+        &self,
+        s: &Snapshot,
+        said: &mut Vec<AnyElement>,
+        cx: &Cx,
+    ) -> Option<Div> {
         let mut row = h_flex().gap_2().flex_wrap();
         if self.pr.editing.is_some() {
-            return bar;
+            return None;
         }
         // A Local review is never posted.
         if s.local() {
-            return bar.child(self.gate_buttons(s, row, cx));
+            return Some(self.gate_buttons(s, row, cx));
         }
         let p = &self.pr.payload;
         if let Some(t) = s
@@ -164,10 +168,11 @@ impl WorkflowsView {
                 .replace("{event}", &event)
                 .replace("{repo}", &line(&p["target"], "repo"))
                 .replace("{number}", &p["target"]["number"].to_string());
-            bar = bar.child(
+            said.push(
                 div()
                     .debug_selector(|| "pr-destination".into())
-                    .child(destination),
+                    .child(destination)
+                    .into_any_element(),
             );
             row = row
                 .child(
@@ -204,7 +209,7 @@ impl WorkflowsView {
                     |v, _, _| v.drop_post(),
                 ));
         } else if let Some(ticket) = s.post_ticket(p, self.pr.event) {
-            bar = bar.child(text(cx, "workflows.previewRequired"));
+            said.push(text(cx, "workflows.previewRequired").into_any_element());
             row = row
                 .child(
                     ActionButton::new("pr-post-disabled")
@@ -236,7 +241,7 @@ impl WorkflowsView {
         } else {
             if self.pr.event.is_empty() {
                 let own = s.pull_request["ownPullRequest"] != false;
-                bar = bar.child(
+                said.push(
                     div()
                         .debug_selector(|| "pr-event-hint".into())
                         .text_color(ui::muted())
@@ -247,7 +252,8 @@ impl WorkflowsView {
                             } else {
                                 "workflows.chooseEvent"
                             },
-                        )),
+                        ))
+                        .into_any_element(),
                 );
             }
             row = row.child(
@@ -262,7 +268,7 @@ impl WorkflowsView {
             );
             row = self.gate_buttons(s, row, cx);
         }
-        bar.child(row)
+        Some(row)
     }
     /// Choose more reviewers, or finish.
     fn gate_buttons(&self, s: &Snapshot, mut row: Div, cx: &Cx) -> Div {

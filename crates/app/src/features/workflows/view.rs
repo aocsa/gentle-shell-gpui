@@ -646,29 +646,33 @@ impl WorkflowsView {
                     .child(message(error, cx)),
             );
         }
-        self.gate_bars(bar, s, Note::Inline, cx)
-            .child(self.controls(s, cx))
+        let (said, rows) = self.gate_bars(s, Note::Inline, cx);
+        if !said.is_empty() || !rows.is_empty() {
+            bar = bar.child(v_flex().min_w_0().gap_1().children(said).children(rows));
+        }
+        bar.child(self.controls(s, cx))
     }
 
     /// The decisions of the gates that have their own: Implementation,
-    /// benchmark, publication and review.
+    /// benchmark, publication and review. What they say comes apart from the
+    /// buttons, so that a session's dock can scroll the one and keep the other.
     pub(super) fn gate_bars(
         &self,
-        mut bar: Div,
         s: &Snapshot,
         note: Note,
         cx: &Context<Self>,
-    ) -> Div {
+    ) -> (Vec<AnyElement>, Vec<Div>) {
+        let (mut said, mut rows) = (vec![], vec![]);
         if !s.implementation.is_null() && !s.builds_change() {
-            bar = bar.child(self.implementation_bar(s, note, cx));
+            rows.extend(self.implementation_bar(s, note, &mut said, cx));
         }
         if !s.optimization.is_null() {
-            bar = bar.child(self.optimization_bar(s, note, cx));
+            rows.extend(self.optimization_bar(s, note, &mut said, cx));
         }
         if self.pending.is_some()
             && let Some(p) = &s.publication
         {
-            bar = bar.child(
+            said.push(
                 div()
                     .debug_selector(|| "workflow-destination".into())
                     .child(format!(
@@ -676,13 +680,14 @@ impl WorkflowsView {
                         text(cx, "workflows.confirmPush"),
                         literal(&p.repo),
                         literal(&p.branch)
-                    )),
+                    ))
+                    .into_any_element(),
             );
         }
         if s.reviewing() {
-            bar = bar.child(self.review_bar(s, cx));
+            rows.extend(self.review_bar(s, &mut said, cx));
         }
-        bar
+        (said, rows)
     }
 }
 
@@ -806,7 +811,8 @@ impl WorkflowsView {
                         || !snapshot.optimization.is_null()
                         || snapshot.local()));
         self.pr.prepare(snapshot, window, cx);
-        self.planning.prepare(snapshot, window, cx);
+        let keeps = self.session.is_some();
+        self.planning.prepare(snapshot, keeps, window, cx);
         self.implementation.prepare(snapshot, window, cx);
         self.optimization.prepare(snapshot, window, cx);
         let drafts = if snapshot.reviewing() {

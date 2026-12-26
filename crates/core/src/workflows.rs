@@ -11,6 +11,9 @@ mod implementation_tests;
 mod local;
 #[cfg(test)]
 mod local_tests;
+pub mod nesting;
+#[cfg(test)]
+mod nesting_tests;
 pub mod optimization;
 #[cfg(test)]
 mod optimization_tests;

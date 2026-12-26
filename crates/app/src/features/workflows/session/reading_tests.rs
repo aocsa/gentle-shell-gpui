@@ -4,6 +4,8 @@ use super::*;
 
 #[path = "option_tests.rs"]
 mod options;
+#[path = "safety_tests.rs"]
+mod safety;
 use gpui_kit::{AppContext as _, MouseButton, WindowOptions, point};
 
 /// A run whose output under review is `body`.
@@ -113,7 +115,6 @@ fn a_link_opens_only_on_a_click_and_no_remote_image_is_loaded(cx: &mut TestAppCo
     let service = serve(planned(
         "[docs](https://example.com/docs)\n\n![diagram](https://example.com/a.png)",
     ));
-    let asked = Rc::new(std::sync::Mutex::new(Vec::<String>::new()));
     let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
     let record = seen.clone();
     cx.update(|cx| {
@@ -124,14 +125,17 @@ fn a_link_opens_only_on_a_click_and_no_remote_image_is_loaded(cx: &mut TestAppCo
             },
         ))
     });
-    drop(asked);
-    let (_, cx) = open(cx);
+    let (_, mut cx) = open_window(cx);
+    let cx = &mut cx;
     assert_eq!(cx.opened_url(), None);
     let document = cx.debug_bounds("output-doc-plan").unwrap();
     cx.simulate_click(
         point(document.left() + px(34.), document.top() + px(31.)),
         Modifiers::none(),
     );
+    settle(cx);
+    assert_eq!(cx.opened_url(), None);
+    cx.simulate_keystrokes("enter");
     settle(cx);
     assert_eq!(cx.opened_url().as_deref(), Some("https://example.com/docs"));
     assert!(
@@ -481,7 +485,8 @@ fn a_benchmarks_proposals_are_prose_and_their_links_tick_nothing(cx: &mut TestAp
             "killCriteria":{"text":"No **gain**"}}],
             "rejected":[{"title":"Rewrite","reason":"No `finding` confirms it"}]}),
     ));
-    let (_, cx) = open(cx);
+    let (_, mut cx) = open_window(cx);
+    let cx = &mut cx;
     shown(
         cx,
         &[
@@ -498,6 +503,10 @@ fn a_benchmarks_proposals_are_prose_and_their_links_tick_nothing(cx: &mut TestAp
         point(link.left() + px(8.), link.top() + px(10.)),
         Modifiers::none(),
     );
+    settle(cx);
+    // Asked first, with the address.
+    assert_eq!(cx.opened_url(), None);
+    cx.simulate_keystrokes("enter");
     settle(cx);
     assert_eq!(cx.opened_url().as_deref(), Some("https://example.com/m"));
     // Following the link picks nothing.

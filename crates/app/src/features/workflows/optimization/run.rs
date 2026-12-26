@@ -4,6 +4,7 @@ use super::super::diff::mono;
 use super::super::session::{Choice, Look, Note, Reader, baselined, choice_card, choose_all, code};
 use super::super::view::{fill, left_behind, line};
 use super::*;
+use gentle_core::transcript::NoticeLevel;
 use gentle_core::workflows::document::is_markdown;
 use gentle_core::workflows::optimization::{
     Direction, Machine, Standing, Verdict, bar_key, current_standing, difference, measured_on,
@@ -672,6 +673,69 @@ impl WorkflowsView {
         Some(card)
     }
 
+    /// What a decision rests on, outside the fold that keeps the baseline:
+    /// the units it could not measure or judge, and each one's result on a
+    /// line.
+    fn opt_basis(&self, s: &Snapshot, cx: &Context<Self>) -> Vec<Div> {
+        let o = &s.optimization;
+        let units = list(&o["baseline"]["units"]);
+        let deciding =
+            s.pick_list().is_some() || s.opt_offer().is_some() || s.opt_question().is_some();
+        if !baselined(s) && !(deciding && units.is_empty()) {
+            return vec![];
+        }
+        let named = |which: &dyn Fn(&Value) -> bool| {
+            let found = units.iter().filter(|unit| which(unit));
+            let names: Vec<_> = found.map(|unit| literal(field(unit, "name"))).collect();
+            (!names.is_empty()).then(|| names.join(", "))
+        };
+        let said = |id: &'static str, said: String, shown: Div| {
+            div()
+                .id(id)
+                .debug_selector(move || id.into())
+                .role(Role::Label)
+                .aria_label(said)
+                .min_w_0()
+                .child(shown)
+        };
+        let warning = |id: &'static str, words: String| {
+            let card = ui::notice_card(NoticeLevel::Warning, &words);
+            div().child(said(id, words, card))
+        };
+        let mut basis = vec![];
+        if let Some(names) = named(&|unit| unit["noisy"] == true) {
+            let words = fill(cx, "workflows.session.baselineNoisy", &[("{names}", names)]);
+            basis.push(warning("opt-baseline-noisy", words));
+        }
+        if units.is_empty() {
+            let words = text(cx, "workflows.session.noBaseline");
+            basis.push(warning("opt-baseline-missing", words));
+        } else if let Some(names) = named(&|unit| !unit["median"].is_number()) {
+            let words = fill(
+                cx,
+                "workflows.session.baselineMissing",
+                &[("{names}", names)],
+            );
+            basis.push(warning("opt-baseline-missing", words));
+        }
+        let unit = literal(field(&o["metric"], "unit"));
+        let results: Vec<_> = units
+            .iter()
+            .filter(|measured| measured["median"].is_number())
+            .map(|measured| {
+                let name = literal(field(measured, "name"));
+                format!("{name} {} {unit}", shown(&measured["median"]))
+            })
+            .collect();
+        if !results.is_empty() {
+            let results = [("{units}", results.join(" · "))];
+            let words = fill(cx, "workflows.session.baselineLine", &results);
+            let line = div().child(words.clone());
+            basis.push(div().child(said("opt-baseline-line", words, line)));
+        }
+        basis
+    }
+
     /// The proposed changes to choose from, and those not offered.
     fn opt_proposals(&self, s: &Snapshot, cx: &Context<Self>) -> Div {
         let o = &s.optimization;
@@ -885,7 +949,20 @@ impl WorkflowsView {
             let label = text(cx, "workflows.optFiles");
             choice.facts.push((label, code(files).into_any_element()));
         }
-        let findings: Vec<&Value> = list(&proposal["findings"]).iter().collect();
+        // What the evidence does not confirm is not left in the fold.
+        let (doubted, findings): (Vec<&Value>, Vec<&Value>) = list(&proposal["findings"])
+            .iter()
+            .partition(|finding| !matches!(field(finding, "verdict"), "" | "confirmed"));
+        if !doubted.is_empty() {
+            let n = [("{n}", doubted.len().to_string())];
+            let words = fill(cx, "workflows.session.unconfirmed", &n);
+            let selector = format!("opt-doubted-{id}");
+            let block = block()
+                .debug_selector(move || selector)
+                .child(ui::notice_card(NoticeLevel::Warning, &words))
+                .child(self.findings_list(&format!("doubt-{id}"), &doubted, cx));
+            choice.extra.push(block.into_any_element());
+        }
         if !findings.is_empty() {
             let n = [("{n}", findings.len().to_string())];
             let fold = self.detail_fold(
@@ -1249,8 +1326,11 @@ impl WorkflowsView {
         if matches!(s.run.status.as_str(), "completed" | "cancelled") {
             card = card.child(self.opt_outcome(s, cx));
         }
+        card = card.child(self.opt_progress(s, cx));
+        if self.session.is_some() {
+            card = card.children(self.opt_basis(s, cx));
+        }
         card = card
-            .child(self.opt_progress(s, cx))
             .children(self.opt_current(s, cx))
             // A session keeps a measured baseline with what came before.
             .children(
@@ -1301,10 +1381,12 @@ impl WorkflowsView {
         &self,
         s: &Snapshot,
         note: Note,
+        said: &mut Vec<AnyElement>,
         cx: &Context<Self>,
-    ) -> Div {
-        let mut bar = block();
+    ) -> Option<Div> {
         let mut row = h_flex().flex_wrap().gap_2();
+        // A session's dock scrolls all it says as one.
+        let bounded = note == Note::Inline;
         let idle = !self.sending && self.failure.is_none() && self.poll_error.is_none();
         let asked = |s: &Snapshot| {
             (
@@ -1410,19 +1492,19 @@ impl WorkflowsView {
                     if notes(noted).next().is_some() {
                         let title = line("opt-look-title", text(cx, "workflows.optLookBefore"))
                             .font_weight(FontWeight::SEMIBOLD);
-                        let said = notes(noted)
+                        let each = notes(noted)
                             .enumerate()
                             .map(|(i, note)| line(format!("opt-look-{i}"), note));
-                        bar = bar.child(
+                        said.push(
                             div()
                                 .id("opt-look")
                                 .debug_selector(|| "opt-look".into())
                                 .min_w_0()
-                                .max_h(rems(8.))
-                                .overflow_y_scroll()
+                                .when(bounded, |d| d.max_h(rems(8.)).overflow_y_scroll())
                                 .text_color(ui::warning())
                                 .child(title)
-                                .children(said),
+                                .children(each)
+                                .into_any_element(),
                         );
                     }
                 }
@@ -1479,13 +1561,13 @@ impl WorkflowsView {
             } else {
                 div().child(self.prose_or("opt-asked", 0, &question.reason, cx))
             };
-            bar = bar.child(
+            said.push(
                 div()
                     .id("opt-asked")
                     .debug_selector(|| "opt-asked".into())
-                    .max_h(rems(4.))
-                    .overflow_y_scroll()
-                    .child(asked),
+                    .when(bounded, |d| d.max_h(rems(4.)).overflow_y_scroll())
+                    .child(asked)
+                    .into_any_element(),
             );
             // Objections take another round, or are left behind; never kept.
             if question.kind == "unclean" {
@@ -1510,7 +1592,7 @@ impl WorkflowsView {
             }
         }
         let asks = s.pick_list().is_some() || s.opt_offer().is_some() || s.opt_question().is_some();
-        bar.when(asks, |bar| bar.child(row))
+        asks.then_some(row)
     }
 }
 

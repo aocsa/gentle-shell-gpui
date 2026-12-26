@@ -616,9 +616,9 @@ impl WorkflowsView {
         &self,
         s: &Snapshot,
         note: Note,
+        said: &mut Vec<AnyElement>,
         cx: &Context<Self>,
-    ) -> Div {
-        let mut bar = v_flex().gap_1().min_w_0();
+    ) -> Option<Div> {
         let mut row = h_flex().flex_wrap().gap_2();
         let idle = !self.sending && self.failure.is_none() && self.poll_error.is_none();
         let send = |id: &'static str, label: String, method: &'static str| {
@@ -708,12 +708,15 @@ impl WorkflowsView {
         }
         if let Some(question) = s.question() {
             // The whole reason is in the run; the footer keeps a bounded copy.
-            bar = bar.child(
+            // A session's dock scrolls all it says as one.
+            said.push(
                 div()
                     .id("impl-asked")
-                    .max_h(rems(4.))
-                    .overflow_y_scroll()
-                    .child(self.prose_or("impl-asked", 0, &question.reason, cx)),
+                    .when(note == Note::Inline, |d| {
+                        d.max_h(rems(4.)).overflow_y_scroll()
+                    })
+                    .child(self.prose_or("impl-asked", 0, &question.reason, cx))
+                    .into_any_element(),
             );
             row = row.child(
                 send(
@@ -724,9 +727,7 @@ impl WorkflowsView {
                 .primary(),
             );
         }
-        bar.when(s.offer().is_some() || s.question().is_some(), |bar| {
-            bar.child(row)
-        })
+        (s.offer().is_some() || s.question().is_some()).then_some(row)
     }
 }
 

@@ -136,7 +136,8 @@ fn a_fold_or_a_link_inside_a_card_ticks_nothing(cx: &mut TestAppContext) {
             "mechanism":"[docs](https://example.com/m)","files":["src/a"],
             "findings":[{"citation":"src/a:1","verdict":"confirmed","claim":"Twice"}]}]}),
     ));
-    let (_, cx) = open(cx);
+    let (_, mut cx) = open_window(cx);
+    let cx = &mut cx;
     hidden(cx, &["detail-evidence-p1-body"]);
     click(cx, "detail-evidence-p1");
     shown(cx, &["detail-evidence-p1-body", "finding-p1-0"]);
@@ -145,6 +146,10 @@ fn a_fold_or_a_link_inside_a_card_ticks_nothing(cx: &mut TestAppContext) {
         gpui_kit::point(link.left() + px(8.), link.top() + px(10.)),
         Modifiers::none(),
     );
+    settle(cx);
+    // Asked first, with the address.
+    assert_eq!(cx.opened_url(), None);
+    cx.simulate_keystrokes("enter");
     settle(cx);
     assert_eq!(cx.opened_url().as_deref(), Some("https://example.com/m"));
     click(cx, "opt-proposal-p1-fact-0-value");
@@ -285,7 +290,10 @@ fn topics_are_ticked_and_only_those_are_confirmed(cx: &mut TestAppContext) {
         assert_eq!(asked.1.as_deref(), Some("Select at least one topic above."));
     });
     // A new list starts ticked again.
-    service.borrow_mut().run = edit(topics(), |run| run["seq"] = json!(4));
+    service.borrow_mut().run = edit(topics(), |run| {
+        run["seq"] = json!(4);
+        run["structured"]["list"]["items"][0]["name"] = json!("HTTP API");
+    });
     settle(cx);
     shown(cx, &["topic-0-picked", "topic-1-picked"]);
     assert!(sent(&service).is_empty());
@@ -767,5 +775,85 @@ fn a_choice_uses_the_apps_checkbox(cx: &mut TestAppContext) {
     click(cx, "opt-proposal-p1");
     let checked = bounds(cx, "checkbox-on");
     assert!(card.contains(&checked.center()), "{card:?} {checked:?}");
+    assert!(sent(&service).is_empty());
+}
+
+/// The baseline as the service reports each unit.
+fn measured_as(units: Value) -> Value {
+    edit(measured("pick"), |run| {
+        run["optimization"]["baseline"]["units"] = units;
+    })
+}
+
+#[gpui_kit::test]
+fn what_the_pick_depends_on_shows_without_opening_a_fold(cx: &mut TestAppContext) {
+    let service = serve(measured_as(json!([
+        {"name":"join","median":412,"noisePct":1.5,"noisy":false,"runs":[412]},
+        {"name":"scan","median":90,"noisePct":49.0,"noisy":true,"runs":[90]}])));
+    let (_, mut cx) = open_window(cx);
+    let cx = &mut cx;
+    shown(cx, &["opt-baseline-noisy", "opt-baseline-line"]);
+    hidden(cx, &["opt-metric", "opt-baseline-missing"]);
+    let noisy = aria(cx, "opt-baseline-noisy")["label"].clone();
+    let noisy = noisy.as_str().unwrap();
+    assert!(noisy.contains("scan") && !noisy.contains("join"), "{noisy}");
+    let line = aria(cx, "opt-baseline-line")["label"].clone();
+    let line = line.as_str().unwrap();
+    assert!(line.contains("join") && line.contains("412 ms"), "{line}");
+
+    // A unit with no number, then no baseline at all.
+    service.borrow_mut().run = edit(
+        measured_as(json!([{"name":"sort","median":null,"noisePct":null,"runs":[]}])),
+        |run| run["seq"] = json!(7),
+    );
+    settle(cx);
+    let missing = aria(cx, "opt-baseline-missing")["label"].clone();
+    assert!(missing.as_str().unwrap().contains("sort"), "{missing}");
+    hidden(cx, &["opt-baseline-noisy"]);
+    service.borrow_mut().run = edit(measured_as(json!([])), |run| run["seq"] = json!(8));
+    settle(cx);
+    shown(cx, &["opt-baseline-missing"]);
+    hidden(cx, &["opt-baseline-line"]);
+    // A clean baseline warns of nothing.
+    service.borrow_mut().run = edit(measured("pick"), |run| run["seq"] = json!(9));
+    settle(cx);
+    shown(cx, &["opt-baseline-line"]);
+    hidden(cx, &["opt-baseline-noisy", "opt-baseline-missing"]);
+    assert!(sent(&service).is_empty());
+}
+
+#[gpui_kit::test]
+fn a_finding_that_does_not_confirm_its_proposal_is_not_folded(cx: &mut TestAppContext) {
+    let service = serve(edit(picking(), |run| {
+        run["optimization"]["proposals"][0]["findings"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"citation":"src/a:9","verdict":"refuted","claim":"Parsed once"}));
+    }));
+    let (_, mut cx) = open_window(cx);
+    let cx = &mut cx;
+    shown(cx, &["opt-doubted-p1", "finding-doubt-p1-0"]);
+    hidden(cx, &["finding-p1-0", "opt-doubted-p2"]);
+    click(cx, "detail-evidence-p1");
+    shown(cx, &["finding-p1-0"]);
+    assert!(sent(&service).is_empty());
+}
+
+#[gpui_kit::test]
+fn a_failed_reviewer_is_named_at_the_review_gate(cx: &mut TestAppContext) {
+    let service = serve(edit(local_review("review"), |run| {
+        run["run"]["template"]["nodes"]
+            .as_array_mut()
+            .unwrap()
+            .insert(
+                0,
+                json!({"id":"reviewers","type":"fanout","next":{"success":"review"}}),
+            );
+        run["fanouts"] = json!({"reviewers":{"items":[
+            {"name":"Tests","status":"failed","reason":"No answer"}]}});
+    }));
+    let (_, mut cx) = open_window(cx);
+    let cx = &mut cx;
+    shown(cx, &["workflow-failures"]);
     assert!(sent(&service).is_empty());
 }

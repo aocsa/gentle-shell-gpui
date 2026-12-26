@@ -4,11 +4,12 @@
 use super::super::view::{drives_itself, fill, message};
 use super::thread::READABLE_REMS;
 use super::*;
+use super::{GIVES_WAY, Session};
 use crate::shared::{button::ActionButton, language::text, ui};
 use gentle_core::transcript::NoticeLevel;
 use gentle_core::workflows::{field, list, literal, sidebar::*};
+use gpui_kit::component::scroll::ScrollbarMode;
 use gpui_kit::component::{h_flex, input::Textarea, v_flex};
-use gpui_kit::prelude::FluentBuilder as _;
 
 /// How a gate's note is written.
 #[derive(Clone, Copy, PartialEq)]
@@ -81,6 +82,17 @@ fn stopped(s: &Snapshot, cx: &App) -> Option<String> {
         text(cx, "workflows.stopped"),
         literal(reason)
     ))
+}
+
+impl Session {
+    /// What another gate says, and an opened note, start at their top.
+    pub(super) fn follow_gate(&mut self, s: &Snapshot) {
+        let at = gate(s);
+        let at = (at.clone(), self.noting.as_deref() == Some(&at));
+        if self.docked.0 != at {
+            self.docked = (at, Default::default());
+        }
+    }
 }
 
 impl WorkflowsView {
@@ -363,7 +375,34 @@ impl WorkflowsView {
         })
     }
 
-    pub(super) fn dock(&self, s: &Snapshot, events: &[Event], cx: &Context<Self>) -> Div {
+    /// Records the height of one of the dock's two fixed parts.
+    fn measure_dock(part: usize, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let weak = cx.entity().downgrade();
+        canvas(
+            move |bounds, window, cx| {
+                _ = weak.update(cx, |view, cx| {
+                    if let Some(session) = &mut view.session
+                        && session.fixed[part] != bounds.size.height
+                    {
+                        session.fixed[part] = bounds.size.height;
+                        cx.notify();
+                        window.on_next_frame(|window, _| window.refresh());
+                    }
+                });
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .inset_0()
+    }
+
+    pub(super) fn dock(
+        &self,
+        s: &Snapshot,
+        events: &[Event],
+        rem: Pixels,
+        cx: &Context<Self>,
+    ) -> Div {
         let note = self.note(s);
         let cancelling = self
             .confirm
@@ -371,6 +410,7 @@ impl WorkflowsView {
             .filter(|(seq, action)| *seq == s.seq && action.ends_with("cancel"))
             .map(|(_, action)| action.as_str());
         let mut info: Vec<Div> = vec![];
+        let mut said = vec![];
         let mut actions = v_flex()
             .debug_selector(|| "workflow-actions".into())
             .flex_none()
@@ -403,7 +443,9 @@ impl WorkflowsView {
         } else {
             info.extend(self.trouble(cx));
             info.extend(self.note_field(s, note, cx));
-            actions = self.gate_bars(actions, s, note, cx);
+            let (words, rows) = self.gate_bars(s, note, cx);
+            said = words;
+            actions = actions.children(rows);
             let offered = s.actions();
             let shown: Vec<&str> = DECISIONS
                 .into_iter()
@@ -450,7 +492,75 @@ impl WorkflowsView {
         let estimate = (self.poll_error.is_none() && s.actions().contains(&"runs.continue"))
             .then(|| self.estimate_line(s, cx))
             .flatten();
+        // What the decision rests on: it scrolls, under a bar that stays in
+        // sight, and the buttons never leave.
+        let access = (!s.optimization.is_null() && !s.ended()).then(|| {
+            // What running these changes may do, at the moment of deciding.
+            ui::notice_card(NoticeLevel::Warning, &text(cx, "workflows.optAccess"))
+                .flex_none()
+                .debug_selector(|| "session-notice".into())
+        });
+        let warned = access.is_some() || !said.is_empty();
+        let least = if warned { 3. } else { 1.25 };
+        let does = does.map(|does| {
+            div()
+                .debug_selector(|| "session-consequence".into())
+                .flex_none()
+                .min_w_0()
+                .text_color(ui::muted())
+                .child(does)
+                .into_any_element()
+        });
+        let info: Vec<_> = info
+            .into_iter()
+            .map(IntoElement::into_any_element)
+            .collect();
+        let mut words: Vec<AnyElement> = does.into_iter().collect();
+        words.extend(access.map(IntoElement::into_any_element));
+        words.extend(said);
+        // A note being written, or what went wrong, comes first.
+        if note == Note::Open || self.failure.is_some() {
+            words.splice(..0, info);
+        } else {
+            words.extend(info);
+        }
+        let scroll = self.session.as_ref().map(|session| &session.docked.1);
+        let words = scroll.filter(|_| !words.is_empty()).map(|scroll| {
+            div()
+                .relative()
+                .flex()
+                .flex_col()
+                .min_w_0()
+                .min_h(rems(least))
+                .child(
+                    v_flex()
+                        .id("session-dock-text")
+                        .debug_selector(|| "session-dock-text".into())
+                        .min_w_0()
+                        .min_h_0()
+                        .max_h(rems(16.))
+                        .overflow_y_scroll()
+                        .track_scroll(scroll)
+                        .gap_2()
+                        .pr_3()
+                        .children(words),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .child(ui::scrollbar(scroll).mode(ScrollbarMode::Always)),
+                )
+        });
+        // The question, the buttons, a little of the words, and the space
+        // around them: below this the thread gives way instead.
+        let floor = self.session.as_ref().and_then(|session| {
+            let [ask, buttons] = session.fixed;
+            let around = if words.is_some() { least + 0.5 } else { 0. } + 3.25;
+            (buttons > px(0.)).then(|| ask + buttons + rem * around + px(2.))
+        });
         let card = ui::card()
+            .min_h_0()
             .debug_selector(|| "session-dock".into())
             .w_full()
             .max_w(rems(READABLE_REMS))
@@ -463,44 +573,35 @@ impl WorkflowsView {
             .child(
                 div()
                     .debug_selector(|| "session-ask".into())
+                    .relative()
+                    .flex_none()
                     .min_w_0()
                     .text_base()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(ask),
+                    .child(ask)
+                    .child(Self::measure_dock(0, cx)),
             )
-            .children(does.map(|does| {
-                div()
-                    .id("session-consequence")
-                    .debug_selector(|| "session-consequence".into())
-                    .min_w_0()
-                    .max_h(rems(4.))
-                    .overflow_y_scroll()
-                    .text_color(ui::muted())
-                    .child(does)
-            }))
-            // What running these changes may do, at the moment of deciding.
-            .children((!s.optimization.is_null() && !s.ended()).then(|| {
-                ui::notice_card(NoticeLevel::Warning, &text(cx, "workflows.optAccess"))
-                    .flex_none()
-                    .debug_selector(|| "session-notice".into())
-            }))
-            .when(!info.is_empty(), |card| {
-                // What is written or explained scrolls; the buttons stay.
-                card.child(
-                    v_flex()
-                        .id("session-dock-info")
-                        .min_w_0()
-                        .max_h(rems(8.))
-                        .overflow_y_scroll()
-                        .gap_2()
-                        .children(info),
-                )
-            })
-            .child(actions.child(row).children(estimate));
+            .children(words)
+            .child(
+                actions
+                    .relative()
+                    .child(row)
+                    .children(estimate)
+                    .child(Self::measure_dock(1, cx)),
+            );
         // The side-question line (S9b) goes here, under the decision. It must
         // never feed the decision above it.
         // The gap keeps the scrolling thread off the dock.
-        div().flex_none().min_w_0().px_4().pt_2().pb_3().child(card)
+        let mut dock = v_flex()
+            .min_h(floor.unwrap_or_default())
+            .min_w_0()
+            .px_4()
+            .pt_2()
+            .pb_3()
+            .child(card);
+        // In a short pane the dock's words give way first, then the thread.
+        dock.style().flex_shrink = Some(GIVES_WAY);
+        dock
     }
 
     /// "Confirm 2 topics", by the ticked ones.

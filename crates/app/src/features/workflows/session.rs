@@ -67,6 +67,9 @@ fn same_folder(a: &str, b: &str) -> bool {
     root_key(PathBuf::from(a)) == root_key(PathBuf::from(b))
 }
 
+/// How much sooner than the thread the parts around it shrink.
+const GIVES_WAY: f32 = 1000.;
+
 pub(super) struct Session {
     pub places: Places,
     /// An unbound session lists runs to resume instead of starting one.
@@ -84,6 +87,12 @@ pub(super) struct Session {
     reader: document::Reader,
     /// The gate whose note field is open in the dock.
     noting: Option<String>,
+    /// The gate whose words the dock scrolls, whether its note is open, and
+    /// where they are scrolled to.
+    docked: ((String, bool), gpui_kit::ScrollHandle),
+    /// The heights of the dock's question and buttons, once drawn: it never
+    /// shrinks into them.
+    fixed: [Pixels; 2],
 }
 
 impl Session {
@@ -134,6 +143,8 @@ impl WorkflowsView {
             thread: Default::default(),
             reader: Default::default(),
             noting: None,
+            docked: Default::default(),
+            fixed: Default::default(),
         });
         view
     }
@@ -244,6 +255,9 @@ impl WorkflowsView {
             .and_then(|p| p.detail.as_ref())
             .filter(|_| reveal_now.is_some());
         let shown = run.is_some() && self.sidebar.follow(wide, window, cx);
+        if let (Some((s, _)), Some(session)) = (run, &mut self.session) {
+            session.follow_gate(s);
+        }
         let header = self.header(run.map(|(s, _)| s), shown, cx);
         let conversation = match run {
             Some((s, events)) => self.conversation(s, events, cx),
@@ -255,14 +269,18 @@ impl WorkflowsView {
             .h_full()
             .children(self.preparing_bar(cx))
             .children(run.filter(|_| !wide && shown).map(|(s, events)| {
-                self.sidebar(s, events, cx)
+                let mut sidebar = self
+                    .sidebar(s, events, cx)
                     .min_h_0()
                     // The conversation keeps the other half.
                     .max_h(relative(0.5))
-                    .w_full()
+                    .w_full();
+                sidebar.style().flex_shrink = Some(GIVES_WAY);
+                sidebar
             }))
-            .child(self.scroller(vec![conversation]).min_h(rems(5.)))
-            .children(run.map(|(s, events)| self.dock(s, events, cx)));
+            // The thread keeps some lines, until the pane is very short.
+            .child(self.scroller(vec![conversation]).flex_basis(rems(5.)))
+            .children(run.map(|(s, events)| self.dock(s, events, window.rem_size(), cx)));
         // Reversed: the sidebar is drawn on the right, and Tab reaches it
         // straight from its toggle, as in a narrow pane.
         root.child(header).child(

@@ -93,3 +93,59 @@ fn a_label_repeats_its_step_only_as_a_whole_word() {
         assert!(!repeats(step, output), "{step} {output}");
     }
 }
+
+#[test]
+fn only_a_parsed_web_or_email_address_is_a_link() {
+    for (target, url, host) in [
+        (
+            "https://example.com/a",
+            "https://example.com/a",
+            Some("example.com"),
+        ),
+        (
+            "HTTP://Example.com",
+            "http://example.com/",
+            Some("example.com"),
+        ),
+        // The host is the one it goes to, not the one it looks like.
+        (
+            "https://github.com@evil.example/x",
+            "https://github.com@evil.example/x",
+            Some("evil.example"),
+        ),
+        ("mailto:team@example.com", "mailto:team@example.com", None),
+    ] {
+        let link = link(target).unwrap_or_else(|| panic!("{target}"));
+        assert_eq!(
+            (link.url.as_str(), link.host.as_deref()),
+            (url, host),
+            "{target}"
+        );
+    }
+    for target in [
+        "file:///Applications/Calculator.app",
+        " File:///etc/hosts",
+        "smb://host/share",
+        "ssh://host",
+        "x-apple.systempreferences:com.apple.preference",
+        "javascript:alert(1)",
+        "java\nscript:alert(1)",
+        "vscode://file/x",
+        "data:text/html,x",
+        "docs/plan.md",
+        "/etc/hosts",
+        r"C:\Windows",
+        "//example.com/x",
+        "#section",
+        "http://",
+        "",
+    ] {
+        assert_eq!(link(target), None, "{target}");
+    }
+}
+
+#[test]
+fn a_look_alike_host_shows_as_what_it_is() {
+    let link = link("https://g\u{456}thub.com/").unwrap();
+    assert!(link.host.unwrap().starts_with("xn--"), "{}", link.url);
+}

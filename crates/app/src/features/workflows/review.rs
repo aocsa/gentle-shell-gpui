@@ -438,12 +438,14 @@ impl WorkflowsView {
         }
         d
     }
-    pub(super) fn review_bar(&self, s: &Snapshot, cx: &Cx) -> Div {
-        let mut bar = v_flex().gap_1().min_w_0();
+    /// The review's buttons; what it says about them goes to `said`.
+    pub(super) fn review_bar(&self, s: &Snapshot, said: &mut Vec<AnyElement>, cx: &Cx) -> Vec<Div> {
+        let mut rows = vec![];
         if let Some(e) = &self.pr.error {
-            bar = bar.child(div().text_color(ui::danger()).child(view::message(e, cx)));
+            let error = div().text_color(ui::danger()).child(view::message(e, cx));
+            said.push(error.into_any_element());
             if s.gate("choose") || drafts_shown(s) {
-                bar = bar.child(h_flex().child(button(
+                rows.push(h_flex().child(button(
                     cx,
                     "pr-reload",
                     text(cx, "workflows.again"),
@@ -452,11 +454,11 @@ impl WorkflowsView {
             }
         }
         if s.gate("choose") {
-            bar = bar.child(self.pr.launch(s, self.session.is_some(), cx));
+            rows.push(self.pr.launch(s, self.session.is_some(), cx));
         }
         if s.gate("review") {
-            bar = bar.child(self.post_bar(s, cx));
+            rows.extend(self.post_bar(s, said, cx));
         }
-        bar
+        rows
     }
 }

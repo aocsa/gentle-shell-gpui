@@ -819,7 +819,10 @@ workflows run on this computer.
   is not repeated in the thread, and **Run details** holds it. A benchmark run
   groups its measurement facts, its baseline and the findings its proposals cite
   once the baseline is measured; an Implementation groups the approved phases
-  and, once all are merged, this phase's tasks.
+  and, once all are merged, this phase's tasks. What a decision rests on stays
+  outside that line: units whose baseline is too noisy or has no number (or no
+  baseline at all) as a warning that names them, one line with each unit's
+  result, a proposal's findings that are not confirmed, and failed reviewers.
 - **Choosing** (`session/option.rs`). Proposals, Planning topics, reviewers,
   files for reviewers and comments to fix are one card each (a topic is one row:
   its checkbox, its name to edit, and Simple or Complex): a checkbox and
@@ -841,8 +844,11 @@ workflows run on this computer.
   its marks (`gentle_core::workflows::document`), with the conversations'
   renderer, at their natural height, headings under the step's. Control and bidi
   characters are replaced, also those written as numeric references; HTML shows
-  as written; no image is loaded; a link opens only on a click. Selected text
-  copies. Past 200 lines or 16,000 bytes, **Show all** says how many lines are
+  as written; no image is loaded. Only `http`, `https` and `mailto` links open,
+  and a click first shows the whole address and the host, then opens on
+  confirmation; any other link does nothing. Text that may nest more than 64
+  levels deep (`gentle_core::workflows::nesting`) is not parsed and shows as
+  written, since the renderer recurses on each level. Selected text copies. Past 200 lines or 16,000 bytes, **Show all** says how many lines are
   left. Data, diffs, command output and short facts keep their form, and so does
   what is approved for publication or posting: the pull request's title and
   body and the review preview stay as their source.
@@ -857,7 +863,9 @@ workflows run on this computer.
   the review preview) stay in the thread. With nothing to decide it says so and,
   where reported, what comes next. No keyboard shortcut runs the main button.
   There is no free chat: nothing typed outside a step's own field reaches the
-  run.
+  run. In a small pane the dock's words scroll under a scrollbar that stays in
+  sight and its buttons stay inside the pane; the thread keeps a few lines
+  until the pane is too short for both.
 - **Live work.** While an agent works the thread shows the latest reads,
   listings and searches it reported (path or pattern), and the service's
   `progress` text. No times or percentages.

@@ -1,16 +1,17 @@
 //! Agent-written prose in a session, rendered with the conversations' Markdown
-//! view where it has Markdown's marks. Nothing an agent writes loads anything:
-//! no image, and a link opens only on a click.
+//! view where it has Markdown's marks, unless it nests too deep to render.
+//! Nothing an agent writes loads anything: no image, and a link opens only
+//! after the person has seen where it goes.
 use super::super::view::fill;
 use super::*;
 use crate::features::browser::external;
 use crate::shared::{button::ActionButton, language::text, ui};
-use gentle_core::workflows::document::{head, is_markdown, markdown_literal};
+use gentle_core::workflows::document::{head, is_markdown, link, markdown_literal};
 use gentle_core::workflows::literal;
-use gpui_kit::component::ActiveTheme as _;
+use gentle_core::workflows::nesting::nests_too_deep;
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
 use gpui_kit::component::text::{TextView, TextViewStyle};
-use gpui_kit::component::v_flex;
+use gpui_kit::component::{ActiveTheme as _, WindowExt as _, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
@@ -53,19 +54,58 @@ fn no_image() -> ImageSource {
     }))
 }
 
-/// As a conversation opens one: a web page outside the app, anything else as
-/// the system does.
-fn open_link(url: &SharedString, event: &ClickEvent, _: &mut Window, cx: &mut App) {
+/// A web page or an email, asked first with its whole address: a link's words
+/// can be another address than the one it goes to. Anything else does nothing.
+fn open_link(url: &SharedString, event: &ClickEvent, window: &mut Window, cx: &mut App) {
     // In a row that is pressed, following a link presses nothing.
     cx.stop_propagation();
     if event.is_secondary() || !(event.standard_click() || event.is_middle_click()) {
         return;
     }
-    if gentle_core::web_browsers::is_web_url(url) {
-        external::open(url, cx);
-    } else {
-        cx.open_url(url);
-    }
+    let Some(link) = link(url) else {
+        return;
+    };
+    window.open_alert_dialog(cx, move |alert, _, cx| {
+        let (url, web) = (link.url.clone(), link.host.is_some());
+        let title = match &link.host {
+            Some(host) => fill(
+                cx,
+                "workflows.session.openLink",
+                &[("{host}", literal(host))],
+            ),
+            None => text(cx, "workflows.session.openEmail"),
+        };
+        let host = link.host.clone().unwrap_or_default();
+        alert
+            .title(
+                div()
+                    .id("link-host")
+                    .role(Role::Label)
+                    .aria_label(literal(&host))
+                    .child(title),
+            )
+            .child(
+                div()
+                    .id("link-target")
+                    .role(Role::Label)
+                    .debug_selector(|| "link-target".into())
+                    .aria_label(literal(&url))
+                    .min_w_0()
+                    .font_family(ui::mono())
+                    .text_size(ui::code_rems(12.))
+                    .child(literal(&url)),
+            )
+            .ok_text(text(cx, "workflows.session.openLinkOk"))
+            .show_cancel(true)
+            .on_ok(move |_, _, cx| {
+                if web {
+                    external::open(&url, cx);
+                } else {
+                    cx.open_url(&url);
+                }
+                true
+            })
+    });
 }
 
 /// The conversations' prose, its headings kept under the thread's own.
@@ -89,11 +129,19 @@ impl Reader {
         {
             return made.clone();
         }
-        let made = is_markdown(name, source).then(|| {
-            let full: SharedString = markdown_literal(source).into();
-            let head = head(&full).map(|(head, left)| (head.to_owned().into(), left));
-            Rc::new(Made { full, head })
-        });
+        // Measured before anything parses it, and again as the renderer gets
+        // it: all of it, or its head.
+        let shallow = |full: &String| {
+            !nests_too_deep(full) && head(full).is_none_or(|(head, _)| !nests_too_deep(head))
+        };
+        let made = (is_markdown(name, source) && !nests_too_deep(&literal(source)))
+            .then(|| markdown_literal(source))
+            .filter(shallow)
+            .map(|full| {
+                let full: SharedString = full.into();
+                let head = head(&full).map(|(head, left)| (head.to_owned().into(), left));
+                Rc::new(Made { full, head })
+            });
         self.made
             .borrow_mut()
             .insert(place.clone(), (source.to_owned(), made.clone()));

@@ -106,6 +106,30 @@ pub fn head(text: &str) -> Option<(&str, usize)> {
     None
 }
 
+/// A link of an agent's text that may be opened, as it was parsed: what is
+/// shown and what is opened are the same.
+#[derive(Debug, PartialEq)]
+pub struct Link {
+    pub url: String,
+    /// The web page's host; an email address has none.
+    pub host: Option<String>,
+}
+
+/// `None` for anything but a web page or an email: any other scheme, a relative
+/// address or a path.
+pub fn link(target: &str) -> Option<Link> {
+    let url = url::Url::parse(target).ok()?;
+    let host = match url.scheme() {
+        "http" | "https" => Some(url.host_str()?.to_owned()),
+        "mailto" => None,
+        _ => return None,
+    };
+    Some(Link {
+        url: url.into(),
+        host,
+    })
+}
+
 /// Whether an output's name only says its step again: one of the step's words.
 pub fn repeats(step: &str, output: &str) -> bool {
     let name = output.strip_suffix(".md").unwrap_or(output);
