@@ -576,3 +576,62 @@ fn connecting_counts_in_a_requests_patience() {
     assert_eq!(got, remote(Failure::Unreachable(String::new())));
     assert_eq!(fake.requests(), 0);
 }
+
+#[test]
+fn requests_asked_together_are_all_sent_before_any_is_answered() {
+    let fake = Fake::new(
+        r#"hello; next; a=$id; next; b=$id; next; c=$id
+answer "$c" '"result":3'; answer "$b" '"result":2'; answer "$a" '"result":1'; next"#,
+    );
+    let bridges = fake.bridges(|_| {});
+    let Target::Ssh(login) = host("box") else {
+        panic!()
+    };
+    let calls = ["runs.get", "runs.events", "runs.list"].map(|m| (m, json!({})));
+    assert_eq!(
+        bridges.call_all(&login, &calls),
+        [Ok(json!(1)), Ok(json!(2)), Ok(json!(3))]
+    );
+    assert_eq!((fake.pids().len(), fake.requests()), (1, 3));
+}
+
+#[test]
+fn a_long_list_of_requests_never_crowds_the_connection_out() {
+    let fake = Fake::new(ECHO);
+    // Fewer than are asked for, and as many as go at once.
+    let bridges = fake.bridges(|limits| limits.waiting = 16);
+    let Target::Ssh(login) = host("box") else {
+        panic!()
+    };
+    let calls = vec![("runs.get", json!({})); 50];
+    let answers = bridges.call_all(&login, &calls);
+    assert_eq!(answers, vec![Ok(json!("box")); 50]);
+}
+
+#[test]
+fn a_machine_that_cannot_be_reached_is_tried_once_for_a_whole_list() {
+    let fake = Fake::new("echo nope >&2; exit 1");
+    let bridges = fake.bridges(|_| {});
+    let Target::Ssh(login) = host("box") else {
+        panic!()
+    };
+    let calls = vec![("runs.get", json!({})); 3];
+    let down = Err(Failure::Unreachable("nope".into()));
+    assert_eq!(bridges.call_all(&login, &calls), vec![down; 3]);
+    assert_eq!(fake.pids().len(), 1);
+}
+
+#[test]
+fn a_connection_replaced_is_told_apart() {
+    let fake = Fake::new(r#"hello; next; answer "$id" '"result":1'"#);
+    let bridges = fake.bridges(|_| {});
+    let Target::Ssh(login) = host("box") else {
+        panic!()
+    };
+    assert_eq!(bridges.connection(&login), 0);
+    assert_eq!(get(&bridges, &host("box"), "runs.get"), Ok(json!(1)));
+    assert_eq!(bridges.connection(&login), 1);
+    until("the script ended", || gone(fake.pids()[0]));
+    assert_eq!(get(&bridges, &host("box"), "runs.get"), Ok(json!(1)));
+    assert_eq!(bridges.connection(&login), 2);
+}

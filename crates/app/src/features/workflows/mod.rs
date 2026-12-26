@@ -1,12 +1,15 @@
 //! The overlay observes an independently managed local service. Never drive a run on a poll.
-use crate::platform::workflows::{Error, Failure, Target, call_on};
+use crate::platform::workflows::{
+    Error, Failure, Target, call_all, call_on, decode, field_probes, learn, offers, probes,
+};
 use gentle_core::workflows::{
     Event, Revision, Snapshot, Summary, Template, default_run, names_parents, order_runs,
 };
 use gpui_kit::component::input::{InputEvent, TextareaState};
 use gpui_kit::*;
 use serde_json::{Value, json};
-use std::time::Duration;
+use std::collections::BTreeMap;
+use std::time::{Duration, Instant};
 
 use gentle_core::workflows::Ticket;
 
@@ -30,6 +33,7 @@ const LONGEST_WAIT: u32 = 30;
 const UNSEEN_EVERY: u32 = 10;
 
 struct Page {
+    /// What "New workflow" offers, as last read: empty until then.
     catalog: Vec<Revision>,
     revision: Revision,
     template: Template,
@@ -38,61 +42,323 @@ struct Page {
     service: implementation::Service,
 }
 
-impl Page {
-    fn load(
-        target: &Target,
-        choice: Option<Revision>,
-        selected: Option<String>,
-        // A session never picks a run by itself.
-        attach_default: bool,
-        seen: implementation::Service,
-    ) -> Result<Self, Error> {
-        let mut catalog: Vec<Revision> = call_on(target, "templates.catalog", json!({}))?;
-        let revision = choice
-            .or_else(|| catalog.first().cloned())
-            .ok_or(Error::Invalid)?;
-        let template = call_on(target, "templates.get", json!(revision))?;
-        // Publishing another revision must not silently change the reviewed draft.
-        if !catalog.contains(&revision) {
-            catalog.push(revision.clone());
-        }
-        let mut runs: Vec<Summary> = call_on(target, "runs.list", json!({}))?;
-        // Chosen before reordering: the service lists the newest first.
-        let shown = selected.or_else(|| {
-            default_run(&runs)
-                .filter(|_| attach_default)
-                .map(|r| r.id.clone())
-        });
-        order_runs(&mut runs);
-        let detail = if let Some(id) = shown {
-            let mut snapshot: Snapshot = call_on(target, "runs.get", json!({"id":id}))?;
-            if snapshot.id != id {
-                return Err(Error::Invalid);
-            }
-            snapshot.parents_named = names_parents(&runs);
-            let mut events: Vec<Event> =
-                call_on(target, "runs.events", json!({"id":id,"after":0}))?;
-            events.retain(|e| e.seq <= snapshot.seq);
-            Some((snapshot, events))
-        } else {
-            None
-        };
-        let service = implementation::Service::load(
+/// What one update is asked to show.
+struct Show {
+    choice: Option<Revision>,
+    selected: Option<String>,
+    /// A session never picks a run by itself.
+    attach_default: bool,
+    /// A list of runs is on screen.
+    lists: bool,
+    /// "New workflow" is on screen, or another template was picked there.
+    starts: bool,
+}
+
+/// What earlier updates read that the next need not ask again.
+#[derive(Default)]
+struct Held {
+    catalog: Vec<Revision>,
+    revision: Revision,
+    template: Template,
+    runs: Vec<Summary>,
+    /// The service is known to name a change run's parent.
+    parents_named: bool,
+    /// What the run shown waited for: it names runs.
+    waiting: Value,
+    /// The run shown, its events and where its record pages are read.
+    run: String,
+    events: Vec<Event>,
+    records: Vec<(&'static str, String)>,
+    service: implementation::Service,
+}
+
+/// Requests that need no earlier answer, sent together.
+#[derive(Default)]
+struct Batch(Vec<(&'static str, Value)>);
+
+impl Batch {
+    fn add(&mut self, method: &'static str, params: Value) -> usize {
+        self.0.push((method, params));
+        self.0.len() - 1
+    }
+
+    fn send(self, target: &Target) -> Answers<'_> {
+        Answers {
             target,
-            &catalog,
-            &template,
-            detail.as_ref().map(|(s, _)| s),
-            seen,
+            all: call_all(target, &self.0).into_iter().map(Some).collect(),
+        }
+    }
+}
+
+struct Answers<'a> {
+    target: &'a Target,
+    all: Vec<Option<Result<Value, Error>>>,
+}
+
+impl Answers<'_> {
+    /// The answer as it came; each is taken once.
+    fn raw(&mut self, at: usize) -> Result<Value, Error> {
+        self.all
+            .get_mut(at)
+            .and_then(Option::take)
+            .unwrap_or(Err(Error::Invalid))
+    }
+
+    fn take<T: serde::de::DeserializeOwned>(&mut self, at: usize) -> Result<T, Error> {
+        let answer = self.raw(at);
+        decode(self.target, answer)
+    }
+}
+
+impl Page {
+    /// What the next update need not ask again.
+    fn held(&self) -> Held {
+        let shown = self.detail.as_ref();
+        Held {
+            catalog: self.catalog.clone(),
+            revision: self.revision.clone(),
+            template: self.template.clone(),
+            runs: self.runs.clone(),
+            parents_named: shown.is_some_and(|(s, _)| s.parents_named),
+            waiting: shown.map(|(s, _)| s.waiting.clone()).unwrap_or_default(),
+            run: shown.map(|(s, _)| s.id.clone()).unwrap_or_default(),
+            events: shown.map(|(_, events)| events.clone()).unwrap_or_default(),
+            records: shown
+                .map(|(s, _)| implementation::record_runs(s))
+                .unwrap_or_default(),
+            service: self.service.clone(),
+        }
+    }
+
+    /// Whether the run shown still has something to do.
+    fn active(&self) -> bool {
+        !self.runs.is_empty()
+            && self.detail.as_ref().is_some_and(|(s, _)| {
+                matches!(
+                    s.run.status.as_str(),
+                    "running" | "paused" | "waiting_approval"
+                )
+            })
+    }
+
+    /// One update: what needs no earlier answer is asked together, and what
+    /// does is asked after. A note that a run changed is answered by this
+    /// too: it fetches the run and its new events, and nothing else that is
+    /// already held.
+    fn load(target: &Target, show: Show, held: Held, now: Instant) -> Result<Self, Error> {
+        let Show {
+            choice,
+            selected,
+            attach_default,
+            lists,
+            starts,
+        } = show;
+        let Held {
+            mut catalog,
+            revision: was,
+            template: kept,
+            mut runs,
+            mut parents_named,
+            waiting,
+            run,
+            events: mut before,
+            records,
+            mut service,
+        } = held;
+        let same = selected.as_deref() == Some(run.as_str());
+        if !same {
+            before.clear();
+        }
+        let after = last_seq(&before);
+
+        let mut batch = Batch::default();
+        let known = offers(target, now);
+        let asked: Vec<usize> = match known {
+            Some(_) => Vec::new(),
+            None => probes().map(|(m, p)| batch.add(m, p)).into(),
+        };
+        // A custom revision never changes; a built-in one only with its service.
+        let outdated = |r: &Revision| *r != was || r.builtin && known.is_none();
+        let catalog_at = starts.then(|| batch.add("templates.catalog", json!({})));
+        let template_at = choice
+            .as_ref()
+            .filter(|r| starts && outdated(r))
+            .map(|r| batch.add("templates.get", json!(r)));
+        let listed = selected
+            .as_ref()
+            .is_some_and(|id| runs.iter().any(|r| &r.id == id));
+        let list_at = (lists || !listed).then(|| batch.add("runs.list", json!({})));
+        let run_at = selected.as_ref().map(|id| {
+            (
+                batch.add("runs.get", json!({"id":id})),
+                batch.add("runs.events", json!({"id":id,"after":after})),
+            )
+        });
+        let pages: Vec<_> = records
+            .into_iter()
+            .filter(|_| same)
+            .map(|(method, id)| {
+                let at = batch.add(method, service.page_params(&run, &id));
+                (id, at)
+            })
+            .collect();
+        let mut got = batch.send(target);
+
+        let mut probed: Vec<_> = asked.iter().map(|&at| got.raw(at)).collect();
+        // What the field probes ask about depends on the kinds offered.
+        let fields = match known {
+            Some(_) => Vec::new(),
+            None => field_probes(&probed),
+        };
+        // Its kind of template is read only where Implementation runs are.
+        let implementation = known.map_or_else(
+            || fields.iter().any(|(m, _)| *m == "implementation.create"),
+            |offers| offers.implementation,
         );
+        let mut revision = was.clone();
+        if let Some(at) = catalog_at {
+            catalog = got.take(at)?;
+            revision = choice
+                .clone()
+                .or_else(|| catalog.first().cloned())
+                .ok_or(Error::Invalid)?;
+            // Publishing another revision must not silently change the reviewed draft.
+            if !catalog.contains(&revision) {
+                catalog.push(revision.clone());
+            }
+        }
+        let mut template: Option<Template> = template_at.map(|at| got.take(at)).transpose()?;
+        let pages: BTreeMap<_, _> = pages
+            .into_iter()
+            .map(|(id, at)| (id, got.raw(at)))
+            .collect();
+        let mut shown = selected.clone();
+        if let Some(at) = list_at {
+            runs = got.take(at)?;
+            // Chosen before reordering: the service lists the newest first.
+            if shown.is_none() && attach_default {
+                shown = default_run(&runs).map(|r| r.id.clone());
+            }
+            parents_named |= names_parents(&runs);
+            order_runs(&mut runs);
+        }
+
+        let detail = match shown {
+            Some(id) => {
+                let (mut snapshot, fetched): (Snapshot, Vec<Event>) = match run_at {
+                    Some((get, events)) => (got.take(get)?, got.take(events)?),
+                    // Named by the list just read.
+                    None => {
+                        let mut batch = Batch::default();
+                        let get = batch.add("runs.get", json!({"id":id}));
+                        let events = batch.add("runs.events", json!({"id":id,"after":0}));
+                        let mut got = batch.send(target);
+                        (got.take(get)?, got.take(events)?)
+                    }
+                };
+                if snapshot.id != id {
+                    return Err(Error::Invalid);
+                }
+                let events = events_of(target, &snapshot, before, fetched)?;
+                // It may name a run the list was read without.
+                if list_at.is_none()
+                    && !snapshot.waiting.is_null()
+                    && snapshot.waiting != waiting
+                    && let Ok(mut read) = call_on::<Vec<Summary>>(target, "runs.list", json!({}))
+                {
+                    parents_named |= names_parents(&read);
+                    order_runs(&mut read);
+                    runs = read;
+                }
+                snapshot.parents_named = parents_named;
+                Some((snapshot, events))
+            }
+            None => None,
+        };
+
+        // A local review and a fix run offer what the catalog holds.
+        let needs = detail
+            .as_ref()
+            .is_some_and(|(s, _)| s.local() || s.fix_of().is_some());
+        if !starts
+            && needs
+            && (catalog.is_empty() || known.is_none())
+            && let Ok(read) = call_on(target, "templates.catalog", json!({}))
+        {
+            catalog = read;
+        }
+        let mut batch = Batch::default();
+        let fields: Vec<_> = fields.into_iter().map(|(m, p)| batch.add(m, p)).collect();
+        let template_at = (starts && template.is_none() && outdated(&revision))
+            .then(|| batch.add("templates.get", json!(revision)));
+        let kinds: Vec<_> = catalog
+            .iter()
+            .filter(|r| implementation && (starts || needs) && !r.builtin)
+            .filter(|r| !service.knows(r))
+            // Learned from the read just made of the chosen one.
+            .filter(|r| **r != revision || template.is_none() && template_at.is_none())
+            .map(|r| (r.clone(), batch.add("templates.get", json!(r))))
+            .collect();
+        let mut got = batch.send(target);
+        probed.extend(fields.into_iter().map(|at| got.raw(at)));
+        let offered = known.unwrap_or_else(|| learn(target, now, &probed));
+        if let Some(at) = template_at {
+            template = Some(got.take(at)?);
+        }
+        if implementation
+            && !revision.builtin
+            && let Some(template) = &template
+        {
+            service.learn_kind(&revision, template);
+        }
+        // A revision that cannot be read now is asked again at the next poll.
+        for (revision, at) in kinds {
+            if let Ok(template) = got.take::<Template>(at) {
+                service.learn_kind(&revision, &template);
+            }
+        }
+        service.load(target, offered, detail.as_ref().map(|(s, _)| s), pages);
         Ok(Self {
             catalog,
             revision,
-            template,
+            template: template.unwrap_or(kept),
             runs,
             detail,
             service,
         })
     }
+}
+
+fn last_seq(events: &[Event]) -> u64 {
+    events.last().map_or(0, |e| e.seq)
+}
+
+/// The events of the run up to what `snapshot` shows, never past it: those
+/// `held`, then those `fetched` after them.
+fn events_of(
+    target: &Target,
+    snapshot: &Snapshot,
+    mut events: Vec<Event>,
+    fetched: Vec<Event>,
+) -> Result<Vec<Event>, Error> {
+    let ask = |after: u64| -> Result<Vec<Event>, Error> {
+        let params = json!({"id":snapshot.id,"after":after});
+        let read: Vec<Event> = call_on(target, "runs.events", params)?;
+        Ok(read.into_iter().filter(|e| e.seq > after).collect())
+    };
+    let held = last_seq(&events);
+    if snapshot.seq < held {
+        // A run that went back is read from the start.
+        events = ask(0)?;
+    } else {
+        events.extend(fetched.into_iter().filter(|e| e.seq > held));
+        // Answered before the run's last change: the rest is asked.
+        if last_seq(&events) < snapshot.seq {
+            events.extend(ask(last_seq(&events))?);
+        }
+    }
+    events.retain(|e| e.seq <= snapshot.seq);
+    Ok(events)
 }
 
 #[derive(Clone)]
@@ -300,20 +566,18 @@ impl WorkflowsView {
         };
         self.refreshing = true;
         let generation = self.generation;
-        let choice = self.choice.clone();
-        let selected = self.selected.clone();
-        let seen = self
-            .page
+        let held = self.page.as_ref().map(Page::held).unwrap_or_default();
+        let show = self.show();
+        let places = self
+            .session
             .as_ref()
-            .map(|p| p.service.clone())
-            .unwrap_or_default();
-        let attach_default = self.session.is_none();
-        let places = self.session.as_ref().and_then(|s| s.to_sort(&selected));
+            .and_then(|s| s.to_sort(&show.selected));
+        let now = cx.background_executor().now();
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    let mut page = Page::load(&target, choice, selected, attach_default, seen)?;
+                    let mut page = Page::load(&target, show, held, now)?;
                     let places = places.map(|places| places.sort(&target, &mut page.runs));
                     Ok((page, places))
                 })
@@ -338,6 +602,25 @@ impl WorkflowsView {
             });
         })
         .detach();
+    }
+
+    /// What the next update is for.
+    fn show(&self) -> Show {
+        let picked = self
+            .choice
+            .as_ref()
+            .is_some_and(|choice| self.page.as_ref().is_none_or(|p| p.revision != *choice));
+        let launcher = match &self.session {
+            Some(session) => self.selected.is_none() && !session.resume,
+            None => self.launcher_open || !self.page.as_ref().is_some_and(Page::active),
+        };
+        Show {
+            choice: self.choice.clone(),
+            selected: self.selected.clone(),
+            attach_default: self.session.is_none(),
+            lists: self.session.is_none() || self.selected.is_none(),
+            starts: picked || launcher,
+        }
     }
 
     /// Show another run: a row of the list, or a link between two runs.
@@ -403,7 +686,9 @@ impl WorkflowsView {
         {
             self.queue_preview(None);
         }
-        self.choice = Some(page.revision.clone());
+        if !page.revision.slug.is_empty() {
+            self.choice = Some(page.revision.clone());
+        }
         self.page = Some(page);
         self.poll_error = None;
     }
@@ -553,7 +838,14 @@ impl WorkflowsView {
                         .as_ref()
                         .is_none_or(|(old, _)| old.id != snapshot.id || old.accepts(&snapshot))
                 {
-                    page.detail = Some((snapshot, Vec::new()));
+                    // Its events so far stay: the next update asks for the rest.
+                    let events = page
+                        .detail
+                        .take()
+                        .filter(|(old, _)| old.id == snapshot.id)
+                        .map(|(_, events)| events)
+                        .unwrap_or_default();
+                    page.detail = Some((snapshot, events));
                 }
             }
             Err(error)

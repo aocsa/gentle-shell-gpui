@@ -2,7 +2,7 @@
 //! request is written at most once: what happens to it afterwards is told to
 //! its caller, never retried.
 
-use super::{CallError, Failure, Target, call, unix::patience};
+use super::{AT_ONCE, CallError, Failure, Target, call, unix::patience};
 use gentle_core::workflows::bridge::{
     SshTarget, answer, ended_before_greeting, greeting, request_line, ssh_arguments,
 };
@@ -51,7 +51,7 @@ impl Default for Limits {
     }
 }
 
-type Answer = Result<Value, Failure>;
+pub(super) type Answer = Result<Value, Failure>;
 
 struct Pending {
     written: bool,
@@ -72,6 +72,26 @@ struct State {
     /// Lines read since the hello.
     received: u64,
     used: Instant,
+}
+
+/// A request queued on a link, and what waiting for it takes.
+struct Sent {
+    link: Arc<Link>,
+    id: u64,
+    answered: Receiver<Answer>,
+    received: u64,
+    wait: Duration,
+    asked: Instant,
+}
+
+impl Sent {
+    fn answer(self) -> Answer {
+        let left = self.wait.saturating_sub(self.asked.elapsed());
+        match self.answered.recv_timeout(left) {
+            Ok(answer) => answer,
+            Err(_) => self.link.give_up(self.id, self.received, &self.answered),
+        }
+    }
 }
 
 /// One ssh process and who waits on it.
@@ -318,6 +338,49 @@ impl Bridges {
         }
     }
 
+    /// Several requests of one machine, answered in the order asked: each
+    /// batch of [`AT_ONCE`] is queued before any of it is waited for. Once the
+    /// connection fails, what is left is not sent.
+    pub fn call_all(&self, login: &SshTarget, calls: &[(&str, Value)]) -> Vec<Answer> {
+        let mut down: Option<Failure> = None;
+        // Why what comes after `failure` is not sent, unless it was of its
+        // own request alone.
+        let ends = |failure: &Failure| match failure {
+            Failure::Busy | Failure::TooLarge | Failure::Service(_) | Failure::Invalid => None,
+            Failure::Lost => Some(Failure::Unreachable(String::new())),
+            failure => Some(failure.clone()),
+        };
+        let mut answers = Vec::with_capacity(calls.len());
+        for batch in calls.chunks(AT_ONCE) {
+            let sent: Vec<_> = batch
+                .iter()
+                .map(|(method, params)| {
+                    if let Some(failure) = &down {
+                        return Err(failure.clone());
+                    }
+                    let sent = self.send(login, method, params);
+                    sent.inspect_err(|failure| down = ends(failure))
+                })
+                .collect();
+            for sent in sent {
+                let answer = sent.and_then(Sent::answer);
+                if let Err(failure) = &answer {
+                    down = ends(failure).or(down);
+                }
+                answers.push(answer);
+            }
+        }
+        answers
+    }
+
+    /// Which connection to `login` this is; 0 before the first.
+    pub fn connection(&self, login: &SshTarget) -> u64 {
+        let slots = self.slots.lock().unwrap();
+        slots
+            .get(login)
+            .map_or(0, |slot| slot.tries.load(Ordering::SeqCst))
+    }
+
     /// End every ssh, also one still logging in, and start no other.
     pub fn close(&self) {
         let links = {
@@ -331,6 +394,11 @@ impl Bridges {
     }
 
     fn request(&self, login: &SshTarget, method: &str, params: &Value) -> Answer {
+        self.send(login, method, params)?.answer()
+    }
+
+    /// Queues one request, connecting when needed.
+    fn send(&self, login: &SshTarget, method: &str, params: &Value) -> Result<Sent, Failure> {
         static ID: AtomicU64 = AtomicU64::new(1);
         let id = ID.fetch_add(1, Ordering::Relaxed);
         let line = request_line(id, method, params)?;
@@ -349,10 +417,14 @@ impl Bridges {
                 continue;
             };
             let (answered, received) = sent?;
-            return match answered.recv_timeout(left) {
-                Ok(answer) => answer,
-                Err(_) => link.give_up(id, received, &answered),
-            };
+            return Ok(Sent {
+                link,
+                id,
+                answered,
+                received,
+                wait,
+                asked,
+            });
         }
         Err(Failure::Unreachable(String::new()))
     }
@@ -456,9 +528,11 @@ impl Drop for Bridges {
 }
 
 /// The app's connections. ssh also ends with the app: its input closes.
-pub(super) fn shared() -> &'static Bridges {
+pub(super) fn shared() -> Arc<Bridges> {
     // Unit tests never reach another machine.
-    static SHARED: LazyLock<Bridges> =
-        LazyLock::new(|| Bridges::new(cfg!(test).then(|| "/nonexistent-ssh".into())));
-    &SHARED
+    static SHARED: LazyLock<Arc<Bridges>> = LazyLock::new(|| {
+        let ssh = cfg!(test).then(|| "/nonexistent-ssh".into());
+        Arc::new(Bridges::new(ssh))
+    });
+    SHARED.clone()
 }

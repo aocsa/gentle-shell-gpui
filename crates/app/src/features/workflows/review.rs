@@ -1,5 +1,7 @@
 use super::*;
-use crate::platform::workflows::{Target, call_on, offers_user_exclude};
+use crate::platform::workflows::{
+    Target, call_all, call_on, decode, takes_user_exclude, user_exclude_probe,
+};
 use crate::shared::{button::ActionButton, language::text, ui};
 use gentle_core::workflows::{field, list, literal, review::*};
 use gpui_kit::component::{Selectable as _, h_flex, input::Textarea, v_flex};
@@ -63,19 +65,32 @@ fn context(target: &Target, id: &str, path: Option<&str>) -> Result<Value, Error
     } else {
         "context"
     };
-    read(target, id, part, path)
+    read(target, part_params(id, part, path), None)
 }
 
-fn read(target: &Target, id: &str, part: &str, path: Option<&str>) -> Result<Value, Error> {
-    let mut params = json!({"id":id,"part":part,"limit":262144});
+/// What asks for the first page of a part of a run's context.
+fn part_params(id: &str, part: &str, path: Option<&str>) -> Value {
+    let mut params = json!({"id":id,"part":part,"limit":262144,"offset":0});
     if let Some(path) = path {
         params["path"] = json!(path);
     }
+    params
+}
+
+/// Every page of one part; `first` was asked already, with `params`.
+fn read(
+    target: &Target,
+    mut params: Value,
+    mut first: Option<Result<Value, Error>>,
+) -> Result<Value, Error> {
     let mut buf = String::new();
     let mut offset = 0;
     loop {
         params["offset"] = json!(offset);
-        let page: Value = call_on(target, "runs.context", params.clone())?;
+        let page: Value = match first.take() {
+            Some(page) => page?,
+            None => call_on(target, "runs.context", params.clone())?,
+        };
         let chunk = page["text"].as_str().ok_or(Error::Invalid)?;
         buf.push_str(chunk);
         if page["next"].is_null() {
@@ -193,12 +208,23 @@ impl Review {
                     cx,
                     0,
                     move |target, id| {
-                        let mut catalog: Value =
-                            call_on(&target, "review.catalog", json!({"id":id}))?;
                         // A local review's context lists no files; its frozen
                         // diff does.
                         let part = if local { "structured" } else { "context" };
-                        let data = read(&target, &id, part, None)?;
+                        let part = part_params(&id, part, None);
+                        let mut got = call_all(
+                            &target,
+                            &[
+                                ("review.catalog", json!({"id":id})),
+                                ("runs.context", part.clone()),
+                                user_exclude_probe(&id),
+                            ],
+                        )
+                        .into_iter();
+                        let mut next = || got.next().unwrap_or(Err(Error::Invalid));
+                        let mut catalog: Value = decode(&target, next())?;
+                        let data = read(&target, part, Some(next()))?;
+                        let user_exclude = takes_user_exclude(&next());
                         let files = if local { &data } else { &data["files"] };
                         let mut paths: BTreeSet<_> =
                             list(files).iter().map(|f| field(f, "path")).collect();
@@ -210,7 +236,7 @@ impl Review {
                             }
                         }
                         catalog["paths"] = json!(paths);
-                        catalog["userExclude"] = offers_user_exclude(&target, &id).into();
+                        catalog["userExclude"] = user_exclude.into();
                         Ok(catalog)
                     },
                     |v, data, cx| {
@@ -240,11 +266,13 @@ impl Review {
                     cx,
                     0,
                     |target, id| {
-                        let rows: Value =
-                            call_on(&target, "comments.list", json!({"id":id,"all":true}))?;
-                        let coverage: Value =
-                            call_on(&target, "review.coverage", json!({"id":id}))?;
-                        Ok(Value::Array(vec![rows, coverage]))
+                        let asked = [
+                            ("comments.list", json!({"id":id,"all":true})),
+                            ("review.coverage", json!({"id":id})),
+                        ];
+                        let answers = call_all(&target, &asked).into_iter();
+                        let both = answers.collect::<Result<_, _>>()?;
+                        Ok(Value::Array(both))
                     },
                     |v, mut data, _| {
                         v.pr.rows = data[0].take();

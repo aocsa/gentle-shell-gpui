@@ -1,6 +1,6 @@
 # Proposal: faster remote workflows
 
-Status: proposed, nothing built yet. Written 2026-12-26 against commit `89168b14`.
+Status: step 1 is built (what a poll asks now: [integrations](integrations.md#what-a-poll-asks)); its delay is still to be measured on a real machine. Steps 2, 3 and 1b are not built. Written 2026-12-26 against commit `89168b14`, and "today" below means that commit.
 
 **Do it in this order: ask for less and ask together, then let the engine announce changes. Leave routing through `gentle-shell-server` for later, because it adds almost no speed.**
 

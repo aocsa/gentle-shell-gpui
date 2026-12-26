@@ -47,7 +47,7 @@ pub fn rail_fits(width: f32, rem: f32) -> bool {
 /// Width of that rail, in rems.
 pub const RAIL_REMS: f32 = 16.;
 
-#[derive(Clone, Deserialize, PartialEq, serde::Serialize)]
+#[derive(Clone, Default, Deserialize, PartialEq, serde::Serialize)]
 pub struct Revision {
     pub slug: String,
     pub version: u64,
@@ -79,7 +79,7 @@ pub fn parse_draft(text: &str) -> Result<Value, (usize, usize)> {
     serde_json::from_str(text).map_err(|e| (e.line(), e.column()))
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 pub struct Summary {
     pub node: Option<String>,
     pub id: String,
@@ -163,7 +163,7 @@ pub fn order_runs(runs: &mut [Summary]) {
     runs.sort_by_key(|run| key[&run.id]);
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 pub struct Param {
     pub key: String,
     pub label: String,
@@ -172,7 +172,7 @@ pub struct Param {
     pub r#type: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Default, Deserialize)]
 pub struct Template {
     #[serde(default)]
     pub roles: Value,
@@ -201,13 +201,13 @@ pub struct Template {
     pub limits: Limits,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Default, Deserialize)]
 pub struct Limits {
     #[serde(rename = "maxAttemptsPerNode")]
     pub attempts: u64,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 pub struct Node {
     #[serde(default)]
     pub roles: Value,
@@ -402,7 +402,7 @@ pub struct Snapshot {
     pub reason: Option<String>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 pub struct Event {
     pub seq: u64,
     pub kind: String,

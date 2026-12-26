@@ -10,7 +10,7 @@ mod option;
 mod side;
 mod thread;
 use crate::features::workspaces::root_key;
-use crate::platform::workflows::{Target as Service, call_on};
+use crate::platform::workflows::{Target as Service, call_all};
 use crate::shared::{button::ActionButton, language::text, ui};
 pub(super) use dock::Note;
 pub(super) use document::{Look, Reader};
@@ -50,18 +50,29 @@ impl Places {
     /// Keep the runs this session may resume. A run that cannot be read now
     /// is not offered, and is asked again at the next poll.
     pub(super) fn sort(mut self, target: &Service, runs: &mut Vec<Summary>) -> Self {
-        runs.retain(|run| {
-            if !self.known.contains_key(&run.id)
-                && let Ok(snapshot) = call_on::<Value>(target, "runs.get", json!({"id":run.id}))
-                && snapshot["id"] == run.id.as_str()
+        let unknown: Vec<_> = runs
+            .iter()
+            .map(|run| &run.id)
+            .filter(|id| !self.known.contains_key(*id))
+            .cloned()
+            .collect();
+        let asked: Vec<_> = unknown
+            .iter()
+            .map(|id| ("runs.get", json!({"id":id})))
+            .collect();
+        for (id, answer) in unknown.into_iter().zip(call_all(target, &asked)) {
+            if let Ok(snapshot) = answer
+                && snapshot["id"] == id.as_str()
             {
                 let place = match snapshot["run"]["repository"]["root"].as_str() {
                     None => Place::Unknown,
                     Some(root) if self.same(root, &self.root) => Place::Here,
                     Some(root) => Place::Elsewhere(literal(root)),
                 };
-                self.known.insert(run.id.clone(), place);
+                self.known.insert(id, place);
             }
+        }
+        runs.retain(|run| {
             self.known
                 .get(&run.id)
                 .is_some_and(|place| self.remote || !matches!(place, Place::Elsewhere(_)))
@@ -83,7 +94,7 @@ const GIVES_WAY: f32 = 1000.;
 pub(super) struct Session {
     pub places: Places,
     /// An unbound session lists runs to resume instead of starting one.
-    resume: bool,
+    pub(super) resume: bool,
     show_unknown: bool,
     show_elsewhere: bool,
     /// A start was refused: it named a folder outside the workspace.
@@ -193,6 +204,10 @@ impl WorkflowsView {
     /// Bind to a run the person opened or created.
     pub(super) fn bind(&mut self, id: String, cx: &mut Context<Self>) {
         if self.selected.as_ref() != Some(&id) {
+            // Another run's events are read from the start.
+            if let Some((_, events)) = self.page.as_mut().and_then(|p| p.detail.as_mut()) {
+                events.clear();
+            }
             self.selected = Some(id);
             if let Some(session) = &mut self.session {
                 session.thread = Default::default();
@@ -402,6 +417,9 @@ impl WorkflowsView {
                     {
                         session.resume = resume;
                         cx.emit(Changed);
+                        // The launcher reads what it offers.
+                        view.generation += 1;
+                        view.refresh(cx);
                         cx.notify();
                     }
                 });
@@ -429,6 +447,10 @@ impl WorkflowsView {
             return body.when(self.poll_error.is_none(), |b| b.child(self.loading(cx)));
         };
         if !session.resume {
+            // Switched to just now: what it offers is being read.
+            if page.revision.slug.is_empty() {
+                return body.child(self.loading(cx));
+            }
             return body.child(self.launcher(page, cx).min_w_0());
         }
         let runs = |keep: fn(&Place) -> bool| {

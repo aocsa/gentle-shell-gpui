@@ -1,6 +1,13 @@
 //! Workflow service protocol, on this machine or over ssh. Called only from
 //! the background executor.
 use serde_json::Value;
+use std::collections::HashMap;
+use std::time::{Duration, Instant};
+
+/// The most requests of one batch waiting at once, well under what a bridge
+/// takes.
+#[cfg(unix)]
+const AT_ONCE: usize = 16;
 
 #[cfg(unix)]
 mod bridge;
@@ -28,15 +35,48 @@ pub fn call_on<T: serde::de::DeserializeOwned>(
     method: &str,
     params: Value,
 ) -> Result<T, Error> {
+    #[cfg(test)]
+    fake::sent(vec![method.into()]);
+    let answer = ask(target, method, params);
+    heard(target, &answer);
+    decode(target, answer)
+}
+
+/// [`call_on`] for several requests that need no earlier answer: all are sent
+/// before any answer is waited for, [`AT_ONCE`] at most. The answers are in
+/// the order asked.
+pub fn call_all(target: &Target, calls: &[(&str, Value)]) -> Vec<Result<Value, Error>> {
+    if calls.is_empty() {
+        return Vec::new();
+    }
+    #[cfg(test)]
+    fake::sent(calls.iter().map(|(method, _)| (*method).into()).collect());
+    let answers = ask_all(target, calls);
+    answers.iter().for_each(|answer| heard(target, answer));
+    answers
+}
+
+/// What a method answered, as the type it returns.
+pub fn decode<T: serde::de::DeserializeOwned>(
+    target: &Target,
+    answer: Result<Value, Error>,
+) -> Result<T, Error> {
+    serde_json::from_value(answer?).map_err(|_| match target {
+        Target::Local => Error::Invalid,
+        Target::Ssh(_) => Error::Remote(Failure::Invalid),
+    })
+}
+
+fn ask(target: &Target, method: &str, params: Value) -> Result<Value, Error> {
     let Target::Ssh(_login) = target else {
         return call(method, params);
     };
     #[cfg(test)]
     if let Some(answer) = fake::answer_at(_login, method, &params) {
-        return serde_json::from_value(answer?).map_err(|_| Error::Remote(Failure::Invalid));
+        return answer;
     }
     #[cfg(unix)]
-    return bridge::shared()
+    return bridges()
         .call_on(target, method, params)
         .map_err(Error::from);
     #[cfg(not(unix))]
@@ -44,6 +84,44 @@ pub fn call_on<T: serde::de::DeserializeOwned>(
         let _ = (method, params);
         Err(Error::Unsupported)
     }
+}
+
+fn ask_all(target: &Target, calls: &[(&str, Value)]) -> Vec<Result<Value, Error>> {
+    #[cfg(all(unix, not(test)))]
+    if *target == Target::Local {
+        return match home() {
+            Ok(home) => unix::send_all(&home, calls),
+            Err(_) => calls.iter().map(|_| Err(Error::Offline)).collect(),
+        };
+    }
+    #[cfg(unix)]
+    if let Target::Ssh(login) = target {
+        #[cfg(test)]
+        if fake::stands_for(login) {
+            return one_by_one(target, calls);
+        }
+        let remote = |failure| Error::from(CallError::Remote(failure));
+        let answers = bridges().call_all(login, calls).into_iter();
+        return answers.map(|answer| answer.map_err(remote)).collect();
+    }
+    one_by_one(target, calls)
+}
+
+/// Where nothing is sent together: a scripted service, or no transport.
+fn one_by_one(target: &Target, calls: &[(&str, Value)]) -> Vec<Result<Value, Error>> {
+    calls
+        .iter()
+        .map(|(method, params)| ask(target, method, params.clone()))
+        .collect()
+}
+
+#[cfg(unix)]
+fn bridges() -> std::sync::Arc<bridge::Bridges> {
+    #[cfg(test)]
+    if let Some(real) = fake::real() {
+        return real;
+    }
+    bridge::shared()
 }
 
 /// End every ssh bridge, for when the app quits: no other starts after.
@@ -87,6 +165,24 @@ pub enum Error {
 }
 
 impl Error {
+    /// The service was not reached, or is not one this app can talk to: what
+    /// it offered before may not be what answers next.
+    fn disconnected(&self) -> bool {
+        match self {
+            #[cfg(unix)]
+            Self::Offline | Self::Version => true,
+            Self::Remote(failure) => matches!(
+                failure,
+                Failure::Unreachable(_)
+                    | Failure::NotInstalled
+                    | Failure::NotRunning(_)
+                    | Failure::Incompatible(_)
+                    | Failure::Lost
+            ),
+            _ => false,
+        }
+    }
+
     /// The request may have been done: never send it again unasked.
     pub fn may_be_done(&self) -> bool {
         matches!(self, Self::Remote(failure) if failure.may_be_done())
@@ -97,6 +193,14 @@ impl Error {
 #[cfg(test)]
 fn call<T: serde::de::DeserializeOwned>(method: &str, params: Value) -> Result<T, Error> {
     serde_json::from_value(fake::answer(method, &params)?).map_err(|_| Error::Invalid)
+}
+
+#[cfg(all(unix, not(test)))]
+fn home() -> Result<std::path::PathBuf, Error> {
+    std::env::var_os("GENTLE_WORKFLOWS_HOME")
+        .map(std::path::PathBuf::from)
+        .or_else(|| dirs::home_dir().map(|p| p.join(".gentle-workflows")))
+        .ok_or(Error::Offline)
 }
 
 #[cfg(test)]
@@ -115,6 +219,12 @@ pub mod fake {
         service: impl FnMut(&str, &Value) -> Result<Value, Error> + 'static,
     ) {
         MACHINES.with_borrow_mut(|all| all.insert(destination.into(), Box::new(service)));
+        OFFERS.take();
+    }
+
+    #[cfg(unix)]
+    pub(super) fn stands_for(login: &SshTarget) -> bool {
+        MACHINES.with_borrow(|all| all.contains_key(login.destination()))
     }
 
     pub(super) fn answer_at(
@@ -130,6 +240,54 @@ pub mod fake {
 
     pub fn set(service: impl FnMut(&str, &Value) -> Result<Value, Error> + 'static) {
         SERVICE.set(Some(Box::new(service)));
+        OFFERS.take();
+    }
+
+    thread_local!(static OFFERS: RefCell<super::Offered> = Default::default());
+    thread_local!(static REPLACED: std::cell::Cell<u64> = Default::default());
+
+    pub(super) fn offers<R>(with: impl FnOnce(&mut super::Offered) -> R) -> R {
+        OFFERS.with_borrow_mut(with)
+    }
+
+    pub(super) fn replacements() -> u64 {
+        REPLACED.get()
+    }
+
+    #[cfg(unix)]
+    thread_local!(static REAL: RefCell<Option<std::sync::Arc<super::bridge::Bridges>>> =
+        Default::default());
+
+    #[cfg(unix)]
+    pub(super) fn real() -> Option<std::sync::Arc<super::bridge::Bridges>> {
+        REAL.with_borrow(Clone::clone)
+    }
+
+    /// New connections over the system's ssh, for this thread's calls to
+    /// machines no script stands for: only a measurement run by hand does this.
+    #[cfg(unix)]
+    pub fn reach_for_real() {
+        let bridges = super::bridge::Bridges::new(None);
+        REAL.set(Some(std::sync::Arc::new(bridges)));
+        OFFERS.take();
+    }
+
+    thread_local!(static WAVES: RefCell<Vec<Vec<String>>> = Default::default());
+
+    /// The requests made since the last look, those sent together in one list.
+    #[cfg(unix)]
+    pub fn waves() -> Vec<Vec<String>> {
+        WAVES.take()
+    }
+
+    pub(super) fn sent(methods: Vec<String>) {
+        WAVES.with_borrow_mut(|all| all.push(methods));
+    }
+
+    /// Every connection was lost and made again, as when a service is replaced.
+    #[cfg(unix)]
+    pub fn replaced() {
+        REPLACED.set(REPLACED.get() + 1);
     }
 
     pub(super) fn answer(method: &str, params: &Value) -> Result<Value, Error> {
@@ -140,52 +298,173 @@ pub mod fake {
     }
 }
 
-/// Whether a service takes a newer field: asked with a keyless request, which
-/// can create nothing. A service that has the field refuses it for its key; an
-/// older one does not know the field, or the method.
-fn takes(target: &Target, method: &str, params: Value) -> bool {
-    match call_on::<Value>(target, method, params) {
+/// What a service supports beyond drafting text.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Offers {
+    /// Implementation runs.
+    pub implementation: bool,
+    /// Fix rounds, review branches and base commits.
+    pub fixes: bool,
+    /// Setup and checks on an ssh host.
+    pub check_host: bool,
+    /// Benchmark optimization runs.
+    pub optimization: bool,
+    /// Their same-output command and checks kept on this machine.
+    pub bench_extras: bool,
+}
+
+/// How long one connection's answers about what it offers hold.
+const OFFERS_HOLD: Duration = Duration::from_secs(60);
+
+struct Known {
+    offers: Offers,
+    connection: u64,
+    at: Instant,
+}
+
+/// What each service said it offers. One machine's answers are never another's.
+type Offered = HashMap<Target, Known>;
+
+#[cfg(not(test))]
+fn offered<R>(with: impl FnOnce(&mut Offered) -> R) -> R {
+    static OFFERED: std::sync::LazyLock<std::sync::Mutex<Offered>> =
+        std::sync::LazyLock::new(Default::default);
+    with(&mut OFFERED.lock().unwrap())
+}
+
+/// One per test thread, as the scripted services are.
+#[cfg(test)]
+fn offered<R>(with: impl FnOnce(&mut Offered) -> R) -> R {
+    fake::offers(with)
+}
+
+/// Which connection to `target` calls go on now; the local socket has one per
+/// request, and only an error or time tells a replaced service.
+fn connection(target: &Target) -> u64 {
+    #[cfg(unix)]
+    let made = match target {
+        Target::Ssh(login) => bridges().connection(login),
+        Target::Local => 0,
+    };
+    #[cfg(not(unix))]
+    let made = {
+        let _ = target;
+        0
+    };
+    #[cfg(test)]
+    let made = made + fake::replacements();
+    made
+}
+
+/// A service that was not reached is asked again what it offers.
+fn heard(target: &Target, answer: &Result<Value, Error>) {
+    if answer.as_ref().is_err_and(Error::disconnected) {
+        offered(|all| all.remove(target));
+    }
+}
+
+/// What `target` said it offers, while that holds: on the same connection and
+/// for a minute. `None`: send [`probes`] and [`field_probes`], and [`learn`]
+/// their answers.
+pub fn offers(target: &Target, now: Instant) -> Option<Offers> {
+    let connection = connection(target);
+    offered(|all| {
+        let known = all.get(target)?;
+        let holds =
+            known.connection == connection && now.saturating_duration_since(known.at) < OFFERS_HOLD;
+        holds.then_some(known.offers)
+    })
+}
+
+/// What a service is first asked to learn what it offers: the kinds of run it
+/// has. Older services answer every `implementation.*` method, and every
+/// `optimization.*` one, with "unknown method".
+pub fn probes() -> [(&'static str, Value); 2] {
+    [
+        ("implementation.diff", serde_json::json!({})),
+        ("optimization.diff", serde_json::json!({})),
+    ]
+}
+
+/// The newer fields to ask about, for the kinds the answers to [`probes`] say
+/// it has. Each is asked with a keyless request, which can create nothing: a
+/// service that has the field refuses it for its key; an older one does not
+/// know the field.
+pub fn field_probes(answers: &[Result<Value, Error>]) -> Vec<(&'static str, Value)> {
+    let mut asked = Vec::new();
+    if has_method(answers.first()) {
+        // Fix rounds, review branches and base commits came together.
+        asked.push(("implementation.create", serde_json::json!({"review":""})));
+        // Setup and checks of Implementation and fix rounds on an ssh host.
+        asked.push(("implementation.create", serde_json::json!({"checkHost":""})));
+    }
+    if has_method(answers.get(1)) {
+        // A same-output command and checks kept on this machine came together.
+        asked.push(("optimization.create", serde_json::json!({"sameOutput":{}})));
+    }
+    asked
+}
+
+fn has_method(answer: Option<&Result<Value, Error>>) -> bool {
+    match answer {
+        Some(Ok(_)) => true,
         #[cfg(unix)]
-        Err(Error::Service(message)) => {
+        Some(Err(Error::Service(message))) => message != "unknown method",
+        _ => false,
+    }
+}
+
+fn has_field(answer: Option<&Result<Value, Error>>) -> bool {
+    match answer {
+        #[cfg(unix)]
+        Some(Err(Error::Service(message))) => {
             message != "unknown method" && !message.starts_with("Unexpected field")
         }
         _ => false,
     }
 }
 
-/// Fix rounds, review branches and base commits came together.
-pub fn offers_fixes(target: &Target) -> bool {
-    takes(
-        target,
-        "implementation.create",
-        serde_json::json!({"review":""}),
-    )
+/// What the answers to [`probes`], followed by those to their
+/// [`field_probes`], say: remembered when each is the service's own.
+pub fn learn(target: &Target, now: Instant, answers: &[Result<Value, Error>]) -> Offers {
+    let implementation = has_method(answers.first());
+    let optimization = has_method(answers.get(1));
+    let mut fields = answers.iter().skip(2);
+    let mut field = |asked: bool| asked && has_field(fields.next());
+    let offers = Offers {
+        implementation,
+        fixes: field(implementation),
+        check_host: field(implementation),
+        optimization,
+        bench_extras: field(optimization),
+    };
+    let answered = |answer: &Result<Value, Error>| match answer {
+        Ok(_) => true,
+        #[cfg(unix)]
+        Err(Error::Service(_)) => true,
+        Err(_) => false,
+    };
+    if answers.iter().all(answered) {
+        let known = Known {
+            offers,
+            connection: connection(target),
+            at: now,
+        };
+        offered(|all| all.insert(target.clone(), known));
+    }
+    offers
 }
 
-/// A same-output command and checks kept on this machine came together.
-pub fn offers_bench_extras(target: &Target) -> bool {
-    takes(
-        target,
-        "optimization.create",
-        serde_json::json!({"sameOutput":{}}),
-    )
-}
-
-/// Implementation and fix rounds that can run their checks on an ssh host.
-pub fn offers_check_host(target: &Target) -> bool {
-    takes(
-        target,
-        "implementation.create",
-        serde_json::json!({"checkHost":""}),
-    )
-}
-
-/// Services that take `userExclude` with a review's preview and launch.
-pub fn offers_user_exclude(target: &Target, run: &str) -> bool {
-    // Older services ignore the field, so only its own complaint tells: a
-    // preview with a wrong value changes nothing.
+/// Asked with a review's run: a preview with a wrong value changes nothing.
+pub fn user_exclude_probe(run: &str) -> (&'static str, Value) {
     let params = serde_json::json!({"id":run,"userExclude":""});
-    match call_on::<Value>(target, "review.preview", params) {
+    ("review.preview", params)
+}
+
+/// Services that take `userExclude` with a review's preview and launch. Older
+/// services ignore the field, so only its own complaint tells.
+pub fn takes_user_exclude(answer: &Result<Value, Error>) -> bool {
+    match answer {
         #[cfg(unix)]
         Err(Error::Service(message)) => message.starts_with("Expected userExclude"),
         _ => false,
@@ -209,8 +488,19 @@ fn user_exclusions_are_offered_only_by_services_that_check_them() {
             assert_eq!(params, &serde_json::json!({"id":"r","userExclude":""}));
             Err(Error::Service(reply.into()))
         });
-        assert_eq!(offers_user_exclude(&Target::Local, "r"), offered, "{reply}");
+        let (method, params) = user_exclude_probe("r");
+        let answer = call_on::<Value>(&Target::Local, method, params);
+        assert_eq!(takes_user_exclude(&answer), offered, "{reply}");
     }
+}
+
+/// What a service answering as `service` is learned to offer.
+#[cfg(all(test, unix))]
+fn learned(service: impl FnMut(&str, &Value) -> Result<Value, Error> + 'static) -> Offers {
+    fake::set(service);
+    let mut answers = call_all(&Target::Local, &probes());
+    answers.extend(call_all(&Target::Local, &field_probes(&answers)));
+    learn(&Target::Local, Instant::now(), &answers)
 }
 
 #[cfg(all(test, unix))]
@@ -224,12 +514,16 @@ fn a_check_host_is_offered_only_by_services_that_take_it() {
         ),
         ("unknown method", false),
     ] {
-        fake::set(move |method, params| {
-            assert_eq!(method, "implementation.create");
-            assert_eq!(params, &serde_json::json!({"checkHost":""}));
-            Err(Error::Service(reply.into()))
+        let offers = learned(move |method, params| match method {
+            "implementation.create" if params["checkHost"] == "" => {
+                // Without a request key nothing can be created.
+                assert_eq!(params, &serde_json::json!({"checkHost":""}));
+                Err(Error::Service(reply.into()))
+            }
+            "implementation.diff" => Err(Error::Service("Expected run ID".into())),
+            _ => Err(Error::Service("unknown method".into())),
         });
-        assert_eq!(offers_check_host(&Target::Local), offered, "{reply}");
+        assert_eq!(offers.check_host, offered, "{reply}");
     }
 }
 
@@ -244,41 +538,33 @@ fn fix_rounds_are_offered_only_by_services_that_know_them() {
         ),
         ("unknown method", false),
     ] {
-        fake::set(move |method, params| {
-            // Without a request key nothing can be created.
-            assert_eq!(method, "implementation.create");
-            assert_eq!(params, &serde_json::json!({"review":""}));
-            Err(Error::Service(reply.into()))
+        let offers = learned(move |method, params| match method {
+            "implementation.create" if params["review"] == "" => {
+                // Without a request key nothing can be created.
+                assert_eq!(params, &serde_json::json!({"review":""}));
+                Err(Error::Service(reply.into()))
+            }
+            "implementation.diff" => Err(Error::Service("Expected run ID".into())),
+            _ => Err(Error::Service("unknown method".into())),
         });
-        assert_eq!(offers_fixes(&Target::Local), offered, "{reply}");
+        assert_eq!(offers.fixes, offered, "{reply}");
     }
-    fake::set(|_, _| Err(Error::Offline));
-    assert!(!offers_fixes(&Target::Local));
-}
-
-/// Benchmark optimization: an older service does not know its methods.
-pub fn offers_optimization(target: &Target) -> bool {
-    match call_on::<Value>(target, "optimization.diff", serde_json::json!({})) {
-        Ok(_) => true,
-        #[cfg(unix)]
-        Err(Error::Service(message)) => message != "unknown method",
-        Err(_) => false,
-    }
+    assert!(!learned(|_, _| Err(Error::Offline)).fixes);
 }
 
 #[cfg(all(test, unix))]
 #[test]
 fn benchmark_optimization_is_offered_only_by_services_that_answer_for_it() {
     for (reply, offered) in [("Expected run ID", true), ("unknown method", false)] {
-        fake::set(move |method, params| {
-            assert_eq!(method, "optimization.diff");
-            assert_eq!(params, &serde_json::json!({}));
+        let offers = learned(move |method, params| {
+            if method == "optimization.diff" {
+                assert_eq!(params, &serde_json::json!({}));
+            }
             Err(Error::Service(reply.into()))
         });
-        assert_eq!(offers_optimization(&Target::Local), offered, "{reply}");
+        assert_eq!(offers.optimization, offered, "{reply}");
     }
-    fake::set(|_, _| Err(Error::Offline));
-    assert!(!offers_optimization(&Target::Local));
+    assert!(!learned(|_, _| Err(Error::Offline)).optimization);
 }
 
 #[cfg(all(test, unix))]
@@ -292,23 +578,16 @@ fn newer_benchmark_fields_are_offered_only_by_services_that_take_them() {
         ),
         ("unknown method", false),
     ] {
-        fake::set(move |method, params| {
-            // Without a request key nothing can be created.
-            assert_eq!(method, "optimization.create");
-            assert_eq!(params, &serde_json::json!({"sameOutput":{}}));
-            Err(Error::Service(reply.into()))
+        let offers = learned(move |method, params| match method {
+            "optimization.create" => {
+                // Without a request key nothing can be created.
+                assert_eq!(params, &serde_json::json!({"sameOutput":{}}));
+                Err(Error::Service(reply.into()))
+            }
+            "optimization.diff" => Err(Error::Service("Expected run ID".into())),
+            _ => Err(Error::Service("unknown method".into())),
         });
-        assert_eq!(offers_bench_extras(&Target::Local), offered, "{reply}");
-    }
-}
-
-/// Older services answer every `implementation.*` method with "unknown method".
-pub fn offers_implementation(target: &Target) -> bool {
-    match call_on::<Value>(target, "implementation.diff", serde_json::json!({})) {
-        Ok(_) => true,
-        #[cfg(unix)]
-        Err(Error::Service(message)) => message != "unknown method",
-        Err(_) => false,
+        assert_eq!(offers.bench_extras, offered, "{reply}");
     }
 }
 
@@ -319,11 +598,7 @@ fn call<T>(_: &str, _: Value) -> Result<T, Error> {
 
 #[cfg(all(unix, not(test)))]
 fn call<T: serde::de::DeserializeOwned>(method: &str, params: Value) -> Result<T, Error> {
-    let home = std::env::var_os("GENTLE_WORKFLOWS_HOME")
-        .map(std::path::PathBuf::from)
-        .or_else(|| dirs::home_dir().map(|p| p.join(".gentle-workflows")))
-        .ok_or(Error::Offline)?;
-    serde_json::from_value(unix::send(&home, method, params)?).map_err(|_| Error::Invalid)
+    serde_json::from_value(unix::send(&home()?, method, params)?).map_err(|_| Error::Invalid)
 }
 
 #[cfg(unix)]
@@ -359,7 +634,28 @@ mod unix {
         Duration::from_secs(if reads { 190 } else { 15 })
     }
 
+    /// Several requests of this machine's service, each on its own connection:
+    /// every request of a batch of [`AT_ONCE`] is written before any answer
+    /// is read.
+    pub(super) fn send_all(home: &Path, calls: &[(&str, Value)]) -> Vec<Result<Value, Error>> {
+        calls
+            .chunks(AT_ONCE)
+            .flat_map(|batch| {
+                let asked: Vec<_> = batch
+                    .iter()
+                    .map(|(method, params)| ask(home, method, params.clone()))
+                    .collect();
+                asked.into_iter().map(|asked| asked.and_then(reply))
+            })
+            .collect()
+    }
+
     pub(super) fn send(home: &Path, method: &str, params: Value) -> Result<Value, Error> {
+        ask(home, method, params).and_then(reply)
+    }
+
+    /// Writes one request: its connection and id, to read the answer from.
+    fn ask(home: &Path, method: &str, params: Value) -> Result<(UnixStream, u64), Error> {
         static ID: AtomicU64 = AtomicU64::new(1);
         let id = ID.fetch_add(1, Ordering::Relaxed);
         let request = json!({"jsonrpc":"2.0","v":1,"id":id,"method":method,"params":params});
@@ -383,6 +679,10 @@ mod unix {
         stream.set_write_timeout(timeout)?;
         stream.set_read_timeout(timeout)?;
         stream.write_all(line.as_bytes())?;
+        Ok((stream, id))
+    }
+
+    fn reply((stream, id): (UnixStream, u64)) -> Result<Value, Error> {
         let mut bytes = Vec::new();
         BufReader::new(stream)
             .take(64 << 20)
@@ -437,6 +737,48 @@ mod unix {
             // Within the limit it gets as far as looking for the service.
             assert_eq!(send(1024), Err(Error::Offline));
             assert_eq!(send(128 * 1024), Err(Error::Invalid));
+        }
+
+        #[test]
+        fn requests_asked_together_are_all_sent_before_any_is_answered() {
+            use std::os::unix::fs::DirBuilderExt;
+            let path = std::path::PathBuf::from(format!("/tmp/gwa-{}", std::process::id()));
+            std::fs::DirBuilder::new()
+                .mode(0o700)
+                .create(&path)
+                .unwrap();
+            let dir = crate::TestDir(path);
+            let listener = UnixListener::bind(dir.0.join("workflow.sock")).unwrap();
+            let server = std::thread::spawn(move || {
+                let asked: Vec<_> = (0..3)
+                    .map(|_| {
+                        let (stream, _) = listener.accept().unwrap();
+                        let mut line = String::new();
+                        BufReader::new(&stream).read_line(&mut line).unwrap();
+                        let request: Value = serde_json::from_str(&line).unwrap();
+                        (stream, request)
+                    })
+                    .collect();
+                for (mut stream, request) in asked.into_iter().rev() {
+                    let (id, result) = (&request["id"], &request["method"]);
+                    writeln!(
+                        stream,
+                        "{}",
+                        json!({"jsonrpc":"2.0","v":1,"id":id,"result":result})
+                    )
+                    .unwrap();
+                }
+            });
+            let calls = ["runs.get", "runs.events", "runs.list"].map(|m| (m, json!({})));
+            assert_eq!(
+                send_all(&dir.0, &calls),
+                [
+                    Ok(json!("runs.get")),
+                    Ok(json!("runs.events")),
+                    Ok(json!("runs.list"))
+                ]
+            );
+            server.join().unwrap();
         }
 
         #[test]

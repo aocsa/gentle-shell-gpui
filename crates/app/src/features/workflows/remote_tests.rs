@@ -213,12 +213,12 @@ fn a_silent_machine_keeps_the_last_state_and_is_asked_less_often(cx: &mut TestAp
     assert!(cx.debug_bounds("workflow-connection").is_some());
     assert!(cx.debug_bounds("approved").is_none(), "deciding while away");
     view.read_with(cx, |v, _| assert_eq!(v.run_title().as_deref(), Some("Goal")));
-    let asked = zeno.borrow().count("templates.catalog");
+    let asked = zeno.borrow().count("runs.get");
     for _ in 0..20 {
         settle(cx);
     }
     // A minute of polls, asked with a growing delay.
-    let more = zeno.borrow().count("templates.catalog") - asked;
+    let more = zeno.borrow().count("runs.get") - asked;
     assert!((1..=8).contains(&more), "{more}");
     zeno.borrow_mut().down = None;
     click(cx, "session-retry");

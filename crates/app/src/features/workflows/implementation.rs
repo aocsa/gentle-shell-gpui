@@ -2,10 +2,7 @@
 //! the requests a person's decisions become.
 use super::diff::{Merged, Source};
 use super::*;
-use crate::platform::workflows::{
-    Target, call_on, offers_bench_extras, offers_check_host, offers_fixes, offers_implementation,
-    offers_optimization,
-};
+use crate::platform::workflows::{Offers, Target, call_all, call_on, decode};
 use crate::shared::{button::ActionButton, language::text, ui};
 use gentle_core::workflows::{
     field, fix::with_check_host, implementation::*, list, literal, sidebar::Kind,
@@ -26,40 +23,54 @@ pub(super) struct Turns {
 }
 
 impl Turns {
-    fn read(target: &Target, method: &str, id: &str, seen: Option<Turns>) -> Result<Self, Error> {
-        let mut turns = seen.filter(|t| t.id == id).unwrap_or(Turns {
+    fn after(id: &str, seen: Option<&Turns>) -> Self {
+        seen.filter(|t| t.id == id).cloned().unwrap_or(Turns {
             id: id.into(),
             after: 0,
             count: 0,
-        });
+        })
+    }
+
+    /// What asks for its next page.
+    fn params(&self) -> Value {
+        json!({"id":self.id,"after":self.after,"limit":200,"kind":"turn"})
+    }
+
+    /// Count `page`, the answer to [`Self::params`], and those after it.
+    fn read(
+        mut self,
+        target: &Target,
+        method: &str,
+        mut page: Result<Value, Error>,
+    ) -> Result<Self, Error> {
         loop {
-            let page: Value = call_on(
-                target,
-                method,
-                json!({"id":id,"after":turns.after,"limit":200,"kind":"turn"}),
-            )?;
-            for record in page["records"].as_array().ok_or(Error::Invalid)? {
+            let read = page?;
+            for record in read["records"].as_array().ok_or(Error::Invalid)? {
                 // Never count a record twice, whatever the service answers.
-                let n = record["n"].as_u64().filter(|n| *n > turns.after);
-                turns.after = n.ok_or(Error::Invalid)?;
-                turns.count += u64::from(record["kind"] == "turn");
+                let n = record["n"].as_u64().filter(|n| *n > self.after);
+                self.after = n.ok_or(Error::Invalid)?;
+                self.count += u64::from(record["kind"] == "turn");
             }
-            if page["next"].is_null() {
-                return Ok(turns);
+            if read["next"].is_null() {
+                return Ok(self);
             }
-            if page["next"].as_u64() != Some(turns.after) {
+            if read["next"].as_u64() != Some(self.after) {
                 return Err(Error::Invalid);
             }
+            page = call_on(target, method, self.params());
         }
     }
 }
 
-/// The analysts' turns, and those of every run that builds a change.
-fn optimization_turns(
-    target: &Target,
-    s: &Snapshot,
-    reads: &mut BTreeMap<String, Turns>,
-) -> Result<u64, Error> {
+/// Where the records of a run's turns are: its own, and for an optimization
+/// those of every run that builds a change.
+pub(super) fn record_runs(s: &Snapshot) -> Vec<(&'static str, String)> {
+    if s.implementation.is_object() {
+        return vec![("implementation.records", s.id.clone())];
+    }
+    if !s.optimization.is_object() {
+        return Vec::new();
+    }
     let o = &s.optimization;
     let mut builds: Vec<&str> = list(&o["changes"])
         .iter()
@@ -69,18 +80,13 @@ fn optimization_turns(
         .collect();
     builds.sort_unstable();
     builds.dedup();
-    let runs = std::iter::once(("optimization.records", s.id.as_str())).chain(
-        builds
-            .into_iter()
-            .map(|run| ("implementation.records", run)),
-    );
-    let mut total = 0;
-    for (method, run) in runs {
-        let turns = Turns::read(target, method, run, reads.get(run).cloned())?;
-        total += turns.count;
-        reads.insert(run.to_owned(), turns);
-    }
-    Ok(total)
+    std::iter::once(("optimization.records", s.id.clone()))
+        .chain(
+            builds
+                .into_iter()
+                .map(|run| ("implementation.records", run.to_owned())),
+        )
+        .collect()
 }
 
 /// The workflows with no built-in template: what a new service lacks.
@@ -129,49 +135,81 @@ pub(super) struct Service {
 }
 
 impl Service {
+    /// The cursor of `id`'s records: its own when it is the run shown, else
+    /// that of a run building for the one shown.
+    fn cursor(&self, shown: &str, id: &str) -> Turns {
+        let own = self.turns.as_ref().filter(|_| shown == id);
+        Turns::after(id, own.or_else(|| self.reads.get(id)))
+    }
+
+    /// What asks for the next records of `id`.
+    pub fn page_params(&self, shown: &str, id: &str) -> Value {
+        self.cursor(shown, id).params()
+    }
+
+    pub fn knows(&self, revision: &Revision) -> bool {
+        self.templates
+            .contains_key(&(revision.slug.clone(), revision.version))
+    }
+
+    pub fn learn_kind(&mut self, revision: &Revision, template: &Template) {
+        let key = (revision.slug.clone(), revision.version);
+        self.templates.insert(key, template.kind());
+    }
+
+    /// Take what the service offers and count the turns of the run shown;
+    /// `pages` were asked beside it.
     pub fn load(
+        &mut self,
         target: &Target,
-        catalog: &[Revision],
-        template: &Template,
+        offers: Offers,
         detail: Option<&Snapshot>,
-        seen: Service,
-    ) -> Self {
-        let implementation = offers_implementation(target);
-        let mut templates = seen.templates;
-        for revision in catalog.iter().filter(|r| implementation && !r.builtin) {
-            let key = (revision.slug.clone(), revision.version);
-            // A revision that cannot be read now is asked again at the next poll.
-            if !templates.contains_key(&key)
-                && let Ok(template) = call_on::<Template>(target, "templates.get", json!(revision))
-            {
-                templates.insert(key, template.kind());
-            }
+        mut pages: BTreeMap<String, Result<Value, Error>>,
+    ) {
+        self.implementation = offers.implementation;
+        // A fix run on screen is its own proof.
+        self.fixes = detail.is_some_and(|s| s.fix_of().is_some()) || offers.fixes;
+        self.check_host = offers.check_host;
+        self.optimization = offers.optimization;
+        self.bench_extras = offers.bench_extras;
+
+        let reads = detail.map(record_runs).unwrap_or_default();
+        let shown = detail.map_or("", |s| s.id.as_str());
+        let unread: Vec<_> = reads
+            .iter()
+            .filter(|(_, id)| !pages.contains_key(id))
+            .collect();
+        let asked: Vec<_> = unread
+            .iter()
+            .map(|(method, id)| (*method, self.page_params(shown, id)))
+            .collect();
+        for ((_, id), page) in unread.into_iter().zip(call_all(target, &asked)) {
+            pages.insert(id.clone(), page);
         }
-        // Asked only where it matters; a fix run on screen is its own proof.
-        let fixes = detail.is_some_and(|s| s.fix_of().is_some())
-            || implementation
-                && (template.local_review() || detail.is_some_and(Snapshot::local))
-                && offers_fixes(target);
-        let mut reads = seen.reads;
-        let agent_turns = detail
-            .filter(|s| s.optimization.is_object())
-            .and_then(|s| optimization_turns(target, s, &mut reads).ok());
-        let optimization = offers_optimization(target);
-        Self {
-            implementation,
-            fixes,
-            check_host: implementation && offers_check_host(target),
-            optimization,
-            bench_extras: optimization && offers_bench_extras(target),
-            turns: detail
-                .filter(|s| s.implementation.is_object())
-                .and_then(|s| {
-                    Turns::read(target, "implementation.records", &s.id, seen.turns).ok()
-                }),
-            agent_turns,
-            reads,
-            templates,
+        let mut read = |service: &Service, method: &str, id: &str| {
+            let page = pages.remove(id).unwrap_or(Err(Error::Invalid));
+            service.cursor(shown, id).read(target, method, page)
+        };
+        if detail.is_some_and(|s| s.implementation.is_object()) {
+            self.turns = read(self, "implementation.records", shown).ok();
+            self.agent_turns = None;
+            return;
         }
+        self.turns = None;
+        self.agent_turns = None;
+        if reads.is_empty() {
+            return;
+        }
+        let mut total = 0;
+        for (method, id) in &reads {
+            // A count with a run missing would pass for the whole one.
+            let Ok(turns) = read(self, method, id) else {
+                return;
+            };
+            total += turns.count;
+            self.reads.insert(id.clone(), turns);
+        }
+        self.agent_turns = Some(total);
     }
 
     fn of_kind<'a>(
@@ -418,10 +456,15 @@ impl Implementation {
                     let Ok(target) = target else {
                         return Vec::new();
                     };
+                    let asked: Vec<_> = unknown
+                        .iter()
+                        .map(|id| ("runs.get", json!({"id":id})))
+                        .collect();
                     unknown
                         .into_iter()
-                        .filter_map(|id| {
-                            match call_on::<Snapshot>(&target, "runs.get", json!({"id":id})) {
+                        .zip(call_all(&target, &asked))
+                        .filter_map(|(id, answer)| {
+                            match decode::<Snapshot>(&target, answer) {
                                 Ok(run) => Some((run.id == id && run.finished_planning(), id)),
                                 // A run this app cannot read is not offered.
                                 Err(Error::Invalid) => Some((false, id)),

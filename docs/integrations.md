@@ -790,6 +790,34 @@ to repository readers. Neither cancellation nor this tool can undo a push.
 If publication pauses, **Check GitHub and continue** checks existing effects
 and can finish the push and pull request. A confirmed push alone is not a PR.
 
+### What a poll asks
+
+One update sends what needs no earlier answer together
+(`platform::workflows::call_all`, 16 at most, on the local socket and the ssh
+bridge alike), then what depends on those answers. A run's events and a later
+snapshot are never mixed: events past the snapshot's `seq` are dropped, and
+ones answered before its last change are asked again.
+
+- **What the service supports** (the `implementation.diff`, `optimization.diff`
+  and keyless create probes) is asked once per connection for each machine, and
+  again when the ssh bridge is replaced, the service was unreachable or
+  incompatible, or after 60 s.
+- **The catalog and templates** are read while **New workflow** is on screen (on
+  the Workflows screen: when its launcher shows), after publishing, and for a
+  Local review or fix run, which offer what the catalog holds.
+- **The run list** is read where it is shown. A run's tab reads it once, for the
+  run's name, and again when the run waits for something new.
+- **Events** are asked after the last one held; another run, or one whose `seq`
+  went back, from the start.
+
+Once settled, an open run's tab sends `runs.get` and `runs.events` for Planning,
+Local review, pull request review and Push & open PR; Implementation adds
+`implementation.records`, and a benchmark optimization `optimization.records`
+and one `implementation.records` for each change run. The Workflows screen adds
+`runs.list`, and `templates.catalog` while its launcher shows. To time an update
+against a real machine, run `measure_an_update` (ignored;
+`features/workflows/updates_tests.rs` says how).
+
 ### Workflow sessions
 
 A workflow session is a pane of a local workspace that drives one run as a

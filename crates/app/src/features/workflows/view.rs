@@ -1099,13 +1099,7 @@ impl Render for WorkflowsView {
             .children(self.trouble(cx));
         self.prepare_launchers(window, cx);
         if let Some(page) = &self.page {
-            let active = !page.runs.is_empty()
-                && page.detail.as_ref().is_some_and(|(s, _)| {
-                    matches!(
-                        s.run.status.as_str(),
-                        "running" | "paused" | "waiting_approval"
-                    )
-                });
+            let active = page.active();
             if active {
                 body = body.child(
                     h_flex().child(
@@ -1225,6 +1219,12 @@ mod tests {
 
     mod optimization_tests {
         include!("optimization_tests.rs");
+    }
+
+    // What a service refuses is told apart only where its socket is reached.
+    #[cfg(unix)]
+    mod updates_tests {
+        include!("updates_tests.rs");
     }
 
     #[gpui_kit::test]
