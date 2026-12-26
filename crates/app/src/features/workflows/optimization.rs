@@ -42,7 +42,7 @@ pub(super) struct BenchForm {
     pub protect: Entity<TextareaState>,
     pub same_output: Entity<InputState>,
     checks_here: bool,
-    higher: bool,
+    pub higher: bool,
     remote: bool,
 }
 
@@ -222,19 +222,31 @@ impl WorkflowsView {
         let (checks, setup) = (textarea(2, window, cx), textarea(1, window, cx));
         let at = self.folder.read(cx).value().to_string();
         self.write_checks(&at, &checks, &setup, window, cx);
+        // As this folder was last measured; else what most benchmarks take.
+        let last = |what: &str, cx: &mut Context<Self>| self.last_started(&at, what, cx);
+        let benchmark = last("benchmark", cx).unwrap_or_default();
+        let same_output = last("sameOutput", cx).unwrap_or_default();
+        let unit = last("unit", cx).unwrap_or_else(|| "ms".into());
+        let runs = last("runs", cx).unwrap_or_else(|| "3".into());
+        let noise = last("noise", cx).unwrap_or_else(|| "20".into());
+        let higher = last("better", cx).is_some_and(|better| better == "higher");
+        let protect = textarea(1, window, cx);
+        if let Some(files) = last("protect", cx) {
+            protect.update(cx, |field, cx| field.set_value(files, window, cx));
+        }
         self.optimization.form = Some(BenchForm {
             repository: self.folder.clone(),
             checks,
             setup,
-            benchmark: input("", window, cx),
-            unit: input("ms", window, cx),
-            runs: input("3", window, cx),
-            noise: input("20", window, cx),
+            benchmark: input(&benchmark, window, cx),
+            unit: input(&unit, window, cx),
+            runs: input(&runs, window, cx),
+            noise: input(&noise, window, cx),
             host: input("", window, cx),
-            protect: textarea(1, window, cx),
-            same_output: input("", window, cx),
+            protect,
+            same_output: input(&same_output, window, cx),
             checks_here: false,
-            higher: false,
+            higher,
             remote: false,
         });
     }

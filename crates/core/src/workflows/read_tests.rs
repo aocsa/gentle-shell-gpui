@@ -387,5 +387,8 @@ fn the_only_phase_named_after_a_long_goal_is_never_cut_in_a_word() {
     );
     // Not cut inside a word, even where there is no other to keep.
     let word = "x".repeat(300);
-    assert_eq!(names(&built(&word, &[&word[..256]])), [word.clone()]);
+    assert_eq!(
+        names(&built(&word, &[&word[..256]])),
+        std::slice::from_ref(&word)
+    );
 }

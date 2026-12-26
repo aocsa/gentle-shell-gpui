@@ -1,6 +1,6 @@
-//! The commands a project was last checked with. The next build, fix or
-//! benchmark of the same folder starts with them written in its form, where
-//! the person sees them and changes them.
+//! The commands a project was last checked with, and what it was last
+//! measured with. The next build, fix or benchmark of the same folder starts
+//! with them written in its form, where the person sees them and changes them.
 use super::*;
 use gentle_core::workflows::next::always_passes;
 use gentle_core::workflows::{field, list};
@@ -13,9 +13,39 @@ impl WorkflowsView {
         [machine.to_owned(), folder.to_owned(), what.to_owned()]
     }
 
+    /// Remember what an accepted benchmark `request` measures with. What it
+    /// left empty is forgotten.
+    fn keep_bench(&self, request: &Request, cx: &mut Context<Self>) {
+        let params = &request.params;
+        let Some(folder) = params["repository"].as_str() else {
+            return;
+        };
+        let number = |value: &Value| value.as_f64().map(|n| n.to_string()).unwrap_or_default();
+        let protect = list(&params["protect"]).iter().filter_map(Value::as_str);
+        for (what, kept) in [
+            ("benchmark", field(&params["benchmark"], "command").into()),
+            ("sameOutput", field(&params["sameOutput"], "command").into()),
+            ("protect", protect.collect::<Vec<_>>().join("\n")),
+            ("unit", field(&params["metric"], "unit").into()),
+            ("better", field(&params["metric"], "better").into()),
+            ("runs", number(&params["runs"])),
+            ("noise", number(&params["maxNoisePct"])),
+        ] {
+            drafts::set(self.checks_of(folder, what), &kept, cx);
+        }
+    }
+
+    /// What `folder` was last started with, of `what`.
+    pub(super) fn last_started(&self, folder: &str, what: &str, cx: &mut App) -> Option<String> {
+        drafts::get(&self.checks_of(folder, what), cx)
+    }
+
     /// Remember the commands an accepted `request` checks with. One that
     /// tests nothing is not worth it.
     pub(super) fn keep_checks(&self, request: &Request, cx: &mut Context<Self>) {
+        if request.method == "optimization.create" {
+            self.keep_bench(request, cx);
+        }
         let lines = |what: &str| -> Vec<&str> {
             let commands = list(&request.params[what]).iter();
             commands.map(|c| field(c, "command")).collect()

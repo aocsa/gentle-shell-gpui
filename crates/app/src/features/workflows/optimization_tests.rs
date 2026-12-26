@@ -10,6 +10,8 @@ struct Service {
     offers: bool,
     /// The catalog also holds an imported benchmark optimization template.
     imported: bool,
+    /// Refuses the start itself.
+    full: bool,
     /// Takes a same-output command and checks kept on this machine.
     extras: bool,
     runs: Vec<Value>,
@@ -96,13 +98,21 @@ fn serve(runs: Vec<Value>) -> Rc<RefCell<Service>> {
     let service = Rc::new(RefCell::new(Service {
         offers: true,
         imported: false,
+        full: false,
         extras: false,
         runs,
         diff: Ok("diff --git a/src/speed b/src/speed\n-100\n+80\n".into()),
         sent: vec![],
     }));
+    fake::set(answers(&service));
+    service
+}
+
+fn answers(
+    service: &Rc<RefCell<Service>>,
+) -> impl Fn(&str, &Value) -> Result<Value, Error> + 'static {
     let shared = service.clone();
-    fake::set(move |method, params| {
+    move |method: &str, params: &Value| {
         let mut s = shared.borrow_mut();
         let refused = |message: &str| -> Result<Value, Error> {
             #[cfg(unix)]
@@ -161,6 +171,7 @@ fn serve(runs: Vec<Value>) -> Rc<RefCell<Service>> {
             }
             // The check host probe of Implementation: not taken here.
             "implementation.create" if params["key"].is_null() => return Err(Error::Invalid),
+            "optimization.create" if s.full => return refused("over the budget"),
             _ => {
                 s.sent.push((method.into(), params.clone()));
                 if method == "optimization.create" {
@@ -169,8 +180,7 @@ fn serve(runs: Vec<Value>) -> Rc<RefCell<Service>> {
                 s.runs[0].clone()
             }
         })
-    });
-    service
+    }
 }
 
 fn settle(cx: &mut VisualTestContext) {
@@ -326,6 +336,107 @@ fn starting_says_what_runs_where_and_sends_what_was_filled_in(cx: &mut TestAppCo
     remote["host"] = json!("box");
     remote["metric"]["better"] = json!("higher");
     assert_eq!(sent(&service), [("optimization.create".to_string(), remote)]);
+}
+
+/// A new form of `folder` on `host`, at the benchmark.
+fn benchmark_form<'a>(
+    cx: &'a mut TestAppContext,
+    host: &str,
+    folder: &str,
+) -> (Entity<WorkflowsView>, &'a mut VisualTestContext) {
+    let host = match host {
+        "" => crate::features::workflows::Host::local(),
+        machine => crate::features::workflows::Host::machine(machine),
+    };
+    let folder = folder.to_owned();
+    let (view, cx) = cx.add_window_view(|w, cx| {
+        let mut v = WorkflowsView::session(host, folder, None, false, w, cx);
+        v._poll = Task::ready(());
+        v
+    });
+    cx.simulate_resize(size(px(900.), px(4000.)));
+    poll(&view, cx);
+    poll(&view, cx);
+    click(&view, cx, "workflow-optimization");
+    (view, cx)
+}
+
+/// What the form holds: benchmark, same output, protected files, unit, runs,
+/// noise, and whether more is better.
+fn measured(view: &Entity<WorkflowsView>, cx: &mut VisualTestContext) -> ([String; 6], bool) {
+    view.read_with(cx, |v, cx| {
+        let form = v.optimization.form.as_ref().unwrap();
+        let input = |input: &Entity<gpui_kit::component::input::InputState>| {
+            input.read(cx).value().to_string()
+        };
+        let fields = [
+            input(&form.benchmark),
+            input(&form.same_output),
+            form.protect.read(cx).value().to_string(),
+            input(&form.unit),
+            input(&form.runs),
+            input(&form.noise),
+        ];
+        (fields, form.higher)
+    })
+}
+
+#[cfg(unix)]
+#[gpui_kit::test]
+fn a_benchmarks_fields_are_remembered_for_its_folder_once_accepted(cx: &mut TestAppContext) {
+    let service = serve(vec![]);
+    service.borrow_mut().extras = true;
+    fake::set_at("me@zeno", answers(&service));
+    cx.update(gpui_kit::init);
+    let fresh = (["", "", "", "ms", "3", "20"].map(String::from), false);
+    let typed = (["make bench", "make dump", "data/\nrun.sh", "req/s", "7", "12.5"].map(String::from), true);
+    let kept = (["make bench", "make dump", "data\nrun.sh", "req/s", "7", "12.5"].map(String::from), true);
+    let fill = |view: &Entity<WorkflowsView>, cx: &mut VisualTestContext, values: &([String; 6], bool)| {
+        for (field, value) in [("goal", "g"), ("checks", "make test")] {
+            type_into(view, cx, field, value);
+        }
+        let names = ["bench", "same", "protect", "unit", "runs", "noise"];
+        for (field, value) in names.into_iter().zip(&values.0) {
+            type_into(view, cx, field, value);
+        }
+        click(view, cx, if values.1 { "opt-higher" } else { "opt-lower" });
+    };
+    {
+        // A start the service refuses remembers nothing.
+        let (view, cx) = benchmark_form(cx, "", "/work");
+        assert_eq!(measured(&view, cx), fresh);
+        fill(&view, cx, &typed);
+        service.borrow_mut().full = true;
+        click(&view, cx, "start-ready");
+    }
+    service.borrow_mut().full = false;
+    {
+        let (view, cx) = benchmark_form(cx, "", "/work");
+        assert_eq!(measured(&view, cx), fresh);
+        fill(&view, cx, &typed);
+        click(&view, cx, "start-ready");
+        assert_eq!(sent(&service).len(), 1);
+    }
+    for (host, folder, expected) in [
+        ("", "/work", &kept),
+        ("", "/other", &fresh),
+        ("ssh://me@zeno", "/work", &fresh),
+    ] {
+        let (view, cx) = benchmark_form(cx, host, folder);
+        assert_eq!(&measured(&view, cx), expected, "{host} {folder}");
+    }
+    // What was empty last time stays empty.
+    {
+        let (view, cx) = benchmark_form(cx, "", "/work");
+        type_into(&view, cx, "goal", "g");
+        type_into(&view, cx, "same", "");
+        type_into(&view, cx, "protect", "");
+        click(&view, cx, "start-ready");
+        assert_eq!(sent(&service).len(), 1);
+    }
+    let (view, cx) = benchmark_form(cx, "", "/work");
+    let (fields, _) = measured(&view, cx);
+    assert_eq!(fields[..3], ["make bench", "", ""].map(String::from));
 }
 
 #[cfg(unix)]
