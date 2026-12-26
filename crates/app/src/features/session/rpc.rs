@@ -1258,6 +1258,11 @@ impl SessionView {
         if starting {
             self.refresh_model_default(cx);
             self.run_pending_actions(cx);
+        } else if self.remote.is_some()
+            && let Some(prompt) = self.backend.pending_prompt.take()
+        {
+            // The first message of a chat opened on another machine.
+            self.run_text(prompt, cx);
         }
     }
 

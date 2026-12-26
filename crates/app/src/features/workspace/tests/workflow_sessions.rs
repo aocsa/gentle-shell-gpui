@@ -659,14 +659,24 @@ fn a_finished_runs_chat_is_one_real_chat_beside_it_until_closed(cx: &mut TestApp
 /// The next `open` the played machine hears.
 #[cfg(unix)]
 fn next_open(cx: &mut VisualTestContext, incoming: &async_channel::Receiver<Value>) -> Value {
+    next_heard(cx, incoming, |record| record["type"] == "open")
+}
+
+/// The next record the played machine hears that is `wanted`.
+#[cfg(unix)]
+fn next_heard(
+    cx: &mut VisualTestContext,
+    incoming: &async_channel::Receiver<Value>,
+    wanted: impl Fn(&Value) -> bool,
+) -> Value {
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     loop {
         cx.run_until_parked();
         match incoming.try_recv() {
-            Ok(record) if record["type"] == "open" => return record,
+            Ok(record) if wanted(&record) => return record,
             Ok(_) => {}
             Err(_) => {
-                assert!(std::time::Instant::now() < deadline, "nothing was opened");
+                assert!(std::time::Instant::now() < deadline, "it was not sent");
                 std::thread::sleep(Duration::from_millis(5));
             }
         }
@@ -743,6 +753,8 @@ fn another_machines_chat_opens_there_or_says_why_not(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds("next-failed").is_some());
     assert!(chats(&workspace, workflow, &cx).is_empty());
 
+    // From here the chat really follows its session.
+    cx.update(|_, cx| cx.remove_global::<crate::features::session::InertTestBackend>());
     press(&mut cx, "next-send");
     let request = next_open(&mut cx, &incoming);
     cx.update(|_, cx| {
@@ -757,6 +769,17 @@ fn another_machines_chat_opens_there_or_says_why_not(cx: &mut TestAppContext) {
     assert_eq!((at.machine, at.session), (server.clone(), "s1".into()));
     let pending = chat.read_with(&cx, |c, _| c.pending_request().map(str::to_owned));
     assert!(pending.unwrap().starts_with("create the PR\n\n---\n"));
+
+    // The machine shows the session: its agent gets the first message, once.
+    let shown = json!({"type":"snapshot","session":"s1","messages":[],"questions":[],
+        "state":{"sessionId":"s1","isStreaming":false}});
+    cx.update(|_, cx| crate::features::remote::hear(&server, &shown, cx));
+    settle(&mut cx);
+    let said = next_heard(&mut cx, &incoming, |r| {
+        r.to_string().contains("create the PR")
+    });
+    assert!(said.to_string().contains("run-context"), "{said}");
+    assert!(chat.read_with(&cx, |c, _| c.pending_request().is_none()));
     // The app restarted: the chat is still that machine's, which lists it.
     workspace.update_in(&mut cx, |ws, window, cx| {
         ws.close_pane(pane, window, cx);
