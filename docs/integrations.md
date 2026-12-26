@@ -645,9 +645,9 @@ The same for native windows. Unlike `gentle-browser`, the command does the work 
 
 ## Side questions
 
-"Ask on the side" (`features/side_question/`, prompt in `gentle_core::side_question`) answers a question about a workflow without touching it: one run of the bundled Pi CLI with the bundled Node, never the `gentle-shell` launcher, so only a self-contained or managed install has it (`pi_rpc::installed_backend`). It runs in an empty temporary directory with `--print --offline --no-session --no-tools --no-extensions --no-mcp --no-skills --no-prompt-templates --no-context-files --no-themes --no-approve --thinking off` (plus `--model`), context and question on stdin, `PI_CODING_AGENT_DIR` set to this computer's Gentle Shell home, and without the variables of a hosting agent session (`pi_rpc::run_once`). The context goes to this computer's model provider, also for a run on another machine. Providers registered by extensions are not available to it. A workflow run's own chat is not a side question: it is an ordinary agent tab (`features/session`), started the usual way beside the run, with its first message carrying the run's facts (`gentle_core::workflows::next`). A finished run offers only that chat.
+"Ask on the side" (`features/side_question/`, prompt in `gentle_core::side_question`) answers a question about a workflow without touching it: one run of the bundled Pi CLI with the bundled Node, never the `gentle-shell` launcher, so only a self-contained or managed install has it (`pi_rpc::installed_backend`). It runs in an empty temporary directory with `--print --offline --no-session --no-tools --no-extensions --no-mcp --no-skills --no-prompt-templates --no-context-files --no-themes --no-approve --thinking off` (plus `--model`), context and question on stdin, `PI_CODING_AGENT_DIR` set to this computer's Gentle Shell home, and without the variables of a hosting agent session (`pi_rpc::run_once`). The context goes to this computer's model provider, also for a run on another machine. Providers registered by extensions are not available to it. A workflow run's own chat is not a side question: it is an ordinary agent tab (`features/session`), described under Workflow sessions. A finished run offers only that chat.
 
-A workflow session asks from a line under its dock's decision (`features/workflows/session/side.rs`), with no `--model`: the home's default, since the pane has no model of its own. Each question is one model call, and the field's help says so. The context is what the session shows, most relevant first: workflow, step and what is asked, options, current outputs or offer, goal, answers and notes, sidebar facts; never diffs or run details. `gentle_core::side_question::context` bounds each part, writes paths inside the run's repository as relative, and replaces other paths (also quoted ones with spaces, and those behind `@`, an arrow or a colon) and what looks like a credential, after its name, a colon or a command's flag (a best effort by shape, not a guarantee). The last five exchanges stay in the pane's memory, never on disk. An answer reaches a run only if the person presses "Use in my note", which adds it to a change request or send-back draft and sends nothing.
+A workflow session asks with **Quick answer**, on the line under its dock's decision (`features/workflows/session/side.rs`), with no `--model`: the home's default, since the pane has no model of its own. Each question is one model call, and the field's help says so. The context is what the session shows, most relevant first: workflow, step and what is asked, options, current outputs or offer, goal, answers and notes, sidebar facts; never diffs or run details. `gentle_core::side_question::context` bounds each part, writes paths inside the run's repository as relative, and replaces other paths (also quoted ones with spaces, and those behind `@`, an arrow or a colon) and what looks like a credential, after its name, a colon or a command's flag (a best effort by shape, not a guarantee). The last five exchanges stay in the pane's memory, never on disk. An answer reaches a run only if the person presses "Use in my note", which adds it to a change request or send-back draft and sends nothing.
 
 ## Extension UI requests
 
@@ -883,7 +883,16 @@ computer.
   that workflow needs, and **Start**. `gentle_core::workflows::kinds` is the one
   table of names, lines, icons and steps; a slug it does not know, or one whose
   steps differ, shows the template's own name and steps. Tab leaves the text
-  boxes of the launcher, so the keyboard reaches every card and field.
+  boxes of the launcher, so the keyboard reaches every card and field. **Start**
+  runs every workflow until it needs the person. The check commands of the last
+  accepted start, and what a benchmark needs (its commands, protected files,
+  unit, runs and noise), are filled in again for the same machine and folder
+  (`workflows/checks.rs`).
+- **Protected files** (Benchmark optimization). The service lets no change touch
+  a file that the benchmark or the same-output command names. The form names
+  these files as they are typed (`optimization::named_files`), and a step where
+  every idea was refused for that reason says so, with what to do: name a script
+  that runs the program instead.
 - **Plan to build** (Implementation) lists the finished Planning runs, whose
   list is read as soon as Implementation is chosen; **Build this plan** shows
   its plan as chosen at once.
@@ -897,8 +906,8 @@ computer.
   unreadable run stays bound and shows the error with Retry: there is no
   fallback to another run. The run ID is saved with the pane (`run` in
   `workspaces.json`), so a restored or reopened tab shows the same run.
-- **Header.** The run's title; under it the workflow and the repository folder
-  it runs in; its state in words (**Ready for the next step** while a running
+- **Header.** The run's title; under it the workflow, named as its card on New
+  workflow, and the repository folder it runs in; its state in words (**Ready for the next step** while a running
   run waits to be told to go on, **Running** while anything works on it); **Progress**; and a **•••** menu with Pause,
   Resume and **Cancel run…**, as far as the run offers them. A cancel chosen
   there is only asked: the dock shows **Confirm cancellation** and **Keep
@@ -917,7 +926,10 @@ computer.
   **Results**, outside that line, open when the run has ended or a waiting gate
   names no output. The current step stays open: its name, the output the gate
   reads (`input`; a loop's, its body's), a Planning proposal, and its forms and
-  cards; warnings and anything to act on are here. An ended run with no other
+  cards; warnings and anything to act on are here. An ended run of agent
+  steps opens on its **Result** (`Snapshot::result`): the last text written or,
+  after a review, the text that review read; the rest follows folded. One that
+  made nothing says how it ended. An ended run with no other
   result leads with its last step's outputs. Lines are at most 48 rem. Opening
   and folding sends nothing, and polls and resizes leave them as set. A
   one-line goal is the pane's title: with no answers, notes or finished steps it
@@ -977,9 +989,19 @@ computer.
   given a text that starts with the one it shows, which it would read only from
   its last block. Selected text copies.
   Past 200 lines or 16,000 bytes, **Show all** says how many lines are
-  left. Data, diffs, command output and short facts keep their form, and so does
-  what is approved for publication or posting: the pull request's title and
-  body and the review preview stay as their source.
+  left. Data, command output and short facts keep their form. What is approved for
+  publication or posting (a pull request's description, the review preview) is
+  shown formatted, with **Formatted** and **Exact text** to switch; the exact text
+  is what gets published, and a description's header (title, base, draft) is
+  shown as facts instead.
+- **Results at a glance.** Titles are plain text (`read::plain_title`). A finding
+  is a card with its severity and place; findings that must be fixed come first
+  and further notes wait behind one line, and reviewers who found nothing share
+  one line. Checks take one row until one fails. The change to approve is read
+  file by file (`workflows/diff.rs`, `core/workflows/patch.rs`). A benchmark run
+  puts its results first, one block for each change. A review without comments
+  says why: nothing found, all removed, or a reviewer that gave no complete
+  answer (never called clean).
 - **Decision dock** (`session/dock.rs`), fixed under the thread: the question,
   what the main answer does where the template or the step says so, one main
   button and the others. **Request changes**, **Send back** and **Another
@@ -988,13 +1010,40 @@ computer.
   keeps the main button off and says so. Its buttons are the Workflows screen's
   own, so requests, `seq` and offer checks, confirmations and the two-step
   publication are the same; large forms (answers, topics, proposals, reviewers,
-  the review preview) stay in the thread. With nothing to decide it says so and,
+  the review preview) stay in the thread. A text whose reviewer asked for changes
+  offers **Fix these points** (one press, no note) and **Add a note**. A held
+  agent step offers **Try again** while the step has tries left, else it says that
+  it has none; once the step passes, the run goes on by itself, with one
+  `runs.continue` that is never sent for a lost, resent or restored retry. An
+  answer the service could not read is said in those words, its reason after.
+  Where the service offers it (`review.back`), **Back to the comments** undoes
+  **More reviewers**. With nothing to decide it says so and,
   where reported, what comes next. No keyboard shortcut runs the main button.
-  There is no free chat: nothing typed outside a step's own field reaches the
-  run. For answers and topics the line above the buttons says that sending them
+  Nothing typed outside a step's own field reaches the run: the line under the
+  decision goes to the run's chat (next point). For answers and topics the line above the buttons says that sending them
   continues the run until it needs you (see **Local workflows** above). In a small pane the dock's words scroll under a scrollbar that stays in
   sight and its buttons stay inside the pane; the thread keeps a few lines
   until the pane is too short for both.
+- **The run's chat** (`session/next.rs`, `session/propose.rs`,
+  `workspace/run_chats.rs`). Each run has one ordinary agent tab in the run's
+  folder, on its machine, opened beside the run by the line under the decision
+  (Enter or **Open a chat**; **Quick answer** is the side question instead) or
+  by one of the step's suggestions, such as **Suggest answers**. The next message
+  also carries the run's facts and the step, only when the step changed: a tile
+  above the composer that can be removed, folded in the transcript as **With the
+  workflow's state** (`core/workflows/next.rs`; up to 12 KB of facts and 48 KB of
+  the step). While a step waits (`Snapshot::waiting_step`), the chat is told how
+  to end its reply with a fenced `run-answer` block that names the step
+  (`Step::guide`). The app hides that block and shows a card, **Proposed for this
+  step**, whose button sends it through the step's own request, once and only
+  while that step still waits, or **Edit first** puts it in the step's fields. The
+  card can answer questions, set topics, approve or send back a plan or a text,
+  send a note, pick ideas, tick reviewers and edit draft comments. It can not
+  approve code, start reviewers, publish or post: those stay beside it, where the
+  person reads what they are about. A card of a step that is over says so. At the
+  end of a run **What next?** offers the same chat, with what fits the result
+  (**Build this plan**, **Review it**, **Open a pull request**, **Merge into my
+  branch**).
 - **Live work.** While an agent works the thread shows the latest reads,
   listings and searches it reported (path or pattern), and the service's
   `progress` text. No times or percentages.
