@@ -718,6 +718,21 @@ next; watched "$id"; next"#,
 }
 
 #[test]
+fn a_service_that_was_down_when_the_link_opened_is_watched_once_it_answers() {
+    let fake = watching(
+        r#"next; answer "$id" '"error":{"code":-32001,"message":"workflow service is not running"}'
+next; answer "$id" '"result":1'
+next; watched "$id"; next"#,
+    );
+    let bridges = fake.bridges(|_| {});
+    let box_ = host("box");
+    let _notes = bridges.subscribe(&box_);
+    assert_eq!(get(&bridges, &box_, "runs.get"), Ok(json!(1)));
+    until("watched", || bridges.watching(&box_));
+    assert_eq!(watches(&fake), 2);
+}
+
+#[test]
 fn a_bridge_that_does_not_offer_or_refuses_a_watch_is_only_asked() {
     // No "watch" in its hello.
     let fake = Fake::new(r#"hello; next; answer "$id" '"result":1'; next"#);

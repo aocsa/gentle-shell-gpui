@@ -258,6 +258,21 @@ impl Render for Pane {
     }
 }
 
+/// What an agent does says nothing of the rest of the screen, which is still
+/// asked for now and then.
+#[gpui_kit::test]
+fn a_busy_agent_does_not_put_off_the_check(cx: &mut TestAppContext) {
+    let service = machine();
+    let (_, cx) = open(cx, Some("a"), false);
+    watching(&service, cx);
+    for _ in 0..21 {
+        say(cx, busy());
+        wait(cx, 1);
+    }
+    let calls = take(&service);
+    assert_eq!(count(&calls, "runs.events"), 1, "{calls:?}");
+}
+
 /// A watch that was on already says nothing to a view opened later.
 #[gpui_kit::test]
 fn a_new_view_of_a_watched_machine_reads_at_once(cx: &mut TestAppContext) {

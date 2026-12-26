@@ -834,8 +834,8 @@ content. This computer's service is not watched.
   once it is shown. A view opened later reads at once.
 - **It falls back** to asking every second, with the same back-off, when the
   bridge does not offer the watch, answers it with an error (until the
-  connection is replaced), says `ended` (watched again once a request succeeds)
-  or the connection is lost.
+  connection is replaced), says that the service is not running or `ended`
+  (watched again once a request succeeds), or the connection is lost.
 - **A note is no sign of life.** A request with no answer still replaces the
   connection. A watched one is not closed for being idle while a view listens,
   and is closed as any other once none does.

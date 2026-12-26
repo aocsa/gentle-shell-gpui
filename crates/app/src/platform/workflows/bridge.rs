@@ -457,7 +457,11 @@ fn read(link: Arc<Link>, output: Box<dyn Read + Send>, limits: Limits, said: Rec
                 state.watchers.on.store(true, Ordering::SeqCst);
                 state.watchers.tell(&Note::Watching);
             } else {
-                state.watch = Watch::Refused;
+                // A service that is not running may be started later.
+                state.watch = match result {
+                    Err(Failure::NotRunning(_)) => Watch::Off,
+                    _ => Watch::Refused,
+                };
             }
             continue;
         }

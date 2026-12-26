@@ -677,7 +677,6 @@ impl WorkflowsView {
         self.refreshing = true;
         // What is noted from here on is for the next read.
         self.noted = None;
-        self.quiet = 0;
         let generation = self.generation;
         let held = self.page.as_ref().map(Page::held).unwrap_or_default();
         let show = self.show();
@@ -687,6 +686,10 @@ impl WorkflowsView {
             .and_then(|s| s.to_sort(&show.selected));
         let now = cx.background_executor().now();
         let activity = what == Noted::Run && show.selected.as_ref() == Some(&held.run);
+        // A run at work must not put off the check of everything else.
+        if !activity {
+            self.quiet = 0;
+        }
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()

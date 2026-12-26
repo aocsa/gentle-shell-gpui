@@ -160,6 +160,12 @@ pub use bridge::ServerRoute;
 #[cfg(not(unix))]
 pub struct ServerRoute;
 
+/// Letting it go means something, as where there is a bridge.
+#[cfg(not(unix))]
+impl Drop for ServerRoute {
+    fn drop(&mut self) {}
+}
+
 #[cfg(not(unix))]
 impl ServerRoute {
     pub fn deliver(&self, _: &Value) -> bool {
