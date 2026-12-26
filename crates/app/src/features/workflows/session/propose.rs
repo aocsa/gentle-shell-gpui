@@ -209,7 +209,7 @@ impl WorkflowsView {
         let written = comments(&self.pr.rows, false);
         let title = |id: u64| {
             let row = written.iter().find(|row| row["id"] == id);
-            row.map(|row| literal(field(row, "title")))
+            row.map(|row| gentle_core::markdown::code_spans(&literal(field(row, "title"))).0)
         };
         for edit in &found.comments {
             let (key, id, said) = match edit {
@@ -220,9 +220,11 @@ impl WorkflowsView {
                     body,
                     severity,
                 } => {
-                    let said = [title, body, severity].into_iter().flatten();
-                    let said: Vec<_> = said.map(|part| literal(part)).collect();
-                    ("workflows.ask.change", Some(*comment), said.join("\n\n"))
+                    let title = title.as_ref().map(|said| format!("**{}**", literal(said)));
+                    let rest = [body, severity].into_iter().flatten();
+                    let said = title.into_iter().chain(rest.map(|part| literal(part)));
+                    let said = said.collect::<Vec<_>>().join("\n\n");
+                    ("workflows.ask.change", Some(*comment), said)
                 }
                 Edit::Add {
                     file,

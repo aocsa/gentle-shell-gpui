@@ -52,7 +52,8 @@ impl WorkflowsView {
             json!({"id":t.id,"seq":t.seq,"event":self.pr.event,"summary":self.pr.summary,"hash":t.hash}),
         ))
     }
-    pub(super) fn post_form(&self, s: &Snapshot, cx: &Cx) -> Div {
+    /// What the review says of the pull request: one of these comes first.
+    fn verdicts(&self, s: &Snapshot, cx: &Cx) -> Div {
         let own = s.pull_request["ownPullRequest"] != false;
         let mut row = h_flex().gap_2().flex_wrap();
         for (event, key) in EVENTS {
@@ -67,6 +68,10 @@ impl WorkflowsView {
                 .selected(self.pr.event == event),
             );
         }
+        row
+    }
+    pub(super) fn post_form(&self, s: &Snapshot, cx: &Cx) -> Div {
+        let own = s.pull_request["ownPullRequest"] != false;
         let mut d = v_flex()
             .gap_2()
             .min_w_0()
@@ -74,7 +79,8 @@ impl WorkflowsView {
                 "pr-post-heading",
                 text(cx, "workflows.postHeading"),
             ))
-            .child(row)
+            // A session's dock has them, beside what they lead to.
+            .when(self.session.is_none(), |d| d.child(self.verdicts(s, cx)))
             .when(own, |d| {
                 d.child(copy::text("pr-own", text(cx, "workflows.own")))
             })
@@ -256,7 +262,9 @@ impl WorkflowsView {
                     .disabled(self.poll_error.is_some()),
                 );
         } else {
-            if self.pr.event.is_empty() {
+            if self.session.is_some() {
+                row = row.child(self.verdicts(s, cx));
+            } else if self.pr.event.is_empty() {
                 let own = s.pull_request["ownPullRequest"] != false;
                 said.push(
                     div()

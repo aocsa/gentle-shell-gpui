@@ -5,7 +5,7 @@ use super::super::view::fill;
 use super::*;
 use crate::features::session::{Added, SessionView};
 use gentle_core::workflows::next::{as_words, run_context};
-use gentle_core::workflows::read::plain_title;
+use gentle_core::workflows::read::{is_pr_store, plain_title};
 use gentle_core::workflows::step::{Proposal, Step, Takes};
 use gentle_core::workflows::{field, list, literal, review::comments};
 use gpui_kit::component::input::{InputState, Textarea, TextareaState};
@@ -357,9 +357,10 @@ impl WorkflowsView {
 
     fn chat_folder(&self, s: &Snapshot) -> Option<String> {
         let root = s.run.repository.as_ref().map(|repo| repo.root.clone());
-        // A run that names none works where this computer's tab does.
+        // A run that names none works where this computer's tab does, and so
+        // does a review of a pull request, not in the engine's copy.
         let here = || (!self.host.remote()).then(|| self.workspace.clone());
-        root.filter(|root| !root.is_empty())
+        root.filter(|root| !root.is_empty() && !is_pr_store(root))
             .or_else(|| self.repository())
             .or_else(here)
             .filter(|folder| !folder.is_empty())

@@ -20,7 +20,7 @@ pub(super) use document::{Look, Reader};
 use gentle_core::paths::folder_name;
 use gentle_core::transcript::NoticeLevel;
 use gentle_core::workflows::bridge::same_remote_folder;
-use gentle_core::workflows::read::plain_title;
+use gentle_core::workflows::read::{is_pr_store, plain_title};
 use gentle_core::workflows::{RAIL_REMS, Summary, literal, rail_fits};
 use gpui_kit::base::ElementExt as _;
 use gpui_kit::component::{Sizable as _, h_flex, v_flex};
@@ -296,7 +296,9 @@ impl WorkflowsView {
     pub fn repository(&self) -> Option<String> {
         self.host.machine_id()?;
         let run = self.shown_run().and_then(|s| s.run.repository.as_ref());
-        match run {
+        // The engine's copy of a pull request is no project's folder: its
+        // review stays with the one it was opened for.
+        match run.filter(|repo| !is_pr_store(&repo.root)) {
             Some(repository) => Some(repository.root.clone()),
             None => self.session.as_ref().map(|s| s.places.root.clone()),
         }
@@ -322,7 +324,8 @@ impl WorkflowsView {
     /// The name of its run, as read or else as saved.
     pub fn run_title(&self) -> Option<String> {
         if let Some(run) = self.shown_run() {
-            return Some(literal(&plain_title(&run.run.goal)));
+            let pull = run.pull_title();
+            return Some(pull.unwrap_or_else(|| literal(&plain_title(&run.run.goal))));
         }
         self.session.as_ref()?.saved_title.clone()
     }

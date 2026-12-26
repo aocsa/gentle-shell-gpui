@@ -119,7 +119,19 @@ impl Snapshot {
     pub fn run_facts(&self, workflow: &str, findings: Vec<String>) -> Vec<String> {
         let mut facts = vec![format!("Workflow: {workflow}")];
         let repository = self.run.repository.as_ref();
-        if let Some(repo) = repository {
+        if let Some(pull) = self.pull_repository() {
+            let title = self.pull_title().unwrap_or_default();
+            facts.push(format!("Pull request: {pull} {title}"));
+            facts.push(format!("Address: {}", field(&self.pull_request, "url")));
+            // Its commits may not be in the folder.
+            facts.extend(repository.map(|repo| {
+                format!(
+                    "Its commits are in the bare repository {} as refs/check/head and \
+                     refs/check/base: read them with git --git-dir, and change nothing there",
+                    repo.root
+                )
+            }));
+        } else if let Some(repo) = repository {
             facts.push(format!("Folder: {}", repo.root));
             facts.push(format!("Base: {} at {}", repo.branch, repo.head));
         }

@@ -146,3 +146,29 @@ fn a_command_that_only_lists_or_prints_cannot_test_anything() {
         assert!(!always_passes(command), "{command}");
     }
 }
+
+#[test]
+fn a_chat_about_a_pull_request_is_told_where_its_commits_are() {
+    let s = built(|v| {
+        v["implementation"] = Value::Null;
+        v["run"]["template"]["repository"] = json!("pull-request");
+        v["run"]["repository"]["root"] = json!("/stores/pr-1");
+        v["pullRequest"] = json!({"repo":"o/r","number":7,"title":"Add `it`","url":"https://x/7"});
+    });
+    assert_eq!(s.pull_title().as_deref(), Some("#7 Add it"));
+    let facts = s.run_facts("PR review", vec![]);
+    assert!(
+        facts.contains(&"Pull request: o/r #7 Add it".to_owned()),
+        "{facts:?}"
+    );
+    assert!(
+        facts
+            .iter()
+            .any(|f| f.contains("/stores/pr-1 as refs/check/head"))
+    );
+    assert!(
+        !facts.iter().any(|f| f.starts_with("Folder: ")),
+        "{facts:?}"
+    );
+    assert_eq!(built(|_| {}).pull_title(), None);
+}

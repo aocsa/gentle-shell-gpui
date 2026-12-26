@@ -52,7 +52,11 @@ impl WorkflowsView {
                     .child({
                         // The goal it is named after, in full.
                         let title = self.session_title(cx);
-                        let goal = self.shown_run().map(|s| literal(&s.run.goal));
+                        let goal = self.shown_run().map(|s| match s.pull_title() {
+                            // A review's goal is the address of its pull request.
+                            Some(pull) => format!("{pull}\n{}", literal(&s.run.goal)),
+                            None => literal(&s.run.goal),
+                        });
                         let words = copy::text("title", title.clone());
                         words.copies(copy::of(goal.unwrap_or(title)))
                     }),

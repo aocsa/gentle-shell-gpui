@@ -233,6 +233,14 @@ impl Snapshot {
         (reviews && !repo.is_empty()).then(|| literal(repo))
     }
 
+    /// The pull request a run reviews, as "#7 Its title", once it was read.
+    pub fn pull_title(&self) -> Option<String> {
+        self.pull_repository()?;
+        let number = self.pull_request["number"].as_u64()?;
+        let title = plain_title(field(&self.pull_request, "title"));
+        (!title.is_empty()).then(|| format!("#{number} {}", literal(&title)))
+    }
+
     /// The title a "Phase x of y" line says of phase `at`: none where the run
     /// has only that phase and its title is the run's own.
     pub fn phase_title(&self, at: usize) -> Option<String> {
