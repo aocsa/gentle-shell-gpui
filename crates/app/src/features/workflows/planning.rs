@@ -105,6 +105,19 @@ impl Planning {
         self.proposed = proposed;
     }
 
+    /// `topics` in place of the ones on screen, all ticked.
+    pub(super) fn set_topics(
+        &mut self,
+        topics: &[(String, bool)],
+        window: &mut Window,
+        cx: &mut Context<WorkflowsView>,
+    ) {
+        self.left_out.clear();
+        let topics = topics.iter();
+        let fields = topics.map(|(name, complex)| (input(literal(name), window, cx), *complex));
+        self.fields = fields.collect();
+    }
+
     /// Each ticked topic's name and whether it is complex.
     pub fn ticked<'a>(&'a self, cx: &'a App) -> impl Iterator<Item = (String, bool)> + 'a {
         self.fields

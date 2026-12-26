@@ -1,5 +1,5 @@
-//! A run goes on by itself after the person answers an agent's questions or
-//! confirms its topics, and after nothing else.
+//! A run goes on by itself after the person answers its step, whatever the
+//! step was, and after nothing else.
 use super::reading::name;
 use super::*;
 use crate::platform::workflows::Failure;
@@ -162,20 +162,37 @@ fn confirmed_topics_are_followed_by_one_continue(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn an_approval_is_sent_alone(cx: &mut TestAppContext) {
+fn an_approval_is_followed_by_one_continue(cx: &mut TestAppContext) {
     let script = scripted(gate(), ready(4));
     let (_, cx) = open(cx);
     decide(cx, "approved");
     settle(cx);
     assert_eq!(
         asked(&script),
-        [(
-            "approvals.respond".to_owned(),
-            json!({"id":"a","seq":3,"decision":"approved"})
-        )]
+        [
+            (
+                "approvals.respond".to_owned(),
+                json!({"id":"a","seq":3,"decision":"approved"})
+            ),
+            ("runs.continue".to_owned(), json!({"id":"a","seq":4})),
+        ]
     );
-    // What may go on by itself still waits to be told to.
-    shown(cx, &["runs.continue", "runs.step"]);
+}
+
+#[gpui_kit::test]
+fn a_change_asked_for_is_followed_by_one_continue(cx: &mut TestAppContext) {
+    let script = scripted(gate(), ready(4));
+    let (view, cx) = open(cx);
+    click(cx, "session-changes");
+    write(&view, cx, "planning", "Shorter");
+    decide(cx, "rework");
+    settle(cx);
+    let asked = asked(&script);
+    assert_eq!(asked[0].1["decision"], "rework");
+    assert_eq!(
+        asked[1..],
+        [("runs.continue".to_owned(), json!({"id":"a","seq":4}))]
+    );
 }
 
 #[gpui_kit::test]

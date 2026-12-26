@@ -171,6 +171,11 @@ impl Optimization {
                 .is_some_and(|c| c.read(cx).focus_handle(cx).is_focused(window))
     }
 
+    /// Pick the ideas `ids`, and no others.
+    pub(super) fn pick_only(&mut self, ids: &[String]) {
+        self.picked = ids.iter().cloned().collect();
+    }
+
     fn comment_text(&self, cx: &App) -> String {
         self.comment
             .as_ref()
@@ -582,7 +587,7 @@ impl WorkflowsView {
     }
 
     /// The request a footer button stands for, if it may be pressed.
-    fn optimization_decision(&self, method: &str, cx: &App) -> Option<Request> {
+    pub(super) fn optimization_decision(&self, method: &str, cx: &App) -> Option<Request> {
         let (s, _) = self.page.as_ref()?.detail.as_ref()?;
         let o = &s.optimization;
         let mut params = json!({"id":s.id});

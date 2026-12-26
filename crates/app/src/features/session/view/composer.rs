@@ -357,7 +357,11 @@ impl SessionView {
     /// The strip's tiles: numbered image thumbnails, then the files in the
     /// same tile, each with its ×.
     fn render_attachments(&self, cx: &mut Context<Self>) -> Option<Div> {
-        if self.attachments.is_empty() && self.files.is_empty() && self.pasted.is_empty() {
+        if self.attachments.is_empty()
+            && self.files.is_empty()
+            && self.pasted.is_empty()
+            && self.added().is_none()
+        {
             return None;
         }
         let remove = language::text(cx, "session.composer.remove");
@@ -426,11 +430,49 @@ impl SessionView {
                 .test_support(),
             )
         });
+        // What the app adds: named, and the person may take it off.
+        let added = self.added().map(|added| {
+            let label = added.label.clone();
+            h_flex()
+                .id("composer-added")
+                .debug_selector(|| "composer-added".into())
+                .relative()
+                .min_w_0()
+                .gap_2()
+                .py_1()
+                .pl_2()
+                .pr(rems(30. / 16.))
+                .rounded_lg()
+                .border_1()
+                .border_color(ui::border_strong())
+                .bg(ui::surface())
+                .text_size(rems(12. / 16.))
+                .tooltip(|window, cx| {
+                    let tip = language::text(cx, "session.composer.added_tip");
+                    ui::tooltip(tip).build(window, cx)
+                })
+                .child(
+                    Icon::new(IconName::Workflow)
+                        .xsmall()
+                        .text_color(ui::muted()),
+                )
+                .child(div().min_w_0().truncate().child(label.clone()))
+                .child(
+                    remove_button(
+                        "added-remove",
+                        cx.listener(|this, _, _, cx| this.decline_added(cx)),
+                    )
+                    .debug_selector(|| "added-remove".into())
+                    .aria_label(format!("{remove} {label}"))
+                    .test_support(),
+                )
+        });
         Some(
             h_flex()
                 .w_full()
                 .flex_wrap()
                 .gap_2()
+                .children(added)
                 .children(images)
                 .children(files)
                 .children(pastes),

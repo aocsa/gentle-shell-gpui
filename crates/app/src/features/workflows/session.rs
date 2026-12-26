@@ -8,6 +8,7 @@ mod document;
 mod header;
 mod next;
 mod option;
+mod propose;
 mod side;
 mod thread;
 use crate::features::workspaces::root_key;

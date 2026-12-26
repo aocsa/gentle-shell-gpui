@@ -49,7 +49,7 @@ pub(in crate::features::workflows) struct Reader {
     all: BTreeSet<Place>,
 }
 
-fn no_image() -> ImageSource {
+pub(super) fn no_image() -> ImageSource {
     ImageSource::Custom(Arc::new(|_, _| {
         Some(Err(ImageCacheError::Asset("not loaded".into())))
     }))

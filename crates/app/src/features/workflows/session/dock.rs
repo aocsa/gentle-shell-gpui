@@ -239,14 +239,10 @@ impl WorkflowsView {
                 return (ask("workflows.session.askAnother"), None);
             }
             if s.requires_note() {
-                let does = leads(
-                    s,
-                    "rework",
-                    "workflows.session.sendMoves",
-                    "workflows.session.sendEnds",
-                    cx,
+                return (
+                    ask("workflows.session.whatChanges"),
+                    self.follows(s, "rework", cx),
                 );
-                return (ask("workflows.session.whatChanges"), does);
             }
         }
         if s.gate("choose") {
@@ -322,13 +318,7 @@ impl WorkflowsView {
             };
             (ask("workflows.session.askTopics"), does)
         } else if has("approved") {
-            let does = leads(
-                s,
-                "approved",
-                "workflows.session.approveMoves",
-                "workflows.session.approveEnds",
-                cx,
-            );
+            let does = self.follows(s, "approved", cx);
             (ask("workflows.session.askApprove"), does)
         } else if has("continue") {
             (
@@ -356,6 +346,32 @@ impl WorkflowsView {
             (ask("workflows.session.askPaused"), stopped(s, cx))
         } else {
             (nothing(), self.what_follows(s, events, cx))
+        }
+    }
+
+    /// What approving, or asking for changes, does: the run goes on by itself
+    /// where an agent comes next, else where it leads.
+    fn follows(&self, s: &Snapshot, on: &str, cx: &App) -> Option<String> {
+        let approves = on == "approved";
+        let (goes, moves, ends) = match approves {
+            true => (
+                "workflows.approveContinues",
+                "workflows.session.approveMoves",
+                "workflows.session.approveEnds",
+            ),
+            false => (
+                "workflows.changesContinue",
+                "workflows.session.sendMoves",
+                "workflows.session.sendEnds",
+            ),
+        };
+        let next = s.current()?.next.get(on)?;
+        let mut phases = s.run.template.phases();
+        let agent =
+            phases.any(|n| n.id == *next && matches!(n.r#type.as_str(), "agent" | "fanout"));
+        match agent && s.next_turns.is_some() {
+            true => Some(text(cx, goes)),
+            false => leads(s, on, moves, ends, cx),
         }
     }
 
@@ -632,7 +648,7 @@ impl WorkflowsView {
         // Under the decision, which neither feeds: a side question while the
         // run goes, and the run's chat.
         let aside = (!super::next::finished(s))
-            .then(|| self.side_line(self.chat_button(s, cx), cx))
+            .then(|| self.side_line(s, cx))
             .flatten();
         let next = self.next_line(s, cx);
         let card = card.children((aside.is_some() || next.is_some()).then(|| {

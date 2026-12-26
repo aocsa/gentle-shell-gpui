@@ -769,7 +769,7 @@ fn walk(screen: Screen, measured: &BTreeSet<String>) -> Vec<String> {
         "main",
         "Parser",
         "ms",
-        "Ask on the side. This never answers the step.",
+        "Ask about this step, or say what you want",
         "Ask or tell the run's chat what to do",
     ];
     let covered: Vec<String> = drawn::take()

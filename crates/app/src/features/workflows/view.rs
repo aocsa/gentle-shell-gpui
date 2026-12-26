@@ -28,6 +28,13 @@ pub(super) struct Shown {
 }
 
 impl Shown {
+    /// Whether everything it needs is there.
+    pub(super) fn ready(&self) -> bool {
+        self.params.is_some()
+    }
+}
+
+impl Shown {
     /// From a menu a cancel is only asked, never confirmed.
     pub(super) fn ask_first(&mut self) {
         self.confirming = false;

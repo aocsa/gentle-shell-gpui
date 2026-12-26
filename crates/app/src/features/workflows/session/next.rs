@@ -3,22 +3,21 @@
 //! never told of it.
 use super::super::view::fill;
 use super::*;
-use crate::features::session::SessionView;
-use gentle_core::workflows::next::{opening_message, title_line};
+use crate::features::session::{Added, SessionView};
+use gentle_core::workflows::next::{as_words, run_context, title_line};
+use gentle_core::workflows::step::{Proposal, Step, Takes};
 use gentle_core::workflows::{field, list, literal, review::comments};
 use gpui_kit::component::input::{InputState, Textarea, TextareaState};
 use gpui_kit::component::{h_flex, v_flex};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
+use std::rc::Rc;
 
 /// The most of a side answer a draft carries, in characters.
 const ANSWER_CHARS: usize = 6000;
 
-/// The chat of each run, by machine (empty: this computer) and run id, and
-/// whether it was told of the run since the app started: a chat from before
-/// may never have got its first message, and would guess which branch it is
-/// about.
+/// The chat of each run, by machine (empty: this computer) and run id.
 #[derive(Default)]
-pub struct RunChats(pub HashMap<(String, String), (WeakEntity<SessionView>, bool)>);
+pub struct RunChats(pub HashMap<(String, String), WeakEntity<SessionView>>);
 
 impl Global for RunChats {}
 
@@ -26,9 +25,19 @@ impl RunChats {
     /// The run of this computer whose chat is `chat`.
     pub fn run_of(chat: &Entity<SessionView>, cx: &App) -> Option<String> {
         let mut chats = cx.try_global::<Self>()?.0.iter();
-        let (key, _) = chats.find(|((at, _), held)| at.is_empty() && held.0 == chat.downgrade())?;
+        let (key, _) = chats.find(|((at, _), held)| at.is_empty() && **held == chat.downgrade())?;
         Some(key.1.clone())
     }
+}
+
+/// What the cards of a chat's proposals depend on.
+#[derive(PartialEq)]
+struct Drawn {
+    step: Option<String>,
+    idle: bool,
+    /// The change offered was read.
+    read: bool,
+    sent: usize,
 }
 
 #[derive(Default)]
@@ -47,6 +56,17 @@ pub(super) struct Handoff {
     prefill: Option<Prefill>,
     watch: Option<Subscription>,
     closed: Option<Subscription>,
+    /// The chat whose proposals this pane draws, and what its cards showed.
+    drawn: Option<(EntityId, Drawn)>,
+    /// The workspace was asked for a chat from before the app started.
+    looked: Option<String>,
+    /// The proposals the person sent from their cards.
+    pub(super) sent: Vec<Proposal>,
+    /// What a proposal goes on in, once this pane is in front, and the note
+    /// of its gate to open.
+    pub(super) goes_on: Option<(Takes, Option<String>)>,
+    /// Changes to the review's comments still to be made, one after another.
+    pub(super) queue: VecDeque<Request>,
 }
 
 /// The run's chat, to open or go to.
@@ -56,10 +76,14 @@ pub struct Open {
     pub run: (String, String),
     /// The run's repository folder on that machine.
     pub folder: String,
-    /// The person's words, and the first message made of them.
-    pub say: Option<(String, String)>,
+    /// The person's words, to send.
+    pub say: Option<String>,
+    /// What the chat is told of the run with its next message.
+    pub added: Added,
     /// Put in the chat's composer, never sent.
     pub draft: Option<String>,
+    /// Open one when there is none.
+    pub start: bool,
 }
 
 /// A form to open, filled in; it starts nothing by itself.
@@ -70,6 +94,7 @@ pub enum Prefill {
         folder: String,
         base: String,
         branch: String,
+        goal: String,
     },
     /// Implementation of a finished plan.
     Build {
@@ -83,6 +108,10 @@ pub enum Prefill {
 pub enum Next {
     Chat(Open),
     Form(Prefill),
+    /// Link the chat of this run (machine and id), if a pane still has it.
+    Find((String, String)),
+    /// Bring the run's own pane to the front.
+    Here,
 }
 
 impl EventEmitter<Next> for WorkflowsView {}
@@ -98,10 +127,20 @@ fn plain(name: &str) -> bool {
     !name.is_empty() && !name.contains(|c: char| c.is_whitespace() || c.is_control())
 }
 
+/// What a chat was told of: a step that waits, the end, or the run at work.
+fn told_of(s: &Snapshot, step: Option<&Step>) -> String {
+    match step {
+        Some(step) => step.id.clone(),
+        None if s.ended() => format!("{} ended", s.id),
+        None => format!("{} works", s.id),
+    }
+}
+
 impl WorkflowsView {
     /// The input of a finished run, with what was typed there before.
     pub(super) fn prepare_next(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.fill_form(window, cx);
+        self.keep_chat(cx);
         let Some((s, _)) = self.on_screen().filter(|(s, _)| finished(s)) else {
             return;
         };
@@ -202,7 +241,11 @@ impl WorkflowsView {
                 self.goal
                     .update(cx, |s, cx| s.set_value(goal.clone(), window, cx));
             }
-            Prefill::Review { base, branch, .. } => {
+            Prefill::Review {
+                base, branch, goal, ..
+            } => {
+                self.goal
+                    .update(cx, |s, cx| s.set_value(goal.clone(), window, cx));
                 let key = page.form_key();
                 let Some(form) = self.forms.get(&key) else {
                     return;
@@ -230,7 +273,85 @@ impl WorkflowsView {
     /// The run's chat, while it is open.
     fn chat(&self, cx: &App) -> Option<Entity<SessionView>> {
         let held = cx.try_global::<RunChats>()?.0.get(&self.run_key()?)?;
-        held.0.upgrade()
+        held.upgrade()
+    }
+
+    /// The chat beside the run draws its proposals as this run's, and is told
+    /// with its next message of a step that waits, and of the end.
+    fn keep_chat(&mut self, cx: &mut Context<Self>) {
+        let Some(run) = self.run_key() else {
+            return;
+        };
+        let Some(chat) = self.chat(cx) else {
+            if let Some(session) = &mut self.session
+                && session.next.looked.as_ref() != Some(&run.1)
+            {
+                session.next.looked = Some(run.1.clone());
+                cx.emit(Next::Find(run));
+            }
+            return;
+        };
+        let Some((s, events)) = self.on_screen() else {
+            return;
+        };
+        let step = s.waiting_step();
+        let of = told_of(s, step.as_ref());
+        let news = step.is_some() || s.ended() || !chat.read(cx).told_something();
+        let added = (news && !chat.read(cx).knows(&of)).then(|| self.added(s, events, cx));
+        let idle = !self.sending && self.failure.is_none() && self.poll_error.is_none();
+        let step = step.map(|step| step.id);
+        let Some(session) = &mut self.session else {
+            return;
+        };
+        let state = Drawn {
+            step,
+            idle,
+            read: self.pending.is_some(),
+            sent: session.next.sent.len(),
+        };
+        let drawn = session.next.drawn.take();
+        let same_chat = drawn
+            .as_ref()
+            .is_some_and(|(id, _)| *id == chat.entity_id());
+        let changed = drawn.as_ref().is_none_or(|(_, was)| *was != state);
+        session.next.drawn = Some((chat.entity_id(), state));
+        let view = cx.weak_entity();
+        // Not while this pane is drawn: the chat may be drawing its own cards.
+        cx.defer(move |cx| {
+            chat.update(cx, |chat, cx| {
+                if !same_chat {
+                    let draw = Rc::new(move |found: &Proposal, newest: bool, cx: &mut App| {
+                        view.update(cx, |view, cx| view.proposal_card(found, newest, cx))
+                            .ok()
+                    });
+                    chat.draw_proposals(draw, cx);
+                } else if changed {
+                    chat.proposals_changed(cx);
+                }
+                if let Some(added) = added {
+                    chat.add_to_next(added, cx);
+                }
+            });
+        });
+    }
+
+    /// What the chat is told of the run as it is now.
+    fn added(&self, s: &Snapshot, events: &[Event], cx: &App) -> Added {
+        let step = s.waiting_step();
+        let guide = step.as_ref().map(Step::guide);
+        let shown = step.as_ref().map(|_| self.step_shown(s, events, cx));
+        let label = match &step {
+            Some(_) => self.step_name(s, events, cx),
+            None => text(cx, "workflows.ask.thisRun"),
+        };
+        Added {
+            label,
+            text: run_context(
+                &self.chat_facts(s, cx),
+                guide.as_deref().zip(shown.as_deref()),
+            ),
+            of: told_of(s, step.as_ref()),
+        }
     }
 
     fn chat_folder(&self, s: &Snapshot) -> Option<String> {
@@ -255,6 +376,12 @@ impl WorkflowsView {
         refused.map(|key| text(cx, key))
     }
 
+    /// Whether the run on screen can have a chat.
+    pub(super) fn may_chat(&self, cx: &App) -> bool {
+        self.on_screen()
+            .is_some_and(|(s, _)| self.chat_refusal(s, cx).is_none())
+    }
+
     fn chat_facts(&self, s: &Snapshot, cx: &App) -> Vec<String> {
         let rows = (self.pr.key.0 == s.id).then(|| comments(&self.pr.rows, false));
         let findings = rows.into_iter().flatten().map(|comment| {
@@ -271,10 +398,15 @@ impl WorkflowsView {
         s.run_facts(&self.workflow_name(s, cx), findings.collect())
     }
 
-    /// Ask the workspace for the run's chat: it sends `words`, after the
-    /// run's facts when it is new, and only puts `draft` in its composer.
-    fn ask_chat(&mut self, words: Option<String>, draft: Option<String>, cx: &mut Context<Self>) {
-        let Some((s, _)) = self.on_screen() else {
+    /// Ask the workspace for the run's chat: it sends `words`, with what the
+    /// chat was not told of the run yet, and only puts `draft` in its composer.
+    pub(super) fn ask_chat(
+        &mut self,
+        words: Option<String>,
+        draft: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((s, events)) = self.on_screen() else {
             return;
         };
         let busy = self.session.as_ref().is_none_or(|s| s.next.opening);
@@ -284,12 +416,11 @@ impl WorkflowsView {
         let (Some(folder), Some(run)) = (self.chat_folder(s), self.run_key()) else {
             return;
         };
-        let say = words.map(|words| {
-            let message = opening_message(&words, &self.chat_facts(s, cx));
-            (words, message)
-        });
-        if let (Some((words, _)), Some(chat)) = (&say, self.chat(cx))
-            && chat.read(cx).holds_another(&opening_message(words, &[]))
+        let added = self.added(s, events, cx);
+        let chat = self.chat(cx);
+        let say = words.as_deref().map(as_words);
+        if let (Some(say), Some(chat)) = (&say, &chat)
+            && chat.read(cx).holds_another(say)
         {
             let why = text(cx, "workflows.next.busy");
             if let Some(session) = &mut self.session {
@@ -297,9 +428,10 @@ impl WorkflowsView {
             }
             return cx.notify();
         }
-        let opening = self.host.machine_id().is_some() && self.chat(cx).is_none();
+        let start = chat.is_none();
+        let opening = self.host.machine_id().is_some() && start;
         if let Some(session) = &mut self.session {
-            session.next.waiting = say.as_ref().map(|(words, _)| words.clone());
+            session.next.waiting = words;
             session.next.opening = opening;
             session.next.failed = None;
         }
@@ -307,7 +439,9 @@ impl WorkflowsView {
             run,
             folder,
             say,
+            added,
             draft,
+            start,
         }));
         cx.notify();
     }
@@ -321,20 +455,11 @@ impl WorkflowsView {
         }
     }
 
-    /// "Open a chat" of a run that works or waits: with what is written on the
-    /// side line, else with the facts to write above.
-    fn open_beside(&mut self, cx: &mut Context<Self>) {
-        if self.chat(cx).is_some() {
-            return self.ask_chat(None, None, cx);
-        }
+    /// The line of a run that works or waits: what is written there goes to
+    /// the chat, which opens when there is none.
+    pub(super) fn ask_line(&mut self, cx: &mut Context<Self>) {
         let words = self.aside_words(cx);
-        if !words.is_empty() {
-            return self.ask_chat(Some(words), None, cx);
-        }
-        let draft = self
-            .on_screen()
-            .map(|(s, _)| opening_message("", &self.chat_facts(s, cx)));
-        self.ask_chat(None, draft, cx);
+        self.ask_chat((!words.is_empty()).then_some(words), None, cx);
     }
 
     /// The side answer and its question, for the person to send from the chat.
@@ -345,13 +470,9 @@ impl WorkflowsView {
         cx: &mut Context<Self>,
     ) {
         let answer: String = answer.chars().take(ANSWER_CHARS).collect();
-        let mut facts = vec![format!("Side answer: {answer}")];
-        if self.chat(cx).is_none()
-            && let Some((s, _)) = self.on_screen()
-        {
-            facts.extend(self.chat_facts(s, cx));
-        }
-        self.ask_chat(None, Some(opening_message(question, &facts)), cx);
+        let answer = answer.lines().map(|line| format!("> {line}\n"));
+        let draft = format!("{}\n\n{}", as_words(question), answer.collect::<String>());
+        self.ask_chat(None, Some(draft), cx);
     }
 
     /// The workspace has the chat: the words leave this pane once it does.
@@ -478,10 +599,12 @@ impl WorkflowsView {
             }
             let reviews = page.service.fixes && page.service.local_review(&page.catalog).is_some();
             if let Some(repo) = s.run.repository.as_ref().filter(|_| reviews) {
+                let title = literal(title_line(&s.run.goal));
                 let prefill = Prefill::Review {
                     folder: repo.root.clone(),
                     base,
                     branch: d.branch,
+                    goal: fill(cx, "workflows.next.reviewGoal", &[("{title}", title)]),
                 };
                 steps.push(form("next-review", "workflows.next.review", prefill));
             }
@@ -533,17 +656,84 @@ impl WorkflowsView {
                 .debug_selector(move || id.into())
                 .label(text(cx, label))
         };
-        let shown = if self.chat(cx).is_some() && next.waiting.is_none() {
-            button("next-go", "workflows.next.goToChat")
-                .on_click(cx.listener(|view, _, _, cx| view.ask_chat(None, None, cx)))
+        // One button: it asks what is written, else it shows the chat.
+        let written = !self.aside_words(cx).is_empty();
+        let (id, label) = if written {
+            ("next-ask", "workflows.ask.send")
+        } else if self.chat(cx).is_some() && next.waiting.is_none() {
+            ("next-go", "workflows.next.goToChat")
         } else {
-            button("next-open", "workflows.next.openChat")
-                .tooltip(text(cx, "workflows.next.beside"))
-                .loading(next.opening)
-                .disabled(next.opening)
-                .on_click(cx.listener(|view, _, _, cx| view.open_beside(cx)))
+            ("next-open", "workflows.next.openChat")
         };
+        let shown = button(id, label)
+            .tooltip(text(cx, "workflows.next.beside"))
+            .loading(next.opening)
+            .disabled(next.opening)
+            .on_click(cx.listener(|view, _, _, cx| view.ask_line(cx)));
         Some(shown.into_any_element())
+    }
+
+    /// What one often wants from the chat at this step, in a press.
+    pub(super) fn suggestions(&self, s: &Snapshot, cx: &Context<Self>) -> Option<Div> {
+        let next = &self.session.as_ref()?.next;
+        let quiet = next.opening || next.waiting.is_some() || !self.aside_words(cx).is_empty();
+        if quiet || self.chat_refusal(s, cx).is_some() {
+            return None;
+        }
+        let asks: &[(&str, &str)] = match s.waiting_step()?.takes {
+            Takes::Answers(_) => &[
+                ("workflows.suggest.answers", "workflows.suggest.answersSays"),
+                ("workflows.suggest.choices", "workflows.suggest.choicesSays"),
+            ],
+            Takes::Topics(_) => &[("workflows.suggest.topics", "workflows.suggest.topicsSays")],
+            Takes::Decision { .. } if s.run.template.planning => &[
+                ("workflows.suggest.plan", "workflows.suggest.planSays"),
+                ("workflows.suggest.risks", "workflows.suggest.risksSays"),
+                ("workflows.suggest.smaller", "workflows.suggest.smallerSays"),
+            ],
+            Takes::Decision { .. } => &[("workflows.suggest.text", "workflows.suggest.textSays")],
+            Takes::Note if s.offer().is_some() => &[
+                ("workflows.suggest.change", "workflows.suggest.changeSays"),
+                ("workflows.suggest.look", "workflows.suggest.lookSays"),
+            ],
+            Takes::Note if s.opt_offer().is_some() => {
+                &[("workflows.suggest.numbers", "workflows.suggest.numbersSays")]
+            }
+            Takes::Note => &[("workflows.suggest.stopped", "workflows.suggest.stoppedSays")],
+            Takes::Pick => &[("workflows.suggest.first", "workflows.suggest.firstSays")],
+            Takes::Reviewers => &[(
+                "workflows.suggest.reviewers",
+                "workflows.suggest.reviewersSays",
+            )],
+            Takes::Comments { .. } => &[
+                ("workflows.suggest.matter", "workflows.suggest.matterSays"),
+                ("workflows.suggest.shorter", "workflows.suggest.shorterSays"),
+            ],
+            Takes::Nothing if s.ticket().is_some() => {
+                &[("workflows.suggest.publish", "workflows.suggest.publishSays")]
+            }
+            Takes::Nothing => return None,
+        };
+        let row = asks.iter().enumerate().map(|(n, (label, says))| {
+            let says = text(cx, says);
+            ui::tab_stop(ActionButton::new(("suggest", n)).copyable())
+                .xsmall()
+                .ghost()
+                .debug_selector(move || format!("suggest-{n}"))
+                .label(text(cx, label))
+                .on_click(cx.listener(move |view, _, _, cx| {
+                    view.ask_chat(Some(says.clone()), None, cx);
+                }))
+        });
+        let row: Vec<_> = row.collect();
+        Some(
+            h_flex()
+                .debug_selector(|| "suggestions".into())
+                .flex_wrap()
+                .gap_1()
+                .min_w_0()
+                .children(row),
+        )
     }
 
     /// The bottom of the run: its chat and, once finished, what comes next.

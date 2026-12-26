@@ -1195,11 +1195,19 @@ impl WorkflowsView {
         }
     }
 
-    /// The `runs.continue` that follows Start, the person's answers to an
-    /// agent's questions, or their confirmation of its topics: once, for the
-    /// run just made or still shown, and only where its new state offers it.
-    /// A run another run drives, or one that builds, offers none.
-    fn continuation(&self, sent: &Request, answer: &Result<Snapshot, Error>) -> Option<Request> {
+    /// The `runs.continue` that follows Start and the person's answer to a
+    /// step: its questions, its topics, an approval or a change asked for.
+    /// Once, for the run just made or still shown, and only where its new
+    /// state offers it. A run another run drives, or one that builds, offers
+    /// none. After a change to a review's comments, the next one proposed.
+    fn continuation(
+        &mut self,
+        sent: &Request,
+        answer: &Result<Snapshot, Error>,
+    ) -> Option<Request> {
+        if sent.method.starts_with("comments.") {
+            return self.next_edit(answer.is_ok());
+        }
         let run = answer.as_ref().ok()?;
         let shown = || {
             self.selected.as_deref() == Some(run.id.as_str())
@@ -1209,7 +1217,10 @@ impl WorkflowsView {
             // Answered, the view shows the run it made.
             "runs.create" => true,
             "answers.submit" => shown(),
-            "approvals.respond" => sent.params["decision"] == "confirmed" && shown(),
+            "approvals.respond" => {
+                let decision = sent.params["decision"].as_str();
+                matches!(decision, Some("confirmed" | "approved" | "rework")) && shown()
+            }
             _ => false,
         };
         (follows && run.actions().contains(&"runs.continue"))

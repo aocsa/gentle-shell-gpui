@@ -659,6 +659,141 @@ fn a_finished_runs_chat_is_one_real_chat_beside_it_until_closed(cx: &mut TestApp
     }
 }
 
+/// The actions a service was asked for, with what was sent.
+type Asked = Rc<RefCell<Vec<(String, Value)>>>;
+
+/// A Planning run "a" of `root` that waits for the answers to two questions,
+/// and what is asked of it. Once answered, it works.
+fn serve_asking(root: String) -> Asked {
+    let asked = Rc::new(RefCell::new(Vec::new()));
+    let seen = asked.clone();
+    let template = json!({"planning":true,"repository":"read","entry":"clarify",
+        "limits":{"maxAttemptsPerNode":3},"nodes":[
+        {"id":"clarify","type":"agent","next":{"success":"end"}},
+        {"id":"end","type":"terminal"}]});
+    let run = json!({"id":"a","seq":3,"attempts":{},"artifacts":{},"nextTurns":0,
+        "questions":["Which store? (a) SQLite; (b) files","How long are runs kept?"],
+        "run":{"goal":"Goal a","status":"waiting_approval","node":"clarify","template":template,
+            "repository":{"root":root,"head":"base1","branch":"main"}}});
+    let run = Rc::new(RefCell::new(run));
+    fake::set(move |method: &str, params: &Value| {
+        if params["key"].is_string() {
+            let mut said = params.clone();
+            said.as_object_mut().unwrap().remove("key");
+            seen.borrow_mut().push((method.to_owned(), said));
+            let mut run = run.borrow_mut();
+            run["seq"] = json!(run["seq"].as_u64().unwrap() + 1);
+            run["questions"] = json!([]);
+            run["run"]["status"] = json!("running");
+            return Ok(run.clone());
+        }
+        Ok(match method {
+            "templates.catalog" => json!([]),
+            "templates.get" => template.clone(),
+            "runs.list" => json!([{"id":"a","goal":"Goal a","status":"waiting_approval"}]),
+            "runs.get" => run.borrow().clone(),
+            "runs.events" => json!([]),
+            _ => return Err(Error::Invalid),
+        })
+    });
+    asked
+}
+
+/// The chat's agent answers with `text`.
+fn replies(chat: &Entity<SessionView>, text: &str, cx: &mut VisualTestContext) {
+    let said = json!([{"type":"text","text":text}]);
+    let events = [
+        json!({"type":"message_start","message":{"role":"assistant","content":said}}),
+        json!({"type":"message_end","message":{"role":"assistant","stopReason":"stop",
+            "content":said}}),
+    ];
+    chat.update_in(cx, |chat, window, cx| {
+        let events = events.into_iter().map(pi_rpc::Incoming::Event);
+        chat.handle_batch(events, window, cx)
+    });
+    settle(cx);
+}
+
+/// A chat beside a run that asks two questions, and the step it was told of.
+fn asking(cx: &mut TestAppContext) -> (Entity<SessionView>, String, Asked, VisualTestContext) {
+    let (workspace, mut cx, root) = open(cx);
+    cx.simulate_resize(size(px(1800.), px(1400.)));
+    let asked = serve_asking(root.to_string_lossy().into_owned());
+    let workflow = workflow_tab(&workspace, &root, None, &mut cx);
+    press(&mut cx, "suggest-0");
+    let [(_, chat)] = chats(&workspace, workflow, &cx).try_into().ok().unwrap();
+    let said = taken(&chat, &mut cx);
+    assert!(
+        said.starts_with("Suggest an answer to each question"),
+        "{said}"
+    );
+    assert!(
+        said.contains("Open question: How long are runs kept?"),
+        "{said}"
+    );
+    let step = said.split("\"step\":\"").nth(1).unwrap();
+    let step = step.split('"').next().unwrap().to_owned();
+    (chat, step, asked, cx)
+}
+
+fn proposing(step: &str, answers: &str) -> String {
+    format!("Keep it simple.\n\n```run-answer\n{{\"step\":\"{step}\",\"answers\":{answers}}}\n```")
+}
+
+#[gpui_kit::test]
+fn answers_the_chat_proposes_are_sent_by_one_press(cx: &mut TestAppContext) {
+    let (chat, step, asked, mut cx) = asking(cx);
+    replies(&chat, "Shall I look at the code first?", &mut cx);
+    assert!(cx.debug_bounds("proposal").is_none());
+    replies(&chat, &proposing(&step, r#"["SQLite",""]"#), &mut cx);
+    // One question is still open: it can only be edited.
+    assert!(cx.debug_bounds("proposal-send-disabled").is_some());
+    assert!(cx.debug_bounds("proposal-why").is_some());
+    // The block itself is not shown as code.
+    assert!(cx.debug_bounds("code-language").is_none());
+    replies(&chat, &proposing(&step, r#"["SQLite","30 days"]"#), &mut cx);
+    assert!(asked.borrow().is_empty(), "an agent's words send nothing");
+    press(&mut cx, "proposal-send");
+    let sent = asked.borrow().clone();
+    assert_eq!(sent[0].0, "answers.submit");
+    assert_eq!(sent[0].1["answers"], json!(["SQLite", "30 days"]));
+    // The step is over: no card can be used any more.
+    assert!(cx.debug_bounds("proposal-send").is_none());
+    assert!(cx.debug_bounds("proposal-edit").is_none());
+    assert!(cx.debug_bounds("proposal-state").is_some());
+    let answered = asked
+        .borrow()
+        .iter()
+        .filter(|(m, _)| m == "answers.submit")
+        .count();
+    assert_eq!(answered, 1);
+}
+
+#[gpui_kit::test]
+fn proposed_answers_can_be_edited_in_the_step_first(cx: &mut TestAppContext) {
+    let (chat, step, asked, mut cx) = asking(cx);
+    // Of another step: nothing to press.
+    replies(
+        &chat,
+        &proposing("clarify-0", r#"["SQLite","30 days"]"#),
+        &mut cx,
+    );
+    assert!(cx.debug_bounds("proposal-state").is_some());
+    assert!(cx.debug_bounds("proposal-send").is_none());
+    assert!(cx.debug_bounds("proposal-edit").is_none());
+    replies(&chat, &proposing(&step, r#"["SQLite","30 days"]"#), &mut cx);
+    press(&mut cx, "proposal-edit");
+    assert!(asked.borrow().is_empty(), "editing sends nothing");
+    // The person goes on in the first answer, and sends it from the run.
+    cx.simulate_keystrokes("end");
+    cx.simulate_input(" 3");
+    settle(&mut cx);
+    press(&mut cx, "answers.submit");
+    let sent = asked.borrow()[0].clone();
+    assert_eq!(sent.0, "answers.submit");
+    assert_eq!(sent.1["answers"], json!(["SQLite 3", "30 days"]));
+}
+
 /// The next `open` the played machine hears.
 #[cfg(unix)]
 fn next_open(cx: &mut VisualTestContext, incoming: &async_channel::Receiver<Value>) -> Value {
@@ -771,7 +906,7 @@ fn another_machines_chat_opens_there_or_says_why_not(cx: &mut TestAppContext) {
         .unwrap();
     assert_eq!((at.machine, at.session), (server.clone(), "s1".into()));
     let pending = chat.read_with(&cx, |c, _| c.pending_request().map(str::to_owned));
-    assert!(pending.unwrap().starts_with("create the PR\n\n---\n"));
+    assert_eq!(pending.as_deref(), Some("create the PR"));
 
     // The machine shows the session: its agent gets the first message, once.
     let shown = json!({"type":"snapshot","session":"s1","messages":[],"questions":[],

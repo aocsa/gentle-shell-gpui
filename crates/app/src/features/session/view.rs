@@ -386,7 +386,7 @@ impl SessionView {
 
     /// Bring the rendered Markdown up to date for items `from..` (earlier
     /// items have not changed since the last sync).
-    fn sync_markdown(&mut self, from: usize, cx: &mut Context<Self>) {
+    pub(super) fn sync_markdown(&mut self, from: usize, cx: &mut Context<Self>) {
         if self.markdown.is_empty() {
             return;
         }
@@ -399,7 +399,7 @@ impl SessionView {
                     .iter()
                     .enumerate()
                     .filter_map(|(ix, block)| match block {
-                        Block::Text(text) => Some((ix, text.as_str().into())),
+                        Block::Text(text) => Some((ix, self.reply_text(text))),
                         _ => None,
                     })
                     .collect(),
@@ -430,7 +430,8 @@ impl SessionView {
                     if let Block::Text(text) = block
                         && !self.markdown.contains_key(&(ix, block_ix))
                     {
-                        let shown = shown_markdown(&self.diagrams, &env, text, &mut jobs);
+                        let text = self.reply_text(text);
+                        let shown = shown_markdown(&self.diagrams, &env, &text, &mut jobs);
                         ensure_markdown_block(
                             &mut self.markdown,
                             (ix, block_ix),
@@ -1509,7 +1510,7 @@ impl SessionView {
                                         .text_color(ui::fg())
                                         .child(self.markdown_view(
                                             state,
-                                            text,
+                                            &self.reply_text(text),
                                             ("mermaid-install", ix * 64 + block_ix),
                                             (ix, block_ix),
                                             cx,
@@ -1548,6 +1549,7 @@ impl SessionView {
                     column = column.child(hint);
                 }
                 if !*streaming && has_text {
+                    column = column.children(self.proposal_card(ix, cx));
                     column = column
                         .group("assistant")
                         .child(self.render_answer_actions(ix, cx));
@@ -2510,10 +2512,13 @@ impl SessionView {
         let skill = shown.skill.as_ref()?;
         let key = skill_key(ix);
         let open = self.expanded.contains(&key);
+        let label = match skill.name.is_empty() {
+            true => language::text(cx, "session.view.run_context"),
+            false => skill.name.to_string(),
+        };
         Some((
             open,
-            self.fold_toggle(key, skill.name.to_string(), open, cx)
-                .aria_expanded(open),
+            self.fold_toggle(key, label, open, cx).aria_expanded(open),
         ))
     }
 
@@ -3406,6 +3411,7 @@ pub(super) struct BubbleText {
 /// A skill's expansion in a sent message: shown as its name, with the loaded
 /// content behind a fold.
 struct SkillText {
+    /// Empty for what the app added to the message.
     name: SharedString,
     /// The loaded content, as Markdown that shows it as written.
     body: SharedString,
@@ -3423,6 +3429,15 @@ impl BubbleText {
             body: gentle_core::markdown::sent_message(block.body).into(),
         });
         let text = block.map_or(text, |block| block.args.unwrap_or_default());
+        // What the app told a chat beside a run folds the same way.
+        let (text, skill) = match gentle_core::workflows::next::without_context(text) {
+            Some((words, added)) if skill.is_none() => {
+                let name = SharedString::default();
+                let body = gentle_core::markdown::sent_message(added).into();
+                (words, Some(SkillText { name, body }))
+            }
+            _ => (text, skill),
+        };
         let (body, files) = attachments::split_files(text);
         let markdown = gentle_core::markdown::sent_message(&attachments::chip_text(body));
         let lines = line_count(&markdown);

@@ -1,9 +1,141 @@
-//! A request from outside the composer, for a chat that something else in the
-//! app opens beside itself. It is sent the way the chat sends what is typed.
+//! A chat that something else in the app opens beside itself: a request from
+//! outside the composer, sent the way the chat sends what is typed, what goes
+//! with the next message, and who answers for a reply's proposal.
 use super::state::BackendStatus;
 use super::*;
+use gentle_core::transcript::{Block, Item};
+use gentle_core::workflows::next::as_words;
+use gentle_core::workflows::step::{FENCE, Proposal, proposed};
+use std::borrow::Cow;
+use std::rc::Rc;
+
+/// What goes with the next message, after the person's words.
+#[derive(Clone, PartialEq)]
+pub struct Added {
+    /// Its name on the tile above the composer.
+    pub label: String,
+    pub text: String,
+    /// What it tells of, to know what the chat was already told.
+    pub of: String,
+}
+
+/// Draws the card of a proposal; the newest one of the chat can be used.
+pub type DrawProposal = Rc<dyn Fn(&Proposal, bool, &mut App) -> Option<AnyElement>>;
+
+#[derive(Default)]
+pub(super) struct Beside {
+    added: Option<Added>,
+    /// What the last message that carried something told of.
+    told: Option<String>,
+    /// Taken off the composer by the person: not offered again.
+    declined: Option<String>,
+    draw: Option<DrawProposal>,
+}
 
 impl SessionView {
+    /// Send `added` with the next message, unless the chat was told of that
+    /// already or the person took it off.
+    pub fn add_to_next(&mut self, added: Added, cx: &mut Context<Self>) {
+        let beside = &mut self.beside;
+        let of = Some(&added.of);
+        let known = beside.told.as_ref() == of || beside.declined.as_ref() == of;
+        if known || beside.added.as_ref() == Some(&added) {
+            return;
+        }
+        beside.added = Some(added);
+        cx.notify();
+    }
+
+    /// Whether the chat knows, or will be told with its next message, of `of`.
+    pub fn knows(&self, of: &str) -> bool {
+        let added = self.beside.added.as_ref().map(|added| &added.of);
+        [
+            added,
+            self.beside.told.as_ref(),
+            self.beside.declined.as_ref(),
+        ]
+        .into_iter()
+        .flatten()
+        .any(|known| known == of)
+    }
+
+    /// Whether the chat was told anything since the app started.
+    pub fn told_something(&self) -> bool {
+        self.beside.told.is_some()
+    }
+
+    pub(super) fn added(&self) -> Option<&Added> {
+        self.beside.added.as_ref()
+    }
+
+    pub(super) fn decline_added(&mut self, cx: &mut Context<Self>) {
+        self.beside.declined = self.beside.added.take().map(|added| added.of);
+        cx.notify();
+    }
+
+    /// `text` as it is sent, with what goes with it. A command goes alone.
+    pub(super) fn with_added(&mut self, text: &str) -> (String, Option<Added>) {
+        if text.trim_start().starts_with('/') {
+            return (text.to_owned(), None);
+        }
+        let Some(added) = self.beside.added.take() else {
+            return (text.to_owned(), None);
+        };
+        self.beside.told = Some(added.of.clone());
+        (format!("{}{}", as_words(text), added.text), Some(added))
+    }
+
+    /// The message was not taken: what went with it goes with the next one.
+    pub(super) fn not_told(&mut self, added: Option<Added>) {
+        if let Some(added) = added {
+            self.beside.told = None;
+            self.beside.added.get_or_insert(added);
+        }
+    }
+
+    /// Who draws, and answers for, the proposals in this chat's replies.
+    pub fn draw_proposals(&mut self, draw: DrawProposal, cx: &mut Context<Self>) {
+        let first = self.beside.draw.replace(draw).is_none();
+        if first {
+            // Replies already on screen were drawn with theirs as text.
+            self.sync_markdown(0, cx);
+        }
+        self.proposals_changed(cx);
+    }
+
+    /// Who draws them changed: its cards may be higher or lower now.
+    pub fn proposals_changed(&mut self, cx: &mut Context<Self>) {
+        for ix in 0..self.transcript.items.len() {
+            if proposes(&self.transcript.items[ix]) {
+                self.list.remeasure_items(ix..ix + 1);
+            }
+        }
+        cx.notify();
+    }
+
+    /// A reply's text without its proposal, which has a card of its own.
+    pub(super) fn reply_text<'a>(&self, text: &'a str) -> Cow<'a, str> {
+        match self.beside.draw.as_ref().and_then(|_| proposed(text)) {
+            Some((rest, _)) => rest.into(),
+            None => text.into(),
+        }
+    }
+
+    /// The card under reply `ix`, where it proposes something.
+    pub(super) fn proposal_card(&self, ix: usize, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let draw = self.beside.draw.clone()?;
+        let Some(Item::Assistant { blocks, .. }) = self.transcript.items.get(ix) else {
+            return None;
+        };
+        let found = blocks.iter().rev().find_map(|block| match block {
+            Block::Text(text) => proposed(text),
+            _ => None,
+        });
+        let (_, found) = found?;
+        let newest = !self.transcript.items[ix + 1..].iter().any(proposes);
+        draw(&found, newest, cx)
+    }
+
     /// The first message, sent once the agent is up.
     pub fn set_first_request(&mut self, text: String) {
         self.backend.pending_prompt = Some(text);
@@ -14,12 +146,10 @@ impl SessionView {
         self.backend.pending_prompt.as_deref()
     }
 
-    /// The request not sent yet when it is not `message`, with or without the
-    /// facts below it: a second one waits until the first is sent.
+    /// Whether a request not sent yet is another one than `message`: a second
+    /// one waits until the first is sent.
     pub fn holds_another(&self, message: &str) -> bool {
-        let facts = format!("{message}\n\n---\n");
-        self.pending_request()
-            .is_some_and(|held| held != message && !held.starts_with(&facts))
+        self.pending_request().is_some_and(|held| held != message)
     }
 
     /// Whether its agent stopped or could not start.
@@ -75,6 +205,16 @@ impl SessionView {
     #[cfg(test)]
     pub fn took_request(&mut self, cx: &mut Context<Self>) -> Option<String> {
         cx.notify();
-        self.backend.pending_prompt.take()
+        let request = self.backend.pending_prompt.take()?;
+        Some(self.with_added(&request).0)
     }
+}
+
+/// Whether a reply may propose something: cheap, for every item on screen.
+fn proposes(item: &Item) -> bool {
+    let Item::Assistant { blocks, .. } = item else {
+        return false;
+    };
+    let mut texts = blocks.iter();
+    texts.any(|block| matches!(block, Block::Text(text) if text.contains(FENCE)))
 }

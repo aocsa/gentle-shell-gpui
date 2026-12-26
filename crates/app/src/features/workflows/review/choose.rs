@@ -34,6 +34,22 @@ impl Review {
             params
         })
     }
+    /// The field of the text a review is posted with.
+    pub fn summary(&self) -> Option<Entity<TextareaState>> {
+        self.fields.get("summary").cloned()
+    }
+
+    /// Tick the reviewers `keys` the catalogue has, and no others.
+    pub fn tick_only(&mut self, keys: &[String], cx: &mut Cx) {
+        let known = list(&self.catalog["reviewers"]).iter();
+        let known: BTreeSet<_> = known.map(|r| field(r, "key").to_owned()).collect();
+        self.selected = keys
+            .iter()
+            .filter(|key| known.contains(*key))
+            .cloned()
+            .collect();
+        self.plan(cx);
+    }
     pub(super) fn plan(&mut self, cx: &mut Cx) {
         self.preview = Value::Null;
         self.task = None;

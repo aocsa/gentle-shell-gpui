@@ -35,7 +35,7 @@ fn chats(heard: &Heard) -> Vec<Open> {
         .into_iter()
         .filter_map(|next| match next {
             Next::Chat(open) => Some(open),
-            Next::Form(_) => None,
+            _ => None,
         })
         .collect()
 }
@@ -74,9 +74,9 @@ fn a_finished_run_says_what_next_and_what_is_typed_there_opens_its_chat(cx: &mut
     assert_eq!(asked.len(), 1);
     assert_eq!(asked[0].run, (String::new(), "a".to_owned()));
     assert_eq!(asked[0].folder, "/code/sirius");
-    let (words, message) = asked[0].say.clone().unwrap();
-    assert_eq!(words, "create the PR");
-    assert!(message.starts_with("create the PR\n\n---\n"), "{message}");
+    assert_eq!(asked[0].say.as_deref(), Some("create the PR"));
+    let message = &asked[0].added.text;
+    assert!(message.starts_with("\n\n---\n"), "{message}");
     for fact in [
         "Goal: Add values",
         "Base: main at base1",
@@ -96,29 +96,58 @@ fn a_finished_run_says_what_next_and_what_is_typed_there_opens_its_chat(cx: &mut
 }
 
 #[gpui_kit::test]
-fn a_working_run_keeps_asking_on_the_side_and_offers_a_chat(cx: &mut TestAppContext) {
+fn what_is_written_under_a_step_goes_to_the_runs_chat(cx: &mut TestAppContext) {
     let (service, view, heard, cx) = on(cx, gate());
     shown(cx, &["side-field", "side-ask", "next-open", "next-note"]);
-    hidden(cx, &["next-input", "next-go", "next-pr"]);
-    // With nothing typed the chat opens with the facts to write above.
+    hidden(cx, &["next-input", "next-go", "next-ask", "next-pr"]);
+    // With nothing typed the chat opens, and is told of the step with what
+    // the person writes there.
     click(cx, "next-open");
     let asked = chats(&heard);
     assert_eq!(asked.len(), 1);
-    assert!(asked[0].say.is_none());
-    let draft = asked[0].draft.clone().unwrap();
-    assert!(draft.starts_with("\n\n---\n") && draft.contains("Run id: a"));
+    assert!(asked[0].start && asked[0].say.is_none() && asked[0].draft.is_none());
+    let told = &asked[0].added;
+    assert_eq!(told.label, "Check");
+    for part in ["Run id: a", "```run-answer\n", "Asked of the person: "] {
+        assert!(told.text.contains(part), "{part}: {}", told.text);
+    }
+    // The button that asks is the one under the pointer, and so does Enter.
     click(cx, "side-field");
     cx.simulate_input("fix the lint");
     settle(cx);
-    click(cx, "next-open");
-    let asked = chats(&heard);
-    assert_eq!(asked[0].say.as_ref().unwrap().0, "fix the lint");
+    click(cx, "next-ask");
+    assert_eq!(chats(&heard)[0].say.as_deref(), Some("fix the lint"));
+    click(cx, "side-field");
+    keys(cx, "enter");
+    assert_eq!(chats(&heard)[0].say.as_deref(), Some("fix the lint"));
     assert_eq!(
         view.read_with(cx, |v, cx| v.aside_draft(cx)),
         "fix the lint"
     );
     assert_eq!(sent(&service), []);
     assert!(engine::take().is_empty(), "no side question");
+}
+
+#[gpui_kit::test]
+fn a_step_suggests_what_to_ask_its_chat(cx: &mut TestAppContext) {
+    let asked = planning("agent", json!({"questions":["Why?","Where?"]}));
+    let (service, _view, heard, cx) = on(cx, asked);
+    shown(cx, &["suggest-0", "suggest-1"]);
+    click(cx, "suggest-0");
+    let asked = chats(&heard).remove(0);
+    let says = asked.say.unwrap();
+    assert!(
+        says.starts_with("Suggest an answer to each question"),
+        "{says}"
+    );
+    let told = &asked.added.text;
+    assert!(told.contains("exactly 2") && told.contains("Open question: Where?"));
+    assert_eq!(sent(&service), []);
+    // Words of one's own take their place.
+    click(cx, "side-field");
+    cx.simulate_input("x");
+    settle(cx);
+    hidden(cx, &["suggest-0"]);
 }
 
 #[gpui_kit::test]
@@ -145,12 +174,11 @@ fn a_side_answer_continues_in_the_chat_as_a_draft(cx: &mut TestAppContext) {
     let open = chats(&heard).remove(0);
     assert!(open.say.is_none(), "nothing is sent");
     let draft = open.draft.unwrap();
-    assert!(draft.starts_with("Why this step?\n\n---\n"), "{draft}");
     assert!(
-        draft.contains("Side answer: Because ''' of this"),
+        draft.starts_with("Why this step?\n\n> Because ``` of this\n> "),
         "{draft}"
     );
-    assert!(draft.contains("Run id: a"));
+    assert!(open.added.text.contains("Run id: a"));
     assert_eq!(sent(&service), []);
 }
 
@@ -162,11 +190,10 @@ fn a_delivered_branch_offers_its_next_steps(cx: &mut TestAppContext) {
     hidden(cx, &["next-review", "next-build"]);
     for (button, verb) in [("next-pr", "pull request"), ("next-merge", "Merge")] {
         click(cx, button);
-        let (words, message) = chats(&heard).remove(0).say.unwrap();
+        let words = chats(&heard).remove(0).say.unwrap();
         for part in [verb, "gw/a", "done2", "main", "base1"] {
             assert!(words.contains(part), "{part}: {words}");
         }
-        assert!(message.starts_with(&words));
     }
     assert_eq!(sent(&service), []);
 }
@@ -270,12 +297,15 @@ fn a_review_form_opens_filled_in_and_starts_nothing(cx: &mut TestAppContext) {
             folder: "/code/sirius".into(),
             base: "develop".into(),
             branch: "gw/a".into(),
+            goal: "Review the change: Retries".into(),
         };
         v.prefill(prefill, cx)
     });
     settle(cx);
     settle(cx);
     assert_eq!(values(&view, cx), ["/code/sirius", "develop", "gw/a"]);
+    let goal = view.read_with(cx, |v, cx| v.goal.read(cx).value().to_string());
+    assert_eq!(goal, "Review the change: Retries");
     assert_eq!(sent(&service), []);
 }
 
@@ -298,6 +328,7 @@ fn a_delivered_branch_can_be_reviewed_where_reviews_are_offered(cx: &mut TestApp
         folder,
         base,
         branch,
+        goal,
     })) = heard.borrow_mut().pop()
     else {
         panic!("no form");
@@ -306,6 +337,7 @@ fn a_delivered_branch_can_be_reviewed_where_reviews_are_offered(cx: &mut TestApp
         (folder.as_str(), base.as_str(), branch.as_str()),
         ("/code/sirius", "main", "gw/a")
     );
+    assert_eq!(goal, "Review the change: Add values");
     assert_eq!(sent(&service), []);
 }
 
@@ -321,7 +353,7 @@ fn a_finished_review_with_fixes_offers_their_pull_request(cx: &mut TestAppContex
     shown(cx, &["next-pr"]);
     hidden(cx, &["next-merge", "next-review"]);
     click(cx, "next-pr");
-    let words = chats(&heard).remove(0).say.unwrap().0;
+    let words = chats(&heard).remove(0).say.unwrap();
     assert!(words.contains("gw/f1") && words.contains("main"), "{words}");
 }
 

@@ -35,6 +35,9 @@ mod review_tests;
 pub mod sidebar;
 #[cfg(test)]
 mod sidebar_tests;
+pub mod step;
+#[cfg(test)]
+mod step_tests;
 mod times;
 pub use planning::*;
 use serde::Deserialize;

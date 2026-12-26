@@ -89,13 +89,18 @@ impl WorkflowsView {
             return;
         };
         if session.side.field.is_none() {
-            let placeholder = text(cx, "sideQuestion.placeholder");
+            let placeholder = text(cx, "workflows.ask.placeholder");
             let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
             cx.subscribe_in(
                 &input,
                 window,
                 |view, _, event: &InputEvent, window, cx| match event {
-                    InputEvent::PressEnter { .. } => view.ask_aside(window, cx),
+                    // To the run's chat; a quick answer where it has none.
+                    InputEvent::PressEnter { .. } => match view.may_chat(cx) {
+                        true if view.aside_words(cx).is_empty() => {}
+                        true => view.ask_line(cx),
+                        false => view.ask_aside(window, cx),
+                    },
                     InputEvent::Change => cx.notify(),
                     _ => {}
                 },
@@ -238,10 +243,57 @@ impl WorkflowsView {
         }
     }
 
-    /// What the session shows of the run, the most relevant first, as it may
-    /// be sent: the engine cleans and bounds it. No changed file, run detail
+    /// The step on screen, as the thread calls it.
+    pub(super) fn step_name(&self, s: &Snapshot, events: &[Event], cx: &App) -> String {
+        self.step_of(s, events, cx).name
+    }
+
+    /// What the session shows of the run, as it may be sent from this
+    /// computer: the engine cleans and bounds it. No changed file, run detail
     /// or folder outside the repository goes in.
     fn side_context(&self, s: &Snapshot, events: &[Event], cx: &App) -> String {
+        let root = s.run.repository.as_ref().map(|repo| repo.root.as_str());
+        gentle_core::side_question::context(&self.side_parts(s, events, cx), root)
+    }
+
+    /// What the run's chat is told of the step that waits. It works on the
+    /// run's own machine and folder, so it gets the plan or the change whole,
+    /// and not what it is told of the run anyway.
+    pub(super) fn step_shown(&self, s: &Snapshot, events: &[Event], cx: &App) -> String {
+        let mut parts = self.side_parts(s, events, cx);
+        parts.retain(|(name, body)| {
+            !matches!(*name, "Goal" | "Progress") && !body.trim().is_empty()
+        });
+        // Before the outputs, which can be long.
+        let at = parts.len().min(2);
+        if s.offer().is_some()
+            && let Some(patch) = self.implementation.patch()
+        {
+            let said = "The offered commit is not in the folder yet: this is its patch.";
+            parts.insert(at, ("The change", format!("{said}\n{patch}")));
+        }
+        let sections: Vec<_> = s
+            .sections()
+            .iter()
+            .map(|section| {
+                format!(
+                    "### {}\n{}",
+                    field(section, "title"),
+                    field(section, "body")
+                )
+            })
+            .collect();
+        if !sections.is_empty() {
+            parts.insert(at, ("The plan", sections.join("\n\n")));
+        }
+        let parts = parts
+            .into_iter()
+            .map(|(name, body)| format!("## {name}\n{body}"));
+        parts.collect::<Vec<_>>().join("\n\n")
+    }
+
+    /// The parts of what the session shows, the most relevant first.
+    fn side_parts(&self, s: &Snapshot, events: &[Event], cx: &App) -> Vec<(&'static str, String)> {
         let step = self.step_of(s, events, cx);
         let actions = s.actions();
         let (ask, does) = self.question(s, events, &actions, cx);
@@ -283,16 +335,14 @@ impl WorkflowsView {
                 None => row.text,
             })
             .collect();
-        let parts = [
+        vec![
             part("Now", now),
             part("Options", self.shown_options(s, cx)),
             part("Current output or offer", self.shown_output(s, events, cx)),
             part("Goal", vec![s.run.goal.clone()]),
             part("Answers and notes", said),
             part("Progress", progress),
-        ];
-        let root = s.run.repository.as_ref().map(|repo| repo.root.as_str());
-        gentle_core::side_question::context(&parts, root)
+        ]
     }
 
     /// The choices the current step offers, with what is ticked.
@@ -327,14 +377,16 @@ impl WorkflowsView {
         }
         if self.pr.key.0 == s.id {
             for reviewer in list(&self.pr.catalog["reviewers"]) {
-                let ticked = tick(self.pr.selected.contains(field(reviewer, "key")));
+                let key = field(reviewer, "key");
+                let ticked = tick(self.pr.selected.contains(key));
                 let (label, focus) = (field(reviewer, "label"), field(reviewer, "focus"));
-                lines.push(format!("{ticked} {label}: {focus}"));
+                lines.push(format!("{ticked} {label} (key {key}): {focus}"));
             }
             lines.extend(comments(&self.pr.rows, false).into_iter().map(|comment| {
                 let place = &comment["placement"];
                 format!(
-                    "Comment ({}) {} {}:{}\n{}",
+                    "Comment {} ({}) {} {}:{}\n{}",
+                    comment["id"],
                     field(comment, "severity"),
                     field(comment, "title"),
                     field(place, "file"),
@@ -578,10 +630,34 @@ impl WorkflowsView {
         let body = match &exchange.answer {
             Ok(answer) => self.prose_or("side", n, answer, cx),
             Err(why) => {
+                // Its first line says it; the rest is there to read or copy.
                 let detail = literal(why.detail().unwrap_or_default());
-                let said = text(cx, AskError::key(why)).replace("{detail}", &detail);
-                copy::notice("side-error", NoticeLevel::Error, said.trim_end(), cx)
-                    .debug_selector(|| "side-error".into())
+                let mut lines = detail
+                    .lines()
+                    .map(str::trim)
+                    .filter(|line| !line.is_empty());
+                let first = lines.next().unwrap_or_default().to_owned();
+                let said = text(cx, AskError::key(why)).replace("{detail}", &first);
+                let notice = copy::notice("side-error", NoticeLevel::Error, said.trim_end(), cx)
+                    .debug_selector(|| "side-error".into());
+                let rest = lines.next().is_some().then(|| {
+                    let whole = SharedString::from(detail.clone());
+                    self.detail_fold(
+                        format!("side-error:{n}"),
+                        text(cx, "workflows.ask.errorDetails"),
+                        || {
+                            let words = copy::text("side-error-rest", whole.clone());
+                            let well = ui::well_box().p_2().min_w_0().text_xs().child(words);
+                            copy::hover("side-error-whole", well, copy::of(whole.clone()), cx)
+                        },
+                        cx,
+                    )
+                });
+                v_flex()
+                    .min_w_0()
+                    .gap_1()
+                    .child(notice)
+                    .children(rest)
                     .into_any_element()
             }
         };
@@ -667,14 +743,19 @@ impl WorkflowsView {
         )
     }
 
-    /// The line under the decision, or why it cannot be asked here, with
-    /// `onward`, the way to the run's chat.
-    pub(super) fn side_line(&self, onward: Option<AnyElement>, cx: &Context<Self>) -> Option<Div> {
-        let side = &self.session.as_ref()?.side;
-        if !side.available.unwrap_or_default() {
-            let why = side.available.map(|_| {
+    /// The line under the decision: what is written there goes to the run's
+    /// chat, or to a quick answer here. `None` where neither can be asked.
+    pub(super) fn side_line(&self, s: &Snapshot, cx: &Context<Self>) -> Option<Div> {
+        let session = self.session.as_ref()?;
+        let side = &session.side;
+        let chat = self.chat_button(s, cx);
+        let quick = side.available == Some(true);
+        if chat.is_none() && !quick {
+            // Where no quick answer can be had, why not.
+            return side.available.map(|_| {
                 div()
                     .debug_selector(|| "side-unavailable".into())
+                    .flex_none()
                     .min_w_0()
                     .text_xs()
                     .text_color(ui::muted())
@@ -683,42 +764,42 @@ impl WorkflowsView {
                         text(cx, AskError::key(&AskError::Unavailable)),
                     ))
             });
-            return Some(
-                v_flex()
-                    .flex_none()
-                    .min_w_0()
-                    .gap_1()
-                    .children(why)
-                    .children(onward.map(|onward| h_flex().child(onward))),
-            );
         }
         let input = side.field.as_ref()?;
         let empty = input.read(cx).value().trim().is_empty();
         let asking = side.asking.is_some();
-        let help = text(cx, "sideQuestion.help");
-        let hinted = help.clone();
+        let label = text(cx, "workflows.ask.placeholder");
         let framed = ui::field()
             .id("side-field")
             .debug_selector(|| "side-field".into())
-            .aria_label(help.clone())
-            .tooltip(move |window, cx| ui::tooltip(hinted.clone()).build(window, cx))
+            .aria_label(label)
             .flex_1()
-            // Room for the way to the chat beside it.
-            .min_w(rems(if onward.is_some() { 8. } else { 12. }))
+            .min_w(rems(if chat.is_some() { 8. } else { 12. }))
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .child(Input::new(input).appearance(false).small()),
             );
-        let ask = ui::tab_stop(ActionButton::new("side-ask").copyable())
-            .small()
-            .debug_selector(|| "side-ask".into())
-            .label(text(cx, "sideQuestion.ask"))
-            .tooltip(help.clone())
-            .loading(asking)
-            .disabled(empty || asking)
-            .on_click(cx.listener(|view, _, window, cx| view.ask_aside(window, cx)));
+        // A short pane keeps to the line and what it asks.
+        let tall = side.room >= 45.;
+        let ask = (quick && (tall || chat.is_none())).then(|| {
+            // The only way to ask where the run has no chat.
+            let main = chat.is_none();
+            let label = match main {
+                true => "sideQuestion.ask",
+                false => "workflows.ask.quick",
+            };
+            ui::tab_stop(ActionButton::new("side-ask").copyable())
+                .small()
+                .when(!main, |b| b.ghost())
+                .debug_selector(|| "side-ask".into())
+                .label(text(cx, label))
+                .tooltip(text(cx, "sideQuestion.help"))
+                .loading(asking)
+                .disabled(empty || asking)
+                .on_click(cx.listener(|view, _, window, cx| view.ask_aside(window, cx)))
+        });
         let stop = asking.then(|| {
             ui::tab_stop(ActionButton::new("side-stop").copyable())
                 .small()
@@ -741,23 +822,15 @@ impl WorkflowsView {
                 .label(fill(cx, "sideQuestion.earlier", &n))
                 .on_click(cx.listener(|view, _, _, cx| view.show_exchange(Some(usize::MAX), cx)))
         });
-        // Before the first question: what asking does.
-        let hint = (kept == 0 && !asking && !empty).then(|| {
-            div()
-                .debug_selector(|| "side-help".into())
-                .min_w_0()
-                .text_xs()
-                .text_color(ui::muted())
-                .child(copy::text("side-help", help))
-        });
+        let suggested = self.suggestions(s, cx).filter(|_| tall);
         let line = h_flex()
             .flex_wrap()
             .gap_2()
             .min_w_0()
             .child(framed)
-            .child(ask)
+            .children(chat)
+            .children(ask)
             .children(stop)
-            .children(onward)
             .children(earlier);
         Some(
             v_flex()
@@ -765,7 +838,7 @@ impl WorkflowsView {
                 .min_w_0()
                 .gap_1()
                 .child(line)
-                .children(hint),
+                .children(suggested),
         )
     }
 

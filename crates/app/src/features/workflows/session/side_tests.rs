@@ -81,10 +81,10 @@ fn type_question(cx: &mut VisualTestContext, question: &str) {
     settle(cx);
 }
 
-/// Ask with Enter and take what the engine was asked.
+/// Ask for a quick answer and take what the engine was asked.
 fn asked(cx: &mut VisualTestContext, question: &str) -> engine::Asked {
     type_question(cx, question);
-    keys(cx, "enter");
+    click(cx, "side-ask");
     let mut asked = engine::take();
     assert_eq!(asked.len(), 1, "{question}");
     asked.remove(0)
@@ -105,18 +105,17 @@ fn note(view: &Entity<WorkflowsView>, cx: &mut VisualTestContext) -> String {
 fn a_question_is_answered_in_a_card_above_the_decision_and_sends_nothing(cx: &mut TestAppContext) {
     let (service, view, cx) = aside(cx, gate());
     shown(cx, &["side-field", "side-ask"]);
-    hidden(
-        cx,
-        &["side-card", "side-stop", "side-unavailable", "side-help"],
-    );
-    // Before the first question, the field says what asking does.
+    hidden(cx, &["side-card", "side-stop", "side-unavailable"]);
+    // What the two buttons do is said before anything is typed, and typing
+    // moves neither.
+    shown(cx, &["next-note"]);
+    let before = cx.debug_bounds("side-ask").unwrap().top();
     type_question(cx, "Why this");
-    shown(cx, &["side-help"]);
+    assert!(cx.debug_bounds("side-ask").unwrap().top() >= before);
     keys(cx, "cmd-a backspace");
     let question = asked(cx, "Why this step?");
     assert_eq!(question.question, "Why this step?");
     shown(cx, &["side-stop"]);
-    hidden(cx, &["side-help"]);
     // The field keeps the question until it is answered.
     assert_eq!(draft(&view, cx), "Why this step?");
     // An answer that says so approves nothing.
@@ -194,10 +193,11 @@ fn enter_in_the_question_never_decides(cx: &mut TestAppContext) {
     assert!(engine::take().is_empty(), "an empty question asked");
     cx.simulate_input("approved");
     settle(cx);
+    // It goes to the run's chat, which no one opens here.
     keys(cx, "enter");
     keys(cx, "enter");
     keys(cx, "cmd-enter");
-    assert_eq!(engine::take().len(), 1, "one question at a time");
+    assert!(engine::take().is_empty(), "a quick answer is its button's");
     assert_eq!(draft(&view, cx), "approved");
     assert!(sent(&service).is_empty());
 }
@@ -296,7 +296,9 @@ fn what_is_typed_survives_polls_and_a_new_step_and_a_late_answer_names_its_step(
     cx.simulate_input("ion");
     settle(cx);
     assert_eq!(draft(&view, cx), "Half a question");
-    keys(cx, "enter");
+    decide(cx, "side-ask");
+    click(cx, "side-field");
+    keys(cx, "end");
     let question = engine::take().remove(0);
     service.borrow_mut().run = edit(gate(), |run| run["seq"] = json!(5));
     settle(cx);
@@ -378,12 +380,12 @@ fn it_is_there_while_offline_paused_and_ended(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn without_a_bundled_cli_a_sentence_says_why(cx: &mut TestAppContext) {
+fn without_a_bundled_cli_only_the_chat_is_asked(cx: &mut TestAppContext) {
     engine::reset(false);
     let service = serve(gate());
     let (_, cx) = open(cx);
-    shown(cx, &["side-unavailable", "approved"]);
-    hidden(cx, &["side-field", "side-ask", "side-card"]);
+    shown(cx, &["side-field", "next-open", "approved"]);
+    hidden(cx, &["side-unavailable", "side-ask", "side-card"]);
     assert!(engine::take().is_empty());
     assert!(sent(&service).is_empty());
 }
@@ -404,8 +406,9 @@ fn the_keyboard_asks_closes_and_reaches_earlier_answers(cx: &mut TestAppContext)
     }
     cx.simulate_input("First");
     settle(cx);
-    // Then the button, which the keyboard presses.
-    keys(cx, "tab");
+    // Then the chat's button and the quick answer's, which the keyboard
+    // presses.
+    keys(cx, "tab tab");
     assert!(!focused(&view, cx));
     keys(cx, "enter");
     let question = engine::take().remove(0);
@@ -461,9 +464,11 @@ fn a_long_answer_keeps_the_decision_and_the_line_in_a_short_pane(cx: &mut TestAp
             "side-copy",
             "approved",
             "side-field",
-            "side-ask",
+            "next-open",
         ] {
-            let at = cx.debug_bounds(id).unwrap();
+            let at = cx
+                .debug_bounds(id)
+                .unwrap_or_else(|| panic!("missing {id}"));
             assert!(
                 at.top() >= px(0.) && at.bottom() <= px(height) && at.right() <= px(width),
                 "{rem} {width}x{height} {id}: {at:?}"

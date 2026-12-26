@@ -564,6 +564,12 @@ impl Implementation {
                     .is_some_and(|c| c.read(cx).focus_handle(cx).is_focused(window))
     }
 
+    /// The offered change as it was read, without what was cut or withheld.
+    pub(super) fn patch(&self) -> Option<SharedString> {
+        let (said, _) = self.diff.text.as_ref()?.as_ref().ok()?;
+        Some(said.clone())
+    }
+
     fn comment_text(&self, cx: &App) -> String {
         self.comment
             .as_ref()
@@ -815,7 +821,7 @@ impl WorkflowsView {
     }
 
     /// The request a footer button stands for, if it may be pressed.
-    fn decision(&self, method: &str, cx: &App) -> Option<Request> {
+    pub(super) fn decision(&self, method: &str, cx: &App) -> Option<Request> {
         let (s, _) = self.page.as_ref()?.detail.as_ref()?;
         let offer = &s.implementation["offer"];
         let mut params = json!({"id":s.id});

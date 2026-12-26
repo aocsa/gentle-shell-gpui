@@ -1916,7 +1916,8 @@ impl SessionView {
         steer: bool,
         cx: &mut Context<Self>,
     ) {
-        let command = attachments::prompt_command(&text, &images, steer);
+        let (sent, mut added) = self.with_added(&text);
+        let command = attachments::prompt_command(&sent, &images, steer);
         for image in &images {
             self.image_cache.insert(image);
         }
@@ -1953,6 +1954,7 @@ impl SessionView {
                 this.live.reply_acknowledged();
             } else {
                 this.live.reply_failed();
+                this.not_told(added.take());
             }
             if let Some(id) = capture {
                 let handled = reply.is_some_and(|data| data["disposition"] == "handled");
