@@ -4,15 +4,16 @@
 
 use super::{AT_ONCE, CallError, Failure, Target, call, unix::patience};
 use gentle_core::workflows::bridge::{
-    SshTarget, answer, ended_before_greeting, greeting, request_line, ssh_arguments,
+    Note, SshTarget, answer, ended_before_greeting, greeting, note, offers_watch, request_line,
+    ssh_arguments,
 };
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::process::CommandExt as _;
 use std::path::PathBuf;
 use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
@@ -21,6 +22,48 @@ use std::time::{Duration, Instant};
 const STDERR_TAIL: usize = 8 * 1024;
 /// How often a connection is looked at while nothing is being sent.
 const TICK: Duration = Duration::from_millis(250);
+
+/// The id of the next request, the bridge's and the service's.
+fn next_id() -> u64 {
+    static ID: AtomicU64 = AtomicU64::new(1);
+    ID.fetch_add(1, Ordering::Relaxed)
+}
+
+/// Who is told what one machine's bridge says by itself, over whichever
+/// connection is up.
+#[derive(Default)]
+struct Watchers {
+    /// A watch is on. Read on the UI thread: it takes no connection's lock.
+    on: AtomicBool,
+    views: Mutex<Vec<async_channel::Sender<Note>>>,
+}
+
+impl Watchers {
+    fn tell(&self, note: &Note) {
+        let mut views = self.views.lock().unwrap();
+        views.retain(|view| view.try_send(note.clone()).is_ok());
+    }
+
+    /// Whether any view still listens.
+    fn wanted(&self) -> bool {
+        let mut views = self.views.lock().unwrap();
+        views.retain(|view| !view.is_closed());
+        !views.is_empty()
+    }
+}
+
+/// The one watch of a link.
+#[derive(Clone, Copy, PartialEq)]
+enum Watch {
+    /// Its bridge offers none, or has not said its hello.
+    Unoffered,
+    Off,
+    /// Asked with this id, not answered.
+    Asked(u64),
+    On(u64),
+    /// An error answered it: this link is only asked.
+    Refused,
+}
 
 #[derive(Clone, Copy)]
 pub(super) struct Limits {
@@ -69,9 +112,37 @@ struct State {
     pending: HashMap<u64, Pending>,
     child: Option<Child>,
     said: Vec<u8>,
-    /// Lines read since the hello.
+    /// Lines read since the hello, notes apart.
     received: u64,
     used: Instant,
+    watch: Watch,
+    watchers: Arc<Watchers>,
+}
+
+impl State {
+    /// Ask for the watch, where the bridge offers one, a view wants it and
+    /// none is on or asked.
+    fn ask_watch(&mut self) {
+        if self.watch != Watch::Off || !self.watchers.wanted() {
+            return;
+        }
+        let id = next_id();
+        if let Some(queue) = &self.queue
+            && let Ok(line) = request_line(id, "runs.watch", &json!({}))
+            && queue.try_send((id, line)).is_ok()
+        {
+            self.watch = Watch::Asked(id);
+        }
+    }
+
+    /// The watch of this link is over: its views go back to asking.
+    fn end_watch(&mut self, then: Watch) {
+        if matches!(self.watch, Watch::On(_)) {
+            self.watchers.on.store(false, Ordering::SeqCst);
+            self.watchers.tell(&Note::Ended);
+        }
+        self.watch = then;
+    }
 }
 
 /// A request queued on a link, and what waiting for it takes.
@@ -113,6 +184,7 @@ impl Link {
         if state.queue.take().is_none() {
             return;
         }
+        state.end_watch(Watch::Unoffered);
         let why =
             why.unwrap_or_else(|| ended_before_greeting(&String::from_utf8_lossy(&state.said)));
         if let Some(greeting) = state.greeting.take() {
@@ -215,6 +287,12 @@ fn read(link: Arc<Link>, stdout: ChildStdout, limits: Limits, said: Receiver<()>
                     greeted = true;
                     let mut state = link.state();
                     state.used = Instant::now();
+                    // Asked before any request: nothing read after it is
+                    // older than the watch.
+                    if offers_watch(&line) {
+                        state.watch = Watch::Off;
+                        state.ask_watch();
+                    }
                     if let Some(greeting) = state.greeting.take() {
                         let _ = greeting.try_send(Ok(()));
                     }
@@ -224,14 +302,50 @@ fn read(link: Arc<Link>, stdout: ChildStdout, limits: Limits, said: Receiver<()>
             }
             continue;
         }
+        // A note answers nothing: it is no sign that requests are.
+        if let Some((id, note)) = note(&line) {
+            let mut state = link.state();
+            if let Some(note) = note
+                && state.watch == Watch::On(id)
+            {
+                match note {
+                    Note::Ended => state.end_watch(Watch::Off),
+                    note => state.watchers.tell(&note),
+                }
+            }
+            continue;
+        }
         let answer = answer(&line);
         let mut state = link.state();
-        state.received += 1;
-        if let Some((id, result)) = answer
-            && let Some(pending) = state.pending.remove(&id)
+        // The watch's own answer is no more a sign than its notes.
+        if let Some((id, result)) = &answer
+            && state.watch == Watch::Asked(*id)
         {
+            let id = *id;
+            if result
+                .as_ref()
+                .is_ok_and(|result| result["watching"] == true)
+            {
+                state.watch = Watch::On(id);
+                state.watchers.on.store(true, Ordering::SeqCst);
+                state.watchers.tell(&Note::Watching);
+            } else {
+                state.watch = Watch::Refused;
+            }
+            continue;
+        }
+        state.received += 1;
+        let Some((id, result)) = answer else {
+            continue;
+        };
+        if let Some(pending) = state.pending.remove(&id) {
             state.used = Instant::now();
+            let answered = matches!(result, Ok(_) | Err(Failure::Service(_)));
             let _ = pending.answer.try_send(result);
+            // A service that was away is watched again once it answers.
+            if answered {
+                state.ask_watch();
+            }
         }
     }
     // What ssh said last may still be on its way.
@@ -247,10 +361,14 @@ fn keep(link: Arc<Link>, queue: Receiver<(u64, String)>, mut stdin: ChildStdin, 
         match queue.recv_timeout(TICK.min(idle)) {
             Ok((id, line)) => {
                 // One given up on while queued is not sent after all.
-                match link.state().pending.get_mut(&id) {
+                let mut state = link.state();
+                let watch = state.watch == Watch::Asked(id);
+                match state.pending.get_mut(&id) {
                     Some(pending) => pending.written = true,
+                    None if watch => {}
                     None => continue,
                 }
+                drop(state);
                 if stdin.write_all(line.as_bytes()).is_err() {
                     return link.end(None);
                 }
@@ -267,6 +385,8 @@ fn keep(link: Arc<Link>, queue: Receiver<(u64, String)>, mut stdin: ChildStdin, 
                 } else if state.greeting.is_none()
                     && state.pending.is_empty()
                     && state.used.elapsed() >= idle
+                    // A watched link waits for notes while a view does.
+                    && !(matches!(state.watch, Watch::On(_)) && state.watchers.wanted())
                 {
                     return Link::end_locked(state, None);
                 }
@@ -298,6 +418,7 @@ pub(super) struct Bridges {
     pub program: Option<PathBuf>,
     pub limits: Limits,
     slots: Mutex<HashMap<SshTarget, Arc<Slot>>>,
+    watchers: Mutex<HashMap<SshTarget, Arc<Watchers>>>,
     live: Mutex<Live>,
 }
 
@@ -314,6 +435,7 @@ impl Bridges {
             program,
             limits: Limits::default(),
             slots: Mutex::default(),
+            watchers: Mutex::default(),
             live: Mutex::default(),
         }
     }
@@ -373,6 +495,24 @@ impl Bridges {
         answers
     }
 
+    /// The notes of `login`'s runs, while its bridge watches them. The watch
+    /// is asked for on whichever connection is up while anything receives.
+    pub fn subscribe(&self, login: &SshTarget) -> async_channel::Receiver<Note> {
+        let (view, notes) = async_channel::unbounded();
+        self.watchers_of(login).views.lock().unwrap().push(view);
+        notes
+    }
+
+    /// Whether `login`'s bridge tells of its changes now.
+    pub fn watching(&self, login: &SshTarget) -> bool {
+        self.watchers_of(login).on.load(Ordering::SeqCst)
+    }
+
+    fn watchers_of(&self, login: &SshTarget) -> Arc<Watchers> {
+        let mut all = self.watchers.lock().unwrap();
+        all.entry(login.clone()).or_default().clone()
+    }
+
     /// Which connection to `login` this is; 0 before the first.
     pub fn connection(&self, login: &SshTarget) -> u64 {
         let slots = self.slots.lock().unwrap();
@@ -399,8 +539,7 @@ impl Bridges {
 
     /// Queues one request, connecting when needed.
     fn send(&self, login: &SshTarget, method: &str, params: &Value) -> Result<Sent, Failure> {
-        static ID: AtomicU64 = AtomicU64::new(1);
-        let id = ID.fetch_add(1, Ordering::Relaxed);
+        let id = next_id();
         let line = request_line(id, method, params)?;
         // Connecting counts in the request's patience.
         let wait = self.wait(method, params);
@@ -490,6 +629,8 @@ impl Bridges {
             said: Vec::new(),
             received: 0,
             used: Instant::now(),
+            watch: Watch::Unoffered,
+            watchers: self.watchers_of(login),
         })));
         {
             let mut live = self.live.lock().unwrap();

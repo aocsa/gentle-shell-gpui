@@ -1,7 +1,7 @@
 //! A script stands for ssh; nothing here reaches another machine.
 use super::bridge::{Bridges, Limits};
 use super::{CallError, Error, Failure, Target, call_on, fake};
-use gentle_core::workflows::bridge::{BRIDGE_COMMAND, SshTarget, ssh_arguments};
+use gentle_core::workflows::bridge::{BRIDGE_COMMAND, Note, SshTarget, ssh_arguments};
 use serde_json::{Value, json};
 use std::cell::Cell;
 use std::path::PathBuf;
@@ -634,4 +634,172 @@ fn a_connection_replaced_is_told_apart() {
     until("the script ended", || gone(fake.pids()[0]));
     assert_eq!(get(&bridges, &host("box"), "runs.get"), Ok(json!(1)));
     assert_eq!(bridges.connection(&login), 2);
+}
+
+/// A bridge that watches: hello, then the watch answered, notes and one
+/// answer for each request. `$1` of `say` is the watch's id.
+const WATCHING: &str = r#"
+watched() { answer "$1" '"result":{"watching":true}'; }
+say() { printf '{"id":%s,"event":%s}\n' "$1" "$2"; }
+asked() { case $line in *'"runs.watch"'*) return 0;; esac; return 1; }
+"#;
+
+fn watching(body: &str) -> Fake {
+    Fake::new(&format!(
+        "{WATCHING}\necho '{{\"bridge\":1,\"watch\":1}}'\n{body}"
+    ))
+}
+
+fn login(destination: &str) -> SshTarget {
+    let Target::Ssh(login) = host(destination) else {
+        panic!()
+    };
+    login
+}
+
+/// The next note, within a few seconds.
+fn heard(notes: &async_channel::Receiver<Note>) -> Note {
+    let mut note = None;
+    let end = Instant::now() + Duration::from_secs(5);
+    while note.is_none() {
+        assert!(Instant::now() < end, "no note");
+        note = notes.try_recv().ok();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    note.unwrap()
+}
+
+fn watches(fake: &Fake) -> usize {
+    let lines = fake.lines("requests");
+    lines
+        .iter()
+        .filter(|l| l.contains("\"runs.watch\""))
+        .count()
+}
+
+#[test]
+fn a_bridge_that_watches_is_asked_once_and_its_notes_reach_every_view() {
+    let fake = watching(
+        r#"next; watched "$id"; w=$id; next
+say "$w" '{"run":"a","seq":7,"kind":"state"}'
+say "$w" '{"run":"b","seq":2,"kind":"activity"}'
+answer "$id" '"result":1'; next; answer "$id" '"result":2'; next"#,
+    );
+    let bridges = fake.bridges(|_| {});
+    let box_ = login("box");
+    let one = bridges.subscribe(&box_);
+    let two = bridges.subscribe(&box_);
+    assert!(!bridges.watching(&box_));
+    assert_eq!(get(&bridges, &host("box"), "runs.get"), Ok(json!(1)));
+    for notes in [&one, &two] {
+        assert_eq!(heard(notes), Note::Watching);
+        let changed = |run: &str, activity| Note::Changed {
+            run: run.into(),
+            activity,
+        };
+        assert_eq!(heard(notes), changed("a", false));
+        assert_eq!(heard(notes), changed("b", true));
+    }
+    assert!(bridges.watching(&box_));
+    assert_eq!(get(&bridges, &host("box"), "runs.get"), Ok(json!(2)));
+    // One watch for the link, asked before anything else, with no params.
+    assert_eq!(watches(&fake), 1);
+    let first: Value = serde_json::from_str(&fake.lines("requests")[0]).unwrap();
+    assert_eq!(first["request"]["method"], "runs.watch");
+    assert_eq!(first["request"]["params"], json!({}));
+    assert_eq!(first["id"], first["request"]["id"]);
+}
+
+#[test]
+fn after_the_watch_ended_it_is_asked_again_once_a_request_succeeds() {
+    let fake = watching(
+        r#"next; watched "$id"; w=$id; next
+say "$w" '{"kind":"ended"}'
+answer "$id" '"error":{"code":-32001,"message":"down"}'
+next; answer "$id" '"result":1'
+next; watched "$id"; next"#,
+    );
+    let bridges = fake.bridges(|_| {});
+    let box_ = login("box");
+    let notes = bridges.subscribe(&box_);
+    let down = remote(Failure::NotRunning("down".into()));
+    assert_eq!(get(&bridges, &host("box"), "runs.get"), down);
+    assert_eq!(heard(&notes), Note::Watching);
+    assert_eq!(heard(&notes), Note::Ended);
+    assert!(!bridges.watching(&box_));
+    assert_eq!(watches(&fake), 1);
+    assert_eq!(get(&bridges, &host("box"), "runs.get"), Ok(json!(1)));
+    assert_eq!(heard(&notes), Note::Watching);
+    assert_eq!(watches(&fake), 2);
+}
+
+#[test]
+fn a_bridge_that_does_not_offer_or_refuses_a_watch_is_only_asked() {
+    // No "watch" in its hello.
+    let fake = Fake::new(r#"hello; next; answer "$id" '"result":1'; next"#);
+    let bridges = fake.bridges(|_| {});
+    let notes = bridges.subscribe(&login("box"));
+    assert_eq!(get(&bridges, &host("box"), "runs.get"), Ok(json!(1)));
+    assert_eq!(watches(&fake), 0);
+    assert!(notes.try_recv().is_err());
+
+    let fake = watching(
+        r#"next; answer "$id" '"error":{"code":-32601,"message":"unknown method"}'
+next; answer "$id" '"result":1'; next; answer "$id" '"result":2'; next"#,
+    );
+    let bridges = fake.bridges(|_| {});
+    let box_ = login("box");
+    let notes = bridges.subscribe(&box_);
+    for result in [1, 2] {
+        assert_eq!(get(&bridges, &host("box"), "runs.get"), Ok(json!(result)));
+    }
+    assert_eq!(watches(&fake), 1);
+    assert!(!bridges.watching(&box_));
+    assert!(notes.try_recv().is_err());
+}
+
+#[test]
+fn notes_are_no_sign_of_life_for_a_request_without_an_answer() {
+    let fake = watching(
+        r#"next; watched "$id"; w=$id
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "$dir/requests"
+  while :; do say "$w" '{"run":"a","seq":1,"kind":"activity"}' || exit; sleep 0.05; done
+done"#,
+    );
+    let bridges = fake.bridges(|limits| limits.answer = Duration::from_millis(600));
+    let box_ = login("box");
+    let _notes = bridges.subscribe(&box_);
+    let lost = remote(Failure::Lost);
+    assert_eq!(get(&bridges, &host("box"), "runs.get"), lost);
+    until("the link was dropped", || gone(fake.pids()[0]));
+    assert!(!bridges.watching(&box_));
+    assert_eq!(get(&bridges, &host("box"), "runs.get"), lost);
+    assert_eq!(fake.pids().len(), 2);
+}
+
+#[test]
+fn a_watched_link_stays_while_a_view_needs_it_and_no_longer() {
+    let fake = watching(r#"next; watched "$id"; next; answer "$id" '"result":1'; next"#);
+    let bridges = fake.bridges(|limits| limits.idle = Duration::from_millis(100));
+    let box_ = login("box");
+    let notes = bridges.subscribe(&box_);
+    assert_eq!(get(&bridges, &host("box"), "runs.get"), Ok(json!(1)));
+    assert_eq!(heard(&notes), Note::Watching);
+    std::thread::sleep(Duration::from_millis(800));
+    assert!(!gone(fake.pids()[0]), "closed while watched");
+    drop(notes);
+    until("the unused link was closed", || gone(fake.pids()[0]));
+}
+
+#[test]
+fn a_lost_link_ends_the_watch() {
+    let fake = watching(r#"next; watched "$id"; next; answer "$id" '"result":1'; sleep 0.3"#);
+    let bridges = fake.bridges(|_| {});
+    let box_ = login("box");
+    let notes = bridges.subscribe(&box_);
+    assert_eq!(get(&bridges, &host("box"), "runs.get"), Ok(json!(1)));
+    assert_eq!(heard(&notes), Note::Watching);
+    assert_eq!(heard(&notes), Note::Ended);
+    assert!(!bridges.watching(&box_));
 }

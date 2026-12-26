@@ -300,3 +300,38 @@ fn folders_of_another_machine_compare_as_it_spells_them() {
         assert!(!same_remote_folder("/srv/app", other), "{other:?}");
     }
 }
+
+#[test]
+fn a_hello_says_whether_it_watches_and_notes_say_what_changed() {
+    assert!(offers_watch(br#"{"bridge":1,"watch":1}"#));
+    for hello in [r#"{"bridge":1}"#, r#"{"bridge":1,"watch":2}"#, "motd"] {
+        assert!(!offers_watch(hello.as_bytes()), "{hello}");
+    }
+    let note_of = |event: &str| note(format!(r#"{{"id":4,"event":{event}}}"#).as_bytes());
+    let changed = |activity| Note::Changed {
+        run: "a".into(),
+        activity,
+    };
+    for (event, said) in [
+        (
+            r#"{"run":"a","seq":7,"kind":"state"}"#,
+            Some(changed(false)),
+        ),
+        (
+            r#"{"run":"a","seq":7,"kind":"activity"}"#,
+            Some(changed(true)),
+        ),
+        // A kind from a newer engine may change anything.
+        (
+            r#"{"run":"a","seq":7,"kind":"other"}"#,
+            Some(changed(false)),
+        ),
+        (r#"{"kind":"ended"}"#, Some(Note::Ended)),
+        (r#"{"kind":"state"}"#, None),
+    ] {
+        assert_eq!(note_of(event), Some((4, said)), "{event}");
+    }
+    let answered = br#"{"id":4,"response":{"jsonrpc":"2.0","v":1,"id":4,"result":1}}"#;
+    assert_eq!(note(answered), None);
+    assert_eq!(note(b"motd"), None);
+}

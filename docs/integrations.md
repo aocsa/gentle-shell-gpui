@@ -818,6 +818,30 @@ and one `implementation.records` for each change run. The Workflows screen adds
 against a real machine, run `measure_an_update` (ignored;
 `features/workflows/updates_tests.rs` says how).
 
+### When a machine says what changed
+
+A bridge whose greeting has `"watch":1` is asked once for each connection,
+before anything else, with `runs.watch`; while any view of that machine is open
+it then sends `{"id":N,"event":{"run","seq","kind"}}` lines, which carry no
+content. This computer's service is not watched.
+
+- **Every view of the machine hears every note** and reads only what it shows: a
+  run's tab its own run, a list any run's. `activity` reads `runs.get` alone
+  (and events only if the run moved on); `state`, whatever its `seq`, reads what
+  a poll does. Notes that come while reading cause one more read.
+- **While watched**, a view asks by itself every 20 s instead of every second.
+  One that is not on screen reads nothing when told; it reads once it is shown.
+- **It falls back** to asking every second, with the same back-off, when the
+  bridge does not offer the watch, answers it with an error (until the
+  connection is replaced), says `ended` (watched again once a request succeeds)
+  or the connection is lost.
+- **A note is no sign of life.** A request with no answer still replaces the
+  connection. A watched one is not closed for being idle while a view listens,
+  and is closed as any other once none does.
+
+On a real machine, `measure_a_note` (ignored; `features/workflows/watch_tests.rs`)
+prints whether the watch is on and the time from a note to the new state.
+
 ### Workflow sessions
 
 A workflow session is a pane of a local workspace that drives one run as a

@@ -1,6 +1,7 @@
 //! The overlay observes an independently managed local service. Never drive a run on a poll.
 use crate::platform::workflows::{
-    Error, Failure, Target, call_all, call_on, decode, field_probes, learn, offers, probes,
+    Error, Failure, Note as Heard, Target, call_all, call_on, decode, field_probes, learn, offers,
+    probes, subscribe, watching,
 };
 use gentle_core::workflows::{
     Event, Revision, Snapshot, Summary, Template, default_run, names_parents, order_runs,
@@ -31,6 +32,17 @@ pub use place::Host;
 const LONGEST_WAIT: u32 = 30;
 /// A remote view nobody sees asks once in this many polls.
 const UNSEEN_EVERY: u32 = 10;
+/// The polls between reads of a machine that says when something changes.
+const CHECK_EVERY: u32 = 20;
+
+/// What a note asks to be read.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Noted {
+    /// Activity, which only the run shown says.
+    Run,
+    /// Something stored changed.
+    All,
+}
 
 struct Page {
     /// What "New workflow" offers, as last read: empty until then.
@@ -141,10 +153,30 @@ impl Page {
             })
     }
 
+    /// What a note of activity asks for: the run shown and nothing else,
+    /// unless it moved on.
+    fn activity(target: &Target, held: Held) -> Result<Self, Error> {
+        let id = &held.run;
+        let mut snapshot: Snapshot = call_on(target, "runs.get", json!({"id":id}))?;
+        if snapshot.id != *id {
+            return Err(Error::Invalid);
+        }
+        let events = events_of(target, &snapshot, held.events, Vec::new())?;
+        snapshot.parents_named = held.parents_named;
+        Ok(Self {
+            catalog: held.catalog,
+            revision: held.revision,
+            template: held.template,
+            runs: held.runs,
+            detail: Some((snapshot, events)),
+            service: held.service,
+        })
+    }
+
     /// One update: what needs no earlier answer is asked together, and what
-    /// does is asked after. A note that a run changed is answered by this
-    /// too: it fetches the run and its new events, and nothing else that is
-    /// already held.
+    /// does is asked after. A note that something stored changed is answered
+    /// by this: it fetches the run and its new events, and nothing else that
+    /// is already held.
     fn load(target: &Target, show: Show, held: Held, now: Instant) -> Result<Self, Error> {
         let Show {
             choice,
@@ -418,6 +450,12 @@ pub struct WorkflowsView {
     host: Host,
     /// Polls to let pass before asking a silent machine again.
     skip: u32,
+    /// What notes asked to be read and is not yet: one read answers any
+    /// number of them.
+    noted: Option<Noted>,
+    /// Polls since the last read.
+    quiet: u32,
+    _notes: Task<()>,
     wait: u32,
     /// Whether it was drawn since the last poll, and for how many polls not.
     drawn: bool,
@@ -489,9 +527,22 @@ impl WorkflowsView {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
             }
         });
+        // Dropped with the view, which ends its interest in the watch.
+        let notes = host.target(cx).ok().and_then(|at| subscribe(&at));
+        let notes = cx.spawn(async move |this, cx| {
+            let Some(notes) = notes else { return };
+            while let Ok(note) = notes.recv().await {
+                if this.update(cx, |view, cx| view.hear(note, cx)).is_err() {
+                    break;
+                }
+            }
+        });
         Self {
             host,
             skip: 0,
+            noted: None,
+            quiet: 0,
+            _notes: notes,
             wait: 0,
             drawn: true,
             unseen: 0,
@@ -533,9 +584,11 @@ impl WorkflowsView {
         }
     }
 
-    /// A poll. A silent machine is asked less and less often, and a remote
-    /// view nobody sees rarely; a read still pending is never doubled.
+    /// A poll. A silent machine is asked less and less often, a remote view
+    /// nobody sees rarely, and one that watches when it says so and now and
+    /// then; a read still pending is never doubled.
     fn tick(&mut self, cx: &mut Context<Self>) {
+        self.quiet = self.quiet.saturating_add(1);
         if self.host.remote() {
             self.unseen = match std::mem::take(&mut self.drawn) {
                 true => 0,
@@ -548,11 +601,55 @@ impl WorkflowsView {
             if self.unseen > 1 && !self.unseen.is_multiple_of(UNSEEN_EVERY) {
                 return;
             }
+            let watched = self.host.target(cx).is_ok_and(|at| watching(&at));
+            if watched && self.poll_error.is_none() && self.quiet < CHECK_EVERY {
+                match self.noted {
+                    Some(what) => self.read(what, cx),
+                    // Redrawn, so that it is still told whether it is on screen.
+                    None => cx.notify(),
+                }
+                return;
+            }
         }
         self.refresh(cx);
     }
 
+    /// The machine says something changed. A view reads what its own run
+    /// says, a list any run's.
+    fn hear(&mut self, note: Heard, cx: &mut Context<Self>) {
+        let noted = match note {
+            // What was read before the watch may be behind.
+            Heard::Watching => Noted::All,
+            Heard::Changed { run, activity } => match (&self.selected, activity) {
+                (Some(id), _) if *id != run => return,
+                (Some(_), true) => Noted::Run,
+                // A list says nothing of activity.
+                (None, true) => return,
+                _ => Noted::All,
+            },
+            // The next poll goes back to asking.
+            Heard::Ended => return,
+        };
+        self.noted = self.noted.max(Some(noted));
+        self.follow(cx);
+    }
+
+    /// Read what notes asked for, where the view is on screen and its machine
+    /// is not being left alone.
+    fn follow(&mut self, cx: &mut Context<Self>) {
+        if let Some(what) = self.noted
+            && self.unseen <= 1
+            && self.skip == 0
+        {
+            self.read(what, cx);
+        }
+    }
+
     fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.read(Noted::All, cx);
+    }
+
+    fn read(&mut self, what: Noted, cx: &mut Context<Self>) {
         if self.refreshing || self.sending {
             return;
         }
@@ -565,6 +662,9 @@ impl WorkflowsView {
             }
         };
         self.refreshing = true;
+        // What is noted from here on is for the next read.
+        self.noted = None;
+        self.quiet = 0;
         let generation = self.generation;
         let held = self.page.as_ref().map(Page::held).unwrap_or_default();
         let show = self.show();
@@ -573,11 +673,15 @@ impl WorkflowsView {
             .as_ref()
             .and_then(|s| s.to_sort(&show.selected));
         let now = cx.background_executor().now();
+        let activity = what == Noted::Run && show.selected.as_ref() == Some(&held.run);
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
                 .spawn(async move {
-                    let mut page = Page::load(&target, show, held, now)?;
+                    let mut page = match activity {
+                        true => Page::activity(&target, held)?,
+                        false => Page::load(&target, show, held, now)?,
+                    };
                     let places = places.map(|places| places.sort(&target, &mut page.runs));
                     Ok((page, places))
                 })
@@ -594,7 +698,9 @@ impl WorkflowsView {
                             session.places = places;
                         }
                         (view.skip, view.wait) = (0, 0);
-                        view.accept_page(page)
+                        view.accept_page(page);
+                        // Notes that came while reading cause one more.
+                        view.follow(cx);
                     }
                     Err(error) => view.missed_poll(error),
                 }

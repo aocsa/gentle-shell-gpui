@@ -195,6 +195,41 @@ pub fn greeting(line: &[u8]) -> Option<Result<(), Failure>> {
     })
 }
 
+/// Whether the hello says the bridge can watch its machine's runs.
+pub fn offers_watch(line: &[u8]) -> bool {
+    serde_json::from_slice::<Value>(line).is_ok_and(|hello| hello["watch"] == 1)
+}
+
+/// What a watching bridge says by itself.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Note {
+    /// The machine tells of its changes from now on: what was read before may
+    /// be behind.
+    Watching,
+    /// Something of this run changed; `activity` is what only its snapshot
+    /// shows.
+    Changed { run: String, activity: bool },
+    /// No more notes until another watch.
+    Ended,
+}
+
+/// The watch a note line belongs to, and what it says, if anything this app
+/// knows; `None` for any other line.
+pub fn note(line: &[u8]) -> Option<(u64, Option<Note>)> {
+    let line: Value = serde_json::from_slice(line).ok()?;
+    let id = line["id"].as_u64()?;
+    let event = line.get("event")?;
+    let note = match event["run"].as_str() {
+        _ if event["kind"] == "ended" => Some(Note::Ended),
+        Some(run) => Some(Note::Changed {
+            run: run.into(),
+            activity: event["kind"] == "activity",
+        }),
+        None => None,
+    };
+    Some((id, note))
+}
+
 /// The bridge id an answer line is for, and what it says of that request.
 pub fn answer(line: &[u8]) -> Option<(u64, Result<Value, Failure>)> {
     let mut reply: Value = serde_json::from_slice(line).ok()?;

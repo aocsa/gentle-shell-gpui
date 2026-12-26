@@ -16,7 +16,7 @@ mod bridge_tests;
 
 #[cfg(test)]
 use gentle_core::workflows::bridge::SshTarget;
-pub use gentle_core::workflows::bridge::{Failure, NoTarget, Target};
+pub use gentle_core::workflows::bridge::{Failure, NoTarget, Note, Target};
 
 /// Why [`bridge::Bridges::call_on`] has no result.
 #[cfg(unix)]
@@ -124,6 +124,43 @@ fn bridges() -> std::sync::Arc<bridge::Bridges> {
     bridge::shared()
 }
 
+/// The notes of `target`'s runs, while it watches them. `None`: this
+/// computer's service is only asked.
+pub fn subscribe(target: &Target) -> Option<async_channel::Receiver<Note>> {
+    let Target::Ssh(login) = target else {
+        return None;
+    };
+    #[cfg(test)]
+    if fake::stands_for(login) {
+        return Some(fake::subscribe(login));
+    }
+    #[cfg(unix)]
+    return Some(bridges().subscribe(login));
+    #[cfg(not(unix))]
+    {
+        let _ = login;
+        None
+    }
+}
+
+/// Whether `target` tells of its changes now. It never waits on a connection.
+pub fn watching(target: &Target) -> bool {
+    let Target::Ssh(login) = target else {
+        return false;
+    };
+    #[cfg(test)]
+    if fake::stands_for(login) {
+        return fake::watching(login);
+    }
+    #[cfg(unix)]
+    return bridges().watching(login);
+    #[cfg(not(unix))]
+    {
+        let _ = login;
+        false
+    }
+}
+
 /// End every ssh bridge, for when the app quits: no other starts after.
 pub fn close_bridges() {
     // Tests share one, which reaches nothing.
@@ -220,9 +257,9 @@ pub mod fake {
     ) {
         MACHINES.with_borrow_mut(|all| all.insert(destination.into(), Box::new(service)));
         OFFERS.take();
+        WATCHED.with_borrow_mut(|all| all.remove(destination));
     }
 
-    #[cfg(unix)]
     pub(super) fn stands_for(login: &SshTarget) -> bool {
         MACHINES.with_borrow(|all| all.contains_key(login.destination()))
     }
@@ -282,6 +319,38 @@ pub mod fake {
 
     pub(super) fn sent(methods: Vec<String>) {
         WAVES.with_borrow_mut(|all| all.push(methods));
+    }
+
+    /// Whether each scripted machine watches, and who it tells.
+    type Watched = (bool, Vec<async_channel::Sender<super::Note>>);
+    thread_local!(static WATCHED: RefCell<HashMap<String, Watched>> = Default::default());
+
+    pub(super) fn subscribe(login: &SshTarget) -> async_channel::Receiver<super::Note> {
+        let (view, notes) = async_channel::unbounded();
+        WATCHED.with_borrow_mut(|all| {
+            let watched = all.entry(login.destination().into()).or_default();
+            watched.1.push(view);
+        });
+        notes
+    }
+
+    pub(super) fn watching(login: &SshTarget) -> bool {
+        WATCHED.with_borrow(|all| all.get(login.destination()).is_some_and(|w| w.0))
+    }
+
+    /// The machine reached as `destination` says this by itself:
+    /// [`super::Note::Watching`] starts its watch and `Ended` ends it.
+    #[cfg(unix)]
+    pub fn note(destination: &str, note: super::Note) {
+        WATCHED.with_borrow_mut(|all| {
+            let watched = all.entry(destination.into()).or_default();
+            match note {
+                super::Note::Watching => watched.0 = true,
+                super::Note::Ended => watched.0 = false,
+                super::Note::Changed { .. } => {}
+            }
+            watched.1.retain(|view| view.try_send(note.clone()).is_ok());
+        });
     }
 
     /// Every connection was lost and made again, as when a service is replaced.

@@ -1227,6 +1227,11 @@ mod tests {
         include!("updates_tests.rs");
     }
 
+    #[cfg(unix)]
+    mod watch_tests {
+        include!("watch_tests.rs");
+    }
+
     #[gpui_kit::test]
     fn held_post_only_reconciles_or_cancels(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);
