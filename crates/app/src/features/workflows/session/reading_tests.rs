@@ -575,8 +575,16 @@ fn the_body_to_publish_keeps_its_source(cx: &mut TestAppContext) {
         run["publicationBody"] = json!("# Body with `code`");
     }));
     let (view, cx) = open(cx);
-    shown(cx, &["workflow-publication-body"]);
     hidden(cx, &["output-doc-:body"]);
+    // One click from the formatted view: the switch's second choice.
+    let switch = cx.debug_bounds("publication-view").expect("the switch");
+    cx.simulate_click(
+        point(switch.right() - px(12.), switch.center().y),
+        Modifiers::none(),
+    );
+    settle(cx);
+    shown(cx, &["workflow-publication-body"]);
+    hidden(cx, &["publication-body-doc-body"]);
     view.read_with(cx, |v, cx| {
         assert_eq!(
             v.artifacts[":body"].read(cx).value().as_ref(),

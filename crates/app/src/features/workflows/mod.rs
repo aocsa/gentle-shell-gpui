@@ -9,7 +9,7 @@ use gentle_core::workflows::{
 use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 use gpui_kit::*;
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::time::{Duration, Instant};
 
 use gentle_core::workflows::Ticket;
@@ -545,6 +545,10 @@ pub struct WorkflowsView {
     last_run: Option<(String, String, String)>,
     launcher_open: bool,
     details_open: bool,
+    /// A pull request's description shows as the exact text, not formatted.
+    exact_body: bool,
+    /// The failures whose whole text was asked for, by their place.
+    failures: BTreeSet<&'static str>,
     /// The answer field Send goes to, until it is on screen.
     seek: Option<EntityId>,
     /// When the run shown was read, by this computer's clock.
@@ -652,6 +656,8 @@ impl WorkflowsView {
             last_run: None,
             launcher_open: false,
             details_open: false,
+            exact_body: false,
+            failures: BTreeSet::new(),
             seek: None,
             read_at: None,
             moment: None,

@@ -509,3 +509,183 @@ fn the_change_to_approve_is_read_file_by_file(cx: &mut TestAppContext) {
     }
     assert!(sent(&service).is_empty());
 }
+
+/// A pull request's description waiting to be published.
+fn publishing(body: &str) -> Value {
+    edit(gate(), |run| {
+        run["artifacts"] = json!({});
+        run["run"]["node"] = json!("open-pr");
+        run["run"]["template"] = json!({"entry":"open-pr","limits":{"maxAttemptsPerNode":3},
+            "nodes":[{"id":"open-pr","type":"approval","next":{"publish":"publish",
+                "rejected":"end"}},
+                {"id":"publish","type":"publish","next":{"success":"end"}},{"id":"end"}]});
+        run["publication"] = json!({"host":"github.com","repo":"a/b","remote":"origin",
+            "branch":"topic","head":"abc","base":"main","title":"Test","draft":true,
+            "commits":1,"review":"skip","bodySha256":"digest"});
+        run["publicationHash"] = json!("shown");
+        run["publicationBody"] = json!(body);
+    })
+}
+
+#[gpui_kit::test]
+fn a_description_reads_formatted_with_its_exact_text_a_click_away(cx: &mut TestAppContext) {
+    let body = "## Summary\n\nAdds `group_sum` and [docs](https://example.com/d).";
+    let service = serve(publishing(body));
+    let (view, mut cx) = open_run(cx);
+    let cx = &mut cx;
+    shown(cx, &["publication-body-doc-body"]);
+    hidden(cx, &["workflow-publication-body"]);
+    assert_eq!(
+        menu(cx, "publication-exact-note", COPY),
+        "The exact text is what gets published."
+    );
+    // Copying the formatted view gives the text that is published.
+    assert_eq!(hovered(cx, "publication-body-doc-body"), body);
+    let switch = bounds(cx, "publication-view");
+    cx.simulate_click(
+        point(switch.right() - px(12.), switch.center().y),
+        Modifiers::none(),
+    );
+    settle(cx);
+    shown(cx, &["workflow-publication-body", "publication-exact-note"]);
+    hidden(cx, &["publication-body-doc-body"]);
+    view.read_with(cx, |v, cx| {
+        assert_eq!(v.artifacts[":body"].read(cx).value().as_ref(), body);
+    });
+    assert!(sent(&service).is_empty());
+}
+
+#[gpui_kit::test]
+fn a_failed_turn_says_its_first_line_and_keeps_the_rest_for_details(cx: &mut TestAppContext) {
+    let why = "{\nThe model is overloaded\n  at send (client.ts:4)\n  at run (engine.ts:9)";
+    let service = serve(edit(gate(), |run| {
+        run["run"]["status"] = json!("paused");
+        run["reason"] = json!(why);
+        run["retryReason"] = json!("It was not JSON");
+    }));
+    let (_, mut cx) = open_run(cx);
+    let cx = &mut cx;
+    assert_eq!(
+        selected(cx, "workflow-stopped"),
+        "Stopped: The model is overloaded"
+    );
+    hidden(cx, &["workflow-stopped-full", "retry-reason-details"]);
+    // Copy takes all of it.
+    click(cx, "session-title");
+    assert_eq!(hovered(cx, "workflow-stopped"), format!("Stopped: {why}"));
+    click(cx, "workflow-stopped-details");
+    shown(cx, &["workflow-stopped-full"]);
+    click(cx, "workflow-stopped-details");
+    hidden(cx, &["workflow-stopped-full"]);
+    assert!(sent(&service).is_empty());
+}
+
+#[gpui_kit::test]
+fn a_reviewer_card_says_its_model_in_one_line_and_three_are_ticked_at_once(
+    cx: &mut TestAppContext,
+) {
+    let reviewer = |key: &str| {
+        json!({"key":key,"label":format!("Reviewer: {key}"),"focus":"Reads",
+            "model":"anthropic/claude-opus-5-5","effort":"medium"})
+    };
+    let service = serve(local_review("choose"));
+    service.borrow_mut().catalog = json!({"reviewers":[reviewer("correctness"),
+        reviewer("design"), reviewer("tests"), reviewer("speed")],
+        "exclude":[],"withheld":[]});
+    let (view, mut cx) = open_run(cx);
+    let cx = &mut cx;
+    assert_eq!(
+        menu(cx, "pr-model-correctness", COPY),
+        "claude-opus-5-5 · medium"
+    );
+    hidden(cx, &["pr-role-correctness-facts"]);
+    assert_eq!(menu(cx, "pr-general", COPY), "General three");
+    assert!(bounds(cx, "pr-general").right() <= bounds(cx, "choose-all").left());
+    click(cx, "pr-general");
+    view.read_with(cx, |v, _| {
+        let ticked: Vec<_> = v.pr.selected.iter().map(String::as_str).collect();
+        assert_eq!(ticked, ["correctness", "design", "tests"]);
+    });
+    // Narrow, all of the row stays.
+    cx.simulate_resize(size(px(420.), px(5000.)));
+    settle(cx);
+    for id in ["pr-selected-count", "pr-general", "choose-all"] {
+        assert!(bounds(cx, id).right() <= px(420.), "{id}");
+    }
+    assert!(sent(&service).is_empty());
+}
+
+/// A review at its gate whose reviewers answered, with `rows` as its comments.
+fn reviewed(rows: Value) -> Rc<RefCell<Service>> {
+    let run = edit(local_review("review"), |run| {
+        run["review"] = json!({"skipped":["sweep: nothing","defend: nothing"]});
+        run["run"]["template"]["roles"] = json!({
+            "reviewer_correctness":{"label":"Reviewer: Correctness"},
+            "reviewer_tests":{"label":"Reviewer: Tests + CI"},
+            "reviewer_design":{"label":"Reviewer: Design"}});
+    });
+    let service = serve(run);
+    let item = |role: &str, problems: &[&str], summary: Option<&str>| {
+        json!({"role":role,"section":1,"files":["a"],"missing":[],"problems":problems,
+            "summary":summary})
+    };
+    let mut s = service.borrow_mut();
+    s.rows = rows;
+    s.coverage = json!({"batches":[{"batch":1,"items":[
+        item("reviewer_correctness", &[], Some("Read `both` files.")),
+        item("reviewer_tests", &[], None),
+        item("reviewer_design", &["no answer was recorded"], None)]}],
+        "excluded":[],"unaccounted":[],"withheld":[]});
+    drop(s);
+    service
+}
+
+#[gpui_kit::test]
+fn a_review_without_comments_says_who_found_nothing(cx: &mut TestAppContext) {
+    let service = reviewed(json!([]));
+    let (_, mut cx) = open_run(cx);
+    let cx = &mut cx;
+    assert_eq!(
+        menu(cx, "pr-nothing", COPY),
+        "Correctness and Tests + CI found nothing to change."
+    );
+    // One that gave no answer is not said to have found nothing.
+    assert_eq!(
+        menu(cx, "pr-no-answer", COPY),
+        "Design did not give a complete answer: see Problems and coverage."
+    );
+    assert_eq!(menu(cx, "pr-said-name-0", COPY), "Correctness");
+    shown(cx, &["pr-summary-doc-0"]);
+    // The steps that had nothing to do are one of the run's details.
+    hidden(cx, &["pr-skipped", "pr-removed-all"]);
+    click(cx, "about-fold");
+    shown(cx, &["about-skipped"]);
+    assert!(sent(&service).is_empty());
+}
+
+#[gpui_kit::test]
+fn a_review_whose_comments_were_all_removed_says_so(cx: &mut TestAppContext) {
+    let service = reviewed(
+        json!([{"id":1,"revision":2,"state":"removed","severity":"major",
+        "title":"Gone","body":"Body","roles":[],"history":[],"placement":{}}]),
+    );
+    let (_, mut cx) = open_run(cx);
+    let cx = &mut cx;
+    assert_eq!(
+        menu(cx, "pr-removed-all", COPY),
+        "Every comment was removed."
+    );
+    hidden(cx, &["pr-nothing"]);
+    assert!(sent(&service).is_empty());
+}
+
+#[gpui_kit::test]
+fn a_review_no_reviewer_ran_on_says_nothing_of_its_own(cx: &mut TestAppContext) {
+    let service = reviewed(json!([]));
+    service.borrow_mut().coverage =
+        json!({"batches":[],"excluded":[],"unaccounted":[],"withheld":[]});
+    let (_, mut cx) = open_run(cx);
+    let cx = &mut cx;
+    hidden(cx, &["pr-nothing", "pr-removed-all", "pr-no-answer"]);
+    assert!(sent(&service).is_empty());
+}

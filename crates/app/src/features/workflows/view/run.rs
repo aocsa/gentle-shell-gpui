@@ -1,6 +1,7 @@
 use super::*;
 use crate::shared::copy;
 use gentle_core::workflows::name_runs;
+use gentle_core::workflows::read::first_line;
 use gentle_core::workflows::{field, list, step_words};
 use std::cell::OnceCell;
 use std::rc::Rc;
@@ -187,11 +188,11 @@ impl WorkflowsView {
                         line("session-progress-note", literal(progress)).text_color(ui::muted())
                     }),
             )
-            .children(s.retry_reason.as_deref().map(|why| {
-                let why = literal(why);
-                let said = copy::text("retry-reason-text", why.clone());
-                copy::hover("retry-reason", div().child(said), copy::of(why), cx)
-            }));
+            .children(
+                s.retry_reason
+                    .as_deref()
+                    .map(|why| self.failed("retry-reason", None, why, cx)),
+            );
         let runs = self.page.as_ref().map_or(&[][..], |p| &p.runs);
         for (i, what) in list(&s.waiting)
             .iter()
@@ -222,15 +223,8 @@ impl WorkflowsView {
                     copy::hover("posted-reason", block, copy::of(reason), cx)
                 }));
         } else if let Some(reason) = s.reason.as_ref().filter(|_| !drives_itself(s)) {
-            let said = format!("{}: {}", text(cx, "workflows.stopped"), literal(reason));
-            now = now.child(copy::hover(
-                "workflow-stopped",
-                div()
-                    .debug_selector(|| "workflow-stopped".into())
-                    .child(copy::text("stopped", said.clone())),
-                copy::of(said),
-                cx,
-            ));
+            let stopped = Some(text(cx, "workflows.stopped"));
+            now = now.child(self.failed("workflow-stopped", stopped, reason, cx));
         }
         // A session also names failed reviewers: their step is folded away.
         if s.run.status == "waiting_approval" && (session || !s.reviewing()) && !drives_itself(s) {
@@ -286,6 +280,57 @@ impl WorkflowsView {
             now = now.child(self.optimization_card(s, cx));
         }
         now
+    }
+
+    /// A failure told by its first meaningful line; all of it is behind
+    /// "Details", and is what Copy takes. `id` names its place.
+    fn failed(
+        &self,
+        id: &'static str,
+        label: Option<String>,
+        reason: &str,
+        cx: &Context<Self>,
+    ) -> Div {
+        let whole = literal(reason);
+        let (first, more) = first_line(&whole);
+        let labelled = |said: String| match &label {
+            Some(label) => format!("{label}: {said}"),
+            None => said,
+        };
+        let written = copy::of(labelled(whole.clone()));
+        let words = copy::text(format!("{id}-text"), labelled(first)).copies(written.clone());
+        let line = div().debug_selector(move || id.into()).child(words);
+        let block = v_flex()
+            .gap_1()
+            .min_w_0()
+            .child(copy::hover(id, line, written, cx));
+        if !more {
+            return block;
+        }
+        let open = self.failures.contains(id);
+        let toggle = ActionButton::new(SharedString::from(format!("{id}-details")))
+            .copyable()
+            .small()
+            .ghost()
+            .debug_selector(move || format!("{id}-details"))
+            .label(text(
+                cx,
+                match open {
+                    true => "workflows.session.hide",
+                    false => "workflows.details",
+                },
+            ))
+            .on_click(cx.listener(move |view, _, _, cx| {
+                if !view.failures.remove(id) {
+                    view.failures.insert(id);
+                }
+                cx.notify();
+            }));
+        block.child(h_flex().child(toggle)).when(open, |block| {
+            let words = copy::text(format!("{id}-full-text"), whole);
+            let well = ui::well_box().p_2().min_w_0().child(words);
+            block.child(well.debug_selector(move || format!("{id}-full")))
+        })
     }
 
     /// What the steps produced.

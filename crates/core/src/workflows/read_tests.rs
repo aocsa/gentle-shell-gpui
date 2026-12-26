@@ -198,3 +198,27 @@ fn only_reports_that_say_something_are_read() {
     assert_eq!(s.reports(), [("a", "Did it.")]);
     assert!(run(|_| {}).reports().is_empty());
 }
+
+#[test]
+fn a_failure_is_told_by_its_first_meaningful_line() {
+    for (written, line, more) in [
+        ("The disk is full", "The disk is full", false),
+        ("  The disk is full\n", "The disk is full", false),
+        ("\n{\n  \"error\": \"full\"\n}", "\"error\": \"full\"", true),
+        ("Overloaded\n at send", "Overloaded", true),
+        ("---", "---", false),
+        ("", "", false),
+    ] {
+        assert_eq!(first_line(written), (line.to_owned(), more), "{written:?}");
+    }
+    let (line, more) = first_line(&"é".repeat(500));
+    assert_eq!((line.chars().count(), more), (201, true));
+    assert!(line.ends_with('…'));
+}
+
+#[test]
+fn a_model_is_named_without_its_provider() {
+    assert_eq!(model_name("anthropic/claude-opus-5-5"), "claude-opus-5-5");
+    assert_eq!(model_name("open/meta/llama"), "meta/llama");
+    assert_eq!(model_name("claude-opus-5-5"), "claude-opus-5-5");
+}

@@ -323,11 +323,11 @@ fn reviewers_and_files_are_ticked_and_launched_as_before(cx: &mut TestAppContext
         cx,
         &[
             "review.launch-disabled",
-            "pr-role-tests-facts",
+            "pr-model-tests",
             "pr-role-docs-card",
         ],
     );
-    hidden(cx, &["pr-role-docs-facts"]);
+    hidden(cx, &["pr-model-docs", "pr-role-tests-facts"]);
     // The proposed file starts left out, the other in.
     assert!(!ticked(cx, "pr-file-0"));
     assert!(ticked(cx, "pr-file-1"));

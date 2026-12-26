@@ -125,6 +125,16 @@ impl WorkflowsView {
                 common.into_iter().collect(),
             );
         }
+        let skipped = list(&s.review["skipped"]).len();
+        if skipped > 0 {
+            let key = if skipped == 1 {
+                "workflows.prSkippedOne"
+            } else {
+                "workflows.prSkipped"
+            };
+            let said = text(cx, key).replace("{n}", &skipped.to_string());
+            fact("about-skipped", "workflows.read.followUp", vec![said]);
+        }
         let workflow = self.workflow_name(s, cx);
         let workflow = match s.run.template.version.as_u64() {
             Some(n) => fill(

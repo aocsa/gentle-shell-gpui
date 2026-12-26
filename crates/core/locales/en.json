@@ -5502,5 +5502,14 @@
   "workflows.read.copiedFrom": "copied from {path}",
   "workflows.read.mode": "mode {mode}",
   "workflows.read.showFile": "Show this file's changes",
-  "workflows.read.hideFile": "Hide this file's changes"
+  "workflows.read.hideFile": "Hide this file's changes",
+  "workflows.read.formatted": "Formatted",
+  "workflows.read.exactText": "Exact text",
+  "workflows.read.exactNote": "The exact text is what gets published.",
+  "workflows.read.bodyView": "Description view",
+  "workflows.read.generalThree": "General three",
+  "workflows.read.foundNothing": "{names} found nothing to change.",
+  "workflows.read.noAnswer": "{names} did not give a complete answer: see Problems and coverage.",
+  "workflows.read.allRemoved": "Every comment was removed.",
+  "workflows.read.followUp": "Follow-up steps"
 }

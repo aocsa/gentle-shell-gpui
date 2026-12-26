@@ -159,6 +159,26 @@ pub fn is_litter(path: &str) -> bool {
     path.ends_with(".pyc") || path.split(['/', '\\']).any(|part| FOLDERS.contains(&part))
 }
 
+/// The most of a failure's line that shows before its details are asked for.
+const FAILURE: usize = 200;
+
+/// A failure's first line that says something, and whether there is more.
+pub fn first_line(text: &str) -> (String, bool) {
+    let whole = text.trim();
+    let mut lines = whole.lines().map(str::trim);
+    let said = |line: &&str| line.chars().any(char::is_alphanumeric);
+    let first = lines.find(said).unwrap_or(whole);
+    match first.char_indices().nth(FAILURE) {
+        Some((at, _)) => (format!("{}…", &first[..at]), true),
+        None => (first.to_owned(), first != whole),
+    }
+}
+
+/// A model without its provider's name in front.
+pub fn model_name(model: &str) -> &str {
+    model.split_once('/').map_or(model, |(_, name)| name)
+}
+
 /// Whether a folder is one of the engine's copies of a pull request, named
 /// `pr-<id>`, which tells a person nothing.
 pub fn is_pr_store(folder: &str) -> bool {

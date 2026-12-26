@@ -1,3 +1,4 @@
+use super::super::session::Look;
 use super::*;
 use crate::shared::copy;
 use gentle_core::workflows::Read;
@@ -93,6 +94,33 @@ fn written(s: &Snapshot, session: bool, cx: &App) -> BTreeMap<String, String> {
 }
 
 impl WorkflowsView {
+    /// Formatted to read, or the exact text that is published.
+    fn body_switch(&self, cx: &Context<Self>) -> Div {
+        let labels = [
+            text(cx, "workflows.read.formatted"),
+            text(cx, "workflows.read.exactText"),
+        ];
+        let view = cx.entity().downgrade();
+        let switch = ui::segmented_keys(
+            "publication-view-choice",
+            text(cx, "workflows.read.bodyView"),
+            &labels,
+            Some(usize::from(self.exact_body)),
+            move |chosen, _, cx| {
+                let exact = *chosen == 1;
+                _ = view.update(cx, |view, cx| {
+                    view.exact_body = exact;
+                    cx.notify();
+                });
+            },
+        );
+        h_flex().child(
+            div()
+                .debug_selector(|| "publication-view".into())
+                .child(switch),
+        )
+    }
+
     pub(super) fn publication(&self, card: Div, s: &Snapshot, cx: &Context<Self>) -> Div {
         let Some(p) = &s.publication else {
             return card;
@@ -158,16 +186,37 @@ impl WorkflowsView {
             ))
             .child(said("publication-title", literal(&p.title)));
         if let Some(body) = self.artifacts.get(":body") {
-            gate = gate
-                .child(copy::label(
-                    "publication-body-label",
-                    text(cx, "workflows.body"),
-                ))
-                .child(
-                    self.area("publication-body", body, cx)
-                        .debug_selector(|| "workflow-publication-body".into())
-                        .max_h(rems(18.)),
-                );
+            gate = gate.child(copy::label(
+                "publication-body-label",
+                text(cx, "workflows.body"),
+            ));
+            let exact = self
+                .area("publication-body", body, cx)
+                .debug_selector(|| "workflow-publication-body".into())
+                .max_h(rems(18.));
+            let written = body.read(cx).value();
+            let formatted = self.reader().and_then(|reader| {
+                let place = ("publication-body", "body".to_owned());
+                reader.show(place, "body.md", &written, Look::Prose, cx)
+            });
+            gate = match formatted {
+                Some(document) => gate
+                    .child(self.body_switch(cx))
+                    .child(
+                        line(
+                            "publication-exact-note",
+                            text(cx, "workflows.read.exactNote"),
+                        )
+                        .text_xs()
+                        .text_color(ui::muted()),
+                    )
+                    .child(match self.exact_body {
+                        true => exact.into_any_element(),
+                        false => document,
+                    }),
+                // Where nothing formats it, the exact text is all there is.
+                None => gate.child(exact),
+            };
         }
         gate = gate.child(
             div()

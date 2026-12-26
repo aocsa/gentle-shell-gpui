@@ -1,5 +1,9 @@
 use super::super::session::{Choice, choice_card, choose_all, dragged};
 use super::*;
+use gentle_core::workflows::read::model_name;
+
+/// The general reviewers, by the service's keys.
+const GENERAL: [&str; 3] = ["correctness", "design", "tests"];
 
 impl Review {
     /// Pull requests withhold possible secrets; a Local review also withholds
@@ -487,9 +491,29 @@ impl WorkflowsView {
             1 => "workflows.session.oneSelected",
             _ => "workflows.session.manySelected",
         };
+        // The three that look at everything, where the service offers them.
+        let general = GENERAL
+            .iter()
+            .all(|general| keys.iter().any(|key| key == general))
+            .then(|| {
+                ui::tab_stop(ActionButton::new("pr-general").copyable())
+                    .small()
+                    .ghost()
+                    .debug_selector(|| "pr-general".into())
+                    .label(text(cx, "workflows.read.generalThree"))
+                    .on_click(cx.listener(|view, event: &ClickEvent, _, cx| {
+                        if event.click_count() <= 1 && view.may_choose() {
+                            let ticked = GENERAL.into_iter().map(str::to_owned);
+                            view.pr.selected.extend(ticked);
+                            view.pr.plan(cx);
+                            cx.notify();
+                        }
+                    }))
+            });
         let mut d = v_flex().gap_3().min_w_0().child(
             h_flex()
                 .debug_selector(|| "pr-head".into())
+                .flex_wrap()
                 .gap_3()
                 .child(
                     div().flex_1().min_w_0().child(
@@ -502,6 +526,7 @@ impl WorkflowsView {
                             )),
                     ),
                 )
+                .children(general)
                 .children(every),
         );
         for reviewer in reviewers {
@@ -560,20 +585,49 @@ impl WorkflowsView {
             selected,
         );
         let focus = field(r, "focus");
-        choice.what = (!focus.is_empty()).then(|| {
+        let mut what = vec![];
+        if !focus.is_empty() {
             choice.written.push(literal(focus));
             let said = copy::text(format!("pr-focus-{k}"), literal(focus)).pressed();
-            said.into_any_element()
-        });
+            what.push(div().child(said));
+        }
         if selected {
             choice
                 .extra
                 .push(review.configured(k, cx).into_any_element());
         } else {
             // Once ticked, its fields show these.
-            choice.fact(text(cx, "workflows.session.model"), field(r, "model"));
-            choice.fact(text(cx, "workflows.effort"), field(r, "effort"));
+            let facts = [
+                ("workflows.session.model", "model"),
+                ("workflows.effort", "effort"),
+            ];
+            let mut said = vec![];
+            for (label, name) in facts {
+                let value = field(r, name);
+                if value.trim().is_empty() {
+                    continue;
+                }
+                let label = text(cx, label);
+                choice.written.push(format!("{label}: {}", literal(value)));
+                said.push(literal(if name == "model" {
+                    model_name(value)
+                } else {
+                    value
+                }));
+            }
+            if !said.is_empty() {
+                let selector = format!("pr-model-{k}");
+                let inside = selector.clone();
+                let words = copy::text(selector, said.join(" · ")).pressed();
+                let line = div()
+                    .debug_selector(move || inside)
+                    .text_xs()
+                    .text_color(ui::muted());
+                what.push(line.child(words));
+            }
         }
+        choice.what =
+            (!what.is_empty()).then(|| v_flex().min_w_0().children(what).into_any_element());
         choice_card(
             choice,
             move |view, _, cx| {

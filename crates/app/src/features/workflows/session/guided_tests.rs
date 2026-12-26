@@ -40,6 +40,8 @@ struct Service {
     rows: Value,
     /// Its reviewers, and its changed files as the service pages them.
     catalog: Value,
+    /// What `review.coverage` answers.
+    coverage: Value,
     context: String,
     /// Takes fix rounds.
     fixes: bool,
@@ -58,6 +60,7 @@ fn serve(run: Value) -> Rc<RefCell<Service>> {
             "title":"Subtracts","body":"Body","roles":[],"history":[],"placement":{}}]),
         catalog: json!({"reviewers":[{"key":"tests","label":"Reviewer: Tests",
             "focus":"Tests"}],"exclude":[],"withheld":[]}),
+        coverage: json!({"items":[],"unaccounted":[],"withheld":[]}),
         context: "{\"files\":[]}".into(),
         fixes: false,
         reviews: false,
@@ -107,7 +110,7 @@ fn serve(run: Value) -> Rc<RefCell<Service>> {
                     .map_or_else(|| json!({"records":[],"next":null}), |page| json!(page))
             }
             "comments.list" => s.rows.clone(),
-            "review.coverage" => json!({"items":[],"unaccounted":[],"withheld":[]}),
+            "review.coverage" => s.coverage.clone(),
             "review.catalog" => s.catalog.clone(),
             "review.preview" => json!({"turns":1,"maxFollowing":2,"sections":[]}),
             "runs.context" => json!({"text":s.context,"next":null}),

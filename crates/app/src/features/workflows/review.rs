@@ -435,7 +435,8 @@ impl WorkflowsView {
         }
         d = d.children(self.pr.gaps(s, cx));
         let skipped = list(&s.review["skipped"]).len();
-        if skipped > 0 {
+        // A session keeps this with the run's details.
+        if skipped > 0 && self.session.is_none() {
             let key = if skipped == 1 {
                 "workflows.prSkippedOne"
             } else {

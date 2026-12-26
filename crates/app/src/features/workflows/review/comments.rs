@@ -375,6 +375,75 @@ impl Review {
         Some(block)
     }
 
+    /// What a review with no comment left came to: every one removed, or what
+    /// the reviewers that ran found. `None` before any reviewer ran.
+    fn outcome(&self, s: &Snapshot, reader: Option<&Reader>, cx: &Cx) -> Option<Div> {
+        if self.key.0 != s.id || !self.rows.is_array() {
+            return None;
+        }
+        if !comments(&self.rows, true).is_empty() {
+            let said = text(cx, "workflows.read.allRemoved");
+            return Some(view::line("pr-removed-all", said));
+        }
+        // Older services report the latest batch alone.
+        let items: Vec<&Value> = match self.coverage["batches"].as_array() {
+            Some(batches) => batches.iter().flat_map(|b| list(&b["items"])).collect(),
+            None => list(&self.coverage["items"]).iter().collect(),
+        };
+        let mut roles: Vec<&str> = vec![];
+        for item in &items {
+            if !roles.contains(&field(item, "role")) {
+                roles.push(field(item, "role"));
+            }
+        }
+        if roles.is_empty() {
+            return None;
+        }
+        // One that gave no complete answer is not said to have found nothing.
+        let answered = |role: &&str| {
+            let mut its = items.iter().filter(|item| field(item, "role") == *role);
+            its.all(|item| list(&item["problems"]).is_empty())
+        };
+        let (clean, unanswered): (Vec<&str>, Vec<&str>) = roles.into_iter().partition(answered);
+        let named = |roles: &[&str], key: &'static str| {
+            let mut names: Vec<_> = roles
+                .iter()
+                .map(|role| role_label(&s.run.template.roles, role))
+                .collect();
+            let last = names.pop()?;
+            let names = match names.is_empty() {
+                true => last,
+                false => text(cx, "workflows.session.listAnd")
+                    .replace("{list}", &names.join(", "))
+                    .replace("{last}", &last),
+            };
+            Some(text(cx, key).replace("{names}", &names))
+        };
+        let mut block = v_flex().gap_2().min_w_0();
+        if let Some(said) = named(&clean, "workflows.read.foundNothing") {
+            block = block.child(view::line("pr-nothing", said).font_weight(FontWeight::SEMIBOLD));
+        }
+        if let Some(said) = named(&unanswered, "workflows.read.noAnswer") {
+            block = block.child(view::line("pr-no-answer", said).text_color(ui::warning()));
+        }
+        // What each one said of what it read.
+        let summaries = items.iter().filter_map(|item| {
+            let summary = field(item, "summary");
+            (!summary.trim().is_empty()).then(|| (field(item, "role"), summary))
+        });
+        for (n, (role, summary)) in summaries.enumerate() {
+            let name = role_label(&s.run.template.roles, role);
+            let name = view::line(format!("pr-said-name-{n}"), name).text_color(ui::muted());
+            let place = ("pr-summary", n.to_string());
+            let document = reader.and_then(|r| r.show(place, "", summary, Look::Prose, cx));
+            let said = document.unwrap_or_else(|| {
+                view::line(format!("pr-summary-{n}"), literal(summary)).into_any_element()
+            });
+            block = block.child(v_flex().min_w_0().child(name).child(said));
+        }
+        Some(block)
+    }
+
     pub(super) fn comments(&self, s: &Snapshot, reader: Option<&Reader>, cx: &Cx) -> Div {
         let editable = s.gate("review") && self.editing.is_none();
         let mut row = h_flex().gap_2().flex_wrap();
@@ -447,6 +516,9 @@ impl Review {
                         .disabled(page + 1 >= pages),
                     ),
             );
+        }
+        if self.filter == 0 && all.is_empty() {
+            d = d.children(self.outcome(s, reader, cx));
         }
         // Ordered by severity, so each card names its own file.
         for c in all.into_iter().skip(page * PAGE).take(PAGE) {
