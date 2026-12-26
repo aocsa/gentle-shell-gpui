@@ -17,6 +17,20 @@ pub(in crate::features::workflows) struct Fact {
     pub lines: Vec<String>,
 }
 
+/// The conversation's copy control: an icon, and it says it copied.
+pub(super) fn copy_button(id: &'static str, label: String, copied: String) -> ActionButton {
+    ui::tab_stop(ActionButton::new(id))
+        .small()
+        .ghost()
+        .icon(Icon::new(IconName::Copy))
+        .debug_selector(move || id.into())
+        .label(label)
+        .on_click(move |_, window, cx| {
+            cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()));
+            window.push_notification(Notification::success(text(cx, "session.view.copied")), cx);
+        })
+}
+
 impl WorkflowsView {
     pub(in crate::features::workflows) fn about(
         &self,
@@ -173,19 +187,8 @@ impl WorkflowsView {
                     )
             })
             .collect();
-        // The conversation's copy control: an icon, and it says it copied.
-        let copy = ui::tab_stop(ActionButton::new("about-copy"))
-            .small()
-            .ghost()
-            .icon(Icon::new(IconName::Copy))
-            .debug_selector(|| "about-copy".into())
-            .label(text(cx, "workflows.session.aboutCopy"))
-            .on_click(move |_, window, cx| {
-                cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()));
-                window
-                    .push_notification(Notification::success(text(cx, "session.view.copied")), cx);
-            });
-        blocks.push(div().child(copy));
+        let label = text(cx, "workflows.session.aboutCopy");
+        blocks.push(div().child(copy_button("about-copy", label, copied)));
         blocks
     }
 }

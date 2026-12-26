@@ -328,6 +328,17 @@ impl WorkflowsView {
         }
     }
 
+    /// The outputs that lead the current step, or else the ones no step made.
+    pub(super) fn leading_outputs(&self, s: &Snapshot, events: &[Event]) -> Vec<String> {
+        let layout = self.layout(s, events);
+        let names = if layout.current.is_empty() {
+            layout.rest
+        } else {
+            layout.current
+        };
+        names.into_iter().map(str::to_owned).collect()
+    }
+
     /// Where the output named `name` is drawn, if it is.
     pub(in crate::features::workflows) fn output_target(
         &self,

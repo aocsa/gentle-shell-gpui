@@ -8,6 +8,8 @@ use std::{cell::RefCell, rc::Rc, time::Duration};
 
 #[path = "reading_tests.rs"]
 mod reading;
+#[path = "side_tests.rs"]
+mod side;
 
 const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
 

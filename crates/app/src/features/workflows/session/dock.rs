@@ -41,7 +41,7 @@ const DECISIONS: [&str; 14] = [
 ];
 
 /// The gate on screen: a note opened for another one stays closed.
-fn gate(s: &Snapshot) -> String {
+pub(super) fn gate(s: &Snapshot) -> String {
     [
         s.id.as_str(),
         s.run.node.as_str(),
@@ -112,26 +112,31 @@ impl WorkflowsView {
             .label(text(cx, label))
             .disabled(self.sending || self.failure.is_some() || self.poll_error.is_some())
             .on_click(cx.listener(move |view, _, window, cx| {
-                let field = view
-                    .implementation
-                    .comment
-                    .as_ref()
-                    .filter(|_| view.shows(|s| !s.implementation.is_null()))
-                    .or(view
-                        .optimization
-                        .comment
-                        .as_ref()
-                        .filter(|_| view.shows(|s| !s.optimization.is_null())))
-                    .or(view.planning.fields.first().map(|(field, _)| field))
-                    .cloned();
-                if let Some(session) = &mut view.session {
-                    session.noting = Some(shown.clone());
-                }
-                if let Some(field) = field {
-                    field.focus_handle(cx).focus(window, cx);
-                }
-                cx.notify();
+                view.open_note(shown.clone(), window, cx);
             }))
+    }
+
+    /// Open the note of the gate `shown` and focus its field.
+    pub(super) fn open_note(&mut self, shown: String, window: &mut Window, cx: &mut Context<Self>) {
+        let field = self
+            .implementation
+            .comment
+            .as_ref()
+            .filter(|_| self.shows(|s| !s.implementation.is_null()))
+            .or(self
+                .optimization
+                .comment
+                .as_ref()
+                .filter(|_| self.shows(|s| !s.optimization.is_null())))
+            .or(self.planning.fields.first().map(|(field, _)| field))
+            .cloned();
+        if let Some(session) = &mut self.session {
+            session.noting = Some(shown);
+        }
+        if let Some(field) = field {
+            field.focus_handle(cx).focus(window, cx);
+        }
+        cx.notify();
     }
 
     fn shows(&self, what: impl Fn(&Snapshot) -> bool) -> bool {
@@ -460,6 +465,8 @@ impl WorkflowsView {
             .gap_2()
             .text_sm()
             .text_color(ui::fg())
+            // A side question's answer is read above the decision.
+            .children(self.side_card(s, events, cx))
             .child(
                 div()
                     .debug_selector(|| "session-ask".into())
@@ -497,10 +504,17 @@ impl WorkflowsView {
                 )
             })
             .child(actions.child(row).children(estimate));
-        // The side-question line (S9b) goes here, under the decision. It must
-        // never feed the decision above it.
+        // The side-question line, under the decision, which it never feeds.
+        let card = card.children(self.side_line(cx));
         // The gap keeps the scrolling thread off the dock.
-        div().flex_none().min_w_0().px_4().pt_2().pb_3().child(card)
+        div()
+            .flex_none()
+            .min_w_0()
+            .px_4()
+            .pt_2()
+            .pb_3()
+            .on_key_down(cx.listener(Self::side_key))
+            .child(card)
     }
 
     /// "Confirm 2 topics", by the ticked ones.

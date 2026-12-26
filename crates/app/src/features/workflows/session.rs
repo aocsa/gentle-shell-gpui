@@ -7,6 +7,7 @@ mod dock;
 mod document;
 mod header;
 mod option;
+mod side;
 mod thread;
 use crate::features::workspaces::root_key;
 use crate::platform::workflows::call;
@@ -84,6 +85,8 @@ pub(super) struct Session {
     reader: document::Reader,
     /// The gate whose note field is open in the dock.
     noting: Option<String>,
+    /// "Ask on the side": apart from everything that decides.
+    side: side::Side,
 }
 
 impl Session {
@@ -134,6 +137,7 @@ impl WorkflowsView {
             thread: Default::default(),
             reader: Default::default(),
             noting: None,
+            side: Default::default(),
         });
         view
     }
@@ -146,6 +150,7 @@ impl WorkflowsView {
                 session.thread = Default::default();
                 session.reader = Default::default();
                 session.noting = None;
+                session.side = Default::default();
             }
             // The saved title named the run it was bound to before.
             self.set_saved_title(None);
@@ -205,6 +210,7 @@ impl WorkflowsView {
 
     pub(super) fn render_session(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         self.prepare_launchers(window, cx);
+        self.prepare_side(window, cx);
         let reveal_now = self.prepare_detail(window, cx);
         // A run that newly waits, stops or ends shows its current step.
         if reveal_now == Some(true)
@@ -219,7 +225,8 @@ impl WorkflowsView {
             move |bounds, window, cx| {
                 _ = weak.update(cx, |view, cx| {
                     if let Some(session) = &mut view.session
-                        && session.width != Some(bounds.size.width)
+                        && (session.side.fit(bounds.size.height, window.rem_size())
+                            | (session.width != Some(bounds.size.width)))
                     {
                         session.width = Some(bounds.size.width);
                         cx.notify();

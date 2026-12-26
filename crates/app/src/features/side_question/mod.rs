@@ -3,15 +3,15 @@
 //! extensions or project files. It takes plain strings and returns plain
 //! text: nothing here can reach a workflow, so an answer never approves,
 //! rejects or submits anything.
-// The decision dock that asks is not wired yet; remove with that change.
-#![allow(dead_code)]
 
 use std::ffi::{OsStr, OsString};
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use gentle_core::side_question;
+use gpui_kit::{App, Task};
 use pi_rpc::OneShot;
 
 /// How long an answer may take: a model reply on a slow connection.
@@ -114,6 +114,85 @@ pub fn ask(
         timeout: TIMEOUT,
     };
     host.ask(context, question, model, cancel)
+}
+
+/// [`available`], off the UI thread.
+pub fn checked(cx: &App) -> Task<bool> {
+    let check = async { available() };
+    #[cfg(test)]
+    let check = fake::available_instead(check);
+    cx.background_executor().spawn(check)
+}
+
+/// [`ask`] with the home's default model, off the UI thread.
+pub fn start(
+    context: String,
+    question: String,
+    cancel: Arc<AtomicBool>,
+    cx: &App,
+) -> Task<Result<String, Error>> {
+    #[cfg(test)]
+    let (shown, asked, stop) = (context.clone(), question.clone(), cancel.clone());
+    let run = async move { ask(&context, &question, None, &cancel) };
+    #[cfg(test)]
+    let run = fake::instead(run, shown, asked, stop);
+    cx.background_executor().spawn(run)
+}
+
+/// The engine of the app's own tests: nothing runs, and each question waits
+/// for the test to answer it.
+#[cfg(test)]
+pub mod fake {
+    use super::*;
+    use std::cell::{Cell, RefCell};
+
+    pub struct Asked {
+        pub context: String,
+        pub question: String,
+        pub cancel: Arc<AtomicBool>,
+        pub reply: async_channel::Sender<Result<String, Error>>,
+    }
+
+    thread_local! {
+        static ASKED: RefCell<Vec<Asked>> = const { RefCell::new(Vec::new()) };
+        static UNAVAILABLE: Cell<bool> = const { Cell::new(false) };
+    }
+
+    /// Forget what was asked, and say whether this computer can ask.
+    pub fn reset(available: bool) {
+        ASKED.take();
+        UNAVAILABLE.set(!available);
+    }
+
+    /// The questions asked since the last call.
+    pub fn take() -> Vec<Asked> {
+        ASKED.take()
+    }
+
+    pub(super) fn available_instead(
+        _real: impl Future<Output = bool>,
+    ) -> impl Future<Output = bool> {
+        let available = !UNAVAILABLE.get();
+        async move { available }
+    }
+
+    pub(super) fn instead(
+        _real: impl Future<Output = Result<String, Error>>,
+        context: String,
+        question: String,
+        cancel: Arc<AtomicBool>,
+    ) -> impl Future<Output = Result<String, Error>> {
+        let (reply, answer) = async_channel::bounded(1);
+        ASKED.with_borrow_mut(|asked| {
+            asked.push(Asked {
+                context,
+                question,
+                cancel,
+                reply,
+            })
+        });
+        async move { answer.recv().await.unwrap_or(Err(Error::Cancelled)) }
+    }
 }
 
 fn cli() -> Option<Cli> {
