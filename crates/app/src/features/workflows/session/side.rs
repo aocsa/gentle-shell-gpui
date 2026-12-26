@@ -7,7 +7,7 @@ use super::about::copy_button;
 use super::dock::gate;
 use super::*;
 use crate::features::side_question::{self, Error as AskError};
-use crate::shared::{button::ActionButton, language::text, ui};
+use crate::shared::{button::ActionButton, copy, language::text, ui};
 use gentle_core::workflows::{field, list, literal, review::comments, sidebar::Mark};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{Input, InputState, TextareaState};
@@ -490,7 +490,7 @@ impl WorkflowsView {
         let exchange = side.kept.get(at)?;
         let n = exchange.n;
         let small = |id: &'static str| {
-            ui::tab_stop(ActionButton::new(id))
+            ui::tab_stop(ActionButton::new(id).copyable())
                 .small()
                 .ghost()
                 .debug_selector(move || id.into())
@@ -509,7 +509,7 @@ impl WorkflowsView {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .child(ui::section_label(text(cx, "sideQuestion.title"))),
+                    .child(copy::label("side-title", text(cx, "sideQuestion.title"))),
             )
             .children((kept > 1).then(|| {
                 h_flex()
@@ -526,7 +526,7 @@ impl WorkflowsView {
                             .debug_selector(move || format!("side-exchange-{n}"))
                             .text_xs()
                             .text_color(ui::muted())
-                            .child(format!("{}/{kept}", at + 1)),
+                            .child(copy::text("side-count", format!("{}/{kept}", at + 1))),
                     )
                     .child(turn(
                         "side-next",
@@ -547,17 +547,17 @@ impl WorkflowsView {
                 .min_w_0()
                 .text_xs()
                 .text_color(ui::warning())
-                .child(fill(cx, "sideQuestion.about", &step))
+                .child(copy::text(
+                    "side-about",
+                    fill(cx, "sideQuestion.about", &step),
+                ))
         });
         let body = match &exchange.answer {
-            Ok(answer) => self
-                .reader()
-                .and_then(|r| r.show(("side", n.to_string()), "", answer, Look::Prose, cx))
-                .unwrap_or_else(|| literal(answer).into_any_element()),
+            Ok(answer) => self.prose_or("side", n, answer, cx),
             Err(why) => {
                 let detail = literal(why.detail().unwrap_or_default());
                 let said = text(cx, AskError::key(why)).replace("{detail}", &detail);
-                ui::notice_card(NoticeLevel::Error, said.trim_end())
+                copy::notice("side-error", NoticeLevel::Error, said.trim_end(), cx)
                     .debug_selector(|| "side-error".into())
                     .into_any_element()
             }
@@ -597,7 +597,11 @@ impl WorkflowsView {
                         .max_h(rems(asked))
                         .overflow_y_scroll()
                         .text_color(ui::muted())
-                        .child(literal(&exchange.question)),
+                        .child({
+                            let asked = literal(&exchange.question);
+                            let words = copy::text("side-asked", asked.clone());
+                            copy::hover("side-asked-block", div().child(words), copy::of(asked), cx)
+                        }),
                 )
                 .children(elsewhere)
                 .child(
@@ -636,7 +640,10 @@ impl WorkflowsView {
                     .min_w_0()
                     .text_xs()
                     .text_color(ui::muted())
-                    .child(text(cx, AskError::key(&AskError::Unavailable))),
+                    .child(copy::text(
+                        "side-unavailable",
+                        text(cx, AskError::key(&AskError::Unavailable)),
+                    )),
             );
         }
         let input = side.field.as_ref()?;
@@ -657,7 +664,7 @@ impl WorkflowsView {
                     .min_w_0()
                     .child(Input::new(input).appearance(false).small()),
             );
-        let ask = ui::tab_stop(ActionButton::new("side-ask"))
+        let ask = ui::tab_stop(ActionButton::new("side-ask").copyable())
             .small()
             .debug_selector(|| "side-ask".into())
             .label(text(cx, "sideQuestion.ask"))
@@ -666,7 +673,7 @@ impl WorkflowsView {
             .disabled(empty || asking)
             .on_click(cx.listener(|view, _, window, cx| view.ask_aside(window, cx)));
         let stop = asking.then(|| {
-            ui::tab_stop(ActionButton::new("side-stop"))
+            ui::tab_stop(ActionButton::new("side-stop").copyable())
                 .small()
                 .debug_selector(|| "side-stop".into())
                 .label(text(cx, "sideQuestion.stop"))
@@ -680,7 +687,7 @@ impl WorkflowsView {
         let kept = side.kept.len();
         let earlier = (side.shown.is_none() && kept > 0).then(|| {
             let n = [("{n}", kept.to_string())];
-            ui::tab_stop(ActionButton::new("side-earlier"))
+            ui::tab_stop(ActionButton::new("side-earlier").copyable())
                 .small()
                 .ghost()
                 .debug_selector(|| "side-earlier".into())
@@ -694,7 +701,7 @@ impl WorkflowsView {
                 .min_w_0()
                 .text_xs()
                 .text_color(ui::muted())
-                .child(help)
+                .child(copy::text("side-help", help))
         });
         let line = h_flex()
             .flex_wrap()

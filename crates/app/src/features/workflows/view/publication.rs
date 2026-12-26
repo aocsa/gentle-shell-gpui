@@ -1,4 +1,5 @@
 use super::*;
+use crate::shared::copy;
 use gentle_core::workflows::Read;
 use gentle_core::workflows::document::holds_nothing;
 use std::collections::BTreeMap;
@@ -112,6 +113,21 @@ impl WorkflowsView {
                 "workflows.skipped"
             },
         );
+        let target = format!("{}/{} · {}", p.host, p.repo, p.remote);
+        let commits = text(cx, "workflows.commits");
+        let route = format!("{} → {} · {commits}: {}", p.branch, p.base, p.commits);
+        let hash = literal(s.publication_hash.as_deref().unwrap_or_default());
+        let digest = literal(&p.body_sha256);
+        let body_label = text(cx, "workflows.bodyHash");
+        let label = text(cx, "workflows.hash");
+        let hashes = format!("{body_label}: {digest} · {label}: {hash}");
+        let kind = format!("{mode} · {review}");
+        // Copy all takes what is published, its commit and hashes whole.
+        let whole = [&target, &route, &p.head, &kind, &p.title, &hashes]
+            .map(|line| literal(line))
+            .join("\n");
+        let whole = copy::of(whole);
+        let said = |id: &'static str, shown: String| copy::text(id, shown).all(Some(whole.clone()));
         let mut gate = ui::card()
             .debug_selector(|| "workflow-publication".into())
             .p_3()
@@ -121,65 +137,62 @@ impl WorkflowsView {
                 gate.child(
                     div()
                         .text_color(ui::warning())
-                        .child(text(cx, "workflows.warning")),
+                        .child(said("publication-warning", text(cx, "workflows.warning"))),
                 )
             })
-            .child(literal(&format!("{}/{} · {}", p.host, p.repo, p.remote)))
-            .child(format!(
-                "{} → {} · {}: {}",
-                literal(&p.branch),
-                literal(&p.base),
-                text(cx, "workflows.commits"),
-                p.commits
-            ))
+            .child(said("publication-target", literal(&target)))
+            .child(said("publication-route", literal(&route)))
             .child(
                 div()
                     .id("workflow-head")
                     .aria_label(literal(&p.head))
-                    .child(format!("{:.12}", literal(&p.head))),
+                    .child(
+                        said("publication-head", format!("{:.12}", literal(&p.head)))
+                            .copies(copy::of(literal(&p.head))),
+                    ),
             )
-            .child(format!("{mode} · {review}"))
-            .child(ui::section_label(text(cx, "workflows.prTitle")))
-            .child(literal(&p.title));
+            .child(said("publication-kind", kind))
+            .child(copy::label(
+                "publication-title-label",
+                text(cx, "workflows.prTitle"),
+            ))
+            .child(said("publication-title", literal(&p.title)));
         if let Some(body) = self.artifacts.get(":body") {
             gate = gate
-                .child(ui::section_label(text(cx, "workflows.body")))
+                .child(copy::label(
+                    "publication-body-label",
+                    text(cx, "workflows.body"),
+                ))
                 .child(
-                    div()
+                    self.area("publication-body", body, cx)
                         .debug_selector(|| "workflow-publication-body".into())
-                        .min_w_0()
-                        .w_full()
-                        .max_h(rems(18.))
-                        .child(
-                            Textarea::new(body)
-                                .readonly(true)
-                                .appearance(false)
-                                .w_full()
-                                .min_w_0(),
-                        ),
+                        .max_h(rems(18.)),
                 );
         }
-        let hash = literal(s.publication_hash.as_deref().unwrap_or_default());
-        let digest = literal(&p.body_sha256);
-        let body_label = text(cx, "workflows.bodyHash");
-        let label = text(cx, "workflows.hash");
         gate = gate.child(
             div()
                 .id("workflow-hashes")
                 .text_color(ui::muted())
                 .text_xs()
-                .aria_label(format!("{body_label}: {digest} · {label}: {hash}"))
-                .child(format!("{body_label}: {digest:.12} · {label}: {hash:.12}")),
+                .aria_label(hashes.clone())
+                .child(
+                    said(
+                        "publication-hashes",
+                        format!("{body_label}: {digest:.12} · {label}: {hash:.12}"),
+                    )
+                    .copies(copy::of(hashes)),
+                ),
         );
         if let Some(ticket) = &self.review {
             gate = gate.relative().child(self.reveal(Some(ticket.clone()), cx));
         }
         if s.pushed {
-            gate = gate.child(text(cx, "workflows.pushed"));
+            gate = gate.child(said("publication-pushed", text(cx, "workflows.pushed")));
         }
         if let Some((number, url)) = s.pull_request() {
-            gate = gate.child(url.clone()).child(
+            gate = gate.child(said("publication-url", url.clone())).child(
                 ActionButton::new("workflow-pr")
+                    .copyable()
                     .small()
                     .label(format!("{} #{number}", text(cx, "workflows.openPr")))
                     .on_click(move |_, _, cx| cx.open_url(&url)),

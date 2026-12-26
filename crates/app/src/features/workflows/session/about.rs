@@ -2,7 +2,7 @@
 //! happened to it. It opens, and copies; nothing is sent.
 use super::super::view::{activity_line, drives_itself, fill, job_title};
 use super::*;
-use crate::shared::{button::ActionButton, language::text, ui};
+use crate::shared::{button::ActionButton, copy, language::text, ui};
 use gentle_core::workflows::{list, literal, sidebar::result_key};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::notification::Notification;
@@ -15,18 +15,20 @@ pub(in crate::features::workflows) struct Fact {
     pub id: &'static str,
     pub label: String,
     pub lines: Vec<String>,
+    /// The lines as written, where what is drawn is cut short.
+    pub written: Option<Vec<String>>,
 }
 
 /// The conversation's copy control: an icon, and it says it copied.
 pub(super) fn copy_button(id: &'static str, label: String, copied: String) -> ActionButton {
-    ui::tab_stop(ActionButton::new(id))
+    ui::tab_stop(ActionButton::new(id).copyable())
         .small()
         .ghost()
         .icon(Icon::new(IconName::Copy))
         .debug_selector(move || id.into())
         .label(label)
         .on_click(move |_, window, cx| {
-            cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()));
+            copy::write(&copied, cx);
             window.push_notification(Notification::success(text(cx, "session.view.copied")), cx);
         })
 }
@@ -42,9 +44,15 @@ impl WorkflowsView {
         let mut fact = |id, label: &'static str, lines: Vec<String>| {
             if !lines.is_empty() {
                 let label = text(cx, label);
-                facts.push(Fact { id, label, lines });
+                facts.push(Fact {
+                    id,
+                    label,
+                    lines,
+                    written: None,
+                });
             }
         };
+        let mut started_written = None;
         // The pane's title says a one-line goal; here it is in full.
         if !self.says_goal(s, events) {
             fact("about-goal", "workflows.goal", vec![literal(&s.run.goal)]);
@@ -62,11 +70,11 @@ impl WorkflowsView {
                 "workflows.session.aboutFolder",
                 vec![literal(&repo.root)],
             );
-            let at = [
-                ("{branch}", literal(&repo.branch)),
-                ("{commit}", format!("{:.12}", literal(&repo.head))),
-            ];
-            let mut started = vec![fill(cx, "workflows.session.aboutAt", &at)];
+            let at = |commit: String| {
+                let at = [("{branch}", literal(&repo.branch)), ("{commit}", commit)];
+                fill(cx, "workflows.session.aboutAt", &at)
+            };
+            let mut started = vec![at(format!("{:.12}", literal(&repo.head)))];
             let mut base = vec![];
             if drives_itself(s) {
                 started.push(text(cx, "workflows.implPinned"));
@@ -80,6 +88,9 @@ impl WorkflowsView {
                     base.push(literal(against));
                 }
             }
+            let mut written = started.clone();
+            written[0] = at(literal(&repo.head));
+            started_written = Some(written);
             fact("about-started", "workflows.session.aboutStarted", started);
             fact("about-base", "workflows.session.aboutBase", base);
             let common = repo.other_common_dir().map(literal);
@@ -102,6 +113,11 @@ impl WorkflowsView {
             "about-workflow",
             "workflows.session.aboutWorkflow",
             vec![workflow],
+        );
+        fact(
+            "about-run",
+            "workflows.session.aboutRun",
+            vec![literal(&s.id)],
         );
         let attempts = s.run.template.phases().filter_map(|node| {
             let count = s.attempts.get(&node.id).copied().unwrap_or(0);
@@ -142,6 +158,9 @@ impl WorkflowsView {
             "workflows.session.aboutHistory",
             history.collect(),
         );
+        if let Some(started) = facts.iter_mut().find(|fact| fact.id == "about-started") {
+            started.written = started_written;
+        }
         facts
     }
 
@@ -173,25 +192,33 @@ impl WorkflowsView {
         let facts = self.about(s, events, cx);
         let copied = facts
             .iter()
-            .map(|fact| match fact.lines.as_slice() {
-                [line] => format!("{}: {line}", fact.label),
-                lines => format!("{}:\n  {}", fact.label, lines.join("\n  ")),
-            })
+            .map(
+                |fact| match fact.written.as_ref().unwrap_or(&fact.lines).as_slice() {
+                    [line] => format!("{}: {line}", fact.label),
+                    lines => format!("{}:\n  {}", fact.label, lines.join("\n  ")),
+                },
+            )
             .collect::<Vec<_>>()
             .join("\n");
+        let whole = copy::of(copied.clone());
         let mut blocks: Vec<Div> = facts
             .into_iter()
             .map(|fact| {
                 let id = fact.id;
+                let label = copy::text(format!("{id}-label"), fact.label).all(Some(whole.clone()));
+                let written = fact.written.unwrap_or_else(|| fact.lines.clone());
                 v_flex()
                     .debug_selector(move || id.into())
                     .min_w_0()
-                    .child(div().text_color(ui::muted()).child(fact.label))
-                    .children(
-                        fact.lines
-                            .into_iter()
-                            .map(|line| div().min_w_0().child(line)),
-                    )
+                    .child(div().text_color(ui::muted()).child(label))
+                    .children(fact.lines.into_iter().zip(written).enumerate().map(
+                        |(n, (line, written))| {
+                            let line = copy::text(format!("{id}-{n}"), line)
+                                .copies(copy::of(written))
+                                .all(Some(whole.clone()));
+                            div().min_w_0().child(line)
+                        },
+                    ))
             })
             .collect();
         let label = text(cx, "workflows.session.aboutCopy");

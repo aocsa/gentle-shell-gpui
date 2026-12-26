@@ -11,16 +11,17 @@ mod side;
 mod thread;
 use crate::features::workspaces::root_key;
 use crate::platform::workflows::{Target as Service, call_all};
-use crate::shared::{button::ActionButton, language::text, ui};
+use crate::shared::{button::ActionButton, copy, language::text, ui};
 pub(super) use dock::Note;
 pub(super) use document::{Look, Reader};
 use gentle_core::paths::folder_name;
 use gentle_core::transcript::NoticeLevel;
 use gentle_core::workflows::bridge::same_remote_folder;
 use gentle_core::workflows::{RAIL_REMS, Summary, literal, rail_fits};
+use gpui_kit::base::ElementExt as _;
 use gpui_kit::component::{Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
-pub(super) use option::{Choice, choice_card, choose_all, code, frame, tick};
+pub(super) use option::{Choice, choice_card, choose_all, code, dragged, frame, tick};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 pub(super) use thread::Target;
@@ -355,11 +356,19 @@ impl WorkflowsView {
                     .max_h(relative(0.5))
                     .w_full();
                 sidebar.style().flex_shrink = Some(GIVES_WAY);
-                sidebar
+                // A selection stays in the part it starts in.
+                sidebar.contain_text_selection("session-rail-selection")
             }))
             // The thread keeps some lines, until the pane is very short.
-            .child(self.scroller(vec![conversation]).flex_basis(rems(5.)))
-            .children(run.map(|(s, events)| self.dock(s, events, window.rem_size(), cx)));
+            .child(
+                self.scroller(vec![conversation])
+                    .flex_basis(rems(5.))
+                    .contain_text_selection("session-thread-selection"),
+            )
+            .children(run.map(|(s, events)| {
+                self.dock(s, events, window.rem_size(), cx)
+                    .contain_text_selection("session-dock-selection")
+            }));
         // Reversed: the sidebar is drawn on the right, and Tab reaches it
         // straight from its toggle, as in a narrow pane.
         root.child(header).child(
@@ -375,7 +384,12 @@ impl WorkflowsView {
                         .h_full()
                         .flex()
                         .flex_col()
-                        .child(self.sidebar(s, events, cx).flex_1().min_h_0())
+                        .child(
+                            self.sidebar(s, events, cx)
+                                .flex_1()
+                                .min_h_0()
+                                .contain_text_selection("session-rail-selection"),
+                        )
                 }))
                 .child(column),
         )
@@ -396,6 +410,7 @@ impl WorkflowsView {
         // Bound, but not read: only that run may show here.
         if let Some(id) = &self.selected {
             let which = fill(cx, "workflows.session.run", &[("{id}", literal(id))]);
+            let which = copy::text("session-run", which).all(Some(copy::of(literal(id))));
             return body
                 .child(div().text_color(ui::muted()).child(which))
                 .children(self.trouble(cx))
@@ -431,18 +446,16 @@ impl WorkflowsView {
             .child(h_flex().flex_wrap().child(mode))
             .children(self.trouble(cx))
             .when(session.elsewhere, |b| {
+                let said = text(
+                    cx,
+                    match self.host.remote() {
+                        true => "workflows.session.elsewhereThere",
+                        false => "workflows.session.elsewhere",
+                    },
+                );
                 b.child(
-                    ui::notice_card(
-                        NoticeLevel::Warning,
-                        &text(
-                            cx,
-                            match self.host.remote() {
-                                true => "workflows.session.elsewhereThere",
-                                false => "workflows.session.elsewhere",
-                            },
-                        ),
-                    )
-                    .debug_selector(|| "session-elsewhere".into()),
+                    copy::notice("session-elsewhere", NoticeLevel::Warning, &said, cx)
+                        .debug_selector(|| "session-elsewhere".into()),
                 )
             });
         let Some(page) = &self.page else {
@@ -479,9 +492,9 @@ impl WorkflowsView {
                 text(cx, "workflows.session.noRuns"),
             ),
         };
-        body = body.child(ui::section_label(heading));
+        body = body.child(copy::label("session-runs", heading));
         if runs(here).next().is_none() {
-            body = body.child(none);
+            body = body.child(copy::text("session-no-runs", none));
         }
         body = body
             .child(v_flex().children(runs(here).map(|(i, run)| self.run_row(page, i, run, cx))));
@@ -522,6 +535,7 @@ impl WorkflowsView {
                         Some(Place::Elsewhere(folder)) => folder.clone(),
                         _ => String::new(),
                     };
+                    let id = format!("run-folder-{}", run.id);
                     v_flex().child(self.run_row(page, i, run, cx)).child(
                         div()
                             .px_2()
@@ -529,7 +543,7 @@ impl WorkflowsView {
                             .truncate()
                             .text_xs()
                             .text_color(ui::muted())
-                            .child(folder),
+                            .child(copy::text(id, folder)),
                     )
                 })))
             })
@@ -545,6 +559,7 @@ impl WorkflowsView {
         cx: &Context<Self>,
     ) -> ActionButton {
         ActionButton::new(id)
+            .copyable()
             .small()
             .ghost()
             .debug_selector(move || id.into())
@@ -560,18 +575,19 @@ impl WorkflowsView {
 
     /// The run, or the runs, are still being read.
     fn loading(&self, cx: &App) -> Div {
-        self.waiting(match self.host.name(cx) {
+        let said = match self.host.name(cx) {
             Some(machine) => fill(cx, "workflows.connecting", &[("{machine}", machine)]),
             None => text(cx, "workflows.loading"),
-        })
+        };
+        self.waiting("loading", said)
     }
 
     /// Something is still being read: a spinner and what it is.
-    pub(super) fn waiting(&self, said: String) -> Div {
+    pub(super) fn waiting(&self, id: &'static str, said: String) -> Div {
         h_flex()
             .gap_2()
             .child(ui::spinner(gpui_kit::component::Size::Small, ui::muted()))
-            .child(said)
+            .child(copy::text(id, said))
     }
 }
 

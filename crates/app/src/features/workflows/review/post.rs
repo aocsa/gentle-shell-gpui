@@ -70,12 +70,27 @@ impl WorkflowsView {
         let mut d = v_flex()
             .gap_2()
             .min_w_0()
-            .child(ui::section_label(text(cx, "workflows.postHeading")))
+            .child(copy::label(
+                "pr-post-heading",
+                text(cx, "workflows.postHeading"),
+            ))
             .child(row)
-            .when(own, |d| d.child(text(cx, "workflows.own")))
+            .when(own, |d| {
+                d.child(copy::text("pr-own", text(cx, "workflows.own")))
+            })
             .child(self.pr.entry("summary", text(cx, "workflows.summary")));
         let p = &self.pr.payload;
         if let Some(t) = s.post_ticket(p, self.pr.event) {
+            let body = line(p, "body");
+            let target = format!(
+                "@{} → {} #{} · {}",
+                line(p, "viewer"),
+                line(&p["target"], "repo"),
+                p["target"]["number"],
+                line(p, "event")
+            );
+            let words = copy::text("pr-exact-body", body.clone());
+            let body = copy::hover("pr-exact-block", div().child(words), copy::of(body), cx);
             let mut preview = v_flex()
                 .relative()
                 .min_w_0()
@@ -90,39 +105,38 @@ impl WorkflowsView {
                     div()
                         .debug_selector(|| "pr-target".into())
                         .font_weight(FontWeight::SEMIBOLD)
-                        .child(format!(
-                            "@{} → {} #{} · {}",
-                            line(p, "viewer"),
-                            line(&p["target"], "repo"),
-                            p["target"]["number"],
-                            line(p, "event")
-                        )),
+                        .child(copy::text("pr-target-text", target)),
                 )
-                .child(text(cx, "workflows.exact"))
-                .child(line(p, "body"));
+                .child(copy::text("pr-exact", text(cx, "workflows.exact")))
+                .child(body);
             for (i, c) in list(&p["comments"]).iter().enumerate() {
+                let at = format!(
+                    "#{} · {}:{} · {}",
+                    p["inline"][i]["id"],
+                    line(c, "path"),
+                    place(c),
+                    line(c, "side")
+                );
+                let said = line(c, "body");
+                let id = format!("pr-inline-{i}");
+                let words = copy::text(format!("{id}-body"), said.clone());
                 preview = preview
-                    .child(format!(
-                        "#{} · {}:{} · {}",
-                        p["inline"][i]["id"],
-                        line(c, "path"),
-                        place(c),
-                        line(c, "side")
-                    ))
-                    .child(line(c, "body"));
+                    .child(copy::text(format!("{id}-at"), at))
+                    .child(copy::hover(id, div().child(words), copy::of(said), cx));
             }
             for (key, label) in [
                 ("inBody", "workflows.inBody"),
                 ("excluded", "workflows.excluded"),
             ] {
-                for c in list(&p[key]) {
-                    preview = preview.child(format!(
+                for (n, c) in list(&p[key]).iter().enumerate() {
+                    let said = format!(
                         "{} #{} · {} {}",
                         text(cx, label),
                         c["id"],
                         line(c, "path"),
                         line(c, "reason")
-                    ));
+                    );
+                    preview = preview.child(copy::text(format!("pr-{key}-{n}"), said));
                 }
             }
             d = d.child(preview);
@@ -172,7 +186,7 @@ impl WorkflowsView {
             said.push(
                 div()
                     .debug_selector(|| "pr-destination".into())
-                    .child(destination)
+                    .child(copy::text("pr-destination-text", destination))
                     .into_any_element(),
             );
             row = row
@@ -210,10 +224,12 @@ impl WorkflowsView {
                     |v, _, _| v.drop_post(),
                 ));
         } else if let Some(ticket) = s.post_ticket(p, self.pr.event) {
-            said.push(text(cx, "workflows.previewRequired").into_any_element());
+            let required = text(cx, "workflows.previewRequired");
+            said.push(copy::text("pr-preview-required", required).into_any_element());
             row = row
                 .child(
                     ActionButton::new("pr-post-disabled")
+                        .copyable()
                         .debug_selector(|| "pr-post-disabled".into())
                         .small()
                         .label(text(cx, "workflows.post"))
@@ -246,13 +262,16 @@ impl WorkflowsView {
                     div()
                         .debug_selector(|| "pr-event-hint".into())
                         .text_color(ui::muted())
-                        .child(text(
-                            cx,
-                            if own {
-                                "workflows.chooseComment"
-                            } else {
-                                "workflows.chooseEvent"
-                            },
+                        .child(copy::text(
+                            "pr-event-hint-text",
+                            text(
+                                cx,
+                                if own {
+                                    "workflows.chooseComment"
+                                } else {
+                                    "workflows.chooseEvent"
+                                },
+                            ),
                         ))
                         .into_any_element(),
                 );
@@ -321,7 +340,8 @@ impl WorkflowsView {
             } else {
                 text(cx, key).replace("{viewer}", &viewer)
             };
-            d = d.child(div().debug_selector(move || key.into()).child(note));
+            let words = copy::text(format!("post-{key}"), note);
+            d = d.child(div().debug_selector(move || key.into()).child(words));
         }
         d
     }

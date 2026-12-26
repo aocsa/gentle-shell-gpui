@@ -4,7 +4,7 @@
 use super::session::Target;
 use super::view::fill;
 use super::*;
-use crate::shared::{button::ActionButton, language::text, ui};
+use crate::shared::{button::ActionButton, copy, language::text, ui};
 use gentle_core::workflows::document::result_name;
 use gentle_core::workflows::{
     Read, field, list, literal, review::comments, sidebar::*, step_words,
@@ -16,6 +16,8 @@ use gpui_kit::prelude::FluentBuilder as _;
 /// One line of a section: a step carries its mark, a result where it is.
 pub(super) struct Row {
     pub text: String,
+    /// What it copies, where that cuts a commit short.
+    written: Option<String>,
     pub mark: Option<Mark>,
     target: Option<Target>,
 }
@@ -24,6 +26,7 @@ impl From<String> for Row {
     fn from(text: String) -> Self {
         Self {
             text,
+            written: None,
             mark: None,
             target: None,
         }
@@ -113,23 +116,23 @@ fn upcoming(s: &Snapshot, cx: &App) -> Vec<String> {
     lines
 }
 
-fn made(made: Made, cx: &App) -> String {
+/// `hash` cuts a commit as it is shown, or keeps it whole to be copied.
+fn made(made: Made, hash: fn(String) -> String, cx: &App) -> String {
     let one = |key, name: &'static str, value: String| fill(cx, key, &[(name, value)]);
-    let commit = |commit: String| format!("{commit:.12}");
     match made {
         Made::Artifact(name) => result_name(&name),
         Made::Sections(n) => one("workflows.session.sections", "{n}", n.to_string()),
         Made::Approved(phase, at) => fill(
             cx,
             "workflows.session.approvedPhase",
-            &[("{phase}", phase), ("{commit}", commit(at))],
+            &[("{phase}", phase), ("{commit}", hash(at))],
         ),
         Made::Change(change, Some(true)) => one("workflows.session.kept", "{change}", change),
         Made::Change(change, Some(false)) => one("workflows.session.notKept", "{change}", change),
         Made::Change(change, None) => change,
         Made::Branch(branch) => one("workflows.session.branch", "{branch}", branch),
         Made::NothingWon => text(cx, "workflows.optNothing"),
-        Made::Offered(at) => one("workflows.session.offered", "{commit}", commit(at)),
+        Made::Offered(at) => one("workflows.session.offered", "{commit}", hash(at)),
         Made::Pushed => text(cx, "workflows.pushed"),
         Made::PullRequest(n) => one("workflows.session.pullRequest", "{n}", n.to_string()),
         Made::ReviewPosted => text(cx, "workflows.public"),
@@ -177,6 +180,7 @@ impl WorkflowsView {
             }
         }
         rows.extend(s.steps(events).into_iter().map(|step| Row {
+            written: None,
             text: match step.label {
                 Label::Key(key) => text(cx, key),
                 Label::Name(name) => name,
@@ -276,8 +280,16 @@ impl WorkflowsView {
                     Made::Approved(..) if !s.builds_change() => (None, Some(Self::before_target())),
                     _ => (None, Some(now())),
                 };
+                let short = |commit: String| format!("{commit:.12}");
+                let written = match &produced {
+                    Made::Approved(..) | Made::Offered(_) => {
+                        Some(made(produced.clone(), |commit| commit, cx))
+                    }
+                    _ => None,
+                };
                 Some(Row {
-                    text: name.unwrap_or_else(|| made(produced, cx)),
+                    written,
+                    text: name.unwrap_or_else(|| made(produced, short, cx)),
                     mark: None,
                     target,
                 })
@@ -291,6 +303,7 @@ impl WorkflowsView {
         if drafts > 0 {
             let n = [("{n}", drafts.to_string())];
             rows.push(Row {
+                written: None,
                 text: fill(cx, "workflows.session.drafts", &n),
                 mark: None,
                 target: Some(now()),
@@ -299,6 +312,7 @@ impl WorkflowsView {
         if !s.history.is_empty() {
             let n = [("{n}", s.history.len().to_string())];
             rows.push(Row {
+                written: None,
                 text: fill(cx, "workflows.session.yourAnswers", &n),
                 mark: None,
                 target: Some(self.answers_target(s, events)),
@@ -360,8 +374,13 @@ impl WorkflowsView {
         (n, open): (usize, usize),
         current: Hsla,
         row: Row,
+        (id, whole): (String, copy::Source),
         cx: &Context<Self>,
     ) -> AnyElement {
+        let written = row.written.unwrap_or_else(|| row.text.clone());
+        let words = copy::text(id, row.text.clone())
+            .copies(copy::of(written))
+            .all(Some(whole));
         if let Some(mark) = row.mark {
             let (glyph, word, key) = marked(mark);
             let (color, bold) = match mark {
@@ -384,12 +403,12 @@ impl WorkflowsView {
                         .min_w_0()
                         .when(bold, |d| d.font_weight(FontWeight::SEMIBOLD))
                         .when(!bold && mark != Mark::Done, |d| d.text_color(ui::muted()))
-                        .child(row.text),
+                        .child(words),
                 )
                 .into_any_element();
         }
         let Some(target) = row.target else {
-            return div().min_w_0().child(row.text).into_any_element();
+            return div().min_w_0().child(words).into_any_element();
         };
         let part = move |part: &'static str| move || format!("session-open-{open}-{part}");
         ui::tab_stop(h_flex().id(("session-open", open)))
@@ -411,14 +430,20 @@ impl WorkflowsView {
                     .debug_selector(part("text"))
                     .flex_1()
                     .min_w_0()
-                    .child(row.text),
+                    .child(words.pressed()),
             )
             .child(
                 div()
                     .debug_selector(part("affordance"))
                     .flex_none()
                     .text_color(ui::muted())
-                    .child(text(cx, "workflows.session.open")),
+                    .child(
+                        copy::text(
+                            format!("session-open-{open}-word"),
+                            text(cx, "workflows.session.open"),
+                        )
+                        .pressed(),
+                    ),
             )
             .on_click(cx.listener(move |view, _, _, cx| {
                 view.show_result(&target);
@@ -430,7 +455,7 @@ impl WorkflowsView {
 
     /// Opens and closes the sidebar, at any width.
     pub(super) fn sidebar_toggle(&self, shown: bool, cx: &Context<Self>) -> ActionButton {
-        ui::tab_stop(ActionButton::new("session-progress-toggle"))
+        ui::tab_stop(ActionButton::new("session-progress-toggle").copyable())
             .track_focus(&self.sidebar.toggle)
             .small()
             .ghost()
@@ -457,13 +482,21 @@ impl WorkflowsView {
             .into_iter()
             .map(|section| {
                 let Section { id, heading, rows } = section;
+                // Copy all takes the section.
+                let whole: Vec<_> = rows
+                    .iter()
+                    .map(|row| row.written.as_deref().unwrap_or(&row.text))
+                    .collect();
+                let whole = copy::of(whole.join("\n"));
                 let rows: Vec<_> = rows
                     .into_iter()
-                    .map(|row| {
+                    .enumerate()
+                    .map(|(at, row)| {
                         let (n, open) = (steps, results);
                         steps += usize::from(row.mark.is_some());
                         results += usize::from(row.target.is_some());
-                        self.sidebar_row((n, open), current, row, cx)
+                        let words = (format!("{id}-{at}"), whole.clone());
+                        self.sidebar_row((n, open), current, row, words, cx)
                     })
                     .collect();
                 v_flex()
@@ -471,7 +504,9 @@ impl WorkflowsView {
                     .min_w_0()
                     .gap_1()
                     .debug_selector(move || id.into())
-                    .children(heading.map(|key| ui::section_label(text(cx, key))))
+                    .children(
+                        heading.map(|key| copy::label(format!("{id}-heading"), text(cx, key))),
+                    )
                     .children(rows)
             })
             .collect();

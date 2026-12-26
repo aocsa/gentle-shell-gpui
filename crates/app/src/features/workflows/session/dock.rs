@@ -5,7 +5,7 @@ use super::super::view::{drives_itself, fill};
 use super::thread::READABLE_REMS;
 use super::*;
 use super::{GIVES_WAY, Session};
-use crate::shared::{button::ActionButton, language::text, ui};
+use crate::shared::{button::ActionButton, copy, language::text, ui};
 use gentle_core::transcript::NoticeLevel;
 use gentle_core::workflows::{field, list, literal, sidebar::*};
 use gpui_kit::component::scroll::ScrollbarMode;
@@ -122,6 +122,7 @@ impl WorkflowsView {
     ) -> ActionButton {
         let shown = gate(s);
         ActionButton::new("session-changes")
+            .copyable()
             .small()
             .debug_selector(|| "session-changes".into())
             .label(text(cx, label))
@@ -196,7 +197,7 @@ impl WorkflowsView {
                     div()
                         .debug_selector(|| "session-note-help".into())
                         .text_color(ui::muted())
-                        .child(help.clone()),
+                        .child(copy::text("note-help", help.clone())),
                 )
                 .child(
                     div()
@@ -428,14 +429,16 @@ impl WorkflowsView {
             .gap_2();
         let mut row = h_flex().flex_wrap().gap_2();
         let (ask, does) = if let Some(error) = &self.poll_error {
+            let said = self.say(error, cx);
             info.push(
-                ui::notice_card(NoticeLevel::Warning, &self.say(error, cx))
+                copy::notice("workflow-connection", NoticeLevel::Warning, &said, cx)
                     .debug_selector(|| "workflow-connection".into()),
             );
             info.extend(self.unsure_notice(cx));
             // Only reads again: nothing that failed is sent from here.
             row = row.child(
                 ActionButton::new("session-retry")
+                    .copyable()
                     .small()
                     .primary()
                     .debug_selector(|| "session-retry".into())
@@ -487,6 +490,7 @@ impl WorkflowsView {
             if writing {
                 row = row.child(
                     ActionButton::new("session-back")
+                        .copyable()
                         .small()
                         .ghost()
                         .debug_selector(|| "session-back".into())
@@ -507,7 +511,8 @@ impl WorkflowsView {
         // sight, and the buttons never leave.
         let access = (!s.optimization.is_null() && !s.ended()).then(|| {
             // What running these changes may do, at the moment of deciding.
-            ui::notice_card(NoticeLevel::Warning, &text(cx, "workflows.optAccess"))
+            let said = text(cx, "workflows.optAccess");
+            copy::notice("session-notice", NoticeLevel::Warning, &said, cx)
                 .flex_none()
                 .debug_selector(|| "session-notice".into())
         });
@@ -525,7 +530,7 @@ impl WorkflowsView {
                         .debug_selector(|| "session-consequence-text".into())
                         .role(Role::Label)
                         .aria_label(does.clone())
-                        .child(does),
+                        .child(copy::text("consequence", does)),
                 )
                 .into_any_element()
         });
@@ -613,7 +618,7 @@ impl WorkflowsView {
                     .min_w_0()
                     .text_base()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(ask)
+                    .child(copy::text("ask", ask))
                     .child(Self::measure_dock(0, cx)),
             )
             .children(words)

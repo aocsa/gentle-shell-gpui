@@ -620,6 +620,21 @@ Where screen readers hear it: GPUI 0.3 hands the tree to each system's own adapt
 | Error | `text_sm` text in `danger` with a `ghost` "Retry" button; or a `card` with `border_color(ui::danger().opacity(0.35))`, `CircleAlert` icon, `section_label` and the message; technical output, if any, goes in a `well_box`. |
 | Action result | `text_xs` line with an `xsmall` icon: `muted` + `Info`, `success` + `CircleCheck`, `danger` + `CircleAlert` (Profiles footer). |
 
+### Copying text
+
+On a screen where every text can be taken away (the workflow tabs and the Workflows screen), draw text with `shared::copy`, not as a bare `.child("…")`:
+
+| For | Use |
+| --- | --- |
+| Text that does nothing when clicked | `copy::text(id, words)`: selected with the mouse (⌘C / Ctrl+C), Copy on right-click. `id` is unique in its view. |
+| Text inside a row, card head or button that is pressed | `copy::text(id, words).pressed()`: Copy on right-click, which presses nothing. A button's label: `ActionButton::copyable()`. |
+| What is copied differs from what is drawn (a cut commit, a shortened line, an uppercase label) | `.copies(copy::of(written))`, or `copy::label`, `copy::chip`, `copy::notice`. |
+| A block around it | `.all(Some(source))`: the menu's Copy all. |
+| A message, answer, document, error, code or command block | `copy::hover(id, block, source, cx)`: the conversations' Copy button, over the block, taking no room. |
+| A document, field or other element that is not a plain text | `copy::menu(element, drawn, own, all)`. |
+
+A source is read only when asked for (`copy::of`, or `copy::later` for what is long or changes), so nothing is kept per frame. `copy::write` puts it on the clipboard as `literal` shows it, with its line breaks and tabs. Keep a selection inside its part with `contain_text_selection` (the thread, the dock, the sidebar, each document). A diff row keeps its sign apart from its text, so a selection has none; Copy all takes the patch. `session/copy_tests.rs` walks the workflow screens and fails for a text that has neither a selection nor Copy.
+
 ## Do and don't
 
 | Do | Don't |

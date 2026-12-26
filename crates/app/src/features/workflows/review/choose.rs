@@ -1,4 +1,4 @@
-use super::super::session::{Choice, choice_card, choose_all};
+use super::super::session::{Choice, choice_card, choose_all, dragged};
 use super::*;
 
 impl Review {
@@ -70,16 +70,27 @@ impl Review {
             .debug_selector(move || id)
             .aria_label(format!("{label} · {focus}"))
             .child(ui::checkbox_box(selected))
-            .child(
+            .child({
+                let whole = copy::of(format!("{label}\n{focus}"));
+                let words = |part: &str, shown: String| {
+                    copy::text(format!("pr-role-{part}-{k}"), shown)
+                        .all(Some(whole.clone()))
+                        .pressed()
+                };
                 v_flex()
                     .flex_1()
                     .min_w_0()
                     .gap_1()
-                    .child(div().font_weight(FontWeight::BOLD).child(label))
-                    .child(div().text_color(ui::muted()).child(focus)),
-            )
+                    .child(
+                        div()
+                            .font_weight(FontWeight::BOLD)
+                            .child(words("name", label)),
+                    )
+                    .child(div().text_color(ui::muted()).child(words("focus", focus)))
+            })
             .on_click(cx.listener(move |v, event: &ClickEvent, _, cx| {
                 if event.click_count() <= 1
+                    && !dragged(event)
                     && !v.sending
                     && v.selected.as_ref() == Some(&v.pr.key.0)
                 {
@@ -140,7 +151,10 @@ impl Review {
                         .flex_1()
                         .min_w(rems(13.))
                         .gap_1()
-                        .child(text(cx, "workflows.effort"))
+                        .child(copy::text(
+                            format!("pr-effort-label-{k}"),
+                            text(cx, "workflows.effort"),
+                        ))
                         .child(choices),
                 ),
         );
@@ -158,12 +172,15 @@ impl Review {
                 h_flex()
                     .flex_wrap()
                     .gap_2()
-                    .child(ui::section_label(text(cx, "workflows.choose")))
+                    .child(copy::label("pr-choose", text(cx, "workflows.choose")))
                     .child(
-                        div().debug_selector(|| "pr-selected-count".into()).child(
-                            text(cx, "workflows.selectedCount")
-                                .replace("{n}", &self.selected.len().to_string()),
-                        ),
+                        div()
+                            .debug_selector(|| "pr-selected-count".into())
+                            .child(copy::text(
+                                "pr-selected-count-text",
+                                text(cx, "workflows.selectedCount")
+                                    .replace("{n}", &self.selected.len().to_string()),
+                            )),
                     ),
             )
             .children(
@@ -199,7 +216,7 @@ impl Review {
             .child(
                 div()
                     .text_color(ui::muted())
-                    .child(text(cx, "workflows.splitHint")),
+                    .child(copy::text("pr-split-hint", text(cx, "workflows.splitHint"))),
             );
         d = d.children(self.withheld_files(cx));
         for (proposed, files) in self.file_groups() {
@@ -207,12 +224,14 @@ impl Review {
             for (i, path) in files {
                 if let Some(name) = covering(&self.exclude, path) {
                     let with = text(cx, "workflows.excludedWith").replace("{name}", &literal(name));
+                    let said = format!("{} · {with}", literal(path));
+                    let said = copy::text(format!("pr-covered-text-{i}"), said);
                     d = d.child(
                         div()
                             .min_w_0()
                             .text_color(ui::muted())
                             .debug_selector(move || format!("pr-covered-{i}"))
-                            .child(format!("{} · {with}", literal(path))),
+                            .child(said),
                     );
                     continue;
                 }
@@ -234,7 +253,12 @@ impl Review {
                             ),
                             move |v, _, cx| v.pr.turn_file(&key, cx),
                         ))
-                        .child(div().min_w_0().flex_1().child(literal(path))),
+                        .child(
+                            div()
+                                .min_w_0()
+                                .flex_1()
+                                .child(copy::text(format!("pr-path-{i}"), literal(path))),
+                        ),
                 );
             }
         }
@@ -263,17 +287,18 @@ impl Review {
             .min_w_0()
             .max_h(rems(12.))
             .overflow_y_scroll();
-        for f in withheld {
+        for (n, f) in withheld.iter().enumerate() {
+            let said = format!(
+                "{} · {} · {}",
+                line(f, "path"),
+                text(cx, self.withheld_label()),
+                line(f, "reason")
+            );
             files = files.child(
                 div()
                     .debug_selector(|| "pr-withheld".into())
                     .text_color(ui::warning())
-                    .child(format!(
-                        "{} · {} · {}",
-                        line(f, "path"),
-                        text(cx, self.withheld_label()),
-                        line(f, "reason")
-                    )),
+                    .child(copy::text(format!("pr-withheld-{n}"), said)),
             );
         }
         (!withheld.is_empty()).then_some(files)
@@ -307,15 +332,12 @@ impl Review {
     }
 
     fn group_heading(&self, proposed: bool, cx: &Cx) -> Div {
-        ui::section_label(text(
-            cx,
-            if proposed {
-                "workflows.proposed"
-            } else {
-                "workflows.included"
-            },
-        ))
-        .debug_selector(move || {
+        let key = if proposed {
+            "workflows.proposed"
+        } else {
+            "workflows.included"
+        };
+        copy::label(key, text(cx, key)).debug_selector(move || {
             if proposed {
                 "pr-proposed".into()
             } else {
@@ -327,7 +349,10 @@ impl Review {
     fn sections_list(&self, mut d: Div, cx: &Cx) -> Div {
         let sections = list(&self.preview["sections"]);
         if !sections.is_empty() {
-            d = d.child(ui::section_label(text(cx, "workflows.sectionList")));
+            d = d.child(copy::label(
+                "pr-section-list",
+                text(cx, "workflows.sectionList"),
+            ));
         }
         for section in sections {
             let label = text(
@@ -340,7 +365,11 @@ impl Review {
             )
             .replace("{index}", &section["index"].to_string())
             .replace("{n}", &section["lines"].to_string());
-            d = d.child(format!("{label} · {}", section_files(section)));
+            let id = format!("pr-section-{}", section["index"]);
+            d = d.child(copy::text(
+                id,
+                format!("{label} · {}", section_files(section)),
+            ));
         }
         d
     }
@@ -375,7 +404,11 @@ impl Review {
                 .clone()
                 .unwrap_or_else(|| text(cx, start).replace("{n}", &n.to_string()));
             row = row
-                .child(div().font_weight(FontWeight::SEMIBOLD).child(label))
+                .child(
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(copy::text("pr-turns", label)),
+                )
                 .child(
                     button(cx, "review.launch", start, move |v, w, cx| {
                         if v.pr.preview["turns"] == n
@@ -392,6 +425,7 @@ impl Review {
             // Nothing to start yet: the button shows what it waits for.
             row = row.child(
                 ActionButton::new("review.launch")
+                    .copyable()
                     .small()
                     .primary()
                     .debug_selector(|| "review.launch-disabled".into())
@@ -446,9 +480,10 @@ impl WorkflowsView {
                         div()
                             .debug_selector(|| "pr-selected-count".into())
                             .text_color(ui::muted())
-                            .child(
+                            .child(copy::text(
+                                "pr-selected-count-text",
                                 text(cx, count).replace("{n}", &review.selected.len().to_string()),
-                            ),
+                            )),
                     ),
                 )
                 .children(every),
@@ -485,7 +520,7 @@ impl WorkflowsView {
             .child(
                 div()
                     .text_color(ui::muted())
-                    .child(text(cx, "workflows.splitHint")),
+                    .child(copy::text("pr-split-hint", text(cx, "workflows.splitHint"))),
             );
         d = d.children(review.withheld_files(cx));
         d = self.file_cards(d, cx);
@@ -509,7 +544,11 @@ impl WorkflowsView {
             selected,
         );
         let focus = field(r, "focus");
-        choice.what = (!focus.is_empty()).then(|| literal(focus).into_any_element());
+        choice.what = (!focus.is_empty()).then(|| {
+            choice.written.push(literal(focus));
+            let said = copy::text(format!("pr-focus-{k}"), literal(focus)).pressed();
+            said.into_any_element()
+        });
         if selected {
             choice
                 .extra

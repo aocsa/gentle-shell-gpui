@@ -5,7 +5,7 @@ use super::super::view::{drives_itself, fill};
 use super::document::Look;
 use super::option::cited;
 use super::*;
-use crate::shared::{language::text, ui};
+use crate::shared::{copy, language::text, ui};
 use gentle_core::workflows::document::{is_markdown, repeats, result_name};
 use gentle_core::workflows::{Node, field, list, literal};
 use gpui_kit::assets::IconName;
@@ -139,6 +139,11 @@ struct Line {
     open: Option<bool>,
 }
 
+/// What a line says at its end.
+fn said_at_end(fold: &str, said: String) -> Div {
+    div().child(copy::text(format!("{fold}-end"), said).pressed())
+}
+
 fn row(selector: &str, line: Line) -> Stateful<Div> {
     let part = |part: &str| {
         let selector = format!("{selector}-{part}");
@@ -166,7 +171,7 @@ fn row(selector: &str, line: Line) -> Stateful<Div> {
                 .flex_1()
                 .min_w_0()
                 .font_weight(FontWeight::SEMIBOLD)
-                .child(line.name),
+                .child(copy::text(format!("{selector}-name"), line.name).pressed()),
         )
         .children(
             line.end
@@ -238,7 +243,7 @@ impl WorkflowsView {
                     "workflows.session.finding",
                     "workflows.session.findings",
                 ));
-                let heading = ui::section_label(text(cx, "workflows.session.analysis"));
+                let heading = copy::label("analysis", text(cx, "workflows.session.analysis"));
                 rows.push(
                     v_flex()
                         .min_w_0()
@@ -257,16 +262,19 @@ impl WorkflowsView {
                 "workflows.session.approvedPhases",
             ));
             let each = approved.iter().enumerate().map(|(n, approval)| {
+                let phase = literal(field(approval, "phase"));
+                let commit = literal(field(approval, "commit"));
+                let said = copy::text(
+                    format!("before-approved-text-{n}"),
+                    format!("✓ {phase} · {commit:.12}"),
+                )
+                .copies(copy::of(format!("✓ {phase} · {commit}")));
                 div()
                     .debug_selector(move || format!("before-approved-{n}"))
                     .min_w_0()
-                    .child(format!(
-                        "✓ {} · {:.12}",
-                        literal(field(approval, "phase")),
-                        literal(field(approval, "commit"))
-                    ))
+                    .child(said)
             });
-            let heading = ui::section_label(text(cx, "workflows.implApproved"));
+            let heading = copy::label("before-approved", text(cx, "workflows.implApproved"));
             rows.push(v_flex().min_w_0().child(heading).children(each));
         }
         if !tasks.is_empty() {
@@ -608,8 +616,8 @@ impl WorkflowsView {
             .map(|name| {
                 let selector = format!("output-{name}");
                 let labelled = format!("output-label-{name}");
-                let [_, plain] = self.output(name);
-                let label = ui::section_label(result_name(&literal(name)));
+                let [_, plain] = self.output("output", name, cx);
+                let label = copy::label(labelled.clone(), result_name(&literal(name)));
                 let body = self.artifacts[*name].read(cx).value();
                 let composed = findings(s, name, cx);
                 let (file, source) = match &composed {
@@ -638,16 +646,24 @@ impl WorkflowsView {
     }
 
     /// One thing the person said.
-    fn said(&self, selector: &'static str, body: &str, cx: &App) -> Div {
-        v_flex()
+    fn said(&self, selector: &'static str, n: usize, body: &str, cx: &App) -> Div {
+        let id = match n {
+            0 => selector.to_owned(),
+            n => format!("{selector}-{n}"),
+        };
+        let body = SharedString::from(literal(body));
+        let you = copy::label(format!("{id}-you"), text(cx, "workflows.session.you"));
+        let words = copy::text(format!("{id}-said"), body.clone());
+        let block = v_flex()
             .debug_selector(move || selector.into())
             .min_w_0()
             .p_3()
             .gap_1()
             .rounded_lg()
             .bg(ui::raised())
-            .child(ui::section_label(text(cx, "workflows.session.you")))
-            .child(div().min_w_0().child(literal(body)))
+            .child(you)
+            .child(div().min_w_0().child(words));
+        copy::hover(id, block, copy::of(body), cx)
     }
 
     /// The goal with what the person answered and noted.
@@ -668,7 +684,7 @@ impl WorkflowsView {
         let line = Line {
             marked: false,
             name: text(cx, "workflows.session.yourGoal"),
-            end: (!count.is_empty()).then(|| div().child(count.join(" · "))),
+            end: (!count.is_empty()).then(|| said_at_end("goal", count.join(" · "))),
             open: None,
         };
         let fold = self.fold(
@@ -678,21 +694,21 @@ impl WorkflowsView {
             || {
                 v_flex()
                     .min_w_0()
-                    .child(self.said("session-input", &s.run.goal, cx))
+                    .child(self.said("session-input", 0, &s.run.goal, cx))
                     .children(s.history.iter().enumerate().flat_map(|(i, pair)| {
                         let question = field(pair, "question");
-                        let asked = div().min_w_0().text_color(ui::muted());
-                        let asked = match self.prose("asked", i, question, cx) {
-                            Some(prose) => asked.child(prose),
-                            None => asked.child(literal(question)),
-                        };
-                        let answer = self.said("session-answer", field(pair, "answer"), cx);
+                        let asked = div()
+                            .min_w_0()
+                            .text_color(ui::muted())
+                            .child(self.prose_or("asked", i, question, cx));
+                        let answer = self.said("session-answer", i, field(pair, "answer"), cx);
                         [asked, answer]
                     }))
                     .children(
                         s.notes
                             .iter()
-                            .map(|note| self.said("session-note", field(note, "note"), cx)),
+                            .enumerate()
+                            .map(|(n, note)| self.said("session-note", n, field(note, "note"), cx)),
                     )
             },
             cx,
@@ -719,7 +735,10 @@ impl WorkflowsView {
         let line = Line {
             marked: true,
             name: name.clone(),
-            end: (!count.is_empty()).then(|| div().child(count.join(" · "))),
+            end: (!count.is_empty()).then(|| {
+                let fold = format!("step-{}", step.node.id);
+                said_at_end(&fold, count.join(" · "))
+            }),
             open: None,
         };
         // Nothing tied to it: its line says only that it is done.
@@ -844,7 +863,7 @@ impl WorkflowsView {
             return if !s.history.is_empty() || !s.notes.is_empty() {
                 Some(list.child(self.goal_fold(s, cx)))
             } else if goal {
-                let said = self.said("session-input", &s.run.goal, cx);
+                let said = self.said("session-input", 0, &s.run.goal, cx);
                 Some(list.child(self.anchored("goal", said, cx)))
             } else {
                 None
@@ -863,7 +882,7 @@ impl WorkflowsView {
             Line {
                 marked: true,
                 name: summary.clone(),
-                end: Some(div().debug_selector(|| word.into()).child(text(cx, key))),
+                end: Some(said_at_end("before", text(cx, key)).debug_selector(|| word.into())),
                 open: None,
             },
         )
@@ -908,7 +927,7 @@ impl WorkflowsView {
             let line = Line {
                 marked: false,
                 name: text(cx, "workflows.session.results"),
-                end: count.map(|count| div().child(count)),
+                end: count.map(|count| said_at_end("results", count)),
                 open: None,
             };
             let (fold, open) = match tucked {
@@ -935,7 +954,7 @@ impl WorkflowsView {
                 .debug_selector(|| "session-step-heading".into())
                 .text_base()
                 .font_weight(FontWeight::SEMIBOLD)
-                .child(name)
+                .child(copy::text("step-heading", name))
         });
         // Only what has something in it takes room: an empty block would
         // leave a gap above the step.

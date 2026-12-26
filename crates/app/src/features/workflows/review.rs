@@ -2,7 +2,7 @@ use super::*;
 use crate::platform::workflows::{
     Target, call_all, call_on, decode, takes_user_exclude, user_exclude_probe,
 };
-use crate::shared::{button::ActionButton, language::text, ui};
+use crate::shared::{button::ActionButton, copy, language::text, ui};
 use gentle_core::workflows::{field, list, literal, review::*};
 use gpui_kit::component::{Selectable as _, h_flex, input::Textarea, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -113,6 +113,7 @@ fn button(
 ) -> ActionButton {
     let id = id.into();
     ActionButton::new(SharedString::from(id.clone()))
+        .copyable()
         .small()
         .debug_selector(move || id)
         .aria_label(label.clone())
@@ -325,7 +326,7 @@ impl Review {
     fn entry(&self, key: &str, label: String) -> Div {
         v_flex()
             .min_w_0()
-            .child(label.clone())
+            .child(copy::text(format!("pr-{key}-label"), label.clone()))
             .when_some(self.fields.get(key), |d, f| {
                 d.child(
                     div()
@@ -348,9 +349,10 @@ impl WorkflowsView {
         if local {
             d = d.child(local::header(s, cx)).children(fix::rounds(s, cx));
         } else if p.is_null() {
+            let progress = s.progress.as_deref().map(literal);
             return d
-                .child(text(cx, "workflows.noTurn"))
-                .children(s.progress.as_deref().map(literal));
+                .child(copy::text("pr-no-turn", text(cx, "workflows.noTurn")))
+                .children(progress.map(|progress| copy::text("pr-progress", progress)));
         } else {
             let title = format!(
                 "{} #{} · {}",
@@ -358,22 +360,25 @@ impl WorkflowsView {
                 p["number"],
                 line(p, "title")
             );
+            let meta = format!(
+                "@{} · {} {} · {} {} · +{} −{}",
+                line(p, "author"),
+                line(p, "state"),
+                if p["draft"] == true {
+                    text(cx, "workflows.prDraft")
+                } else {
+                    String::new()
+                },
+                p["files"],
+                text(cx, "workflows.prFiles"),
+                p["additions"],
+                p["deletions"]
+            );
+            let whole = copy::of(format!("{title}\n{meta}"));
+            let title = copy::text("pr-title", title).all(Some(whole.clone()));
             d = d
                 .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
-                .child(format!(
-                    "@{} · {} {} · {} {} · +{} −{}",
-                    line(p, "author"),
-                    line(p, "state"),
-                    if p["draft"] == true {
-                        text(cx, "workflows.prDraft")
-                    } else {
-                        String::new()
-                    },
-                    p["files"],
-                    text(cx, "workflows.prFiles"),
-                    p["additions"],
-                    p["deletions"]
-                ));
+                .child(copy::text("pr-meta", meta).all(Some(whole)));
             let mut row = h_flex().gap_2().flex_wrap();
             for (id, url, label) in [
                 ("pr-open", field(p, "url"), "workflows.openPr"),
@@ -404,21 +409,22 @@ impl WorkflowsView {
             }
             d = d.child(row);
             if self.pr.expanded || list(&p["incomplete"]).is_empty() && p["mergeBase"].is_string() {
+                let base = format!(
+                    "{}: {} · {}",
+                    text(cx, "workflows.baseConfirmed"),
+                    text(
+                        cx,
+                        if p["mergeBaseConfirmed"] == true {
+                            "workflows.yes"
+                        } else {
+                            "workflows.no"
+                        }
+                    ),
+                    line(p, "mergeBase")
+                );
                 d = d
-                    .child(format!(
-                        "{}: {} · {}",
-                        text(cx, "workflows.baseConfirmed"),
-                        text(
-                            cx,
-                            if p["mergeBaseConfirmed"] == true {
-                                "workflows.yes"
-                            } else {
-                                "workflows.no"
-                            }
-                        ),
-                        line(p, "mergeBase")
-                    ))
-                    .child(names(&p["incomplete"]));
+                    .child(copy::text("pr-base", base))
+                    .child(copy::text("pr-cut", names(&p["incomplete"])));
             }
             if !s.posting.is_null() {
                 d = d.child(self.post_status(s, cx));
@@ -427,17 +433,13 @@ impl WorkflowsView {
         d = d.children(self.pr.gaps(s, cx));
         let skipped = list(&s.review["skipped"]).len();
         if skipped > 0 {
-            d = d.child(
-                text(
-                    cx,
-                    if skipped == 1 {
-                        "workflows.prSkippedOne"
-                    } else {
-                        "workflows.prSkipped"
-                    },
-                )
-                .replace("{n}", &skipped.to_string()),
-            );
+            let key = if skipped == 1 {
+                "workflows.prSkippedOne"
+            } else {
+                "workflows.prSkipped"
+            };
+            let said = text(cx, key).replace("{n}", &skipped.to_string());
+            d = d.child(copy::text("pr-skipped", said));
         }
         if s.gate("choose") && !self.pr.catalog.is_null() {
             d = d.child(if self.session.is_some() {
@@ -461,7 +463,10 @@ impl WorkflowsView {
                     div()
                         .debug_selector(|| "local-unfinished".into())
                         .text_color(ui::warning())
-                        .child(text(cx, "workflows.localUnfinished")),
+                        .child(copy::text(
+                            "local-unfinished-text",
+                            text(cx, "workflows.localUnfinished"),
+                        )),
                 )
                 .child(self.local_result(cx));
         }
@@ -474,7 +479,10 @@ impl WorkflowsView {
     pub(super) fn review_bar(&self, s: &Snapshot, said: &mut Vec<AnyElement>, cx: &Cx) -> Vec<Div> {
         let mut rows = vec![];
         if let Some(e) = &self.pr.error {
-            let error = div().text_color(ui::danger()).child(view::message(e, cx));
+            let message = view::message(e, cx);
+            let words = copy::text("pr-error-text", message.clone());
+            let error = div().text_color(ui::danger()).child(words);
+            let error = copy::hover("pr-error", error, copy::of(message), cx);
             said.push(error.into_any_element());
             if s.gate("choose") || drafts_shown(s) {
                 rows.push(h_flex().child(button(

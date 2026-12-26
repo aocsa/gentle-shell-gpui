@@ -1,7 +1,7 @@
 use super::session::{Choice, choice_card, choose_all, frame, tick};
 use super::view::fill;
 use super::*;
-use crate::shared::{button::ActionButton, language::text, ui};
+use crate::shared::{button::ActionButton, copy, language::text, ui};
 use gentle_core::workflows::options::asked;
 use gentle_core::workflows::{complete, field, list, literal, valid_topics};
 use gpui_kit::component::{Selectable as _, h_flex, input::Textarea, v_flex};
@@ -165,18 +165,16 @@ impl Planning {
         let topics = s.actions().contains(&"confirmed");
         let mut card = v_flex().gap_2().min_w_0();
         if topics {
-            card = card.child(text(cx, "workflows.models"));
+            card = card.child(copy::text("topic-models", text(cx, "workflows.models")));
             if let Some(gate) = s.current() {
                 for (level, key) in [
                     ("simple", "workflows.simple"),
                     ("complex", "workflows.complex"),
                 ] {
                     if let Some(model) = s.run.template.topic_model(gate, level) {
-                        card = card.child(div().text_xs().text_color(ui::muted()).child(format!(
-                            "{}: {}",
-                            text(cx, key),
-                            literal(model)
-                        )));
+                        let said = format!("{}: {}", text(cx, key), literal(model));
+                        let said = copy::text(format!("topic-model-{level}"), said);
+                        card = card.child(div().text_xs().text_color(ui::muted()).child(said));
                     }
                 }
             }
@@ -203,6 +201,7 @@ impl Planning {
                 for (value, key) in [(false, "workflows.simple"), (true, "workflows.complex")] {
                     choice = choice.child(
                         ActionButton::new((key, i))
+                            .copyable()
                             .debug_selector(move || {
                                 if value {
                                     "workflow-complex"
@@ -232,6 +231,7 @@ impl Planning {
                         .child(choice)
                         .child(
                             ActionButton::new(("remove-topic", i))
+                                .copyable()
                                 .small()
                                 .label(text(cx, "workflows.remove"))
                                 .disabled(self.fields.len() <= 1)
@@ -251,7 +251,12 @@ impl Planning {
                 });
                 card = match rendered {
                     Some(question) => card.child(question),
-                    None => card.child(label),
+                    None => {
+                        let words = copy::text(format!("asked-label-{i}"), label.clone());
+                        let block = div().child(words);
+                        let id = format!("asked-block-{i}");
+                        card.child(copy::hover(id, block, copy::of(label), cx))
+                    }
                 }
                 .child(entry);
             }
@@ -260,6 +265,7 @@ impl Planning {
             card = card.child(
                 h_flex().child(
                     ActionButton::new("add-topic")
+                        .copyable()
                         .small()
                         .label(text(cx, "workflows.add"))
                         .disabled(self.fields.len() >= max)
@@ -274,10 +280,9 @@ impl Planning {
                 ),
             );
             if self.params(s, "confirmed", cx).is_none() {
-                card =
-                    card.child(div().text_color(ui::warning()).child(
-                        text(cx, "workflows.invalidTopics").replace("{n}", &max.to_string()),
-                    ));
+                let said = text(cx, "workflows.invalidTopics").replace("{n}", &max.to_string());
+                let said = copy::text("invalid-topics", said);
+                card = card.child(div().text_color(ui::warning()).child(said));
             }
         }
         card
@@ -309,9 +314,11 @@ impl WorkflowsView {
             );
             choice.what = offer.recommended.then(|| {
                 let said = text(cx, "workflows.session.recommended");
+                choice.written.push(said.clone());
+                let said = copy::text(format!("{id}-recommended-text"), said).pressed();
                 h_flex()
                     .child(
-                        ui::chip(said, ui::success())
+                        copy::chip(said, ui::success())
                             .debug_selector(move || format!("{id}-recommended")),
                     )
                     .into_any_element()
@@ -402,9 +409,13 @@ impl WorkflowsView {
                         .flex_1()
                         .min_w_0()
                         .text_color(ui::muted())
-                        .child(text(cx, "workflows.models"))
+                        .child(copy::text("topic-models", text(cx, "workflows.models")))
                         .when(!models.is_empty(), |d| {
-                            d.child(div().text_xs().child(models))
+                            d.child(
+                                div()
+                                    .text_xs()
+                                    .child(copy::text("topic-model-names", models)),
+                            )
                         }),
                 )
                 .children(every),
@@ -485,7 +496,7 @@ impl WorkflowsView {
         }
         list.child(
             h_flex().child(
-                ui::tab_stop(ActionButton::new("add-topic"))
+                ui::tab_stop(ActionButton::new("add-topic").copyable())
                     .small()
                     .debug_selector(|| "add-topic".into())
                     .label(text(cx, "workflows.add"))

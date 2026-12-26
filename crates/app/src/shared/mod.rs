@@ -5,6 +5,7 @@ pub mod backdrop;
 pub mod banner;
 pub mod button;
 pub mod command_key;
+pub mod copy;
 pub mod data_dir;
 #[cfg(test)]
 mod design_tokens;

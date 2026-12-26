@@ -3,7 +3,7 @@
 use super::diff::{Merged, Source};
 use super::implementation::{commands_field, commands_missing, textarea};
 use super::*;
-use crate::shared::{button::ActionButton, language::text, ui};
+use crate::shared::{button::ActionButton, copy, language::text, ui};
 use gentle_core::workflows::{
     field, implementation::valid_feedback, list, literal, optimization::Bench,
 };
@@ -206,6 +206,7 @@ impl WorkflowsView {
 
     pub(super) fn optimization_option(&self, cx: &Context<Self>) -> ActionButton {
         ActionButton::new("workflow-optimization")
+            .copyable()
             .small()
             .debug_selector(|| "workflow-optimization".into())
             .selected(self.optimization.chosen)
@@ -288,14 +289,14 @@ impl WorkflowsView {
             div()
                 .min_w_0()
                 .debug_selector(move || selector.into())
-                .child(text(cx, key))
+                .child(copy::text(format!("{selector}-text"), text(cx, key)))
         };
         let card = ui::card()
             .gap_2()
             .p_3()
             .flex_none()
             .debug_selector(|| "opt-form".into())
-            .child(ui::section_label(text(cx, "workflows.template")))
+            .child(copy::label("opt-template", text(cx, "workflows.template")))
             .child(options)
             .child(note("opt-about", "workflows.optAbout").text_color(ui::muted()))
             .child(note("opt-access", "workflows.optAccess").text_color(ui::warning()));
@@ -308,7 +309,7 @@ impl WorkflowsView {
                 .gap_1()
                 .flex_1()
                 .min_w(rems(9.))
-                .child(ui::section_label(label.clone()))
+                .child(copy::label(format!("{id}-label"), label.clone()))
                 .child(
                     div()
                         .id(id)
@@ -324,6 +325,7 @@ impl WorkflowsView {
                       set: fn(&mut BenchForm, bool),
                       second: bool| {
             ActionButton::new(id)
+                .copyable()
                 .small()
                 .debug_selector(move || id.into())
                 .selected(selected)
@@ -349,6 +351,7 @@ impl WorkflowsView {
             || self.failure.is_some()
             || self.choice.as_ref() != Some(&page.revision);
         let start = ActionButton::new("workflow-start")
+            .copyable()
             .primary()
             .small()
             .label(text(
@@ -383,7 +386,7 @@ impl WorkflowsView {
             }));
         let there = self.host.remote();
         card.child(form::repository_field(&form.repository, there, cx))
-            .child(ui::section_label(text(cx, "workflows.goal")))
+            .child(copy::label("opt-goal", text(cx, "workflows.goal")))
             .child(Textarea::new(&self.goal).h(rems(5.)))
             .child(commands_field(
                 "opt-checks",
@@ -392,11 +395,10 @@ impl WorkflowsView {
                 cx,
             ))
             .when(commands_missing(&form.checks, &form.setup, cx), |card| {
-                card.child(
-                    div()
-                        .text_color(ui::warning())
-                        .child(text(cx, "workflows.implNeedCheck")),
-                )
+                card.child(div().text_color(ui::warning()).child(copy::text(
+                    "opt-need-check",
+                    text(cx, "workflows.implNeedCheck"),
+                )))
             })
             .child(commands_field(
                 "opt-setup",
@@ -429,7 +431,7 @@ impl WorkflowsView {
                     .child(
                         v_flex()
                             .gap_1()
-                            .child(ui::section_label(text(cx, "workflows.optBetter")))
+                            .child(copy::label("opt-better", text(cx, "workflows.optBetter")))
                             .child(
                                 h_flex()
                                     .gap_2()
@@ -458,7 +460,7 @@ impl WorkflowsView {
                     .child(labelled("opt-runs", "workflows.optRuns", &form.runs))
                     .child(labelled("opt-noise", "workflows.optNoise", &form.noise)),
             )
-            .child(ui::section_label(text(cx, "workflows.optWhere")))
+            .child(copy::label("opt-where", text(cx, "workflows.optWhere")))
             .child(
                 h_flex()
                     .flex_wrap()
@@ -492,7 +494,7 @@ impl WorkflowsView {
                             .min_w_0()
                             .debug_selector(|| "opt-remote-note".into())
                             .text_color(ui::warning())
-                            .child(said),
+                            .child(copy::text("opt-remote-note-text", said)),
                     );
                 }
                 let note =
@@ -502,9 +504,12 @@ impl WorkflowsView {
                         .min_w_0()
                         .debug_selector(|| "opt-remote-note-host".into())
                         .text_color(ui::warning())
-                        .child(note),
+                        .child(copy::text("opt-remote-note-host-text", note)),
                 )
-                .child(ui::section_label(text(cx, "workflows.optChecksWhere")))
+                .child(copy::label(
+                    "opt-checks-where",
+                    text(cx, "workflows.optChecksWhere"),
+                ))
                 .child(
                     h_flex()
                         .flex_wrap()
@@ -533,7 +538,7 @@ impl WorkflowsView {
                     div()
                         .flex_1()
                         .min_w(rems(12.))
-                        .child(text(cx, "workflows.implPinned")),
+                        .child(copy::text("opt-pinned", text(cx, "workflows.implPinned"))),
                 ),
             )
     }
@@ -654,7 +659,7 @@ impl WorkflowsView {
             div()
                 .debug_selector(|| "opt-child-note".into())
                 .text_color(ui::warning())
-                .child(said),
+                .child(copy::text("opt-child-note-text", said)),
         );
         let owner = s.parent_run().or_else(|| self.optimization.owner(&s.id));
         let Some(owner) = owner.map(str::to_owned) else {
@@ -664,6 +669,7 @@ impl WorkflowsView {
             block.child(
                 h_flex().child(
                     ActionButton::new("opt-parent")
+                        .copyable()
                         .small()
                         .debug_selector(|| "opt-parent".into())
                         .label(text(cx, "workflows.optParent"))

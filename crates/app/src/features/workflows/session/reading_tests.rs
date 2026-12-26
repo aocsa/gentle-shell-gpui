@@ -2,6 +2,8 @@
 //! wording that matches the buttons, and no broken or clipped text.
 use super::*;
 
+#[path = "copy_tests.rs"]
+mod copy;
 #[path = "option_tests.rs"]
 mod options;
 #[path = "safety_tests.rs"]
@@ -649,6 +651,7 @@ fn run_details_close_the_sidebar_and_word_each_fact(cx: &mut TestAppContext) {
             said("about-started", &["Started from", "main at 0123456789ab"]),
             said("about-common", &["Common Git directory", "/primary/.git"]),
             said("about-workflow", &["Workflow", "Text draft, version 1"]),
+            said("about-run", &["Run", "a"]),
             said("about-attempts", &["Attempts", "Draft: 2"]),
             said(
                 "about-history",
@@ -661,16 +664,19 @@ fn run_details_close_the_sidebar_and_word_each_fact(cx: &mut TestAppContext) {
             ),
         ]
     );
-    // What is copied is what the fold shows, and nothing else.
+    // What is copied is what the fold shows, with the commit in full.
     click(cx, "about-copy");
     let copied = cx
         .update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()))
         .unwrap();
     assert_eq!(
         copied,
-        "Folder: /code/sirius\nStarted from: main at 0123456789ab\n\
-         Common Git directory: /primary/.git\nWorkflow: Text draft, version 1\n\
-         Attempts: Draft: 2\nHistory:\n  Draft: finished\n  Check: changes requested\n  warped"
+        format!(
+            "Folder: /code/sirius\nStarted from: main at {COMMIT}\n\
+             Common Git directory: /primary/.git\nWorkflow: Text draft, version 1\n\
+             Run: a\nAttempts: Draft: 2\nHistory:\n  Draft: finished\n  \
+             Check: changes requested\n  warped"
+        )
     );
     click(cx, "about-fold");
     hidden(cx, &["about-folder"]);

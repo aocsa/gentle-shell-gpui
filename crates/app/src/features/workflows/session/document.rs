@@ -5,11 +5,11 @@
 use super::super::view::fill;
 use super::*;
 use crate::features::browser::external;
-use crate::shared::{button::ActionButton, language::text, ui};
+use crate::shared::{button::ActionButton, copy, language::text, ui};
 use gentle_core::workflows::document::{head, is_markdown, link, markdown_ready};
 use gentle_core::workflows::literal;
 use gentle_core::workflows::nesting::Ready;
-use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
+use gpui_kit::base::ElementExt as _;
 use gpui_kit::component::text::{TextView, TextViewStyle};
 use gpui_kit::component::{ActiveTheme as _, WindowExt as _, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -37,8 +37,9 @@ struct Made {
     head: Option<(SharedString, usize)>,
 }
 
-/// The text a place was made from, and what it rendered to.
-type Cached = (String, Option<Rc<Made>>);
+/// The text a place was made from, which is what it copies, and what it
+/// rendered to.
+type Cached = (SharedString, Option<Rc<Made>>);
 
 #[derive(Default)]
 pub(in crate::features::workflows) struct Reader {
@@ -82,7 +83,7 @@ fn open_link(url: &SharedString, event: &ClickEvent, window: &mut Window, cx: &m
                     .id("link-host")
                     .role(Role::Label)
                     .aria_label(literal(&host))
-                    .child(title),
+                    .child(copy::text("link-host-text", title)),
             )
             .child(
                 div()
@@ -93,7 +94,7 @@ fn open_link(url: &SharedString, event: &ClickEvent, window: &mut Window, cx: &m
                     .min_w_0()
                     .font_family(ui::mono())
                     .text_size(ui::code_rems(12.))
-                    .child(literal(&url)),
+                    .child(copy::text("link-target-text", literal(&url))),
             )
             .ok_text(text(cx, "workflows.session.openLinkOk"))
             .show_cancel(true)
@@ -133,11 +134,11 @@ pub(super) fn whole(text: &str) -> SharedString {
 }
 
 impl Reader {
-    fn made(&self, place: &Place, name: &str, source: &str) -> Option<Rc<Made>> {
+    fn made(&self, place: &Place, name: &str, source: &str) -> Option<(SharedString, Rc<Made>)> {
         if let Some((was, made)) = self.made.borrow().get(place)
-            && was == source
+            && was.as_ref() == source
         {
-            return made.clone();
+            return made.clone().map(|made| (was.clone(), made));
         }
         // Ready only if it is safe to render, whole and folded.
         let ready = match is_markdown(name, source) {
@@ -154,10 +155,11 @@ impl Reader {
             // Asked for again when the view is next drawn.
             Ready::NotYet => return None,
         };
+        let written = SharedString::from(source.to_owned());
         self.made
             .borrow_mut()
-            .insert(place.clone(), (source.to_owned(), made.clone()));
-        made
+            .insert(place.clone(), (written.clone(), made.clone()));
+        made.map(|made| (written, made))
     }
 
     /// `source` rendered, or `None` for what keeps its plain form. `name` is
@@ -170,7 +172,7 @@ impl Reader {
         look: Look,
         cx: &Context<WorkflowsView>,
     ) -> Option<AnyElement> {
-        let made = self.made(&place, name, source)?;
+        let (written, made) = self.made(&place, name, source)?;
         let (kind, id) = (place.0, place.1.clone());
         let all = self.all.contains(&place);
         let shown = match &made.head {
@@ -207,7 +209,7 @@ impl Reader {
             let selector = format!("{kind}-more-{id}");
             let place = place.clone();
             div().child(
-                ui::tab_stop(ActionButton::new(SharedString::from(selector.clone())))
+                ui::tab_stop(ActionButton::new(SharedString::from(selector.clone())).copyable())
                     .small()
                     .ghost()
                     .debug_selector(move || selector)
@@ -224,9 +226,16 @@ impl Reader {
             )
         });
         let selector = format!("{kind}-doc-{id}");
+        let inside = selector.clone();
+        // A selection that starts in a document stays in it: the order of
+        // its blocks is its own, not the one of the texts around.
+        let view = div()
+            .min_w_0()
+            .child(view)
+            .contain_text_selection(format!("{selector}-selection"));
         let block = v_flex()
             .id(SharedString::from(selector.clone()))
-            .debug_selector(move || selector)
+            .debug_selector(move || inside)
             .min_w_0()
             .gap_2()
             .when(look == Look::Document, |d| {
@@ -234,21 +243,14 @@ impl Reader {
             })
             .child(view)
             .children(more);
+        // All of it as written, however it shows.
+        let source = copy::of(written.clone());
+        let menu = copy::menu(block, source.clone(), source.clone(), Some(source.clone()));
         if look == Look::Row {
-            return Some(block.into_any_element());
+            return Some(menu.into_any_element());
         }
-        // Right-clicking a selection offers to copy it, as in a conversation.
-        let menu = block.context_menu(move |menu, window, cx| {
-            let selected = gpui_kit::base::TextSelection::selected_text(window, cx);
-            let selected = selected.trim().to_owned();
-            if selected.is_empty() {
-                return menu;
-            }
-            menu.item(PopupMenuItem::new(text(cx, "session.view.copy")).on_click(
-                move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(selected.clone())),
-            ))
-        });
-        Some(menu.into_any_element())
+        let framed = div().w_full().min_w_0().child(menu);
+        Some(copy::hover(selector, framed, source, cx).into_any_element())
     }
 }
 
@@ -266,8 +268,13 @@ impl WorkflowsView {
         source: &str,
         cx: &Context<Self>,
     ) -> AnyElement {
-        self.prose(kind, id, source, cx)
-            .unwrap_or_else(|| literal(source).into_any_element())
+        let id = id.to_string();
+        self.prose(kind, id.clone(), source, cx).unwrap_or_else(|| {
+            let shown = SharedString::from(literal(source));
+            let id = format!("{kind}-said-{id}");
+            let words = copy::text(format!("{id}-text"), shown.clone());
+            copy::hover(id, div().child(words), copy::of(shown), cx).into_any_element()
+        })
     }
 
     /// A field of the run that reads as prose, rendered in a session.

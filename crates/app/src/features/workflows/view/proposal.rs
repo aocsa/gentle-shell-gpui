@@ -1,5 +1,6 @@
 use super::super::session::Look;
 use super::*;
+use crate::shared::copy;
 use gentle_core::workflows::{activity, field, list, recent_calls};
 
 /// The last call and how much was read, in one line.
@@ -31,12 +32,13 @@ pub(in crate::features::workflows) fn activity_line(calls: &Value, cx: &App) -> 
     Some(format!("{verb} {} · {counts}", literal(path)))
 }
 
-fn progress(calls: &Value, cx: &App) -> Option<Div> {
+/// `key` tells one agent's activity apart from another's.
+fn progress(key: &str, calls: &Value, cx: &App) -> Option<Div> {
     activity_line(calls, cx).map(|line| {
         div()
             .debug_selector(|| "workflow-activity".into())
             .text_color(ui::muted())
-            .child(line)
+            .child(copy::text(format!("{key}-activity"), line))
     })
 }
 
@@ -63,15 +65,15 @@ pub(in crate::features::workflows) fn job_title(job: &Value, details: bool, cx: 
 /// The latest calls as a session lists them: what is read or searched now,
 /// then what was, with no times and nothing inferred. A `stale` state says
 /// only what was.
-fn feed(calls: &Value, stale: bool, cx: &App) -> Option<Div> {
+fn feed(key: &str, calls: &Value, stale: bool, cx: &App) -> Option<Div> {
     let (_, _, reads, searches) = activity(calls)?;
     let recent = recent_calls(calls, 6);
     if recent.is_empty() {
         return None;
     }
-    let lines = recent.into_iter().enumerate().map(|(i, (name, what))| {
+    let said = recent.into_iter().enumerate().map(|(i, (name, what))| {
         let now = i == 0 && !stale;
-        let key = match (name, if now { 0 } else { 1 }) {
+        let verb_key = match (name, if now { 0 } else { 1 }) {
             ("repo_read", 0) => "workflows.reading",
             ("repo_list", 0) => "workflows.listing",
             ("repo_search", 0) => "workflows.searching",
@@ -80,12 +82,26 @@ fn feed(calls: &Value, stale: bool, cx: &App) -> Option<Div> {
             ("repo_search", _) => "workflows.session.searched",
             _ => "",
         };
-        let verb = if key.is_empty() {
+        let verb = if verb_key.is_empty() {
             literal(name)
         } else {
-            text(cx, key)
+            text(cx, verb_key)
         };
+        (now, format!("{verb} {}", literal(what)))
+    });
+    let said: Vec<_> = said.collect();
+    let count = |n: usize, one, many| format!("{n} {}", text(cx, if n == 1 { one } else { many }));
+    let counts = [
+        count(reads, "workflows.file", "workflows.files"),
+        count(searches, "workflows.search", "workflows.searches"),
+    ]
+    .join(" · ");
+    let whole: Vec<_> = said.iter().map(|(_, line)| line.as_str()).collect();
+    let whole = copy::of(format!("{}\n{counts}", whole.join("\n")));
+    let all = whole.clone();
+    let lines = said.into_iter().enumerate().map(move |(i, (now, line))| {
         let mark = if now { "●" } else { "✓" };
+        let line = copy::text(format!("{key}-activity-{i}"), line).all(Some(all.clone()));
         h_flex()
             .debug_selector(move || format!("activity-{i}"))
             .items_start()
@@ -97,15 +113,10 @@ fn feed(calls: &Value, stale: bool, cx: &App) -> Option<Div> {
                     .flex_1()
                     .min_w_0()
                     .when(now, |d| d.text_color(ui::fg()))
-                    .child(format!("{verb} {}", literal(what))),
+                    .child(line),
             )
     });
-    let count = |n: usize, one, many| format!("{n} {}", text(cx, if n == 1 { one } else { many }));
-    let counts = [
-        count(reads, "workflows.file", "workflows.files"),
-        count(searches, "workflows.search", "workflows.searches"),
-    ]
-    .join(" · ");
+    let counts = copy::text(format!("{key}-activity-counts"), counts).all(Some(whole));
     Some(
         v_flex()
             .debug_selector(|| "workflow-activity".into())
@@ -118,24 +129,22 @@ fn feed(calls: &Value, stale: bool, cx: &App) -> Option<Div> {
 }
 
 impl WorkflowsView {
-    fn live(&self, calls: &Value, cx: &App) -> Option<Div> {
+    fn live(&self, key: &str, calls: &Value, cx: &App) -> Option<Div> {
         if self.session.is_some() {
-            feed(calls, self.poll_error.is_some(), cx)
+            feed(key, calls, self.poll_error.is_some(), cx)
         } else {
-            progress(calls, cx)
+            progress(key, calls, cx)
         }
     }
 
     pub(super) fn activity_card(&self, mut card: Div, s: &Snapshot, cx: &Context<Self>) -> Div {
         if s.automatic || s.pausing {
-            card = card.child(text(
-                cx,
-                if s.pausing {
-                    "workflows.pausing"
-                } else {
-                    "workflows.automatic"
-                },
-            ));
+            let key = if s.pausing {
+                "workflows.pausing"
+            } else {
+                "workflows.automatic"
+            };
+            card = card.child(copy::text("automatic", text(cx, key)));
         }
         // In a session the note for a send-back is written in the dock.
         let large = self.session.is_none() || !s.questions.is_empty();
@@ -146,14 +155,16 @@ impl WorkflowsView {
             card = card.child(self.planning.form(s, self, cx));
         }
         if let Some(note) = &s.feedback {
+            let note = literal(note);
+            let said = div().child(copy::text("revising-note", note.clone()));
             card = card
-                .child(text(cx, "workflows.revising"))
-                .child(literal(note));
+                .child(copy::text("revising", text(cx, "workflows.revising")))
+                .child(copy::hover("revising-block", said, copy::of(note), cx));
         }
         if s.attempt.is_some()
             && let Some(calls) = s.activity.get(&s.run.node)
         {
-            card = card.children(self.live(calls, cx));
+            card = card.children(self.live("run", calls, cx));
         }
         self.jobs(card, s, false, None, cx)
     }
@@ -176,7 +187,7 @@ impl WorkflowsView {
             if only.is_some_and(|only| only != node) {
                 continue;
             }
-            for job in list(&group["items"]) {
+            for (n, job) in list(&group["items"]).iter().enumerate() {
                 let live = (node == &s.run.node
                     && matches!(field(job, "status"), "running" | "pending"))
                     || (s.run.status == "paused" && job["status"] == "failed");
@@ -185,13 +196,28 @@ impl WorkflowsView {
                 }
                 let reason = job["reason"].as_str().or(job["retryReason"].as_str());
                 let title = job_title(job, details, cx);
+                // Listed twice, in the run and in its details.
+                let key = format!("job-{details}-{node}-{n}");
+                let reason = reason.map(literal);
+                let whole = match &reason {
+                    Some(reason) => format!("{title}\n{reason}"),
+                    None => title.clone(),
+                };
+                let whole = copy::of(whole);
+                let title = copy::text(format!("{key}-title"), title).all(Some(whole.clone()));
+                let reason = reason.map(|reason| {
+                    let words = copy::text(format!("{key}-reason"), reason.clone())
+                        .all(Some(whole.clone()));
+                    let block = div().child(words);
+                    copy::hover(format!("{key}-error"), block, copy::of(reason), cx)
+                });
                 card = card.child(
                     v_flex()
                         .min_w_0()
                         .debug_selector(|| "workflow-job".into())
                         .child(title)
-                        .children(reason.map(literal))
-                        .children(self.live(&job["activity"], cx)),
+                        .children(reason)
+                        .children(self.live(&key, &job["activity"], cx)),
                 );
             }
         }
@@ -217,10 +243,13 @@ impl WorkflowsView {
                 ui::option_row(("workflow-section", i), section == i)
                     .aria_label(title.clone())
                     .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(format!("{title} · {}", literal(field(item, "brief")))),
+                        div().flex_1().min_w_0().child(
+                            copy::text(
+                                format!("section-{i}"),
+                                format!("{title} · {}", literal(field(item, "brief"))),
+                            )
+                            .pressed(),
+                        ),
                     )
                     .on_click(cx.listener(move |v, _, _, cx| {
                         v.planning.section = i;
@@ -231,7 +260,7 @@ impl WorkflowsView {
         }
         if let Some(body) = self.artifacts.get(&format!(":section{section}")) {
             if s.sections()[section]["executed"] == false {
-                card = card.child(text(cx, "workflows.notRun"));
+                card = card.child(copy::text("not-run", text(cx, "workflows.notRun")));
             }
             let name = format!(":section{section}");
             let source = body.read(cx).value();
@@ -244,13 +273,9 @@ impl WorkflowsView {
                 .min_w_0();
             card = card.child(match document {
                 Some(document) => block.child(document),
-                None => block.max_h(rems(18.)).child(
-                    Textarea::new(body)
-                        .readonly(true)
-                        .appearance(false)
-                        .w_full()
-                        .min_w_0(),
-                ),
+                None => block
+                    .max_h(rems(18.))
+                    .child(self.area("section-body", body, cx)),
             });
         }
         for (i, phase) in list(&s.structured["proposal"]["phases"]).iter().enumerate() {
@@ -267,42 +292,51 @@ impl WorkflowsView {
             // A session reads the goal and what it delivers as one document.
             let listed: Vec<_> = deliverables.iter().map(|d| format!("- {d}")).collect();
             let body = format!("{}\n\n{}", field(phase, "goal"), listed.join("\n"));
+            let deps = (!deps.is_empty())
+                .then(|| format!("{}: {}", text(cx, "workflows.depends"), literal(&deps)));
+            let mut whole = literal(&format!("{heading}\n{body}"));
+            if let Some(deps) = &deps {
+                whole = format!("{whole}\n{deps}");
+            }
+            let whole = copy::of(whole);
+            let words = |id: String, shown: String| copy::text(id, shown).all(Some(whole.clone()));
             match self.prose("phase", i, &body, cx) {
-                Some(document) => card = card.child(literal(&heading)).child(document),
+                Some(document) => {
+                    card = card
+                        .child(words(format!("phase-{i}"), literal(&heading)))
+                        .child(document)
+                }
                 None => {
-                    card = card.child(literal(&format!("{heading}\n{}", field(phase, "goal"))));
-                    for item in deliverables {
-                        card = card.child(format!("• {}", literal(item)));
+                    let said = literal(&format!("{heading}\n{}", field(phase, "goal")));
+                    card = card.child(words(format!("phase-{i}"), said));
+                    for (n, item) in deliverables.into_iter().enumerate() {
+                        let id = format!("phase-{i}-{n}");
+                        let said = words(id, format!("• {}", literal(item)));
+                        card = card.child(said.copies(copy::of(literal(item))));
                     }
                 }
             }
-            if !deps.is_empty() {
-                card = card.child(format!(
-                    "{}: {}",
-                    text(cx, "workflows.depends"),
-                    literal(&deps)
-                ));
+            if let Some(deps) = deps {
+                card = card.child(words(format!("phase-{i}-depends"), deps));
             }
         }
         for (name, raw) in s.planning_files().unwrap_or_default() {
             if name.starts_with("diagrams/")
                 && let Ok(graph) = serde_json::from_str::<Value>(&raw)
             {
-                card = card.child(ui::section_label(literal(&name)));
-                for n in list(&graph["nodes"]) {
-                    card = card.child(literal(&format!(
-                        "{}: {}",
-                        field(n, "id"),
-                        field(n, "label")
-                    )));
-                }
-                for e in list(&graph["edges"]) {
-                    card = card.child(literal(&format!(
-                        "{} → {}  {}",
-                        field(e, "from"),
-                        field(e, "to"),
-                        field(e, "label")
-                    )));
+                // Copy all takes the diagram's own source.
+                let whole = copy::of(literal(&raw));
+                card = card.child(copy::label(format!("diagram-{name}"), literal(&name)));
+                let nodes = list(&graph["nodes"])
+                    .iter()
+                    .map(|n| format!("{}: {}", field(n, "id"), field(n, "label")));
+                let edges = list(&graph["edges"]).iter().map(|e| {
+                    let (from, to) = (field(e, "from"), field(e, "to"));
+                    format!("{from} → {to}  {}", field(e, "label"))
+                });
+                for (n, line) in nodes.chain(edges).enumerate() {
+                    let id = format!("diagram-{name}-{n}");
+                    card = card.child(copy::text(id, literal(&line)).all(Some(whole.clone())));
                 }
             }
         }
@@ -310,6 +344,7 @@ impl WorkflowsView {
             card = card.child(
                 h_flex().child(
                     ActionButton::new("workflow-save")
+                        .copyable()
                         .small()
                         .debug_selector(|| "workflow-save".into())
                         .label(text(cx, "workflows.save"))
@@ -317,14 +352,12 @@ impl WorkflowsView {
                 ),
             );
             if let Some(ok) = self.planning.saved {
-                card = card.child(text(
-                    cx,
-                    if ok {
-                        "workflows.saved"
-                    } else {
-                        "workflows.saveFailed"
-                    },
-                ));
+                let key = if ok {
+                    "workflows.saved"
+                } else {
+                    "workflows.saveFailed"
+                };
+                card = card.child(copy::text("saved", text(cx, key)));
             }
         }
         card

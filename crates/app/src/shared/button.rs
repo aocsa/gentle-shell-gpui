@@ -30,7 +30,7 @@ use gpui_kit::component::{Icon, Selectable, Sizable as _, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use super::{themes, ui};
+use super::{copy, themes, ui};
 
 type OnClick = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 type Selector = Box<dyn FnOnce() -> String>;
@@ -88,6 +88,7 @@ pub struct ActionButton {
     name: Option<SharedString>,
     on_click: Option<OnClick>,
     selector: Option<Selector>,
+    copyable: bool,
 }
 
 impl ActionButton {
@@ -110,6 +111,7 @@ impl ActionButton {
             name: None,
             on_click: None,
             selector: None,
+            copyable: false,
         }
     }
 
@@ -231,6 +233,12 @@ impl ActionButton {
         self
     }
 
+    /// Its label has Copy on right-click, which presses nothing.
+    pub fn copyable(mut self) -> Self {
+        self.copyable = true;
+        self
+    }
+
     /// Names the button for view tests (a no-op in release builds).
     pub fn debug_selector(mut self, selector: impl FnOnce() -> String + 'static) -> Self {
         self.selector = Some(Box::new(selector));
@@ -320,6 +328,7 @@ impl RenderOnce for ActionButton {
             .or_else(|| tooltip.clone());
         let on_click = self.on_click.clone();
         let selector = self.selector;
+        let copyable = self.copyable;
 
         self.base
             .role(Role::Button)
@@ -434,7 +443,10 @@ impl RenderOnce for ActionButton {
                         }
                     })
                     .when_some(self.label, |d, label| {
-                        d.child(div().min_w_0().truncate().child(label))
+                        d.child(div().min_w_0().truncate().map(|d| match copyable {
+                            true => d.child(copy::text("label", label).pressed()),
+                            false => d.child(label),
+                        }))
                     }),
             )
             .when(self.caret, |d| {

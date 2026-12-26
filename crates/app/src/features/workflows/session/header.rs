@@ -2,7 +2,7 @@
 //! menu that holds the run's own controls.
 use super::super::view::fill;
 use super::*;
-use crate::shared::{button::ActionButton, language::text, ui};
+use crate::shared::{button::ActionButton, copy, language::text, ui};
 use gentle_core::paths::folder_name;
 use gentle_core::workflows::literal;
 use gpui_kit::assets::IconName;
@@ -31,8 +31,8 @@ impl WorkflowsView {
             if self.poll_error.is_some() {
                 div()
                     .debug_selector(|| "session-offline".into())
-                    .child(ui::chip(
-                        text(cx, "workflows.session.offline"),
+                    .child(copy::chip(
+                        copy::text("offline", text(cx, "workflows.session.offline")),
                         ui::danger(),
                     ))
             } else {
@@ -48,7 +48,13 @@ impl WorkflowsView {
                     .truncate()
                     .text_base()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(self.session_title(cx)),
+                    .child({
+                        // The goal it is named after, in full.
+                        let title = self.session_title(cx);
+                        let goal = self.shown_run().map(|s| literal(&s.run.goal));
+                        let words = copy::text("title", title.clone());
+                        words.copies(copy::of(goal.unwrap_or(title)))
+                    }),
             )
             .children(context.map(|context| {
                 div()
@@ -56,7 +62,7 @@ impl WorkflowsView {
                     .truncate()
                     .text_xs()
                     .text_color(ui::muted())
-                    .child(context)
+                    .child(copy::text("context", context))
             }));
         // In a narrow pane the state and the actions take another row.
         h_flex()
@@ -124,7 +130,7 @@ impl WorkflowsView {
         }
         let disabled = self.sending || self.failure.is_some() || self.poll_error.is_some();
         let weak = cx.entity().downgrade();
-        let trigger = ui::tab_stop(ActionButton::new("session-more"))
+        let trigger = ui::tab_stop(ActionButton::new("session-more").copyable())
             .small()
             .ghost()
             .icon(Icon::new(IconName::Ellipsis))

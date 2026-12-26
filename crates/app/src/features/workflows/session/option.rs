@@ -2,9 +2,8 @@
 //! that toggle it, what it does, the value to compare by, then labelled facts
 //! and folds. Only the first part toggles, and nothing is sent from here.
 use super::super::view::fill;
-use super::document::Look;
 use super::*;
-use crate::shared::{button::ActionButton, language::text, ui};
+use crate::shared::{button::ActionButton, copy, language::text, ui};
 use gentle_core::workflows::{field, list, literal};
 use gpui_kit::assets::IconName;
 use gpui_kit::base::A11yDisabledExt as _;
@@ -32,6 +31,8 @@ pub(in crate::features::workflows) struct Choice {
     /// The value to compare options by, what it is, and its colour.
     pub value: Option<(String, String, Hsla)>,
     pub facts: Vec<(String, AnyElement)>,
+    /// What its parts say as written, for Copy all after the title.
+    pub written: Vec<String>,
     /// Folds and fields. Nothing here toggles the option.
     pub extra: Vec<AnyElement>,
 }
@@ -49,6 +50,7 @@ impl Choice {
             what: None,
             value: None,
             facts: vec![],
+            written: vec![],
             extra: vec![],
         }
     }
@@ -56,26 +58,36 @@ impl Choice {
     /// Adds a labelled fact, unless it has nothing to say.
     pub fn fact(&mut self, label: String, value: &str) {
         if !value.trim().is_empty() {
-            self.facts.push((label, literal(value).into_any_element()));
+            let id = format!("{}-fact-{}", self.id, self.facts.len());
+            self.written.push(format!("{label}: {}", literal(value)));
+            let value = copy::text(id, literal(value));
+            self.facts.push((label, value.into_any_element()));
         }
     }
 }
 
-/// Paths as code, each on its own chip.
-pub(in crate::features::workflows) fn code<'a>(paths: impl IntoIterator<Item = &'a str>) -> Div {
+/// Paths as code, each on its own chip. `id` names them.
+pub(in crate::features::workflows) fn code<'a>(
+    id: &str,
+    paths: impl IntoIterator<Item = &'a str>,
+) -> Div {
+    let paths: Vec<_> = paths.into_iter().map(literal).collect();
+    let whole = copy::of(paths.join("\n"));
     h_flex()
         .flex_wrap()
         .gap_1()
         .min_w_0()
-        .children(paths.into_iter().map(|path| {
+        .children(paths.into_iter().enumerate().map(|(n, path)| {
+            let selector = format!("{id}-{n}");
             div()
+                .debug_selector(|| selector)
                 .min_w_0()
                 .px_1p5()
                 .rounded_md()
                 .bg(ui::surface_hover())
                 .font_family(ui::mono())
                 .text_size(ui::code_rems(12.))
-                .child(literal(path))
+                .child(copy::text(format!("{id}-{n}"), path).all(Some(whole.clone())))
         }))
 }
 
@@ -154,11 +166,26 @@ pub(in crate::features::workflows) fn choice_card(
         what,
         value,
         facts,
+        written,
         extra,
     } = choice;
     let part = |part: &str| {
         let selector = format!("{id}-{part}");
         move || selector
+    };
+    // Copy all takes the option whole, as it is written.
+    let mut whole = vec![title.clone()];
+    whole.extend(blocked.clone());
+    if let Some((value, said, _)) = &value {
+        whole.push(format!("{said}: {value}"));
+    }
+    whole.extend(written);
+    let whole = copy::of(whole.join("\n"));
+    // What is in the part that toggles is only copied from its menu.
+    let toggles = blocked.is_none();
+    let words = |part: &str, shown: String, pressed: bool| {
+        let words = copy::text(format!("{id}-{part}-text"), shown).all(Some(whole.clone()));
+        if pressed { words.pressed() } else { words }
     };
     let value = value.map(|(value, said, color)| {
         v_flex()
@@ -170,9 +197,13 @@ pub(in crate::features::workflows) fn choice_card(
                 div()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(color)
-                    .child(value),
+                    .child(words("value", value, toggles)),
             )
-            .child(div().text_xs().text_color(ui::muted()).child(said))
+            .child(div().text_xs().text_color(ui::muted()).child(words(
+                "value-said",
+                said,
+                toggles,
+            )))
     });
     let name = label.unwrap_or_else(|| title.clone());
     let body = v_flex()
@@ -187,13 +218,13 @@ pub(in crate::features::workflows) fn choice_card(
                 .when(code, |d| {
                     d.font_family(ui::mono()).text_size(ui::code_rems(12.))
                 })
-                .child(title),
+                .child(words("title", title, toggles)),
         )
         .children(blocked.clone().map(|why| {
             div()
                 .debug_selector(part("blocked"))
                 .text_color(ui::muted())
-                .child(why)
+                .child(words("blocked", why, false))
         }))
         .children(what);
     let selector = id.clone();
@@ -241,7 +272,7 @@ pub(in crate::features::workflows) fn choice_card(
             .cursor_pointer()
             .hover(|s| s.bg(ui::surface_hover()))
             .on_click(cx.listener(move |view, event: &ClickEvent, window, cx| {
-                if event.click_count() <= 1 {
+                if event.click_count() <= 1 && !dragged(event) {
                     toggle(view, window, cx);
                     cx.notify();
                 }
@@ -265,7 +296,7 @@ pub(in crate::features::workflows) fn choice_card(
                         .flex_none()
                         .w(rems(8.))
                         .text_color(ui::muted())
-                        .child(label),
+                        .child(words(&format!("fact-{n}-label"), label, false)),
                 )
                 .child(
                     div()
@@ -303,6 +334,16 @@ pub(in crate::features::workflows) fn choice_card(
         .when(!extra.is_empty(), |card| card.child(under(extra)))
 }
 
+/// Whether the pointer was dragged rather than clicked: across a card, that
+/// selects text and picks nothing.
+pub(in crate::features::workflows) fn dragged(event: &ClickEvent) -> bool {
+    let ClickEvent::Mouse(mouse) = event else {
+        return false;
+    };
+    let moved = mouse.up.position - mouse.down.position;
+    moved.x.abs() > px(4.) || moved.y.abs() > px(4.)
+}
+
 /// Ticks every option, or none once all are.
 pub(in crate::features::workflows) fn choose_all(
     all: bool,
@@ -314,7 +355,7 @@ pub(in crate::features::workflows) fn choose_all(
     } else {
         "workflows.session.selectAll"
     };
-    ui::tab_stop(ActionButton::new("choose-all"))
+    ui::tab_stop(ActionButton::new("choose-all").copyable())
         .small()
         .ghost()
         .debug_selector(|| "choose-all".into())
@@ -358,7 +399,7 @@ impl WorkflowsView {
                 })
                 .xsmall(),
             )
-            .child(label)
+            .child(copy::text(format!("{key}-fold"), label).pressed())
             .on_click(cx.listener(move |view, _, _, cx| {
                 if let Some(session) = &mut view.session {
                     session.thread.toggle(&key);
@@ -402,14 +443,13 @@ impl WorkflowsView {
         let each = findings.iter().enumerate().map(|(n, finding)| {
             let claim = field(finding, "claim");
             let place = format!("{id}-{n}");
-            let claim = (!claim.is_empty()).then(|| {
-                self.reader()
-                    .and_then(|r| r.show(("claim", place.clone()), "", claim, Look::Prose, cx))
-                    .unwrap_or_else(|| literal(claim).into_any_element())
-            });
+            let claim =
+                (!claim.is_empty()).then(|| self.prose_or("claim", place.clone(), claim, cx));
             let verdict = field(finding, "verdict");
             let citation = field(finding, "citation");
             let said = [("{verdict}", literal(verdict))];
+            let verdict_id = format!("finding-{place}-verdict");
+            let cited = format!("finding-{place}-cited");
             v_flex()
                 .debug_selector(move || format!("finding-{place}"))
                 .min_w_0()
@@ -420,11 +460,11 @@ impl WorkflowsView {
                         .gap_2()
                         .min_w_0()
                         .text_color(ui::muted())
-                        .children(
-                            (!verdict.is_empty())
-                                .then(|| div().child(fill(cx, "workflows.session.verdict", &said))),
-                        )
-                        .children((!citation.is_empty()).then(|| code([citation]))),
+                        .children((!verdict.is_empty()).then(|| {
+                            let said = fill(cx, "workflows.session.verdict", &said);
+                            div().child(copy::text(verdict_id, said))
+                        }))
+                        .children((!citation.is_empty()).then(|| code(&cited, [citation]))),
                 )
         });
         v_flex().min_w_0().gap_2().children(each)

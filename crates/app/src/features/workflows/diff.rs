@@ -2,7 +2,7 @@
 //! paged when a run offers a whole commit.
 use super::{Error, WorkflowsView, view};
 use crate::platform::workflows::{Target, call_on};
-use crate::shared::{button::ActionButton, language::text, ui};
+use crate::shared::{button::ActionButton, copy, language::text, ui};
 use gentle_core::workflows::literal;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -16,15 +16,55 @@ pub(super) fn mono() -> Div {
         .text_size(ui::code_rems(12.))
 }
 
-pub(super) fn diff_rows<'a>(rows: impl IntoIterator<Item = &'a str>) -> Div {
+/// A row of a diff as its sign and what it says, without the sign. A row of
+/// an excerpt also has its line number, which is no part of the text.
+fn parts(row: &str, numbered: bool) -> (&str, &str) {
+    let header = ["+++ ", "--- "].iter().any(|start| row.starts_with(start));
+    if header && !numbered || !row.starts_with(['+', '-', ' ']) {
+        return ("", row);
+    }
+    let (sign, rest) = row.split_at(1);
+    if !numbered {
+        return (sign, rest);
+    }
+    let rest = rest
+        .trim_start()
+        .trim_start_matches(|c: char| c.is_ascii_digit());
+    (sign, rest.strip_prefix(' ').unwrap_or(rest))
+}
+
+/// One row of a diff: its sign stands apart, so that neither a selection nor
+/// Copy takes it. Copy all takes `whole`, signs included.
+pub(super) fn diff_row(id: String, sign: &str, content: &str, whole: copy::Source) -> Div {
+    let color = match sign {
+        "+" => ui::success(),
+        "-" => ui::danger(),
+        _ => ui::muted(),
+    };
+    let row = mono().text_color(color).flex().items_start();
+    // A sign's column, kept for every row of a hunk.
+    let row = row.when(!sign.is_empty(), |row| {
+        row.child(div().flex_none().w(rems(1.)).child(literal(sign)))
+    });
+    row.child(
+        copy::text(id, literal(content))
+            .all(Some(whole))
+            .flex_1()
+            .min_w_0(),
+    )
+}
+
+/// `numbered` for an excerpt, whose rows have a line number after the sign.
+pub(super) fn diff_rows<'a>(
+    id: &str,
+    rows: impl IntoIterator<Item = &'a str>,
+    numbered: bool,
+    whole: copy::Source,
+) -> Div {
     let mut code = v_flex().min_w_0().p_2().rounded_md().bg(ui::surface());
-    for row in rows {
-        let color = match row.as_bytes().first() {
-            Some(b'+') => ui::success(),
-            Some(b'-') => ui::danger(),
-            _ => ui::muted(),
-        };
-        code = code.child(mono().text_color(color).child(literal(row)));
+    for (n, row) in rows.into_iter().enumerate() {
+        let (sign, content) = parts(row, numbered);
+        code = code.child(diff_row(format!("{id}-{n}"), sign, content, whole.clone()));
     }
     code
 }
@@ -47,7 +87,7 @@ pub(super) struct Source {
 pub(super) struct Merged {
     pub key: (String, String),
     /// The text and whether the service cut it.
-    pub text: Option<Result<(String, bool), Error>>,
+    pub text: Option<Result<(SharedString, bool), Error>>,
     page: usize,
     task: Option<Task<()>>,
 }
@@ -97,7 +137,8 @@ impl Merged {
             let result = cx
                 .background_executor()
                 .spawn(async move { read(&target?, source, &id, &commit) })
-                .await;
+                .await
+                .map(|(text, cut)| (SharedString::from(text), cut));
             _ = this.update(cx, |view, cx| {
                 let slot = (source.slot)(view);
                 if slot.key == key {
@@ -112,18 +153,24 @@ impl Merged {
     pub fn show(&self, card: Div, source: &'static Source, cx: &Context<WorkflowsView>) -> Div {
         let [diff_id, prev_id, next_id, error_id, retry_id] = source.ids;
         match &self.text {
-            None => card.child(text(cx, "workflows.implDiffLoading")),
+            None => card.child(copy::text(
+                format!("{diff_id}-loading"),
+                text(cx, "workflows.implDiffLoading"),
+            )),
             Some(Err(error)) => card
-                .child(
-                    div()
+                .child({
+                    let said = view::message(error, cx);
+                    let block = div()
                         .min_w_0()
                         .debug_selector(move || error_id.into())
                         .text_color(ui::danger())
-                        .child(view::message(error, cx)),
-                )
+                        .child(copy::text(format!("{error_id}-text"), said.clone()));
+                    copy::hover(error_id, block, copy::of(said), cx)
+                })
                 .child(
                     h_flex().child(
                         ActionButton::new(retry_id)
+                            .copyable()
                             .small()
                             .debug_selector(move || retry_id.into())
                             .label(text(cx, "workflows.again"))
@@ -142,6 +189,7 @@ impl Merged {
                 let page = self.page.min(pages - 1);
                 let turn = |id: &'static str, key, to: usize, disabled| {
                     ActionButton::new(id)
+                        .copyable()
                         .small()
                         .debug_selector(move || id.into())
                         .label(text(cx, key))
@@ -151,37 +199,41 @@ impl Merged {
                             cx.notify();
                         }))
                 };
-                card.child(
-                    diff_rows(diff.lines().skip(page * LINES).take(LINES))
-                        .debug_selector(move || diff_id.into()),
-                )
-                .when(pages > 1, |card| {
-                    card.child(
-                        h_flex()
-                            .flex_wrap()
-                            .gap_2()
-                            .child(turn(
-                                prev_id,
-                                "workflows.prevPage",
-                                page.saturating_sub(1),
-                                page == 0,
-                            ))
-                            .child(format!("{} / {pages}", page + 1))
-                            .child(turn(
-                                next_id,
-                                "workflows.nextPage",
-                                page + 1,
-                                page + 1 >= pages,
-                            )),
-                    )
-                })
-                .when(*truncated, |card| {
-                    card.child(
-                        div()
-                            .text_color(ui::warning())
-                            .child(text(cx, "workflows.implDiffCut")),
-                    )
-                })
+                // The whole diff, as the patch it is.
+                let patch = copy::of(diff.clone());
+                let rows = diff.lines().skip(page * LINES).take(LINES);
+                let rows = diff_rows(diff_id, rows, false, patch.clone())
+                    .debug_selector(move || diff_id.into());
+                card.child(copy::hover(diff_id, rows, patch, cx))
+                    .when(pages > 1, |card| {
+                        card.child(
+                            h_flex()
+                                .flex_wrap()
+                                .gap_2()
+                                .child(turn(
+                                    prev_id,
+                                    "workflows.prevPage",
+                                    page.saturating_sub(1),
+                                    page == 0,
+                                ))
+                                .child(copy::text(
+                                    format!("{diff_id}-page"),
+                                    format!("{} / {pages}", page + 1),
+                                ))
+                                .child(turn(
+                                    next_id,
+                                    "workflows.nextPage",
+                                    page + 1,
+                                    page + 1 >= pages,
+                                )),
+                        )
+                    })
+                    .when(*truncated, |card| {
+                        card.child(div().text_color(ui::warning()).child(copy::text(
+                            format!("{diff_id}-cut"),
+                            text(cx, "workflows.implDiffCut"),
+                        )))
+                    })
             }
         }
     }

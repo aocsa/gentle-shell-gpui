@@ -4,9 +4,10 @@ mod proposal;
 mod publication;
 mod run;
 use super::session::Note;
-use crate::shared::{button::ActionButton, language::text, ui};
+use crate::shared::{button::ActionButton, copy, language::text, ui};
 use gentle_core::workflows::{literal, optimization::leftovers};
 use gpui_kit::assets::IconName;
+use gpui_kit::base::ElementExt as _;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{Icon, Selectable as _, Sizable as _, h_flex, input::Textarea, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -77,14 +78,27 @@ fn message_at(error: &Error, machine: Option<String>, cx: &App) -> String {
 }
 
 /// A change run its optimization dropped, which nobody cancelled by hand.
-pub(super) fn dropped_chip(selector: String, cx: &App) -> Div {
+pub(super) fn dropped_chip(selector: String, pressed: bool, cx: &App) -> Div {
     div()
         .flex_none()
-        .debug_selector(|| selector)
-        .child(status("dropped", None, None, cx))
+        .debug_selector(|| selector.clone())
+        .child(status((&selector, pressed), "dropped", None, None, cx))
 }
 
-fn status(value: &str, snapshot: Option<&Snapshot>, node: Option<&str>, cx: &App) -> Div {
+/// `id` names the chip's text among those of the view, and whether what
+/// holds it is pressed.
+fn status(
+    (id, pressed): (&str, bool),
+    value: &str,
+    snapshot: Option<&Snapshot>,
+    node: Option<&str>,
+    cx: &App,
+) -> Div {
+    let chip = |said: String, color| {
+        let words = copy::text(format!("state-{id}"), said);
+        let words = if pressed { words.pressed() } else { words };
+        copy::chip(words, color)
+    };
     if value == "waiting_approval" {
         let label = snapshot.map(Snapshot::waiting_label).unwrap_or(match node {
             Some("topics-confirm") => "workflows.waitTopics",
@@ -94,12 +108,12 @@ fn status(value: &str, snapshot: Option<&Snapshot>, node: Option<&str>, cx: &App
             Some("clarify" | "architect") => "workflows.waitAnswers",
             _ => "workflows.waiting",
         });
-        return ui::chip(text(cx, label), ui::warning());
+        return chip(text(cx, label), ui::warning());
     }
     let (key, color) = match value {
         // Nothing works until the person says so.
         "running" if snapshot.is_some_and(Snapshot::awaits_step) => {
-            let ready = ui::chip(text(cx, "workflows.readyStep"), ui::warning());
+            let ready = chip(text(cx, "workflows.readyStep"), ui::warning());
             return ready.debug_selector(|| "run-state-ready".into());
         }
         "running" => ("workflows.running", ui::info()),
@@ -109,10 +123,10 @@ fn status(value: &str, snapshot: Option<&Snapshot>, node: Option<&str>, cx: &App
         // Not a status of the service: a change run its optimization ended.
         "dropped" => ("workflows.dropped", ui::muted()),
         "failed" => ("workflows.failed", ui::danger()),
-        _ => return ui::chip(literal(value), ui::muted()),
+        _ => return chip(literal(value), ui::muted()),
     };
     let selector = format!("run-state-{value}");
-    ui::chip(text(cx, key), color).debug_selector(move || selector)
+    chip(text(cx, key), color).debug_selector(move || selector)
 }
 
 /// Replace `{name}` placeholders of a catalog text.
@@ -124,8 +138,9 @@ pub(super) fn fill(cx: &App, key: &'static str, values: &[(&str, String)]) -> St
 
 /// A wrapping line of text, found by tests under `selector`.
 pub(super) fn line(selector: impl Into<String>, content: String) -> Div {
-    let selector = selector.into();
-    div().min_w_0().debug_selector(|| selector).child(content)
+    let selector: String = selector.into();
+    let said = copy::text(format!("line-{selector}"), content);
+    div().min_w_0().debug_selector(|| selector).child(said)
 }
 
 /// What cleanup left behind, each entry shown as the service wrote it.
@@ -161,19 +176,30 @@ fn import_hint(page: &Page, machine: Option<String>, cx: &App) -> Option<Div> {
                 h_flex()
                     .flex_wrap()
                     .gap_x_1()
-                    .child(text(cx, "workflows.importMissing"))
+                    .child(copy::text(
+                        "import-missing",
+                        text(cx, "workflows.importMissing"),
+                    ))
                     .children(names),
             )
-            .child(div().min_w_0().child(match machine {
-                Some(machine) => fill(cx, "workflows.importHowThere", &[("{machine}", machine)]),
-                None => text(cx, "workflows.importHow"),
-            }))
-            .child(
-                div()
-                    .min_w_0()
-                    .font_family(ui::mono())
-                    .child(text(cx, "workflows.importCommand")),
-            ),
+            .child(div().min_w_0().child(copy::text(
+                "import-how",
+                match machine {
+                    Some(machine) => {
+                        fill(cx, "workflows.importHowThere", &[("{machine}", machine)])
+                    }
+                    None => text(cx, "workflows.importHow"),
+                },
+            )))
+            .child(copy::hover(
+                "import-command",
+                div().min_w_0().font_family(ui::mono()).child(copy::text(
+                    "import-command-text",
+                    text(cx, "workflows.importCommand"),
+                )),
+                copy::of(text(cx, "workflows.importCommand")),
+                cx,
+            )),
     )
 }
 
@@ -194,6 +220,7 @@ impl WorkflowsView {
             let slug = item.slug.clone();
             let picked = item == chosen && !self.builtin_chosen(page) && !self.bench_chosen(page);
             let button = ActionButton::new(("template", i))
+                .copyable()
                 .small()
                 .debug_selector(move || format!("template-{slug}"))
                 .selected(picked)
@@ -224,6 +251,7 @@ impl WorkflowsView {
             .unwrap_or(&page.revision)
             .clone();
         let edit = ActionButton::new("workflow-edit")
+            .copyable()
             .small()
             .debug_selector(|| "workflow-edit".into())
             .label(text(cx, "workflows.edit"))
@@ -257,7 +285,7 @@ impl WorkflowsView {
         if chosen != &page.revision && self.poll_error.is_none() {
             let said = text(cx, "workflows.loadingTemplate");
             let loading = self
-                .waiting(said)
+                .waiting("loading-template", said)
                 .debug_selector(|| "template-loading".into());
             options = v_flex().gap_2().min_w_0().child(options).child(loading);
         }
@@ -293,6 +321,7 @@ impl WorkflowsView {
             .filter(|_| text_only);
         let revision = page.revision.clone();
         let start = ActionButton::new("workflow-start")
+            .copyable()
             .primary()
             .small()
             .label(text(
@@ -327,36 +356,48 @@ impl WorkflowsView {
             .gap_2()
             .p_3()
             .flex_none()
-            .child(ui::section_label(text(cx, "workflows.template")))
+            .child(copy::label(
+                "launcher-template",
+                text(cx, "workflows.template"),
+            ))
             .child(options)
-            .child(div().text_color(ui::muted()).child(literal(&phases)))
+            .child(
+                div()
+                    .text_color(ui::muted())
+                    .child(copy::text("launcher-phases", literal(&phases))),
+            )
             .when(drafts_only, |card| {
                 card.child(
                     div()
                         .debug_selector(|| "opt-draft-note".into())
                         .text_color(ui::warning())
-                        .child(text(cx, "workflows.optDraftNote")),
+                        .child(copy::text(
+                            "launcher-draft-note",
+                            text(cx, "workflows.optDraftNote"),
+                        )),
                 )
             })
             .when(
                 page.template.needs_repository() || page.template.params.is_some(),
                 |card| card.child(form.render(&page.template, page.service.fixes, cx)),
             )
-            .child(ui::section_label(text(
-                cx,
-                if pull {
-                    "workflows.prRef"
-                } else {
-                    "workflows.goal"
-                },
-            )))
+            .child(copy::label(
+                "launcher-goal",
+                text(
+                    cx,
+                    if pull {
+                        "workflows.prRef"
+                    } else {
+                        "workflows.goal"
+                    },
+                ),
+            ))
             .child(Textarea::new(&self.goal).h(if pull { rems(3.) } else { rems(6.) }))
             .when(pull && !valid, |c| {
-                c.child(
-                    div()
-                        .text_color(ui::warning())
-                        .child(text(cx, "workflows.example")),
-                )
+                c.child(div().text_color(ui::warning()).child(copy::text(
+                    "launcher-example",
+                    text(cx, "workflows.example"),
+                )))
             })
             .when_some(link, |card, link| {
                 card.child(self.pull_hint(page, link, cx))
@@ -367,19 +408,22 @@ impl WorkflowsView {
                         .flex_1()
                         .min_w_0()
                         .when(local, |note| note.debug_selector(|| "local-note".into()))
-                        .child(text(
-                            cx,
-                            if local {
-                                "workflows.localNote"
-                            } else if pull {
-                                "workflows.noTurn"
-                            } else if page.template.repository == "read" {
-                                "workflows.readOnly"
-                            } else if page.template.needs_repository() {
-                                "workflows.pin"
-                            } else {
-                                "workflows.draft"
-                            },
+                        .child(copy::text(
+                            "launcher-note",
+                            text(
+                                cx,
+                                if local {
+                                    "workflows.localNote"
+                                } else if pull {
+                                    "workflows.noTurn"
+                                } else if page.template.repository == "read" {
+                                    "workflows.readOnly"
+                                } else if page.template.needs_repository() {
+                                    "workflows.pin"
+                                } else {
+                                    "workflows.draft"
+                                },
+                            ),
                         )),
                 ),
             )
@@ -400,12 +444,13 @@ impl WorkflowsView {
             .child(
                 div()
                     .text_color(ui::warning())
-                    .child(text(cx, "workflows.pullHint")),
+                    .child(copy::text("pull-hint-text", text(cx, "workflows.pullHint"))),
             )
             .when_some(review, |hint, review| {
                 hint.child(
                     h_flex().child(
                         ActionButton::new("pull-hint-use")
+                            .copyable()
                             .small()
                             .debug_selector(|| "pull-hint-use".into())
                             .label(text(cx, "workflows.pullHintUse"))
@@ -479,6 +524,7 @@ impl WorkflowsView {
             caption.push_str(&format!(" · {turns} {}", text(cx, unit)));
         }
         let button = ActionButton::new(SharedString::from(action.to_owned()))
+            .copyable()
             .small()
             .debug_selector(move || selector)
             .when(action == "runs.continue", |b| b.primary())
@@ -548,6 +594,7 @@ impl WorkflowsView {
         let confirm = self.confirm.as_ref().is_some_and(|(seq, _)| *seq == s.seq);
         (confirm || self.pending.is_some() && s.publication.is_some()).then(|| {
             ActionButton::new("keep")
+                .copyable()
                 .small()
                 .debug_selector(|| "keep".into())
                 .label(text(cx, "workflows.keep"))
@@ -591,7 +638,7 @@ impl WorkflowsView {
                 .debug_selector(|| "workflow-estimate".into())
                 .text_xs()
                 .text_color(ui::muted())
-                .child(estimate),
+                .child(copy::text("estimate", estimate)),
         )
     }
 
@@ -707,12 +754,16 @@ impl WorkflowsView {
             .text_color(ui::fg())
             .debug_selector(|| "workflow-actions".into());
         if let Some(error) = &self.poll_error {
-            bar = bar.child(
+            let said = message(error, cx);
+            bar = bar.child(copy::hover(
+                "workflow-connection",
                 div()
                     .debug_selector(|| "workflow-connection".into())
                     .text_color(ui::warning())
-                    .child(message(error, cx)),
-            );
+                    .child(copy::text("connection", said.clone())),
+                copy::of(said),
+                cx,
+            ));
         }
         let (said, rows) = self.gate_bars(s, Note::Inline, cx);
         if !said.is_empty() || !rows.is_empty() {
@@ -724,7 +775,7 @@ impl WorkflowsView {
                 .debug_selector(|| "workflow-goes-on".into())
                 .min_w_0()
                 .text_color(ui::muted())
-                .child(said)
+                .child(copy::text("goes-on", said))
         }))
         .child(self.controls(s, cx))
     }
@@ -751,11 +802,14 @@ impl WorkflowsView {
             said.push(
                 div()
                     .debug_selector(|| "workflow-destination".into())
-                    .child(format!(
-                        "{}: {} · {}?",
-                        text(cx, "workflows.confirmPush"),
-                        literal(&p.repo),
-                        literal(&p.branch)
+                    .child(copy::text(
+                        "destination",
+                        format!(
+                            "{}: {} · {}?",
+                            text(cx, "workflows.confirmPush"),
+                            literal(&p.repo),
+                            literal(&p.branch)
+                        ),
                     ))
                     .into_any_element(),
             );
@@ -775,11 +829,15 @@ impl WorkflowsView {
     /// That the failed action may have been done, while the machine is away.
     pub(super) fn unsure_notice(&self, cx: &App) -> Option<Div> {
         let (_, error) = self.failure.as_ref().filter(|_| self.unsure())?;
-        Some(
+        let said = self.say(error, cx);
+        Some(copy::hover(
+            "workflow-unsure",
             div()
                 .debug_selector(|| "workflow-unsure".into())
-                .child(self.say(error, cx)),
-        )
+                .child(copy::text("unsure", said.clone())),
+            copy::of(said),
+            cx,
+        ))
     }
 
     /// The error of a request or of the first read, with its ways out.
@@ -794,6 +852,7 @@ impl WorkflowsView {
             })
         })?;
         let retry = ActionButton::new("retry")
+            .copyable()
             .small()
             .debug_selector(|| "retry".into())
             .label(text(cx, "workflows.retry"))
@@ -803,14 +862,18 @@ impl WorkflowsView {
                 }
                 view.send(None, window, cx);
             }));
+        let said = self.say(error, cx);
         Some(
             v_flex()
                 .gap_3()
-                .child(
+                .child(copy::hover(
+                    "workflow-trouble",
                     div()
                         .debug_selector(|| "workflow-trouble".into())
-                        .child(self.say(error, cx)),
-                )
+                        .child(copy::text("trouble", said.clone())),
+                    copy::of(said),
+                    cx,
+                ))
                 .child(
                     h_flex()
                         .gap_2()
@@ -819,6 +882,7 @@ impl WorkflowsView {
                         .when(self.failure.is_some(), |row| {
                             row.child(
                                 ActionButton::new("dismiss")
+                                    .copyable()
                                     .small()
                                     .debug_selector(|| "dismiss".into())
                                     .label(text(cx, "workflows.dismiss"))
@@ -947,8 +1011,18 @@ impl WorkflowsView {
     ) -> impl IntoElement + use<> {
         let id = run.id.clone();
         let row_id = run.id.clone();
+        // What Copy all takes from the row.
+        let mut whole = literal(&run.goal);
+        if let Some(name) = &run.template {
+            whole = format!("{whole}\n{}", literal(name));
+        }
+        let whole = copy::of(whole);
         let template = run.template.as_deref().map(|name| {
             let id = run.id.clone();
+            let shown = literal(name.lines().next().unwrap_or_default());
+            let said = copy::text(format!("run-template-text-{id}"), shown)
+                .all(Some(whole.clone()))
+                .pressed();
             div()
                 .debug_selector(move || format!("run-template-{id}"))
                 .min_w_0()
@@ -956,7 +1030,7 @@ impl WorkflowsView {
                 .truncate()
                 .text_xs()
                 .text_color(ui::muted())
-                .child(literal(name.lines().next().unwrap_or_default()))
+                .child(said)
         });
         // Listed under its optimization, and never waiting for you.
         let child = run.parent_run_id.is_some();
@@ -985,14 +1059,23 @@ impl WorkflowsView {
                     .min_w_0()
                     .truncate()
                     // One line, so that every row has the same height.
-                    .child(literal(run.goal.lines().next().unwrap_or_default())),
+                    .child(
+                        copy::text(
+                            format!("run-goal-{}", run.id),
+                            literal(run.goal.lines().next().unwrap_or_default()),
+                        )
+                        .copies(copy::of(literal(&run.goal)))
+                        .all(Some(whole.clone()))
+                        .pressed(),
+                    ),
             )
             .children(template)
             .child(
                 if run.status == "cancelled" && self.optimization.dropped(&run.id) {
-                    dropped_chip(format!("run-dropped-{}", run.id), cx)
+                    dropped_chip(format!("run-dropped-{}", run.id), true, cx)
                 } else {
                     status(
+                        (&format!("run-{}", run.id), true),
                         shown,
                         page.detail
                             .as_ref()
@@ -1044,7 +1127,7 @@ impl WorkflowsView {
                     div()
                         .flex_1()
                         .min_w_0()
-                        .child(text(cx, "workflows.implPreparing")),
+                        .child(copy::text("preparing", text(cx, "workflows.implPreparing"))),
                 )
         })
     }
@@ -1069,10 +1152,11 @@ impl Render for WorkflowsView {
                     .min_w_0()
                     .truncate()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(text(cx, "workflows.title")),
+                    .child(copy::text("screen-title", text(cx, "workflows.title"))),
             )
             .child(
                 ActionButton::new("workflows-close")
+                    .copyable()
                     .ghost()
                     .xsmall()
                     .icon(Icon::new(IconName::X))
@@ -1105,6 +1189,7 @@ impl Render for WorkflowsView {
                 body = body.child(
                     h_flex().child(
                         ActionButton::new("workflow-new")
+                            .copyable()
                             .small()
                             .debug_selector(|| "workflow-new".into())
                             .label(text(cx, "workflows.new"))
@@ -1125,7 +1210,7 @@ impl Render for WorkflowsView {
                     body.child(self.launcher(page, cx).min_w_0())
                 })
                 .child(
-                    ui::section_label(runs_heading(page.runs.len(), cx))
+                    copy::label("runs-heading", runs_heading(page.runs.len(), cx))
                         .debug_selector(|| "workflow-runs-heading".into()),
                 );
             // Follow the selection, without undoing the user's own scrolling.
@@ -1156,10 +1241,10 @@ impl Render for WorkflowsView {
                     .vertical_scrollbar(&self.runs_scroll),
             );
             if page.runs.is_empty() {
-                body = body.child(text(cx, "workflows.empty"));
+                body = body.child(copy::text("runs-empty", text(cx, "workflows.empty")));
             }
         } else if self.poll_error.is_none() {
-            body = body.child(text(cx, "workflows.loading"));
+            body = body.child(copy::text("loading", text(cx, "workflows.loading")));
         }
         if let Some(reveal_now) = self.prepare_detail(window, cx)
             && let Some(page) = &self.page
@@ -1177,7 +1262,11 @@ impl Render for WorkflowsView {
             );
             footer = Some(self.footer(snapshot, cx));
         }
-        let content = self.scroller([body].into_iter().chain(detail).collect());
+        // A selection stays in the part it starts in.
+        let content = self
+            .scroller([body].into_iter().chain(detail).collect())
+            .contain_text_selection("workflows-body-selection");
+        let footer = footer.map(|footer| footer.contain_text_selection("workflows-footer"));
         let panel = panel
             .children(self.preparing_bar(cx))
             .child(content)

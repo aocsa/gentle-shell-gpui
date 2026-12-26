@@ -22,9 +22,10 @@ fn read_report(target: &Target, id: &str) -> Result<(Value, Value), Error> {
 
 pub(super) fn header(s: &Snapshot, cx: &Cx) -> Div {
     let r = &s.local_review;
-    let note = div()
-        .text_color(ui::muted())
-        .child(text(cx, "workflows.localNote"));
+    let note = div().text_color(ui::muted()).child(copy::text(
+        "local-note-text",
+        text(cx, "workflows.localNote"),
+    ));
     let card = v_flex()
         .gap_1()
         .min_w_0()
@@ -58,16 +59,19 @@ pub(super) fn header(s: &Snapshot, cx: &Cx) -> Div {
                 .min_w_0()
                 .debug_selector(|| "local-branch".into())
                 .font_weight(FontWeight::SEMIBOLD)
-                .child(against),
+                .child(copy::text("local-against", against)),
         )
         .child(
             div()
                 .min_w_0()
                 .debug_selector(|| "local-counts".into())
-                .child(format!(
-                    "{} · {} · {changed}",
-                    count("commits", "workflows.localCommit", "workflows.localCommits"),
-                    count("files", "workflows.localFile", "workflows.localFiles"),
+                .child(copy::text(
+                    "local-counts-text",
+                    format!(
+                        "{} · {} · {changed}",
+                        count("commits", "workflows.localCommit", "workflows.localCommits"),
+                        count("files", "workflows.localFile", "workflows.localFiles"),
+                    ),
                 )),
         )
         .child(note);
@@ -83,9 +87,10 @@ pub(super) fn header(s: &Snapshot, cx: &Cx) -> Div {
         .bg(ui::warning().opacity(0.12))
         .text_color(ui::warning())
         .debug_selector(|| "local-withheld".into())
-        .child(div().font_weight(FontWeight::SEMIBOLD).child(
+        .child(div().font_weight(FontWeight::SEMIBOLD).child(copy::text(
+            "local-withheld-title",
             text(cx, "workflows.localWithheld").replace("{n}", &withheld.len().to_string()),
-        ));
+        )));
     // Many files scroll here, so that they do not push the next step away.
     let mut files = v_flex()
         .id("local-withheld-files")
@@ -94,13 +99,14 @@ pub(super) fn header(s: &Snapshot, cx: &Cx) -> Div {
         .min_w_0()
         .max_h(rems(12.))
         .overflow_y_scroll();
-    for file in withheld {
+    for (n, file) in withheld.iter().enumerate() {
         let mut row = line(file, "path");
         if !field(file, "oldPath").is_empty() {
             let was = text(cx, "workflows.localWas").replace("{path}", &line(file, "oldPath"));
             row.push_str(&format!(" ({was})"));
         }
-        files = files.child(format!("{row} · {}", line(file, "reason")));
+        let said = format!("{row} · {}", line(file, "reason"));
+        files = files.child(copy::text(format!("local-withheld-{n}"), said));
     }
     card.child(warning.child(files))
 }
@@ -142,11 +148,12 @@ impl WorkflowsView {
                 ),
                 Export::Failed(error) => ("local-failed", view::message(error, cx), ui::danger()),
             };
+            let words = copy::text(format!("{selector}-text"), content);
             div()
                 .min_w_0()
                 .debug_selector(move || selector.into())
                 .text_color(color)
-                .child(content)
+                .child(words)
         });
         v_flex().gap_1().min_w_0().child(row).children(status)
     }

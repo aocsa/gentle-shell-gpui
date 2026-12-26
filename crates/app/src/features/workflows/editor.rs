@@ -1,5 +1,5 @@
 use super::*;
-use crate::shared::{button::ActionButton, language::text, ui};
+use crate::shared::{button::ActionButton, copy, language::text, ui};
 use gentle_core::workflows::{available_slug, dirty, draft_text, parse_draft};
 use gpui_kit::component::input::{Editor, EditorState, Input, InputState};
 use gpui_kit::component::{h_flex, v_flex};
@@ -211,6 +211,7 @@ impl WorkflowsView {
         let locked = self.sending || editor.leaving.is_some();
         let action = |id, label, method: &'static str, disabled| {
             ActionButton::new(id)
+                .copyable()
                 .small()
                 .label(text(cx, label))
                 .disabled(locked || disabled)
@@ -221,10 +222,14 @@ impl WorkflowsView {
                 }))
         };
         if let Some(close) = editor.leaving {
-            body = body.child(text(cx, "workflows.discardPrompt"));
+            body = body.child(copy::text(
+                "editor-discard",
+                text(cx, "workflows.discardPrompt"),
+            ));
             row = row
                 .child(
                     ActionButton::new("workflow-keep-editing")
+                        .copyable()
                         .small()
                         .label(text(cx, "workflows.keepEditing"))
                         .on_click(cx.listener(|v, _, _, cx| {
@@ -236,6 +241,7 @@ impl WorkflowsView {
                 )
                 .child(
                     ActionButton::new("workflow-discard")
+                        .copyable()
                         .small()
                         .disabled(self.sending)
                         .label(text(cx, "workflows.discard"))
@@ -245,6 +251,7 @@ impl WorkflowsView {
             let r = &editor.revision;
             row = row.child(
                 ActionButton::new("workflow-back")
+                    .copyable()
                     .small()
                     .disabled(locked)
                     .label(text(cx, "workflows.back"))
@@ -257,10 +264,13 @@ impl WorkflowsView {
                     .and_then(|p| editor.fork_name(p, cx))
                     .is_some();
                 body = body
-                    .child(text(cx, "workflows.readonly"))
+                    .child(copy::text(
+                        "editor-readonly",
+                        text(cx, "workflows.readonly"),
+                    ))
                     .child(Input::new(slug).readonly(locked));
                 if !valid {
-                    body = body.child(text(cx, "workflows.rule"));
+                    body = body.child(copy::text("editor-rule", text(cx, "workflows.rule")));
                 }
                 row = row.child(
                     action("workflow-fork", "workflows.fork", "templates.fork", !valid)
@@ -287,35 +297,38 @@ impl WorkflowsView {
                         .primary(),
                     );
             }
-            body = body.child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .child(format!("{} · #{}", r.slug, r.version)),
-            );
+            let said = copy::text("editor-revision", format!("{} · #{}", r.slug, r.version));
+            body = body.child(div().min_w_0().truncate().child(said));
         }
         let builtin = editor.revision.builtin;
-        body.child(row).children(editor.notice.clone()).child(
-            div()
-                .flex_1()
-                .min_h_0()
-                .min_w_0()
-                .debug_selector(move || {
-                    if builtin {
-                        "builtin-json"
-                    } else {
-                        "draft-json"
-                    }
-                    .into()
-                })
-                .child(
-                    Editor::new(&editor.code)
-                        .readonly(builtin || locked)
-                        .appearance(false)
-                        .font_family(ui::mono())
-                        .text_size(ui::code_rems(12.5))
-                        .size_full(),
-                ),
-        )
+        let notice = editor.notice.clone().map(|notice| {
+            let words = copy::text("editor-notice-text", notice.clone());
+            copy::hover("editor-notice", div().child(words), copy::of(notice), cx)
+        });
+        let code = editor.code.clone();
+        let source = copy::later(move |cx| code.read(cx).value());
+        let json = div()
+            .size_full()
+            .min_w_0()
+            .debug_selector(move || {
+                if builtin {
+                    "builtin-json"
+                } else {
+                    "draft-json"
+                }
+                .into()
+            })
+            .child(
+                Editor::new(&editor.code)
+                    .readonly(builtin || locked)
+                    .appearance(false)
+                    .font_family(ui::mono())
+                    .text_size(ui::code_rems(12.5))
+                    .size_full(),
+            );
+        let json = copy::hover("editor-json", json, source, cx)
+            .flex_1()
+            .min_h_0();
+        body.child(row).children(notice).child(json)
     }
 }

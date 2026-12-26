@@ -1,6 +1,9 @@
 use super::*;
+use crate::shared::copy;
 use gentle_core::workflows::name_runs;
 use gentle_core::workflows::{field, list, step_words};
+use std::cell::OnceCell;
+use std::rc::Rc;
 
 /// Implementation and benchmark runs have their own progress and questions.
 pub(in crate::features::workflows) fn drives_itself(s: &Snapshot) -> bool {
@@ -20,7 +23,11 @@ impl WorkflowsView {
             .gap_2()
             .text_xs()
             .debug_selector(|| "workflow-progress".into());
-        for node in s.run.template.phases() {
+        let steps = Rc::new(OnceCell::<SharedString>::new());
+        let all = steps.clone();
+        let all = copy::later(move |_| all.get().cloned().unwrap_or_default());
+        let mut lines = vec![];
+        for (i, node) in s.run.template.phases().enumerate() {
             let (mark, key, color) = if s.current_phase(node) {
                 (
                     "●",
@@ -39,19 +46,18 @@ impl WorkflowsView {
                 ("○", "workflows.pending", ui::faint())
             };
             let label = literal(&node.name());
+            let said = format!("{label} · {}", text(cx, key));
+            lines.push(said.clone());
+            let said = copy::text(format!("progress-{i}"), said).all(Some(all.clone()));
             row = row.child(
                 h_flex()
                     .gap_1()
                     .min_w_0()
                     .child(div().text_color(color).child(mark.to_owned()))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .text_color(ui::muted())
-                            .child(format!("{label} · {}", text(cx, key))),
-                    ),
+                    .child(div().min_w_0().text_color(ui::muted()).child(said)),
             );
         }
+        _ = steps.set(lines.join("\n").into());
         row
     }
 
@@ -73,7 +79,12 @@ impl WorkflowsView {
                             .flex_1()
                             .min_w(rems(10.))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(literal(&s.run.goal)),
+                            .child(copy::hover(
+                                "detail-goal",
+                                div().child(copy::text("detail-goal-text", literal(&s.run.goal))),
+                                copy::of(literal(&s.run.goal)),
+                                cx,
+                            )),
                     )
                     .child(self.run_chip(s, cx)),
             )
@@ -96,9 +107,9 @@ impl WorkflowsView {
 
     pub(in crate::features::workflows) fn run_chip(&self, s: &Snapshot, cx: &App) -> Div {
         if s.run.status == "cancelled" && self.optimization.dropped(&s.id) {
-            dropped_chip("workflow-dropped".into(), cx)
+            dropped_chip("workflow-dropped".into(), false, cx)
         } else {
-            status(&s.run.status, Some(s), None, cx)
+            status(("run", false), &s.run.status, Some(s), None, cx)
         }
     }
 
@@ -144,18 +155,21 @@ impl WorkflowsView {
                             .debug_selector(|| "workflow-working".into())
                             .gap_2()
                             .child(ui::spinner(gpui_kit::component::Size::Small, ui::info()))
-                            .child(if s.current().is_some_and(|n| n.r#type == "publish") {
-                                text(cx, "workflows.publishing")
-                            } else {
-                                format!(
-                                    "{} · {}",
-                                    text(cx, "workflows.working"),
-                                    literal(&s.current().map_or_else(
-                                        || step_words(&s.run.node).into(),
-                                        |n| n.name()
-                                    ))
-                                )
-                            }),
+                            .child(copy::text(
+                                "working",
+                                if s.current().is_some_and(|n| n.r#type == "publish") {
+                                    text(cx, "workflows.publishing")
+                                } else {
+                                    format!(
+                                        "{} · {}",
+                                        text(cx, "workflows.working"),
+                                        literal(&s.current().map_or_else(
+                                            || step_words(&s.run.node).into(),
+                                            |n| n.name()
+                                        ))
+                                    )
+                                },
+                            )),
                     )
                 },
             )
@@ -167,7 +181,11 @@ impl WorkflowsView {
                         line("session-progress-note", literal(progress)).text_color(ui::muted())
                     }),
             )
-            .children(s.retry_reason.as_deref().map(literal));
+            .children(s.retry_reason.as_deref().map(|why| {
+                let why = literal(why);
+                let said = copy::text("retry-reason-text", why.clone());
+                copy::hover("retry-reason", div().child(said), copy::of(why), cx)
+            }));
         let runs = self.page.as_ref().map_or(&[][..], |p| &p.runs);
         for (i, what) in list(&s.waiting)
             .iter()
@@ -189,31 +207,32 @@ impl WorkflowsView {
                     div()
                         .debug_selector(|| "pr-posted".into())
                         .font_weight(FontWeight::SEMIBOLD)
-                        .child(text(cx, "workflows.public")),
+                        .child(copy::text("posted", text(cx, "workflows.public"))),
                 )
-                .children(
-                    s.reason
-                        .as_deref()
-                        .map(|reason| div().text_color(ui::muted()).child(literal(reason))),
-                );
+                .children(s.reason.as_deref().map(|reason| {
+                    let reason = literal(reason);
+                    let said = copy::text("posted-reason-text", reason.clone());
+                    let block = div().text_color(ui::muted()).child(said);
+                    copy::hover("posted-reason", block, copy::of(reason), cx)
+                }));
         } else if let Some(reason) = s.reason.as_ref().filter(|_| !drives_itself(s)) {
-            now = now.child(
+            let said = format!("{}: {}", text(cx, "workflows.stopped"), literal(reason));
+            now = now.child(copy::hover(
+                "workflow-stopped",
                 div()
                     .debug_selector(|| "workflow-stopped".into())
-                    .child(format!(
-                        "{}: {}",
-                        text(cx, "workflows.stopped"),
-                        literal(reason)
-                    )),
-            );
+                    .child(copy::text("stopped", said.clone())),
+                copy::of(said),
+                cx,
+            ));
         }
         // A session also names failed reviewers: their step is folded away.
         if s.run.status == "waiting_approval" && (session || !s.reviewing()) && !drives_itself(s) {
             // A session's dock asks, and says what a loop's rounds cost.
             if !session && s.current().is_some_and(|n| n.r#type == "loop") {
-                now = now.child(text(cx, "workflows.exhausted"));
+                now = now.child(copy::text("exhausted", text(cx, "workflows.exhausted")));
             } else if !session && self.planning.fields.is_empty() && s.publication.is_none() {
-                now = now.child(text(cx, "workflows.review"));
+                now = now.child(copy::text("to-review", text(cx, "workflows.review")));
             }
             for (group, jobs) in &s.fanouts {
                 if !s.questions.is_empty() {
@@ -241,7 +260,7 @@ impl WorkflowsView {
                     div()
                         .debug_selector(|| "workflow-failures".into())
                         .text_color(ui::warning())
-                        .child(warning),
+                        .child(copy::text(format!("failures-{group}"), warning)),
                 );
             }
         }
@@ -263,7 +282,7 @@ impl WorkflowsView {
     pub(in crate::features::workflows) fn results(&self, s: &Snapshot, cx: &Context<Self>) -> Div {
         let mut results = self.proposal(v_flex().min_w_0().gap_2(), s, cx);
         if !s.run.template.planning {
-            results = self.drafts(results, s);
+            results = self.drafts(results, s, "drafts", cx);
         }
         results
     }
@@ -276,6 +295,7 @@ impl WorkflowsView {
         cx: &Context<Self>,
     ) -> Vec<Div> {
         let toggle = ActionButton::new("workflow-details")
+            .copyable()
             .small()
             .ghost()
             .debug_selector(|| "workflow-details".into())
@@ -296,7 +316,8 @@ impl WorkflowsView {
         block
     }
 
-    fn drafts(&self, mut card: Div, s: &Snapshot) -> Div {
+    /// `place` tells these fields apart from the same ones drawn elsewhere.
+    fn drafts(&self, mut card: Div, s: &Snapshot, place: &str, cx: &App) -> Div {
         let input = s.current().and_then(|node| node.input.as_ref());
         let mut artifacts = self
             .artifacts
@@ -305,28 +326,55 @@ impl WorkflowsView {
             .collect::<Vec<_>>();
         artifacts.sort_by_key(|(name, _)| Some(*name) != input);
         for (name, _) in artifacts {
-            card = card.children(self.output(name));
+            card = card.children(self.output(place, name, cx));
         }
         card
     }
 
     /// One output's name, then its text.
-    pub(in crate::features::workflows) fn output(&self, name: &str) -> [Div; 2] {
+    pub(in crate::features::workflows) fn output(
+        &self,
+        place: &str,
+        name: &str,
+        cx: &App,
+    ) -> [Div; 2] {
+        let id = format!("{place}-{name}");
         [
-            ui::section_label(literal(name)),
-            div()
+            copy::label(format!("{id}-name"), literal(name)),
+            self.area(id, &self.artifacts[name], cx)
                 .debug_selector(|| "workflow-artifact".into())
-                .w_full()
-                .min_w_0()
-                .max_h(rems(18.))
-                .child(
-                    Textarea::new(&self.artifacts[name])
-                        .readonly(true)
-                        .appearance(false)
-                        .w_full()
-                        .min_w_0(),
-                ),
+                .max_h(rems(18.)),
         ]
+    }
+
+    /// A read-only field: Copy takes its selection or all of it.
+    pub(in crate::features::workflows) fn area(
+        &self,
+        id: impl Into<SharedString>,
+        body: &Entity<TextareaState>,
+        cx: &App,
+    ) -> Div {
+        let (chosen, whole) = (body.clone(), body.clone());
+        let whole = copy::later(move |cx| whole.read(cx).value());
+        let own = copy::later(move |cx| {
+            let state = chosen.read(cx);
+            match state.selected_value() {
+                selected if selected.is_empty() => state.value(),
+                selected => selected,
+            }
+        });
+        let field = Textarea::new(body)
+            .readonly(true)
+            .appearance(false)
+            // The field's own menu gives way to the text's.
+            .context_menu(|menu, _, _| menu)
+            .w_full()
+            .min_w_0();
+        let id: SharedString = id.into();
+        let field = div().id(format!("{id}-field")).w_full().child(field);
+        let field = copy::menu(field, whole.clone(), own, Some(whole.clone()));
+        let block = div().w_full().min_w_0().child(field);
+        copy::hover(id, block, whole, cx).w_full()
     }
 
     fn details(&self, s: &Snapshot, events: &[Event], cx: &Context<Self>) -> Div {
@@ -337,28 +385,50 @@ impl WorkflowsView {
             .rounded_lg()
             .bg(ui::well())
             .text_xs();
+        // Copy all takes the lines of these details, as they are written.
+        let whole = Rc::new(OnceCell::<SharedString>::new());
+        let all = whole.clone();
+        let all = copy::later(move |_| all.get().cloned().unwrap_or_default());
+        let mut lines: Vec<String> = vec![];
+        let mut said = |shown: String, written: String| {
+            let words = copy::text(format!("detail-line-{}", lines.len()), shown)
+                .copies(copy::of(written.clone()))
+                .all(Some(all.clone()));
+            lines.push(written);
+            words
+        };
+        let as_is = |line: String| (line.clone(), line);
+        let (run, id) = as_is(format!(
+            "{}: {}",
+            text(cx, "workflows.session.aboutRun"),
+            literal(&s.id)
+        ));
+        card = card.child(said(run, id));
         if let Some(repo) = &s.run.repository {
-            card = card.child(literal(&repo.root));
+            let (root, written) = as_is(literal(&repo.root));
+            card = card.child(said(root, written));
             let mut summary = format!("{} · {:.12}", repo.branch, repo.head);
-            if drives_itself(s) {
-                card = card.child(text(cx, "workflows.implPinned"));
+            let mut full = format!("{} · {}", repo.branch, repo.head);
+            let note = if drives_itself(s) {
+                Some("workflows.implPinned")
             } else if s.local() {
-                card = card.child(text(cx, "workflows.localNote"));
+                Some("workflows.localNote")
             } else if s.run.template.repository == "read" {
-                card = card.child(text(cx, "workflows.readOnly"));
+                Some("workflows.readOnly")
             } else {
-                summary.push_str(&format!(
-                    " → {}",
-                    repo.base_ref.as_ref().unwrap_or(&repo.base)
-                ));
+                let base = format!(" → {}", repo.base_ref.as_ref().unwrap_or(&repo.base));
+                summary.push_str(&base);
+                full.push_str(&base);
+                None
+            };
+            if let Some(note) = note {
+                let (note, written) = as_is(text(cx, note));
+                card = card.child(said(note, written));
             }
-            card = card.child(literal(&summary));
+            card = card.child(said(literal(&summary), literal(&full)));
             if let Some(dir) = repo.other_common_dir() {
-                card = card.child(format!(
-                    "{}: {}",
-                    text(cx, "workflows.common"),
-                    literal(dir)
-                ));
+                let line = format!("{}: {}", text(cx, "workflows.common"), literal(dir));
+                card = card.child(said(line.clone(), line));
             }
         }
         for node in s.run.template.phases() {
@@ -377,38 +447,42 @@ impl WorkflowsView {
                 phase.push_str(&format!(" · {}: {count}", text(cx, "workflows.attempts")));
             }
             if count > 0 || s.run.rounds.contains_key(&node.id) {
-                card = card.child(phase);
+                card = card.child(said(phase.clone(), phase));
             }
         }
 
         card = self.jobs(card, s, true, None, cx);
         if !s.history.is_empty() || !s.notes.is_empty() {
-            card = card.child(ui::section_label(text(cx, "workflows.history")));
-            for pair in &s.history {
-                card = card
-                    .child(literal(field(pair, "question")))
-                    .child(literal(field(pair, "answer")));
-            }
-            for note in &s.notes {
-                card = card.child(literal(field(note, "note")));
+            card = card.child(copy::label("detail-history", text(cx, "workflows.history")));
+            let messages = s
+                .history
+                .iter()
+                .flat_map(|pair| [field(pair, "question"), field(pair, "answer")])
+                .chain(s.notes.iter().map(|note| field(note, "note")));
+            for (n, message) in messages.enumerate() {
+                let (line, written) = as_is(literal(message));
+                let block = div().child(said(line, written.clone()));
+                let id = format!("detail-said-{n}");
+                card = card.child(copy::hover(id, block, copy::of(written), cx));
             }
         }
         if s.run.template.planning && self.artifacts.keys().any(|k| !k.starts_with(':')) {
-            card = self.drafts(
-                card.child(ui::section_label(text(cx, "workflows.earlier"))),
-                s,
-            );
+            let heading = copy::label("detail-earlier", text(cx, "workflows.earlier"));
+            card = self.drafts(card.child(heading), s, "earlier", cx);
         }
         let history = events
             .iter()
             .map(|e| format!("{} {}", e.seq, e.kind))
             .collect::<Vec<_>>()
             .join(" · ");
-        card.child(ui::section_label(text(cx, "workflows.events")))
+        let (events, written) = as_is(literal(&history));
+        let events = said(events, written);
+        _ = whole.set(lines.join("\n").into());
+        card.child(copy::label("detail-events", text(cx, "workflows.events")))
             .child(
                 div()
                     .debug_selector(|| "workflow-events".into())
-                    .child(literal(&history)),
+                    .child(events),
             )
     }
 }

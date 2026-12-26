@@ -1,9 +1,12 @@
 //! One benchmark optimization run: progress, the proposed changes, what was
 //! measured and how it ended. No number is worded as more than it showed.
 use super::super::diff::mono;
-use super::super::session::{Choice, Look, Note, Reader, baselined, choice_card, choose_all, code};
+use super::super::session::{
+    Choice, Look, Note, Reader, baselined, choice_card, choose_all, code, dragged,
+};
 use super::super::view::{fill, left_behind, line};
 use super::*;
+use crate::shared::copy;
 use gentle_core::transcript::NoticeLevel;
 use gentle_core::workflows::document::is_markdown;
 use gentle_core::workflows::optimization::{
@@ -110,24 +113,43 @@ fn findings(
         let document = reader
             .filter(|_| marked)
             .and_then(|r| r.show(place, "finding.md", &body, Look::Prose, cx));
-        let found =
-            block()
-                .debug_selector(move || selector)
-                .child(div().text_color(ui::muted()).child(format!(
-                    "{} · {}",
-                    literal(field(finding, "reviewer")),
-                    literal(field(finding, "where"))
-                )));
+        let by = format!(
+            "{} · {}",
+            literal(field(finding, "reviewer")),
+            literal(field(finding, "where"))
+        );
+        let found = block().debug_selector(move || selector);
+        let key = format!("{prefix}-finding-{i}-{j}");
+        let title = copy::text(format!("{key}-by"), by.clone());
+        let found = found.child(div().text_color(ui::muted()).child(title));
         match document {
             Some(document) => found.child(document),
-            None => found.child(literal(problem)).child(fixed(literal(mend))),
+            None => {
+                let (problem, mend) = (literal(problem), fixed(literal(mend)));
+                let whole = copy::of(format!("{by}\n{problem}\n{mend}"));
+                let words = |part: &str, shown: String| {
+                    copy::text(format!("{key}-{part}"), shown).all(Some(whole.clone()))
+                };
+                let said = div()
+                    .min_w_0()
+                    .child(words("problem", problem))
+                    .child(words("fix", mend));
+                found.child(copy::hover(key, said, whole, cx))
+            }
         }
     });
     Some(block().gap_2().children(each))
 }
 
-fn heading(cx: &App, key: &'static str) -> Div {
-    ui::section_label(text(cx, key))
+/// `id` is for a heading drawn more than once.
+fn heading(id: &str, cx: &App, key: &'static str) -> Div {
+    copy::label(format!("{key}-{id}"), text(cx, key))
+}
+
+/// A command in a box of its own, with its Copy button.
+fn command_block(id: &'static str, command: String, cx: &App) -> Div {
+    let words = copy::text(format!("{id}-text"), command.clone());
+    copy::hover(id, mono().child(words), copy::of(command), cx)
 }
 
 fn block() -> Div {
@@ -262,14 +284,20 @@ fn worded(cx: &App, o: &Value, change: &Value, unit: Option<&Value>) -> (&'stati
     (tag, text(cx, key).replace("{n}", &size))
 }
 
+/// A column's name over its value. `row` tells the rows apart.
+fn column(cx: &App, row: &str, key: &'static str) -> Div {
+    let name = copy::text(format!("{row}-{key}"), text(cx, key));
+    div().text_xs().text_color(ui::muted()).child(name)
+}
+
 /// A table column that keeps its width, and wraps to a new line when narrow.
-fn cell(cx: &App, key: &'static str, width: f32) -> Div {
+fn cell(cx: &App, row: &str, key: &'static str, width: f32) -> Div {
     v_flex()
         .flex_none()
         .w(rems(width))
         .max_w_full()
         .min_w_0()
-        .child(div().text_xs().text_color(ui::muted()).child(text(cx, key)))
+        .child(column(cx, row, key))
 }
 
 impl WorkflowsView {
@@ -285,6 +313,7 @@ impl WorkflowsView {
         );
         h_flex().child(
             ActionButton::new(SharedString::from(selector.clone()))
+                .copyable()
                 .small()
                 .ghost()
                 .debug_selector(move || selector)
@@ -313,17 +342,16 @@ impl WorkflowsView {
                 } else {
                     "workflows.optDelivered"
                 };
+                let commit = [("{commit}", literal(field(o, "kept")))];
+                let commit = fill(cx, "workflows.optCommitKept", &commit);
                 card.child(line("opt-branch", fill(cx, key, &[("{branch}", branch)])))
-                    .child(fill(
-                        cx,
-                        "workflows.optCommitKept",
-                        &[("{commit}", literal(field(o, "kept")))],
-                    ))
-                    .child(text(cx, "workflows.implLook"))
-                    .child(mono().child(command.clone()))
+                    .child(copy::text("opt-commit-kept", commit))
+                    .child(copy::text("opt-look", text(cx, "workflows.implLook")))
+                    .child(command_block("opt-look-command", command.clone(), cx))
                     .child(
                         h_flex().child(
                             ActionButton::new("opt-copy")
+                                .copyable()
                                 .small()
                                 .debug_selector(|| "opt-copy".into())
                                 .label(text(cx, "workflows.implCopy"))
@@ -340,8 +368,11 @@ impl WorkflowsView {
                 o,
                 cx,
             ),
-            "" if cancelled => card.child(text(cx, "workflows.optCancelled")),
-            other => card.child(literal(other)),
+            "" if cancelled => card.child(copy::text(
+                "opt-cancelled",
+                text(cx, "workflows.optCancelled"),
+            )),
+            other => card.child(copy::text("opt-outcome-word", literal(other))),
         }
     }
 
@@ -496,6 +527,7 @@ impl WorkflowsView {
         Some(
             h_flex().child(
                 ActionButton::new("opt-open-build")
+                    .copyable()
                     .small()
                     .debug_selector(|| "opt-open-build".into())
                     .label(text(cx, "workflows.optOpenBuild"))
@@ -635,7 +667,7 @@ impl WorkflowsView {
         if units.is_empty() {
             return None;
         }
-        let mut card = block().child(heading(cx, "workflows.optBaseline"));
+        let mut card = block().child(heading("", cx, "workflows.optBaseline"));
         for (i, unit) in units.iter().enumerate() {
             let mut row = fill(
                 cx,
@@ -661,12 +693,13 @@ impl WorkflowsView {
                 .flex()
                 .flex_col()
                 .debug_selector(|| "opt-baseline-raw".into());
-            for unit in units {
-                raw = raw.child(format!(
+            for (n, unit) in units.iter().enumerate() {
+                let said = format!(
                     "{}: {}",
                     literal(field(unit, "name")),
                     samples(&unit["runs"])
-                ));
+                );
+                raw = raw.child(copy::text(format!("opt-baseline-raw-{n}"), said));
             }
             card = card.child(raw);
         }
@@ -699,7 +732,7 @@ impl WorkflowsView {
                 .child(shown)
         };
         let warning = |id: &'static str, words: String| {
-            let card = ui::notice_card(NoticeLevel::Warning, &words);
+            let card = copy::notice(format!("{id}-notice"), NoticeLevel::Warning, &words, cx);
             div().child(said(id, words, card))
         };
         let mut basis = vec![];
@@ -730,7 +763,7 @@ impl WorkflowsView {
         if !results.is_empty() {
             let results = [("{units}", results.join(" · "))];
             let words = fill(cx, "workflows.session.baselineLine", &results);
-            let line = div().child(words.clone());
+            let line = div().child(copy::text("opt-baseline-line-text", words.clone()));
             basis.push(div().child(said("opt-baseline-line", words, line)));
         }
         basis
@@ -743,11 +776,14 @@ impl WorkflowsView {
         if s.pick_list().is_some() {
             // A session's heading already says what to choose.
             if self.session.is_none() {
-                card = card.child(heading(cx, "workflows.optProposals"));
+                card = card.child(heading("", cx, "workflows.optProposals"));
             }
             let proposals = list(&o["proposals"]);
             if proposals.is_empty() {
-                card = card.child(text(cx, "workflows.optNoProposals"));
+                card = card.child(copy::text(
+                    "opt-no-proposals",
+                    text(cx, "workflows.optNoProposals"),
+                ));
             }
             for proposal in proposals {
                 card = if self.session.is_some() {
@@ -759,7 +795,7 @@ impl WorkflowsView {
         }
         let rejected = list(&o["rejected"]);
         if !rejected.is_empty() {
-            card = card.child(heading(cx, "workflows.optRejected"));
+            card = card.child(heading("", cx, "workflows.optRejected"));
             for (i, item) in rejected.iter().enumerate() {
                 let selector = format!("opt-rejected-{i}");
                 let (title, reason) = (field(item, "title"), field(item, "reason"));
@@ -767,7 +803,10 @@ impl WorkflowsView {
                     Some(document) => block()
                         .debug_selector(move || selector)
                         .text_color(ui::muted())
-                        .child(literal(title))
+                        .child(copy::text(
+                            format!("opt-rejected-title-{i}"),
+                            literal(title),
+                        ))
                         .child(document),
                     None => line(
                         selector,
@@ -787,11 +826,7 @@ impl WorkflowsView {
         let id = field(proposal, "id").to_owned();
         let selected = self.optimization.picked.contains(&id);
         let name = format!("{} {}", literal(&id), literal(field(proposal, "title")));
-        let part = |key: &'static str, content: String| {
-            div()
-                .min_w_0()
-                .child(format!("{}: {content}", text(cx, key)))
-        };
+        let part = |key: &'static str, content: String| (key, content);
         let criteria = &proposal["killCriteria"];
         let mut fails = literal(field(criteria, "text"));
         if criteria["minSpeedupPct"].is_number() {
@@ -816,6 +851,32 @@ impl WorkflowsView {
         let selector = format!("opt-proposal-{id}");
         let mark = format!("opt-picked-{id}");
         let element = SharedString::from(selector.clone());
+        let parts: Vec<_> = [
+            part("workflows.optWhat", literal(field(proposal, "mechanism"))),
+            part("workflows.optWhy", why),
+            part(
+                "workflows.optGain",
+                literal(field(proposal, "predictedGain")),
+            ),
+            part("workflows.optFiles", names(&proposal["files"])),
+            part("workflows.optFail", fails),
+        ]
+        .into_iter()
+        .map(|(key, content)| format!("{}: {content}", text(cx, key)))
+        .collect();
+        let whole = copy::of(format!("{name}\n{}", parts.join("\n")));
+        let words = |part: &str, shown: String| {
+            copy::text(format!("{selector}-{part}"), shown)
+                .all(Some(whole.clone()))
+                .pressed()
+        };
+        let title = words("name", name.clone());
+        let parts: Vec<_> = parts
+            .into_iter()
+            .enumerate()
+            .map(|(n, said)| div().min_w_0().child(words(&n.to_string(), said)))
+            .collect();
+        let selector = selector.clone();
         ui::option_row(element, selected)
             .debug_selector(move || selector)
             .items_start()
@@ -831,21 +892,11 @@ impl WorkflowsView {
                     .flex_1()
                     .min_w_0()
                     .gap_1()
-                    .child(div().font_weight(FontWeight::BOLD).child(name))
-                    .child(part(
-                        "workflows.optWhat",
-                        literal(field(proposal, "mechanism")),
-                    ))
-                    .child(part("workflows.optWhy", why))
-                    .child(part(
-                        "workflows.optGain",
-                        literal(field(proposal, "predictedGain")),
-                    ))
-                    .child(part("workflows.optFiles", names(&proposal["files"])))
-                    .child(part("workflows.optFail", fails)),
+                    .child(div().font_weight(FontWeight::BOLD).child(title))
+                    .children(parts),
             )
             .on_click(cx.listener(move |view, event: &ClickEvent, _, cx| {
-                if event.click_count() <= 1 {
+                if event.click_count() <= 1 && !dragged(event) {
                     view.tick_proposal(&id);
                     cx.notify();
                 }
@@ -909,14 +960,18 @@ impl WorkflowsView {
             name,
             selected,
         );
-        let prose = |kind: &'static str, source: &str, look: Look| {
-            (!source.is_empty()).then(|| {
-                self.reader()
-                    .and_then(|r| r.show((kind, id.clone()), "", source, look, cx))
-                    .unwrap_or_else(|| literal(source).into_any_element())
-            })
-        };
-        choice.what = prose("opt-mechanism", field(proposal, "mechanism"), Look::Row);
+        let mechanism = field(proposal, "mechanism");
+        choice.what = (!mechanism.is_empty()).then(|| {
+            choice.written.push(literal(mechanism));
+            let place = ("opt-mechanism", id.clone());
+            self.reader()
+                .and_then(|r| r.show(place, "", mechanism, Look::Row, cx))
+                .unwrap_or_else(|| {
+                    let said = format!("opt-mechanism-said-{id}");
+                    let said = copy::text(said, literal(mechanism)).pressed();
+                    said.into_any_element()
+                })
+        });
         let gain = field(proposal, "predictedGain");
         choice.value = (!gain.is_empty()).then(|| {
             let said = text(cx, "workflows.session.predicted");
@@ -928,7 +983,8 @@ impl WorkflowsView {
             let key = bar_key(field(metric, "unit"), field(metric, "better"));
             fill(cx, key, &[("{n}", shown(&criteria["minSpeedupPct"]))])
         });
-        let dropped = prose("opt-fail", field(criteria, "text"), Look::Prose);
+        let fails = field(criteria, "text");
+        let dropped = (!fails.is_empty()).then(|| self.prose_or("opt-fail", id.clone(), fails, cx));
         if dropped.is_some() || bar.is_some() {
             // With only a bar, it says what is kept rather than what is not.
             let label = if dropped.is_some() {
@@ -936,10 +992,13 @@ impl WorkflowsView {
             } else {
                 "workflows.session.toBeKept"
             };
+            let label = text(cx, label);
+            let written = [literal(fails), bar.clone().unwrap_or_default()];
+            let written = written.join(" ");
+            choice.written.push(format!("{label}: {}", written.trim()));
+            let bar = bar.map(|bar| copy::text(format!("opt-bar-{id}"), bar));
             let value = v_flex().min_w_0().children(dropped).children(bar);
-            choice
-                .facts
-                .push((text(cx, label), value.into_any_element()));
+            choice.facts.push((label, value.into_any_element()));
         }
         let files: Vec<_> = list(&proposal["files"])
             .iter()
@@ -947,7 +1006,10 @@ impl WorkflowsView {
             .collect();
         if !files.is_empty() {
             let label = text(cx, "workflows.optFiles");
-            choice.facts.push((label, code(files).into_any_element()));
+            let written = literal(&files.join(", "));
+            choice.written.push(format!("{label}: {written}"));
+            let files = code(&format!("opt-files-{id}"), files);
+            choice.facts.push((label, files.into_any_element()));
         }
         // What the evidence does not confirm is not left in the fold.
         let (doubted, findings): (Vec<&Value>, Vec<&Value>) = list(&proposal["findings"])
@@ -959,7 +1021,12 @@ impl WorkflowsView {
             let selector = format!("opt-doubted-{id}");
             let block = block()
                 .debug_selector(move || selector)
-                .child(ui::notice_card(NoticeLevel::Warning, &words))
+                .child(copy::notice(
+                    format!("opt-unconfirmed-{id}"),
+                    NoticeLevel::Warning,
+                    &words,
+                    cx,
+                ))
                 .child(self.findings_list(&format!("doubt-{id}"), &doubted, cx));
             choice.extra.push(block.into_any_element());
         }
@@ -982,9 +1049,10 @@ impl WorkflowsView {
         cx: &Context<Self>,
     ) -> Div {
         let label = text(cx, key);
-        block().child(label.clone()).when_some(
-            self.optimization.comment.as_ref(),
-            |column, state| {
+        let said = copy::text(format!("{key}-comment"), label.clone());
+        block()
+            .child(said)
+            .when_some(self.optimization.comment.as_ref(), |column, state| {
                 column.child(
                     div()
                         .id("opt-comment")
@@ -993,8 +1061,7 @@ impl WorkflowsView {
                         .min_w_0()
                         .child(Textarea::new(state).w_full()),
                 )
-            },
-        )
+            })
     }
 
     /// One row per measured unit of one change, and what is said about it.
@@ -1053,6 +1120,8 @@ impl WorkflowsView {
                 None => decision(cx, change, unit, time),
             };
             let selector = format!("{prefix}-verdict-{n}-{tag}");
+            let at = format!("{prefix}-{n}");
+            let words = |part: &str, shown: String| copy::text(format!("{at}-{part}"), shown);
             let row = h_flex()
                 .flex_wrap()
                 .items_start()
@@ -1064,33 +1133,28 @@ impl WorkflowsView {
                     v_flex()
                         .flex_1()
                         .min_w(rems(5.))
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(ui::muted())
-                                .child(text(cx, "workflows.optColChange")),
-                        )
-                        .child(div().min_w_0().child(what)),
+                        .child(column(cx, &at, "workflows.optColChange"))
+                        .child(div().min_w_0().child(words("what", what))),
                 )
                 .child(
-                    cell(cx, "workflows.optColChecks", 4.)
-                        .child(checks(cx, field(change, "checks"))),
+                    cell(cx, &at, "workflows.optColChecks", 4.)
+                        .child(words("checks", checks(cx, field(change, "checks")))),
                 )
                 .when_some(measured, |row, unit| {
                     let value = |key: &str, selector: String| {
-                        let value = shown(&unit[key]);
+                        let value = words(key, shown(&unit[key]));
                         div().debug_selector(move || selector).child(value)
                     };
                     let before = value("before", format!("{prefix}-before-{n}"));
                     let after = value("after", format!("{prefix}-after-{n}"));
-                    row.child(cell(cx, "workflows.optColBefore", 4.5).child(before))
-                        .child(cell(cx, "workflows.optColAfter", 4.5).child(after))
+                    row.child(cell(cx, &at, "workflows.optColBefore", 4.5).child(before))
+                        .child(cell(cx, &at, "workflows.optColAfter", 4.5).child(after))
                         .child(
-                            cell(cx, "workflows.optColDiff", 6.).child(
+                            cell(cx, &at, "workflows.optColDiff", 6.).child(
                                 div()
                                     .min_w_0()
                                     .debug_selector(move || said)
-                                    .child(difference),
+                                    .child(words("difference", difference)),
                             ),
                         )
                 })
@@ -1099,16 +1163,16 @@ impl WorkflowsView {
                 })
                 .when_some(noise, |row, pct| {
                     row.child(
-                        cell(cx, "workflows.optColNoise", 3.).child(
+                        cell(cx, &at, "workflows.optColNoise", 3.).child(
                             div()
                                 .debug_selector(move || format!("{prefix}-noise-{n}"))
-                                .child(format!("{pct:.1}%")),
+                                .child(words("noise", format!("{pct:.1}%"))),
                         ),
                     )
                 })
                 .when(noise.is_none() && spreads, |row| row.child(gap(3.)))
                 .child(
-                    cell(cx, "workflows.optColDecision", 6.)
+                    cell(cx, &at, "workflows.optColDecision", 6.)
                         // Takes what is left, so it stays on the row.
                         .flex_1()
                         .min_w(rems(6.))
@@ -1117,7 +1181,7 @@ impl WorkflowsView {
                                 .min_w_0()
                                 .debug_selector(move || selector)
                                 .text_color(color)
-                                .child(word),
+                                .child(words("verdict", word)),
                         ),
                 );
             card = card.child(row);
@@ -1126,14 +1190,9 @@ impl WorkflowsView {
         let reason = field(change, "reason");
         if !reason.is_empty() {
             let selector = format!("{prefix}-reason-{i}");
-            let said = self.prose("opt-reason", format!("{prefix}-{i}"), reason, cx);
-            card = card.child(match said {
-                Some(document) => div()
-                    .min_w_0()
-                    .debug_selector(move || selector)
-                    .child(document),
-                None => line(selector, literal(reason)),
-            });
+            let said = self.prose_or("opt-reason", format!("{prefix}-{i}"), reason, cx);
+            let block = div().min_w_0().debug_selector(move || selector);
+            card = card.child(block.child(said));
         }
         if !list(&change["changed"]).is_empty() {
             let files = format!(
@@ -1155,8 +1214,10 @@ impl WorkflowsView {
             let warned = block()
                 .text_color(ui::warning())
                 .debug_selector(move || format!("{prefix}-touches-{i}"));
-            card =
-                card.child(notes(&change["touchesChecksNotes"]).fold(warned, ParentElement::child));
+            let each = notes(&change["touchesChecksNotes"])
+                .enumerate()
+                .map(|(n, note)| copy::text(format!("{prefix}-touches-{i}-{n}"), note));
+            card = card.child(warned.children(each));
         }
         card = card.children(findings(prefix, i, &change["findings"], self.reader(), cx));
         // A newer service may say more about a change.
@@ -1176,8 +1237,8 @@ impl WorkflowsView {
         }
         if ran && self.optimization.open.contains(&key) {
             let mut raw = block().debug_selector(move || format!("{prefix}-raw-{i}"));
-            for unit in units {
-                raw = raw.child(mono().child(fill(
+            for (n, unit) in units.iter().enumerate() {
+                let said = fill(
                     cx,
                     "workflows.optRunsLine",
                     &[
@@ -1185,7 +1246,9 @@ impl WorkflowsView {
                         ("{before}", samples(&unit["control"])),
                         ("{after}", samples(&unit["candidate"])),
                     ],
-                )));
+                );
+                let id = format!("{prefix}-raw-{i}-{n}");
+                raw = raw.child(mono().child(copy::text(id, said)));
             }
             card = card.child(raw);
         }
@@ -1195,7 +1258,9 @@ impl WorkflowsView {
     /// One card for every change tried.
     fn opt_results(&self, s: &Snapshot, cx: &Context<Self>) -> Div {
         let o = &s.optimization;
-        let mut table = block().gap_2().child(heading(cx, "workflows.optResults"));
+        let mut table = block()
+            .gap_2()
+            .child(heading("", cx, "workflows.optResults"));
         let mut n = 0;
         for (i, change) in list(&o["changes"]).iter().enumerate() {
             table = table.child(self.opt_change(o, change, (i, &mut n), "opt", None, cx));
@@ -1244,7 +1309,11 @@ impl WorkflowsView {
             ),
         };
         let said = Some((word.0, text(cx, word.1)));
-        let commit = format!("{:.12}", literal(field(&current["measured"], "commit")));
+        let commit = literal(field(&current["measured"], "commit"));
+        let measured =
+            |commit: String| fill(cx, "workflows.optMeasuredCommit", &[("{commit}", commit)]);
+        let shown = copy::text("opt-now-commit-text", measured(format!("{commit:.12}")))
+            .copies(copy::of(measured(commit)));
         let mut card = block()
             .gap_2()
             .debug_selector(|| "opt-now".into())
@@ -1253,10 +1322,12 @@ impl WorkflowsView {
                     .font_weight(FontWeight::SEMIBOLD),
             )
             .child(self.opt_change(o, &change, (0, &mut 0), "opt-now", said, cx))
-            .child(line(
-                "opt-now-commit",
-                fill(cx, "workflows.optMeasuredCommit", &[("{commit}", commit)]),
-            ));
+            .child(
+                div()
+                    .min_w_0()
+                    .debug_selector(|| "opt-now-commit".into())
+                    .child(shown),
+            );
         if standing == Standing::Objected {
             let objected = &current["unclean"]["findings"];
             card = card.children(findings("opt-now", 0, objected, self.reader(), cx));
@@ -1282,7 +1353,7 @@ impl WorkflowsView {
             .p_3()
             .gap_2()
             .min_w_0()
-            .child(heading(cx, "workflows.implOffer"))
+            .child(heading("offer", cx, "workflows.implOffer"))
             .when(ticket.is_some() && self.review == ticket, |card| {
                 card.child(self.reveal(ticket.clone(), cx))
             })
@@ -1294,10 +1365,13 @@ impl WorkflowsView {
                     literal(field(&o["offer"], "commit"))
                 ),
             ))
-            .child(fill(
-                cx,
-                "workflows.optKeeps",
-                &[("{ids}", names(&o["offer"]["changes"]))],
+            .child(copy::text(
+                "opt-keeps",
+                fill(
+                    cx,
+                    "workflows.optKeeps",
+                    &[("{ids}", names(&o["offer"]["changes"]))],
+                ),
             ));
         if s.opt_approvable().is_none() {
             card = card.child(
@@ -1307,7 +1381,7 @@ impl WorkflowsView {
         }
         card = card
             .child(self.opt_results(s, cx))
-            .child(heading(cx, "workflows.optDiff"));
+            .child(heading("offer", cx, "workflows.optDiff"));
         card = self.optimization.diff.show(card, &DIFF, cx);
         if more_rounds(o) && self.session.is_none() {
             card = card.child(self.opt_comment("workflows.optAnotherHint", cx));
@@ -1339,9 +1413,13 @@ impl WorkflowsView {
             );
         let comments = list(&o["feedback"]);
         if !comments.is_empty() {
-            card = card.child(heading(cx, "workflows.implComments"));
-            for comment in comments.iter().filter_map(Value::as_str) {
-                card = card.child(literal(comment));
+            card = card.child(heading("", cx, "workflows.implComments"));
+            for (n, comment) in comments.iter().filter_map(Value::as_str).enumerate() {
+                let comment = literal(comment);
+                let id = format!("opt-comment-{n}");
+                let words = copy::text(format!("{id}-text"), comment.clone());
+                let block = div().child(words);
+                card = card.child(copy::hover(id, block, copy::of(comment), cx));
             }
         }
         card = card.child(self.opt_proposals(s, cx));
@@ -1353,11 +1431,10 @@ impl WorkflowsView {
         if let Some(question) = s.opt_question() {
             let mut asked = block()
                 .debug_selector(|| "opt-question".into())
-                .child(
-                    div()
-                        .text_color(ui::warning())
-                        .child(text(cx, "workflows.implQuestion")),
-                )
+                .child(div().text_color(ui::warning()).child(copy::text(
+                    "opt-question-title",
+                    text(cx, "workflows.implQuestion"),
+                )))
                 .child(self.prose_or("opt-question", 0, &question.reason, cx));
             if question.kind == "unclean" && self.session.is_none() {
                 asked = asked.child(self.opt_comment("workflows.optRetryHint", cx));
@@ -1399,6 +1476,7 @@ impl WorkflowsView {
             let ready = idle && self.optimization_decision(method, cx).is_some();
             let rendered = asked(s);
             ActionButton::new(id)
+                .copyable()
                 .small()
                 .debug_selector(move || {
                     if ready {
@@ -1423,6 +1501,7 @@ impl WorkflowsView {
         };
         let plain = |id: &'static str, label: String| {
             ActionButton::new(id)
+                .copyable()
                 .small()
                 .debug_selector(move || id.into())
                 .label(label)

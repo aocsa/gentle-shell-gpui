@@ -5,7 +5,7 @@
 //!
 //! Views use these instead of ad-hoc colors so every screen looks alike.
 
-use crate::shared::button::ActionButton;
+use crate::shared::{button::ActionButton, copy};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{OnceLock, RwLock};
 use std::time::Duration;
@@ -649,6 +649,11 @@ pub fn well_box() -> Div {
 
 /// Small pill: language, model, status.
 pub fn chip(text: impl Into<SharedString>, color: Hsla) -> Div {
+    chip_frame(color).child(text.into())
+}
+
+/// [`chip`] without its words.
+pub fn chip_frame(color: Hsla) -> Div {
     div()
         .px_1p5()
         .py(px(1.))
@@ -658,7 +663,6 @@ pub fn chip(text: impl Into<SharedString>, color: Hsla) -> Div {
         .bg(color.opacity(0.12))
         .border_1()
         .border_color(color.opacity(0.22))
-        .child(text.into())
 }
 
 /// A checkbox drawn inside a row that takes the press and carries its
@@ -690,6 +694,11 @@ pub fn checkbox_box(checked: bool) -> Div {
 /// A notice in the flow: its severity's icon beside the words, edged in the
 /// severity's color when it is a warning or an error.
 pub fn notice_card(level: NoticeLevel, text: &str) -> Div {
+    notice_of(level, text.to_string())
+}
+
+/// [`notice_card`] around words drawn by the caller.
+pub fn notice_of(level: NoticeLevel, words: impl IntoElement) -> Div {
     let (icon, color) = match level {
         NoticeLevel::Info => (IconName::Info, muted()),
         NoticeLevel::Warning => (IconName::TriangleAlert, warning()),
@@ -729,7 +738,7 @@ pub fn notice_card(level: NoticeLevel, text: &str) -> Div {
                     color
                 })
                 .whitespace_normal()
-                .child(text.to_string()),
+                .child(words),
         )
 }
 
@@ -1108,11 +1117,15 @@ pub fn hint_row(hints: impl IntoIterator<Item = impl IntoElement>) -> Div {
 
 /// Uppercase micro heading for sections.
 pub fn section_label(text: impl Into<SharedString>) -> Div {
+    section_frame().child(text.into().to_uppercase())
+}
+
+/// [`section_label`] without its words.
+pub fn section_frame() -> Div {
     div()
         .text_size(rems(10. / 16.))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(faint())
-        .child(text.into().to_uppercase())
 }
 
 /// The full-window screen chrome every overlay shares: dimmed backdrop,
@@ -1481,12 +1494,13 @@ pub fn segmented(
         labels.iter().map(|label| (None, label.clone().into())),
         selected,
         on_select,
+        false,
     )
 }
 
 /// [`segmented`] for a choice the keyboard changes: Tab reaches it
 /// ([`tab_stop`]), and ← / → choose the option before or after the chosen
-/// one, as a click does.
+/// one, as a click does. Each option has Copy on right-click.
 pub fn segmented_keys(
     id: &'static str,
     label: impl Into<SharedString>,
@@ -1499,12 +1513,13 @@ pub fn segmented_keys(
     let clicked = on_select.clone();
     let chosen = selected.unwrap_or(0);
     let last = labels.len().saturating_sub(1);
-    tab_stop(segmented(
+    tab_stop(segmented_options(
         id,
         label,
-        labels,
+        labels.iter().map(|label| (None, label.clone().into())),
         selected,
         move |i, window, cx| clicked(i, window, cx),
+        true,
     ))
     .on_key_down(move |event: &gpui_kit::KeyDownEvent, window, cx| {
         let to = match event.keystroke.key.as_str() {
@@ -1535,6 +1550,7 @@ pub fn segmented_icons(
             .map(|(icon, label)| (Some(*icon), label.clone().into())),
         selected,
         on_select,
+        false,
     )
 }
 
@@ -1544,6 +1560,7 @@ fn segmented_options(
     options: impl Iterator<Item = (Option<IconName>, SharedString)>,
     selected: Option<usize>,
     on_select: impl Fn(&usize, &mut gpui_kit::Window, &mut App) + 'static,
+    copyable: bool,
 ) -> Stateful<Div> {
     use gpui_kit::{InteractiveElement as _, StatefulInteractiveElement as _};
     let on_select = std::rc::Rc::new(on_select);
@@ -1564,7 +1581,7 @@ fn segmented_options(
         .children(options.enumerate().map(|(i, (icon, label))| {
             let active = Some(i) == selected;
             let on_select = on_select.clone();
-            div()
+            let option = div()
                 .id((id, i))
                 .role(Role::Tab)
                 .aria_label(label.clone())
@@ -1608,8 +1625,15 @@ fn segmented_options(
                         faint()
                     }))
                 })
-                .child(label)
-                .test_support()
+                .child(label.clone())
+                .test_support();
+            match copyable {
+                true => {
+                    let own = copy::of(label);
+                    copy::menu(option, own.clone(), own, None).into_any_element()
+                }
+                false => option.into_any_element(),
+            }
         }))
 }
 

@@ -1,6 +1,6 @@
 //! Fix rounds in a Local review: the form that starts one, and what the
 //! service says about each. Nothing here claims more than that.
-use super::super::session::{Choice, Look, Reader, choice_card, choose_all, code};
+use super::super::session::{Choice, Look, Reader, choice_card, choose_all, code, dragged};
 use super::*;
 use crate::features::workflows::implementation::{
     CheckPlace, check_place_field, commands_field, commands_missing, textarea,
@@ -62,11 +62,22 @@ pub(super) fn rounds(s: &Snapshot, cx: &Cx) -> Option<Div> {
             .rounded_md()
             .bg(ui::well())
             .debug_selector(move || format!("fix-round-{i}"))
-            .child(div().font_weight(FontWeight::SEMIBOLD).child(title));
+            .child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(copy::text(format!("fix-title-{i}"), title)),
+            );
         if !field(round, "commit").is_empty() {
-            let delivered = text(cx, "workflows.fixesDelivered")
-                .replace("{branch}", &line(round, "branch"))
-                .replace("{commit}", &format!("{:.12}", line(round, "commit")));
+            let at = |commit: String| {
+                text(cx, "workflows.fixesDelivered")
+                    .replace("{branch}", &line(round, "branch"))
+                    .replace("{commit}", &commit)
+            };
+            let delivered = copy::text(
+                format!("fix-delivered-text-{i}"),
+                at(format!("{:.12}", line(round, "commit"))),
+            )
+            .copies(copy::of(at(line(round, "commit"))));
             card = card.child(
                 div()
                     .min_w_0()
@@ -83,16 +94,17 @@ pub(super) fn rounds(s: &Snapshot, cx: &Cx) -> Option<Div> {
                 div()
                     .min_w_0()
                     .debug_selector(move || format!("fix-counts-{i}"))
-                    .child(counts.join(" · ")),
+                    .child(copy::text(
+                        format!("fix-counts-text-{i}"),
+                        counts.join(" · "),
+                    )),
             );
         }
         let left = list(&round["leftOut"]).len();
         if left > 0 {
-            card = card.child(
-                div()
-                    .text_color(ui::muted())
-                    .child(text(cx, "workflows.fixesLeftOut").replace("{n}", &left.to_string())),
-            );
+            let said = text(cx, "workflows.fixesLeftOut").replace("{n}", &left.to_string());
+            let said = copy::text(format!("fix-left-out-{i}"), said);
+            card = card.child(div().text_color(ui::muted()).child(said));
         }
         let run = field(round, "run");
         if !run.is_empty() {
@@ -125,7 +137,8 @@ pub(super) fn comment_line(
     };
     let row = |part: &str, content: String| {
         let selector = format!("fix-{part}-{id}");
-        div().min_w_0().debug_selector(|| selector).child(content)
+        let words = copy::text(format!("{selector}-text"), content);
+        div().min_w_0().debug_selector(|| selector).child(words)
     };
     let mut lines = v_flex()
         .gap_1()
@@ -205,7 +218,10 @@ impl WorkflowsView {
                     .gap_1()
                     .min_w_0()
                     .debug_selector(|| "fix-still-open".into())
-                    .child(text(cx, "workflows.fixesStillOpen"))
+                    .child(copy::text(
+                        "fix-still-open-text",
+                        text(cx, "workflows.fixesStillOpen"),
+                    ))
                     .child(h_flex().child(link(
                         cx,
                         "fix-link-open".into(),
@@ -261,7 +277,7 @@ impl WorkflowsView {
                 cx,
             )
         });
-        let heading = ui::section_label(text(cx, "workflows.fixesChoose"));
+        let heading = copy::label("fix-choose", text(cx, "workflows.fixesChoose"));
         let mut card = ui::card()
             .gap_2()
             .p_3()
@@ -291,14 +307,19 @@ impl WorkflowsView {
                 if let Some(why) = s.withheld(comment) {
                     let reason =
                         text(cx, "workflows.fixesBlocked").replace("{reason}", &literal(why));
+                    let whole = copy::of(format!("{title}\n{reason}"));
+                    let words = |part: &str, shown: String| {
+                        copy::text(format!("fix-blocked-{part}-{id}"), shown)
+                            .all(Some(whole.clone()))
+                    };
                     card = card.child(
                         v_flex()
                             .min_w_0()
                             .px_3()
                             .text_color(ui::muted())
                             .debug_selector(move || format!("fix-blocked-{id}"))
-                            .child(title)
-                            .child(reason),
+                            .child(words("title", title))
+                            .child(words("why", reason)),
                     );
                     continue;
                 }
@@ -314,9 +335,14 @@ impl WorkflowsView {
                             })
                             .child(ui::checkbox_box(selected)),
                     )
-                    .child(div().flex_1().min_w_0().child(title))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(copy::text(format!("fix-row-{id}"), title).pressed()),
+                    )
                     .on_click(cx.listener(move |v, event: &ClickEvent, _, cx| {
-                        if event.click_count() <= 1 {
+                        if event.click_count() <= 1 && !dragged(event) {
                             v.tick_comment(id);
                             cx.notify();
                         }
@@ -326,11 +352,8 @@ impl WorkflowsView {
             }
         }
         if fixable.is_empty() {
-            card = card.child(
-                div()
-                    .text_color(ui::warning())
-                    .child(text(cx, "workflows.fixesNothing")),
-            );
+            let said = copy::text("fix-nothing", text(cx, "workflows.fixesNothing"));
+            card = card.child(div().text_color(ui::warning()).child(said));
         }
         if let Some(template) = page.service.imported(&page.catalog) {
             let name = format!("{} · #{}", literal(&template.slug), template.version);
@@ -338,26 +361,31 @@ impl WorkflowsView {
                 div()
                     .debug_selector(|| "fix-template".into())
                     .text_color(ui::muted())
-                    .child(text(cx, "workflows.fixesTemplate").replace("{name}", &name)),
+                    .child(copy::text(
+                        "fix-template-text",
+                        text(cx, "workflows.fixesTemplate").replace("{name}", &name),
+                    )),
             );
         }
         card = card
             .child(
                 div()
                     .text_color(ui::muted())
-                    .child(text(cx, "workflows.fixesAbout")),
+                    .child(copy::text("fix-about", text(cx, "workflows.fixesAbout"))),
             )
             .child(
                 div()
                     .debug_selector(|| "fix-access".into())
                     .text_color(ui::warning())
-                    .child(text(cx, "workflows.implAccess")),
+                    .child(copy::text(
+                        "fix-access-text",
+                        text(cx, "workflows.implAccess"),
+                    )),
             )
-            .child(
-                div()
-                    .text_color(ui::warning())
-                    .child(text(cx, "workflows.fixesSecrets")),
-            )
+            .child(div().text_color(ui::warning()).child(copy::text(
+                "fix-secrets",
+                text(cx, "workflows.fixesSecrets"),
+            )))
             .child(commands_field(
                 "fix-checks",
                 "workflows.implChecks",
@@ -365,11 +393,10 @@ impl WorkflowsView {
                 cx,
             ))
             .when(commands_missing(&form.checks, &form.setup, cx), |card| {
-                card.child(
-                    div()
-                        .text_color(ui::warning())
-                        .child(text(cx, "workflows.implNeedCheck")),
-                )
+                card.child(div().text_color(ui::warning()).child(copy::text(
+                    "fix-need-check",
+                    text(cx, "workflows.implNeedCheck"),
+                )))
             })
             .child(commands_field(
                 "fix-setup",
@@ -391,12 +418,12 @@ impl WorkflowsView {
             && request.method == "implementation.create"
             && request.params["review"] == s.id.as_str()
         {
-            card = card.child(
-                div()
-                    .debug_selector(|| "fix-error".into())
-                    .text_color(ui::danger())
-                    .child(view::message(error, cx)),
-            );
+            let said = view::message(error, cx);
+            let block = div()
+                .debug_selector(|| "fix-error".into())
+                .text_color(ui::danger())
+                .child(copy::text("fix-error-text", said.clone()));
+            card = card.child(copy::hover("fix-error", block, copy::of(said), cx));
         }
         // A session disables deciding while its service does not answer.
         let ready = !self.sending
@@ -418,7 +445,10 @@ impl WorkflowsView {
             div()
                 .debug_selector(|| "session-fix-reason".into())
                 .text_color(ui::muted())
-                .child(text(cx, "workflows.session.pickComment"))
+                .child(copy::text(
+                    "session-fix-reason-text",
+                    text(cx, "workflows.session.pickComment"),
+                ))
         });
         let start = button(cx, "fix-start", label, |v, w, cx| {
             if v.failure.is_none()
@@ -493,9 +523,9 @@ impl WorkflowsView {
                 .as_u64()
                 .map_or_else(|| file.to_owned(), |line| format!("{file}:{line}"));
             let label = text(cx, "workflows.session.where");
-            choice
-                .facts
-                .push((label, code([at.as_str()]).into_any_element()));
+            choice.written.push(format!("{label}: {}", literal(&at)));
+            let at = code(&format!("fix-where-{id}"), [at.as_str()]);
+            choice.facts.push((label, at.into_any_element()));
         }
         let reviewers = list(&comment["roles"])
             .iter()
@@ -506,6 +536,7 @@ impl WorkflowsView {
         choice.fact(text(cx, "workflows.session.reviewers"), &reviewers);
         let body = field(comment, "body");
         if !body.is_empty() {
+            choice.written.push(literal(body));
             let fold = self.detail_fold(
                 format!("comment:{id}"),
                 text(cx, "workflows.session.comment"),

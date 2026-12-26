@@ -3,7 +3,7 @@
 use super::diff::{Merged, Source};
 use super::*;
 use crate::platform::workflows::{Offers, Target, call_all, call_on, decode};
-use crate::shared::{button::ActionButton, language::text, ui};
+use crate::shared::{button::ActionButton, copy, language::text, ui};
 use gentle_core::workflows::{
     field, fix::with_check_host, implementation::*, list, literal, sidebar::Kind,
 };
@@ -303,6 +303,7 @@ pub(super) fn check_place_field(
         let id = format!("{prefix}-where-{part}");
         let selector = id.clone();
         ActionButton::new(SharedString::from(id))
+            .copyable()
             .small()
             .debug_selector(move || selector.clone())
             .selected(place.remote == remote)
@@ -331,7 +332,10 @@ pub(super) fn check_place_field(
     let block = v_flex()
         .gap_1()
         .min_w_0()
-        .child(ui::section_label(text(cx, "workflows.checksOn")))
+        .child(copy::label(
+            format!("{prefix}-checks-on"),
+            text(cx, "workflows.checksOn"),
+        ))
         .child(
             h_flex()
                 .flex_wrap()
@@ -346,7 +350,7 @@ pub(super) fn check_place_field(
     let typed = place.host.read(cx).value();
     let invalid = !typed.trim().is_empty() && with_check_host(json!({}), Some(&typed)).is_none();
     block
-        .child(ui::section_label(label.clone()))
+        .child(copy::label(format!("{prefix}-host-label"), label.clone()))
         .child(
             selected("host")
                 .id(SharedString::from(format!("{prefix}-where-host")))
@@ -357,14 +361,16 @@ pub(super) fn check_place_field(
             block.child(
                 selected("invalid")
                     .text_color(ui::warning())
-                    .child(text(cx, "workflows.checksOnInvalid")),
+                    .child(copy::text(
+                        format!("{prefix}-invalid"),
+                        text(cx, "workflows.checksOnInvalid"),
+                    )),
             )
         })
-        .child(
-            selected("note")
-                .text_color(ui::warning())
-                .child(text(cx, "workflows.checksOnNote")),
-        )
+        .child(selected("note").text_color(ui::warning()).child(copy::text(
+            format!("{prefix}-note"),
+            text(cx, "workflows.checksOnNote"),
+        )))
 }
 
 pub(super) struct LaunchForm {
@@ -563,6 +569,7 @@ impl WorkflowsView {
 
     pub(super) fn implementation_option(&self, cx: &Context<Self>) -> ActionButton {
         ActionButton::new("workflow-implementation")
+            .copyable()
             .small()
             .debug_selector(|| "workflow-implementation".into())
             .selected(self.implementation.chosen)
@@ -620,24 +627,28 @@ impl WorkflowsView {
             .p_3()
             .flex_none()
             .debug_selector(|| "impl-form".into())
-            .child(ui::section_label(text(cx, "workflows.template")))
+            .child(copy::label("impl-template", text(cx, "workflows.template")))
             .child(options)
             .child(
                 div()
                     .text_color(ui::muted())
-                    .child(text(cx, "workflows.implAbout")),
+                    .child(copy::text("impl-about", text(cx, "workflows.implAbout"))),
             )
             .child(
                 div()
                     .debug_selector(|| "impl-access".into())
                     .text_color(ui::warning())
-                    .child(text(cx, "workflows.implAccess")),
+                    .child(copy::text(
+                        "impl-access-text",
+                        text(cx, "workflows.implAccess"),
+                    )),
             );
         let Some(form) = &self.implementation.form else {
             return card;
         };
         let mut plans = h_flex().flex_wrap().gap_2().child(
             ActionButton::new("impl-plan-none")
+                .copyable()
                 .small()
                 .debug_selector(|| "impl-plan-none".into())
                 .selected(self.implementation.planning.is_none())
@@ -661,6 +672,7 @@ impl WorkflowsView {
             };
             plans = plans.child(
                 ActionButton::new(("impl-plan", i))
+                    .copyable()
                     .small()
                     .debug_selector(move || format!("impl-plan-{i}"))
                     .selected(self.implementation.planning.as_ref() == Some(&id))
@@ -678,6 +690,7 @@ impl WorkflowsView {
             || self.failure.is_some()
             || self.choice.as_ref() != Some(&page.revision);
         let start = ActionButton::new("workflow-start")
+            .copyable()
             .primary()
             .small()
             .label(text(
@@ -713,7 +726,7 @@ impl WorkflowsView {
         let need_check = commands_missing(&form.checks, &form.setup, cx);
         let remote = self.host.remote();
         card.child(form::repository_field(&form.repository, remote, cx))
-            .child(ui::section_label(text(cx, "workflows.goal")))
+            .child(copy::label("impl-goal", text(cx, "workflows.goal")))
             .child(Textarea::new(&self.goal).h(rems(6.)))
             .child(commands_field(
                 "impl-checks",
@@ -726,7 +739,10 @@ impl WorkflowsView {
                     div()
                         .debug_selector(|| "impl-need-check".into())
                         .text_color(ui::warning())
-                        .child(text(cx, "workflows.implNeedCheck")),
+                        .child(copy::text(
+                            "impl-need-check-text",
+                            text(cx, "workflows.implNeedCheck"),
+                        )),
                 )
             })
             .child(commands_field(
@@ -744,14 +760,17 @@ impl WorkflowsView {
                     cx,
                 ))
             })
-            .child(ui::section_label(text(cx, "workflows.implPlanning")))
+            .child(copy::label(
+                "impl-planning",
+                text(cx, "workflows.implPlanning"),
+            ))
             .child(plans)
             .child(
                 h_flex().flex_wrap().gap_2().child(start).child(
                     div()
                         .flex_1()
                         .min_w(rems(12.))
-                        .child(text(cx, "workflows.implPinned")),
+                        .child(copy::text("impl-pinned", text(cx, "workflows.implPinned"))),
                 ),
             )
     }
@@ -831,7 +850,7 @@ pub(super) fn commands_field(
     v_flex()
         .gap_1()
         .min_w_0()
-        .child(ui::section_label(label.clone()))
+        .child(copy::label(format!("{id}-label"), label.clone()))
         .child(
             div()
                 .id(id)

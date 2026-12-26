@@ -219,7 +219,7 @@ pub struct Upcoming {
 }
 
 /// Something the snapshot says the run has made.
-#[derive(Debug, PartialEq)]
+#[derive(Debug, PartialEq, Clone)]
 pub enum Made {
     Artifact(String),
     /// Sections of a Planning proposal.

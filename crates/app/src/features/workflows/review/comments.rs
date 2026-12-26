@@ -1,4 +1,4 @@
-use super::super::diff::{diff_rows, mono};
+use super::super::diff::{diff_row, diff_rows, mono};
 use super::super::session::{Look, Reader};
 use super::*;
 
@@ -6,6 +6,9 @@ const PAGE: usize = 12;
 
 fn draft_body(c: &Value, diff: &Value, reader: Option<&Reader>, cx: &Cx) -> Div {
     let mut body = v_flex().gap_1().min_w_0();
+    let key = format!("comment-{}", c["id"]);
+    // Copy all takes the comment as it is written.
+    let whole = copy::of(literal(field(c, "body")));
     let excerpt = excerpt(diff, c);
     let parts = draft_parts(field(c, "body"));
     let deletes = parts.contains(&DraftPart::Deletion);
@@ -16,10 +19,22 @@ fn draft_body(c: &Value, diff: &Value, reader: Option<&Reader>, cx: &Cx) -> Div 
                 let document = reader.and_then(|r| r.show(place, "", &prose, Look::Prose, cx));
                 body = match document {
                     Some(document) => body.child(document),
-                    None => body.child(literal(&prose)),
+                    None => {
+                        let id = format!("{key}-{n}");
+                        let said = literal(&prose);
+                        let words =
+                            copy::text(format!("{id}-text"), said.clone()).all(Some(whole.clone()));
+                        let block = div().child(words);
+                        body.child(copy::hover(id, block, copy::of(said), cx))
+                    }
                 };
             }
             DraftPart::Suggestion(code) if excerpt.is_none() => {
+                let id = format!("{key}-{n}");
+                let said = literal(&code);
+                let words = copy::text(format!("{id}-code"), said.clone());
+                let title = copy::text(format!("{id}-title"), text(cx, "workflows.suggestion"));
+                let code = copy::hover(id, mono().child(words), copy::of(said), cx);
                 body = body.child(
                     v_flex()
                         .debug_selector(|| "pr-suggestion".into())
@@ -27,34 +42,45 @@ fn draft_body(c: &Value, diff: &Value, reader: Option<&Reader>, cx: &Cx) -> Div 
                         .rounded_md()
                         .bg(ui::surface())
                         .p_2()
-                        .child(text(cx, "workflows.suggestion"))
-                        .child(mono().child(literal(&code))),
+                        .child(title)
+                        .child(code),
                 );
             }
             _ => {}
         }
     }
     if let Some((context, changes)) = excerpt {
-        body = body.child(diff_rows(context.lines()));
-        for (before, after) in changes {
+        let id = format!("{key}-excerpt");
+        let said = copy::of(literal(&context));
+        let rows = diff_rows(&id, context.lines(), true, said.clone());
+        body = body.child(copy::hover(id, rows, said, cx));
+        for (at, (before, after)) in changes.into_iter().enumerate() {
+            let id = format!("{key}-replacement-{at}");
+            let title = copy::text(format!("{id}-title"), text(cx, "workflows.suggestion"));
+            // The new text, as it would be written.
+            let written = copy::of(literal(&after));
+            let patch = [("-", &before), ("+", &after)]
+                .iter()
+                .flat_map(|(sign, content)| {
+                    content.split('\n').map(move |row| format!("{sign}{row}"))
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            let patch = copy::of(patch);
             let mut change = v_flex()
                 .debug_selector(|| "pr-replacement".into())
                 .min_w_0()
                 .p_2()
                 .rounded_md()
                 .bg(ui::surface())
-                .child(text(cx, "workflows.suggestion"));
-            for (sign, content, color) in [("-", before, ui::danger()), ("+", after, ui::success())]
-            {
-                for row in content.split('\n') {
-                    change = change.child(
-                        mono()
-                            .text_color(color)
-                            .child(format!("{sign} {}", literal(row))),
-                    );
+                .child(title);
+            for (sign, content) in [("-", before), ("+", after)] {
+                for (n, row) in content.split('\n').enumerate() {
+                    let row_id = format!("{id}{sign}{n}");
+                    change = change.child(diff_row(row_id, sign, row, patch.clone()));
                 }
             }
-            body = body.child(change);
+            body = body.child(copy::hover(id, change, written, cx));
         }
     }
     if deletes {
@@ -65,14 +91,18 @@ fn draft_body(c: &Value, diff: &Value, reader: Option<&Reader>, cx: &Cx) -> Div 
             .p_2()
             .rounded_md()
             .bg(ui::surface())
-            .child(text(cx, "workflows.deleteLines"));
+            .child(copy::text(
+                format!("{key}-delete"),
+                text(cx, "workflows.deleteLines"),
+            ));
         if let Some(lines) = covered_lines(diff, c) {
             let mut rows = v_flex()
                 .min_w_0()
                 .debug_selector(|| "pr-delete-lines".into());
-            for row in lines.split('\n') {
-                let row = format!("- {}", literal(row));
-                rows = rows.child(mono().text_color(ui::danger()).child(row));
+            let whole = copy::of(literal(&lines));
+            for (n, row) in lines.split('\n').enumerate() {
+                let id = format!("{key}-deleted-{n}");
+                rows = rows.child(diff_row(id, "-", row, whole.clone()));
             }
             gone = gone.child(rows);
         }
@@ -107,7 +137,8 @@ fn more(list: Div, total: usize, shown: usize, cx: &Cx) -> Div {
         return list;
     }
     let rest = text(cx, "workflows.coverageMore").replace("{n}", &(total - shown).to_string());
-    list.child(div().text_color(ui::muted()).child(rest))
+    let id = format!("more-{total}-{shown}");
+    list.child(div().text_color(ui::muted()).child(copy::text(id, rest)))
 }
 
 /// The files given to no reviewer, each with why.
@@ -115,15 +146,23 @@ fn left_out(selector: SharedString, files: &[Value], shown: usize, cx: &Cx) -> D
     let title = text(cx, "workflows.coverageExcluded").replace("{n}", &files.len().to_string());
     let mut column = v_flex()
         .min_w_0()
-        .debug_selector(move || selector.to_string())
-        .child(div().font_weight(FontWeight::SEMIBOLD).child(title));
-    for file in files.iter().take(shown) {
+        .debug_selector({
+            let selector = selector.clone();
+            move || selector.to_string()
+        })
+        .child(
+            div()
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(copy::text(format!("{selector}-title"), title)),
+        );
+    for (n, file) in files.iter().take(shown).enumerate() {
         let mut row = line(file, "path");
         if !field(file, "oldPath").is_empty() {
             let was = text(cx, "workflows.localWas").replace("{path}", &line(file, "oldPath"));
             row.push_str(&format!(" ({was})"));
         }
-        column = column.child(format!("{row} · {}", line(file, "reason")));
+        let said = format!("{row} · {}", line(file, "reason"));
+        column = column.child(copy::text(format!("{selector}-{n}"), said));
     }
     more(column, files.len(), shown, cx)
 }
@@ -187,13 +226,23 @@ impl Review {
         let current = conflict(c, &self.rows);
         if let Some(row) = current {
             let latest = row.clone();
+            let body = line(row, "body");
+            let said = copy::text("pr-conflict-body", body.clone());
             d = d.child(
                 v_flex()
                     .debug_selector(|| "pr-conflict".into())
-                    .child(text(cx, "workflows.staleComment"))
-                    .child(line(row, "severity"))
-                    .child(line(row, "title"))
-                    .child(line(row, "body"))
+                    .child(copy::text(
+                        "pr-conflict-title",
+                        text(cx, "workflows.staleComment"),
+                    ))
+                    .child(copy::text("pr-conflict-severity", line(row, "severity")))
+                    .child(copy::text("pr-conflict-name", line(row, "title")))
+                    .child(copy::hover(
+                        "pr-conflict-said",
+                        div().child(said),
+                        copy::of(body),
+                        cx,
+                    ))
                     .child(h_flex().child(button(
                         cx,
                         "pr-rebase",
@@ -231,18 +280,18 @@ impl Review {
         )
     }
     fn problems(&self, s: &Snapshot, cx: &Cx) -> Div {
-        let mut d = v_flex()
-            .gap_2()
-            .child(note(s, &names(&s.review["problems"])));
+        let problems = note(s, &names(&s.review["problems"]));
+        let mut d = v_flex().gap_2().child(copy::text("pr-problems", problems));
         // Older services report the latest batch alone, and no excluded files.
         let batches = self.coverage["batches"].as_array();
-        for f in list(&self.coverage["withheld"]) {
-            d = d.child(format!(
+        for (n, f) in list(&self.coverage["withheld"]).iter().enumerate() {
+            let said = format!(
                 "{}: {} · {}",
                 text(cx, self.withheld_label()),
                 line(f, "path"),
                 line(f, "reason")
-            ));
+            );
+            d = d.child(copy::text(format!("tab-withheld-{n}"), said));
         }
         let excluded = list(&self.coverage["excluded"]);
         if batches.is_some() && !excluded.is_empty() {
@@ -253,43 +302,48 @@ impl Review {
                 cx,
             ));
         }
-        d = d.child(format!(
+        let said = format!(
             "{}: {}",
             text(cx, "workflows.unaccounted"),
             names(&self.coverage["unaccounted"])
-        ));
+        );
+        d = d.child(copy::text("tab-unaccounted", said));
         let Some(batches) = batches else {
-            return self.items(d, s, list(&self.coverage["items"]), cx);
+            return self.items(d, "tab", s, list(&self.coverage["items"]), cx);
         };
         for batch in batches {
             if batches.len() > 1 {
                 let n = batch["batch"].to_string();
                 let title = text(cx, "workflows.coverageBatch").replace("{n}", &n);
+                let words = copy::text(format!("tab-batch-title-{n}"), title);
                 d = d.child(
                     div()
                         .font_weight(FontWeight::SEMIBOLD)
                         .debug_selector(move || format!("tab-batch-{n}"))
-                        .child(title),
+                        .child(words),
                 );
             }
-            d = self.items(d, s, list(&batch["items"]), cx);
+            let id = format!("tab-{}", batch["batch"]);
+            d = self.items(d, &id, s, list(&batch["items"]), cx);
         }
         d
     }
 
-    fn items(&self, mut d: Div, s: &Snapshot, items: &[Value], cx: &Cx) -> Div {
-        for item in items {
-            d = d.child(format!(
+    fn items(&self, mut d: Div, id: &str, s: &Snapshot, items: &[Value], cx: &Cx) -> Div {
+        for (n, item) in items.iter().enumerate() {
+            let said = format!(
                 "{} #{} · {}",
                 role_label(&s.run.template.roles, field(item, "role")),
                 item["section"],
                 note(s, &names(&item["problems"]))
-            ));
+            );
+            d = d.child(copy::text(format!("{id}-item-{n}"), said));
             for (key, label) in [
                 ("files", "workflows.assigned"),
                 ("missing", "workflows.missing"),
             ] {
-                d = d.child(format!("{}: {}", text(cx, label), names(&item[key])));
+                let said = format!("{}: {}", text(cx, label), names(&item[key]));
+                d = d.child(copy::text(format!("{id}-item-{n}-{key}"), said));
             }
         }
         d
@@ -313,12 +367,15 @@ impl Review {
         if !unaccounted.is_empty() {
             let title = text(cx, "workflows.coverageUnaccounted")
                 .replace("{n}", &unaccounted.len().to_string());
+            let title = copy::text("coverage-unaccounted-title", title);
             let mut files = v_flex()
                 .min_w_0()
                 .debug_selector(|| "coverage-unaccounted".into())
                 .child(div().text_color(ui::warning()).child(title));
-            for file in unaccounted.iter().take(SHOWN).filter_map(Value::as_str) {
-                files = files.child(literal(file));
+            let each = unaccounted.iter().take(SHOWN).filter_map(Value::as_str);
+            for (n, file) in each.enumerate() {
+                let id = format!("coverage-unaccounted-{n}");
+                files = files.child(copy::text(id, literal(file)));
             }
             block = block.child(more(files, unaccounted.len(), SHOWN, cx));
         }
@@ -386,7 +443,7 @@ impl Review {
                         )
                         .disabled(page == 0),
                     )
-                    .child(format!("{} / {pages}", page + 1))
+                    .child(copy::text("pr-page", format!("{} / {pages}", page + 1)))
                     .child(
                         button(
                             cx,
@@ -404,6 +461,25 @@ impl Review {
             let path = field(p, "file");
             let id = c["id"].clone();
             let (card_id, place_id) = (format!("pr-card-{id}"), format!("pr-place-{id}"));
+            let at = if path.is_empty() {
+                text(cx, "workflows.general")
+            } else {
+                literal(path)
+            };
+            let lines = location(
+                p,
+                &text(cx, "workflows.line"),
+                &text(cx, "workflows.lines"),
+                &text(cx, "workflows.removedLine"),
+            );
+            // Copy all takes the comment, with where it is.
+            let title = line(c, "title");
+            let body = literal(field(c, "body"));
+            let whole = format!("#{id} {title}\n{at} {lines}\n{body}");
+            let whole = copy::of(whole);
+            let words = |part: &str, shown: String| {
+                copy::text(format!("pr-{part}-text-{id}"), shown).all(Some(whole.clone()))
+            };
             let mut card = v_flex()
                 .debug_selector(move || card_id)
                 .gap_1()
@@ -414,58 +490,55 @@ impl Review {
                     h_flex()
                         .gap_2()
                         .flex_wrap()
-                        .child(ui::chip(
-                            line(c, "severity"),
+                        .child(copy::chip(
+                            words("severity", line(c, "severity")),
                             match field(c, "severity") {
                                 "blocking" => ui::danger(),
                                 "major" => ui::warning(),
                                 _ => ui::muted(),
                             },
                         ))
-                        .child(format!("#{id}"))
+                        .child(words("number", format!("#{id}")))
                         .child(
                             mono()
                                 .debug_selector(move || place_id)
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .child(if path.is_empty() {
-                                    text(cx, "workflows.general")
-                                } else {
-                                    literal(path)
-                                }),
+                                .child(words("path", at.clone())),
                         )
-                        .child(location(
-                            p,
-                            &text(cx, "workflows.line"),
-                            &text(cx, "workflows.lines"),
-                            &text(cx, "workflows.removedLine"),
-                        ))
+                        .child(words("location", lines.clone()))
                         .child(
                             div()
                                 .min_w_0()
                                 .text_color(ui::muted())
-                                .child(reviewer_names(s, &c["roles"])),
+                                .child(words("by", reviewer_names(s, &c["roles"]))),
                         ),
                 )
                 .child(
                     div()
                         .font_weight(FontWeight::SEMIBOLD)
-                        .child(line(c, "title")),
+                        .child(words("title", title.clone())),
                 )
                 .child(draft_body(c, &self.diff, reader, cx))
                 .children(fix::comment_line(s, c, reader, cx));
             let history = list(&c["history"]);
             let show = self.history == id;
-            for h in history.iter().rev().take(if show {
-                history.len()
-            } else {
-                usize::from(removed)
-            }) {
-                card = card.child(format!(
+            for (n, h) in history
+                .iter()
+                .rev()
+                .take(if show {
+                    history.len()
+                } else {
+                    usize::from(removed)
+                })
+                .enumerate()
+            {
+                let said = format!(
                     "{} · {} · {}",
                     line(h, "stage"),
                     line(h, "state"),
                     note(s, field(h, "note"))
-                ));
+                );
+                card = card.child(words(&format!("history-{n}"), said));
             }
             let mut buttons = h_flex().gap_2().flex_wrap();
             if !path.is_empty() {

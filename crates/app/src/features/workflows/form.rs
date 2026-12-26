@@ -1,5 +1,5 @@
 use super::*;
-use crate::shared::{button::ActionButton, language::text, ui};
+use crate::shared::{button::ActionButton, copy, language::text, ui};
 use gentle_core::workflows::literal;
 use gpui_kit::component::{
     Selectable as _, h_flex,
@@ -135,7 +135,8 @@ impl Form {
         }
         if let Some(base) = &self.base {
             let label = text(cx, "workflows.localBase");
-            column = column.child(label.clone()).child(
+            let said = copy::text("form-base", label.clone());
+            column = column.child(said).child(
                 div()
                     .id("workflow-base")
                     .aria_label(label)
@@ -145,7 +146,8 @@ impl Form {
         }
         if branches && let Some(branch) = &self.branch {
             let label = text(cx, "workflows.localBranch");
-            column = column.child(label.clone()).child(
+            let said = copy::text("form-branch", label.clone());
+            column = column.child(said).child(
                 div()
                     .id("workflow-branch")
                     .aria_label(label)
@@ -154,11 +156,11 @@ impl Form {
             );
         }
         for (i, (p, input)) in t.params.iter().flatten().zip(&self.fields).enumerate() {
-            column = column.child(literal(&p.label)).children(
-                p.description
-                    .clone()
-                    .map(|d| div().text_color(ui::muted()).child(literal(&d))),
-            );
+            let said = copy::text(format!("form-label-{i}"), literal(&p.label));
+            column = column.child(said).children(p.description.clone().map(|d| {
+                let said = copy::text(format!("form-about-{i}"), literal(&d));
+                div().text_color(ui::muted()).child(said)
+            }));
             if p.r#type == "boolean" {
                 let enabled = input.read(cx).value().as_ref() == "true";
                 let field = input.clone();
@@ -173,6 +175,7 @@ impl Form {
                 column = column.child(
                     h_flex().child(
                         ActionButton::new(("workflow-toggle", i))
+                            .copyable()
                             .debug_selector(|| "workflow-toggle".into())
                             .small()
                             .selected(enabled)
@@ -207,6 +210,7 @@ pub(super) fn repository_field(
     let field = repo.clone();
     let label = text(cx, "workflows.repository");
     let pick = ActionButton::new("workflow-pick")
+        .copyable()
         .small()
         .label(text(cx, "workspace.open_folder"))
         .on_click(cx.listener(move |_, _, window, cx| {
@@ -235,7 +239,7 @@ pub(super) fn repository_field(
             h_flex()
                 .flex_wrap()
                 .gap_2()
-                .child(label.clone())
+                .child(copy::text("form-repository", label.clone()))
                 .when(!remote, |row| row.child(pick)),
         )
         .child(
