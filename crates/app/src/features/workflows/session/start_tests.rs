@@ -136,14 +136,22 @@ fn a_first_step_that_is_not_an_agents_keeps_its_own_start(cx: &mut TestAppContex
     assert_eq!(methods(&asked), ["runs.create"]);
 }
 
-/// The simple workflow is made and waits, so its form promises nothing else.
+/// Any workflow that starts with an agent goes on until it needs the person,
+/// and its form says so. Older ones count no turns ahead.
 #[gpui_kit::test]
-fn only_a_planning_form_says_that_start_runs_it(cx: &mut TestAppContext) {
+fn start_runs_every_workflow_that_starts_with_an_agent(cx: &mut TestAppContext) {
     let mut other = template();
     other["planning"] = json!(false);
-    serve_new(other, Ok(created()));
+    let run = edit(created(), |run| {
+        run.as_object_mut().unwrap().remove("nextTurns");
+        run["run"]["template"]["planning"] = json!(false);
+    });
+    let asked = serve_new(other, Ok(run));
     let (_, cx) = filled(cx);
-    assert!(cx.debug_bounds("launch-note-starts").is_none());
+    shown(cx, &["launch-note-starts"]);
+    click(cx, "start-ready");
+    settle(cx);
+    assert_eq!(methods(&asked), ["runs.create", "runs.continue"]);
 }
 
 #[gpui_kit::test]

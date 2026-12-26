@@ -506,12 +506,12 @@ fn start_says_one_true_sentence_and_the_rest_quietly(cx: &mut TestAppContext) {
             &["note-nothingPosted", "note-committed"],
         ),
         ("template-pr-review", &["note-readsPull"]),
-        ("template-push-pr", &["note-creates", "note-lastCommit"]),
+        ("template-push-pr", &["note-runs", "note-lastCommit"]),
         (
             "template-benchmark-optimization",
             &["note-agents", "note-measures"],
         ),
-        ("template-standard", &["note-creates", "note-textOnly"]),
+        ("template-standard", &["note-runs", "note-textOnly"]),
     ] {
         choose(cx, card);
         shown(cx, said);

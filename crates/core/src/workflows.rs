@@ -614,7 +614,8 @@ impl Snapshot {
                     } else if self.attempts.get(&node.id).copied().unwrap_or(0)
                         < self.run.template.limits.attempts
                     {
-                        actions.push("runs.step");
+                        // Going on alone stops where the person decides.
+                        actions.extend(["runs.step", "runs.continue"]);
                     }
                 }
                 actions.push("runs.pause");
@@ -1011,7 +1012,10 @@ mod tests {
         assert_eq!(s.actions(), ["rework", "runs.pause", "runs.cancel"]);
         s.run.status = "running".into();
         s.run.node = "draft".into();
-        assert_eq!(s.actions(), ["runs.step", "runs.pause", "runs.cancel"]);
+        assert_eq!(
+            s.actions(),
+            ["runs.step", "runs.continue", "runs.pause", "runs.cancel"]
+        );
         s.attempt = Some("active".into());
         assert_eq!(s.actions(), ["runs.cancel"]);
         s.attempt = None;

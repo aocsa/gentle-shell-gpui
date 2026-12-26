@@ -540,13 +540,12 @@ impl WorkflowsView {
             || self.failure.is_some()
             || self.choice.as_ref() != Some(&page.revision)
             || self.goal.read(cx).value().to_string().trim().is_empty();
-        // Where the first step is an agent's, Start goes on by itself.
-        // Only a Planning run goes on until it needs the person.
-        let starts = page.template.planning
-            && page.template.nodes.iter().any(|node| {
-                node.id == page.template.entry
-                    && matches!(node.r#type.as_str(), "agent" | "fanout" | "items")
-            });
+        // Where the first step is an agent's, Start goes on by itself until
+        // it needs the person. A loop is entered at once.
+        let starts = page.template.nodes.iter().any(|node| {
+            node.id == page.template.entry
+                && matches!(node.r#type.as_str(), "agent" | "fanout" | "items" | "loop")
+        });
         let text_only = !local
             && !pull
             && page.template.repository != "read"

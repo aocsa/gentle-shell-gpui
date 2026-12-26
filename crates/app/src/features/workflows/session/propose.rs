@@ -58,7 +58,11 @@ impl WorkflowsView {
                 self.proposal_rows(s, found, cx),
                 self.proposal_offer(s, step, found, cx),
             ),
-            None => (self.bare_rows(found, cx), Offer::default()),
+            None => {
+                let mut rows = self.bare_rows(found, cx);
+                rows.extend(self.edit_rows(found, cx));
+                (rows, Offer::default())
+            }
         };
         let state = if sent {
             Some("workflows.ask.sent")
@@ -199,43 +203,9 @@ impl WorkflowsView {
         rows
     }
 
-    /// What is proposed, with what each part of it answers.
-    fn proposal_rows(&self, s: &Snapshot, found: &Proposal, cx: &App) -> Vec<Row> {
-        let mut rows: Vec<Row> = vec![];
-        for (n, answer) in found.answers.iter().enumerate() {
-            let question = s.questions.get(n).map(|question| {
-                let question = literal(question);
-                let said = asked(&question).map_or(question.clone(), |asked| asked.question);
-                let line = said.lines().next().unwrap_or_default();
-                let line = &gentle_core::markdown::code_spans(line).0;
-                match line.char_indices().nth(ASKED_CHARS) {
-                    Some((at, _)) => format!("{}. {}…", n + 1, &line[..at]),
-                    None => format!("{}. {line}", n + 1),
-                }
-            });
-            let answer = match answer.is_empty() {
-                true => text(cx, "workflows.ask.open"),
-                false => literal(answer),
-            };
-            rows.push((question, answer));
-        }
-        let mut bare = found.clone();
-        bare.answers.clear();
-        // Ideas and reviewers by their names, not by their keys.
-        let name = |key: &String, among: &[Value], id: &str, label: &str| {
-            let row = among.iter().find(|row| field(row, id) == key);
-            let said = row.map_or(key.as_str(), |row| field(row, label));
-            said.trim_start_matches("Reviewer: ").to_owned()
-        };
-        let ideas = list(&s.optimization["proposals"]);
-        for key in &mut bare.pick {
-            *key = name(key, ideas, "id", "title");
-        }
-        let reviewers = list(&self.pr.catalog["reviewers"]);
-        for key in &mut bare.reviewers {
-            *key = name(key, reviewers, "key", "label");
-        }
-        rows.extend(self.bare_rows(&bare, cx));
+    /// The changes to a review's comments, each with the one it is for.
+    fn edit_rows(&self, found: &Proposal, cx: &App) -> Vec<Row> {
+        let mut rows = vec![];
         let written = comments(&self.pr.rows, false);
         let title = |id: u64| {
             let row = written.iter().find(|row| row["id"] == id);
@@ -277,6 +247,47 @@ impl WorkflowsView {
             };
             rows.push((Some(about), said));
         }
+        rows
+    }
+
+    /// What is proposed, with what each part of it answers.
+    fn proposal_rows(&self, s: &Snapshot, found: &Proposal, cx: &App) -> Vec<Row> {
+        let mut rows: Vec<Row> = vec![];
+        for (n, answer) in found.answers.iter().enumerate() {
+            let question = s.questions.get(n).map(|question| {
+                let question = literal(question);
+                let said = asked(&question).map_or(question.clone(), |asked| asked.question);
+                let line = said.lines().next().unwrap_or_default();
+                let line = &gentle_core::markdown::code_spans(line).0;
+                match line.char_indices().nth(ASKED_CHARS) {
+                    Some((at, _)) => format!("{}. {}…", n + 1, &line[..at]),
+                    None => format!("{}. {line}", n + 1),
+                }
+            });
+            let answer = match answer.is_empty() {
+                true => text(cx, "workflows.ask.open"),
+                false => literal(answer),
+            };
+            rows.push((question, answer));
+        }
+        let mut bare = found.clone();
+        bare.answers.clear();
+        // Ideas and reviewers by their names, not by their keys.
+        let name = |key: &String, among: &[Value], id: &str, label: &str| {
+            let row = among.iter().find(|row| field(row, id) == key);
+            let said = row.map_or(key.as_str(), |row| field(row, label));
+            said.trim_start_matches("Reviewer: ").to_owned()
+        };
+        let ideas = list(&s.optimization["proposals"]);
+        for key in &mut bare.pick {
+            *key = name(key, ideas, "id", "title");
+        }
+        let reviewers = list(&self.pr.catalog["reviewers"]);
+        for key in &mut bare.reviewers {
+            *key = name(key, reviewers, "key", "label");
+        }
+        rows.extend(self.bare_rows(&bare, cx));
+        rows.extend(self.edit_rows(found, cx));
         rows
     }
 
