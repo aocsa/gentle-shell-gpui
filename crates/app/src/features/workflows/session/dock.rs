@@ -79,11 +79,12 @@ fn leads(s: &Snapshot, on: &str, to: &'static str, ends: &'static str, cx: &App)
 }
 
 fn stopped(s: &Snapshot, cx: &App) -> Option<String> {
-    let reason = s.reason.as_deref()?;
+    // The run's page has the rest of a long one.
+    let (reason, _) = gentle_core::workflows::read::first_line(s.reason.as_deref()?);
     Some(format!(
         "{}: {}",
         text(cx, "workflows.stopped"),
-        literal(reason)
+        literal(&reason)
     ))
 }
 

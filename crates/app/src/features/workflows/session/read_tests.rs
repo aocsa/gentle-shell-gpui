@@ -689,3 +689,19 @@ fn a_review_no_reviewer_ran_on_says_nothing_of_its_own(cx: &mut TestAppContext) 
     hidden(cx, &["pr-nothing", "pr-removed-all", "pr-no-answer"]);
     assert!(sent(&service).is_empty());
 }
+
+#[gpui_kit::test]
+fn a_reviewer_that_left_files_out_is_not_said_to_have_found_nothing(cx: &mut TestAppContext) {
+    let service = reviewed(json!([]));
+    service.borrow_mut().coverage["batches"][0]["items"][0]["missing"] = json!(["src/left.rs"]);
+    let (_, mut cx) = open_run(cx);
+    let cx = &mut cx;
+    assert_eq!(
+        menu(cx, "pr-nothing", COPY),
+        "Tests + CI found nothing to change."
+    );
+    assert_eq!(
+        menu(cx, "pr-no-answer", COPY),
+        "Correctness and Design did not give a complete answer: see Problems and coverage."
+    );
+}

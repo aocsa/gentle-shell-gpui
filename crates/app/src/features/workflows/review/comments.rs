@@ -399,10 +399,11 @@ impl Review {
         if roles.is_empty() {
             return None;
         }
-        // One that gave no complete answer is not said to have found nothing.
+        // One that gave no complete answer, or left files out, is not said to
+        // have found nothing.
         let answered = |role: &&str| {
             let mut its = items.iter().filter(|item| field(item, "role") == *role);
-            its.all(|item| list(&item["problems"]).is_empty())
+            its.all(|item| list(&item["problems"]).is_empty() && list(&item["missing"]).is_empty())
         };
         let (clean, unanswered): (Vec<&str>, Vec<&str>) = roles.into_iter().partition(answered);
         let named = |roles: &[&str], key: &'static str| {
