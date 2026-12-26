@@ -1175,6 +1175,9 @@ impl WorkflowsView {
                 if request.method == "review.choose" {
                     self.pr.event = "";
                 }
+                if request.method == "review.back" {
+                    self.pr.kept = self.pr.selected.clone();
+                }
                 if matches!(request.method.as_str(), "comments.edit" | "comments.add") {
                     self.pr.editing = None;
                 }

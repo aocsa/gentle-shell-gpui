@@ -453,6 +453,15 @@ impl Review {
                     .disabled(true),
             );
         }
+        // Offered where the service can take the run back to its comments.
+        if s.review["back"] == true {
+            let args = json!({"id":s.id,"seq":s.seq});
+            let said = text(cx, "workflows.backToComments");
+            let back = move |v: &mut WorkflowsView, w: &mut Window, cx: &mut Cx| {
+                v.send(Some(Request::new("review.back", args.clone())), w, cx);
+            };
+            row = row.child(button(cx, "review.back", said, back).ghost());
+        }
         row
     }
 }

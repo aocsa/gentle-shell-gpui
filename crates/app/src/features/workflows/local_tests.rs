@@ -379,6 +379,47 @@ fn the_side_and_severity_of_your_own_comment_are_chosen(cx: &mut TestAppContext)
     assert_eq!(sent(&service)[0].1["severity"], "minor");
 }
 
+#[gpui_kit::test]
+fn more_reviewers_has_a_way_back_where_the_service_offers_it(cx: &mut TestAppContext) {
+    let service = serve(vec![local("choose", "waiting_approval")]);
+    let (view, cx) = open(cx);
+    hidden(cx, &["review.back"]);
+    let at = |node: &str, seq: u64, back: bool| {
+        let mut run = local(node, "waiting_approval");
+        run["seq"] = json!(seq);
+        if back {
+            run["review"]["back"] = json!(true);
+        }
+        run
+    };
+    service.borrow_mut().runs[0] = at("choose", 4, true);
+    poll(&view, cx);
+    shown(cx, &["review.back", "pr-role-tests"]);
+    click(cx, "pr-role-tests");
+    cx.executor().advance_clock(Duration::from_millis(300));
+    settle(cx);
+    assert!(sent(&service).is_empty());
+    // The answer is the run at its comments again.
+    service.borrow_mut().runs[0] = at("review", 5, false);
+    click(cx, "review.back");
+    assert_eq!(
+        sent(&service),
+        [("review.back".to_string(), json!({"id":"a","seq":4}))]
+    );
+    shown(cx, &["pr-card-1", "review.choose", "review.finish"]);
+    hidden(cx, &["review.back"]);
+    // Choosing again, the ticks made before are still there.
+    service.borrow_mut().runs[0] = at("choose", 6, true);
+    click(cx, "review.choose");
+    assert_eq!(sent(&service)[0].0, "review.choose");
+    cx.executor().advance_clock(Duration::from_millis(300));
+    settle(cx);
+    click(cx, "review.launch");
+    let launched = sent(&service);
+    assert_eq!(launched[0].0, "review.launch");
+    assert_eq!(launched[0].1["reviewers"][0]["key"], "tests");
+}
+
 #[cfg(unix)]
 #[gpui_kit::test]
 fn the_comments_are_copied_and_saved_as_review_md(cx: &mut TestAppContext) {

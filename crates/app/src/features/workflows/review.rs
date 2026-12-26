@@ -36,6 +36,9 @@ pub(super) struct Review {
     named: BTreeSet<String>,
     /// The launch that got no answer.
     pub lost: Option<Request>,
+    /// The reviewers ticked when the person went back to the comments, for
+    /// when they choose again.
+    pub kept: BTreeSet<String>,
     joined: bool,
     pub preview: Value,
     fields: BTreeMap<String, Entity<TextareaState>>,
@@ -259,6 +262,9 @@ impl Review {
                     },
                 );
             } else if s.gate("choose") {
+                if !self.kept.is_empty() {
+                    self.selected = std::mem::take(&mut self.kept);
+                }
                 self.plan(cx);
                 return;
             } else if drafts_shown(s) {

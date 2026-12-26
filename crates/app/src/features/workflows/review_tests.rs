@@ -536,3 +536,39 @@ fn a_long_path_wraps_inside_its_card(cx: &mut TestAppContext) {
     assert!(card.right() <= px(420.), "{card:?}");
     assert!(place.left() >= card.left() && place.right() <= card.right(), "{place:?} {card:?}");
 }
+
+#[gpui_kit::test]
+fn a_review_says_its_comments_are_loading_until_they_answer(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    // As a review opens: its comments come with a second request.
+    let (v, cx) = cx.add_window_view(|w, cx| gate("review", w, cx));
+    cx.simulate_resize(size(px(900.), px(2400.)));
+    crate::shared::copy::drawn::take();
+    draw(cx);
+    let words = crate::shared::copy::drawn::take();
+    assert!(words.iter().any(|text| text.shown == "Loading the comments…"));
+    assert!(cx.debug_bounds("pr-loading").is_some());
+    assert!(cx.debug_bounds("pr-removed-all").is_none());
+    // The first answer: what it says of an empty review shows only now.
+    v.update(cx, |v, cx| {
+        let mut removed = draft(1, "nit", "a.py", 1);
+        removed["state"] = json!("deleted");
+        v.pr.rows = json!([removed]);
+        cx.notify();
+    });
+    draw(cx);
+    assert!(cx.debug_bounds("pr-loading").is_none());
+    assert!(cx.debug_bounds("pr-removed-all").is_some());
+    // A load that failed keeps its own message.
+    v.update(cx, |v, cx| {
+        v.pr.rows = Value::Null;
+        v.pr.error = Some(Error::Invalid);
+        cx.notify();
+    });
+    crate::shared::copy::drawn::take();
+    draw(cx);
+    let said = v.update(cx, |_, cx| super::super::message(&Error::Invalid, cx));
+    let words = crate::shared::copy::drawn::take();
+    assert!(cx.debug_bounds("pr-loading").is_none());
+    assert!(words.iter().any(|text| text.shown == said), "{said}");
+}

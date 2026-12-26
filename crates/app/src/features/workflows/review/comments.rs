@@ -523,6 +523,16 @@ impl Review {
         if self.filter == 2 {
             return d.child(self.problems(s, cx));
         }
+        // Until the first answer there is nothing to call empty; a failed one
+        // is said with the buttons.
+        if !self.rows.is_array() {
+            let loading = text(cx, "workflows.commentsLoading");
+            return d.children(
+                self.error
+                    .is_none()
+                    .then(|| view::line("pr-loading", loading).text_color(ui::muted())),
+            );
+        }
         let removed = self.filter == 1;
         let all = comments(&self.rows, removed);
         let pages = all.len().div_ceil(PAGE).max(1);
