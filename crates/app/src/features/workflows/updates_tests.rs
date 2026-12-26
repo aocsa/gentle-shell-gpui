@@ -244,6 +244,31 @@ fn an_open_planning_run_is_asked_only_for_itself_and_what_is_new(cx: &mut TestAp
     assert_eq!(seqs(&view, cx), [1, 2, 3]);
 }
 
+/// The next "New workflow" on a machine opens at once with what it offered
+/// last, also while the machine does not answer, and asks again behind it.
+/// Another machine's offer is never shown.
+#[gpui_kit::test]
+fn a_new_form_opens_with_what_its_machine_offered_last(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let zeno_service = machine("me@zeno", vec![run("a", 3)]);
+    let other = machine("me@other", vec![]);
+    // Read when the machine connects, before anybody asks.
+    cx.update(|cx| crate::features::workflows::prepare("ssh://me@zeno", cx));
+    cx.run_until_parked();
+    let asked = zeno_service.borrow_mut().take();
+    assert!(asked.iter().any(|(m, _)| m == "templates.get"), "{asked:?}");
+    assert!(asked.iter().all(|(m, _)| m != "runs.get"), "{asked:?}");
+    for service in [&zeno_service, &other] {
+        service.borrow_mut().down = Some(Failure::Unreachable(String::new()));
+    }
+    for (host, shows) in [(zeno(), true), (Host::machine("ssh://me@other"), false)] {
+        let (view, window) = open(cx, host, None, false);
+        let shown = view.read_with(window, |v, _| v.page.is_some() && v.choice.is_some());
+        assert_eq!(shown, shows);
+    }
+    assert!(zeno_service.borrow().count("templates.catalog") > 0);
+}
+
 #[gpui_kit::test]
 fn every_workflow_asks_only_what_its_kind_needs(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);

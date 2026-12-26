@@ -135,6 +135,16 @@ pub(super) struct Service {
 }
 
 impl Service {
+    /// What it offers, without any run's turns.
+    pub fn form(&self) -> Self {
+        Self {
+            turns: None,
+            agent_turns: None,
+            reads: BTreeMap::new(),
+            ..self.clone()
+        }
+    }
+
     /// The cursor of `id`'s records: its own when it is the run shown, else
     /// that of a run building for the one shown.
     fn cursor(&self, shown: &str, id: &str) -> Turns {

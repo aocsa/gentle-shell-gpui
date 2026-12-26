@@ -297,7 +297,7 @@ pub mod fake {
         }
     }
 
-    pub(super) fn stands_for(target: &Target) -> bool {
+    pub fn stands_for(target: &Target) -> bool {
         MACHINES.with_borrow(|all| all.contains_key(&named(target)))
     }
 

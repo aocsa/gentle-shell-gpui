@@ -9,7 +9,7 @@ use gentle_core::workflows::{
 use gpui_kit::component::input::{InputEvent, TextareaState};
 use gpui_kit::*;
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::time::{Duration, Instant};
 
 use gentle_core::workflows::Ticket;
@@ -58,6 +58,47 @@ struct Page {
     service: implementation::Service,
 }
 
+/// What "New workflow" last offered on each machine, for the next one to open
+/// at once instead of after a few round trips. It is read again behind it.
+#[derive(Default)]
+struct Offered(HashMap<Target, Held>);
+
+impl Global for Offered {}
+
+/// Read what "New workflow" offers on the machine whose key is `machine`, just
+/// connected, before anybody asks.
+pub fn prepare(machine: &str, cx: &mut App) {
+    let Ok(target) = Host::machine(machine).target(cx) else {
+        return;
+    };
+    #[cfg(test)]
+    if !crate::platform::workflows::fake::stands_for(&target) {
+        return;
+    }
+    let show = Show {
+        choice: None,
+        selected: None,
+        attach_default: false,
+        lists: false,
+        starts: true,
+    };
+    let now = cx.background_executor().now();
+    cx.spawn(async move |cx| {
+        let read = cx.background_executor().spawn({
+            let target = target.clone();
+            async move { Page::load(&target, show, Held::default(), now) }
+        });
+        // Nobody asked: what fails now is asked again when it is.
+        if let Ok(page) = read.await {
+            cx.update(|cx| {
+                let offered = &mut cx.default_global::<Offered>().0;
+                offered.entry(target).or_insert_with(|| page.form());
+            });
+        }
+    })
+    .detach();
+}
+
 /// What one update is asked to show.
 struct Show {
     choice: Option<Revision>,
@@ -71,7 +112,7 @@ struct Show {
 }
 
 /// What earlier updates read that the next need not ask again.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Held {
     catalog: Vec<Revision>,
     revision: Revision,
@@ -143,6 +184,17 @@ impl Page {
                 .map(|(s, _)| implementation::record_runs(s))
                 .unwrap_or_default(),
             service: self.service.clone(),
+        }
+    }
+
+    /// Only what "New workflow" shows, with no run.
+    fn form(&self) -> Held {
+        Held {
+            catalog: self.catalog.clone(),
+            revision: self.revision.clone(),
+            template: self.template.clone(),
+            service: self.service.form(),
+            ..Default::default()
         }
     }
 
@@ -826,6 +878,7 @@ impl WorkflowsView {
             .and_then(|s| s.to_sort(&show.selected));
         let now = cx.background_executor().now();
         let activity = what == Noted::Run && show.selected.as_ref() == Some(&held.run);
+        let (starts, asked) = (show.starts && target != Target::Local, target.clone());
         // A run at work must not put off the check of everything else.
         if !activity {
             self.quiet = 0;
@@ -854,6 +907,10 @@ impl WorkflowsView {
                             session.places = places;
                         }
                         (view.skip, view.wait) = (0, 0);
+                        if starts && !page.catalog.is_empty() {
+                            let form = page.form();
+                            cx.default_global::<Offered>().0.insert(asked, form);
+                        }
                         view.accept_page(page);
                         view.read_at = Some(cx.background_executor().now());
                         view.notice(true, cx);

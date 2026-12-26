@@ -816,6 +816,11 @@ ones answered before its last change are asked again.
 - **The catalog and templates** are read while **New workflow** is on screen (on
   the Workflows screen: when its launcher shows), after publishing, and for a
   Local review or fix run, which offer what the catalog holds.
+- **A new form opens at once.** What **New workflow** last offered on each other
+  machine is kept while the app runs, and shown before it is read again; it is
+  first read when the machine's server connection comes up
+  (`features::workflows::prepare`). What is sent is still checked by the
+  service, so an offer that changed meanwhile is refused, never run.
 - **The run list** is read where it is shown. A run's tab reads it once, for the
   run's name, and again when the run waits for something new.
 - **Events** are asked after the last one held; another run, or one whose `seq`

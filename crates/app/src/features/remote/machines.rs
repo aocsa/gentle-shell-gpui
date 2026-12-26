@@ -802,8 +802,13 @@ impl Machine {
                         let incoming = connection.incoming();
                         let source = Arc::downgrade(&connection);
                         let workflows = workflow_route(&target.fingerprint, &connection, &hello);
-                        let execs =
-                            cx.update(|cx| attached(&target.fingerprint, connection, &hello, cx));
+                        let execs = cx.update(|cx| {
+                            let execs = attached(&target.fingerprint, connection, &hello, cx);
+                            if workflows.is_some() {
+                                crate::features::workflows::prepare(&target.fingerprint, cx);
+                            }
+                            execs
+                        });
                         let id = &target.fingerprint;
                         serve(id, &source, incoming, &execs, workflows, cx).await
                     }

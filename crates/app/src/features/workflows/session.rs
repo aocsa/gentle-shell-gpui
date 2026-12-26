@@ -225,7 +225,31 @@ impl WorkflowsView {
             fixed: Default::default(),
             side: Default::default(),
         });
+        view.open_offered(cx);
         view
+    }
+
+    /// Show what its machine offered last at once, and read it again now.
+    fn open_offered(&mut self, cx: &mut Context<Self>) {
+        let resume = self.session.as_ref().is_some_and(|s| s.resume);
+        if self.selected.is_some() || resume {
+            return;
+        }
+        let Ok(target) = self.host.target(cx) else {
+            return;
+        };
+        let held = cx.try_global::<Offered>().and_then(|o| o.0.get(&target));
+        if let Some(held) = held.cloned() {
+            self.accept_page(Page {
+                catalog: held.catalog,
+                revision: held.revision,
+                template: held.template,
+                runs: Vec::new(),
+                detail: None,
+                service: held.service,
+            });
+            self.refresh(cx);
+        }
     }
 
     /// Bind to a run the person opened or created.
