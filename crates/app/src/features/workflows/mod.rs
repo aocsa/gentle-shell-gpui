@@ -621,7 +621,18 @@ impl WorkflowsView {
             // What was read before the watch may be behind.
             Heard::Watching => Noted::All,
             Heard::Changed { run, activity } => match (&self.selected, activity) {
-                (Some(id), _) if *id != run => return,
+                (Some(id), activity) if *id != run => {
+                    let builds = self.page.as_ref().and_then(|p| p.detail.as_ref());
+                    let builds = builds.is_some_and(|(s, _)| {
+                        implementation::record_runs(s)
+                            .iter()
+                            .any(|(_, id)| *id == run)
+                    });
+                    if activity || !builds {
+                        return;
+                    }
+                    Noted::All
+                }
                 (Some(_), true) => Noted::Run,
                 // A list says nothing of activity.
                 (None, true) => return,

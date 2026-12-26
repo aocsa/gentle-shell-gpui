@@ -182,6 +182,26 @@ fn watched_a_run_is_asked_when_told_and_every_twenty_seconds(cx: &mut TestAppCon
     assert_eq!(count(&take(&service), "runs.get"), 2);
 }
 
+/// An optimization's tab shows what the runs building for it do.
+#[gpui_kit::test]
+fn a_run_reads_when_one_that_builds_for_it_changes(cx: &mut TestAppContext) {
+    let service = machine();
+    service.borrow_mut().run["optimization"] = json!({"status":"running","stage":"build",
+        "proposals":[],"changes":[{"id":"p0","run":"first"}],"current":{"id":"p1","run":"built"}});
+    let (_, cx) = open(cx, Some("a"), false);
+    watching(&service, cx);
+    for (run, activity, reads) in [
+        ("built", false, 1),
+        ("first", false, 1),
+        ("built", true, 0),
+        ("other", false, 0),
+    ] {
+        let run = run.into();
+        say(cx, Note::Changed { run, activity });
+        assert_eq!(count(&take(&service), "runs.get"), reads);
+    }
+}
+
 #[gpui_kit::test]
 fn a_note_that_the_run_moved_on_brings_its_new_events(cx: &mut TestAppContext) {
     let service = machine();
