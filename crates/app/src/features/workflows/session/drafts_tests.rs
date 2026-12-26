@@ -101,6 +101,27 @@ fn answers_outlive_the_view_and_go_when_sent_or_their_question_does(cx: &mut Tes
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "[]");
 }
 
+/// A paused run shows no note field, and asks again when it goes on.
+#[gpui_kit::test]
+fn a_pause_keeps_an_unsent_note(cx: &mut TestAppContext) {
+    let dir = crate::TestDir::new();
+    let file = dir.0.join("drafts.json");
+    cx.update(gpui_kit::init);
+    cx.update(|cx| drafts::open(Some(file.clone()), cx));
+    let key = || ["".into(), "a".into(), "note:gate".into()];
+    for (status, left) in [("paused", Some("Keep the API")), ("completed", None)] {
+        cx.update(|cx| drafts::set(key(), "Keep the API", cx));
+        serve(edit(asking(&[]), |run| {
+            run["run"]["status"] = json!(status);
+            run.as_object_mut().unwrap().remove("questions");
+        }));
+        let (_, window) = view_of(cx, Some("a"), None);
+        settle(window);
+        let kept = cx.update(|cx| drafts::get(&key(), cx));
+        assert_eq!(kept.as_deref(), left, "{status}");
+    }
+}
+
 #[gpui_kit::test]
 fn a_new_forms_goal_comes_back_with_its_pane_and_no_other(cx: &mut TestAppContext) {
     let dir = crate::TestDir::new();

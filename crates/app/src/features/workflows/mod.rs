@@ -637,6 +637,10 @@ impl WorkflowsView {
         let note = self.written_field(s);
         let Some((what, field)) = note else {
             self.note = None;
+            // A paused run asks again when it goes on.
+            if s.run.status == "paused" {
+                return;
+            }
             drafts::forget(
                 self.host.machine_id().unwrap_or_default(),
                 &s.id,

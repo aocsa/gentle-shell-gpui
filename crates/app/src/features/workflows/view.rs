@@ -316,8 +316,8 @@ impl WorkflowsView {
             || self.choice.as_ref() != Some(&page.revision)
             || self.goal.read(cx).value().to_string().trim().is_empty();
         // Where the first step is an agent's, Start goes on by itself.
-        let starts = !pull
-            && !local
+        // Only a Planning run goes on until it needs the person.
+        let starts = page.template.planning
             && page.template.nodes.iter().any(|node| {
                 node.id == page.template.entry
                     && matches!(node.r#type.as_str(), "agent" | "fanout" | "items")
@@ -524,7 +524,12 @@ impl WorkflowsView {
             _ => return None,
         };
         // With answers missing, Send is pressed to find the first of them.
-        let missing = action == "answers.submit" && shown.params.is_none();
+        let fields = &self.planning.fields;
+        let missing = action == "answers.submit"
+            && shown.params.is_none()
+            && fields
+                .iter()
+                .any(|(f, _)| f.read(cx).value().trim().is_empty());
         let disabled = shown.params.is_none() && !missing
             || self.sending
             || self.failure.is_some()

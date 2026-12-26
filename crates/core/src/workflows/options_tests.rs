@@ -134,6 +134,28 @@ fn an_enumeration_inside_a_sentence_is_not_a_choice() {
     }
 }
 
+/// What follows the question mark is about the whole question.
+#[test]
+fn a_remark_after_the_options_goes_with_the_question() {
+    let found = asked(
+        "When should it run: (a) on every write, (b) only past a limit, or (c) when called? \
+         The repository has no scheduler.",
+    )
+    .unwrap();
+    assert_eq!(
+        found.question,
+        "When should it run:\n\nThe repository has no scheduler."
+    );
+    assert_eq!(
+        found.options,
+        [
+            offer("on every write", false),
+            offer("only past a limit", false),
+            offer("when called", false),
+        ]
+    );
+}
+
 #[test]
 fn an_option_recommended_against_has_no_mark() {
     let found =

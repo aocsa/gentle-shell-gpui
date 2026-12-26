@@ -13,7 +13,7 @@ pub struct Offer {
 /// A question and what it offers.
 #[derive(Debug, PartialEq)]
 pub struct Asked {
-    /// What is asked, before the first option.
+    /// What is asked, before the first option, and what is said after them.
     pub question: String,
     pub options: Vec<Offer>,
 }
@@ -41,15 +41,22 @@ pub fn asked(text: &str) -> Option<Asked> {
         .enumerate()
         .all(|(n, m)| LETTERS.get(n) == Some(&m.letter) && m.lined == first.lined);
     let question = text[..first.at].trim();
+    // After the question mark that ends the options, a remark on all of it.
+    let end = match last.lined {
+        true => text.len(),
+        false => last.end + asks(&text[last.end..]),
+    };
+    let remark = text[end..].trim();
     if markers.len() < 2
         || !in_order
         || question.is_empty()
         || !first.lined && !stops(&text[..first.at])
-        || !ends(&text[last.end..], last.lined)
+        || !ends(&text[last.end..end], last.lined)
+        || remark.contains('\n')
     {
         return None;
     }
-    let after = markers.iter().skip(1).map(|m| m.at).chain([text.len()]);
+    let after = markers.iter().skip(1).map(|m| m.at).chain([end]);
     let options = markers.iter().zip(after).map(|(marker, to)| {
         let written = &text[marker.end..to];
         // Under its own line, an option goes on only indented.
@@ -61,7 +68,10 @@ pub fn asked(text: &str) -> Option<Asked> {
         offer(written).filter(|_| !apart)
     });
     Some(Asked {
-        question: question.to_owned(),
+        question: match remark {
+            "" => question.to_owned(),
+            remark => format!("{question}\n\n{remark}"),
+        },
         options: options.collect::<Option<_>>()?,
     })
 }
@@ -157,6 +167,17 @@ fn stops(before: &str) -> bool {
         || before
             .trim_end_matches(['*', '_', ')', '"', '\'', '”'])
             .ends_with(['?', ':', '.', '!', '？', '：'])
+}
+
+/// Where the last option ends: with the question mark a new sentence follows,
+/// else with the text.
+fn asks(last: &str) -> usize {
+    last.match_indices("? ")
+        .find(|(at, _)| {
+            let next = last[at + 1..].trim_start();
+            next.starts_with(|c: char| c.is_uppercase())
+        })
+        .map_or(last.len(), |(at, _)| at + 1)
 }
 
 /// Whether nothing but the last option follows its letter.

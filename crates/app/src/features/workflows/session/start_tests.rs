@@ -136,6 +136,16 @@ fn a_first_step_that_is_not_an_agents_keeps_its_own_start(cx: &mut TestAppContex
     assert_eq!(methods(&asked), ["runs.create"]);
 }
 
+/// The simple workflow is made and waits, so its form promises nothing else.
+#[gpui_kit::test]
+fn only_a_planning_form_says_that_start_runs_it(cx: &mut TestAppContext) {
+    let mut other = template();
+    other["planning"] = json!(false);
+    serve_new(other, Ok(created()));
+    let (_, cx) = filled(cx);
+    assert!(cx.debug_bounds("launch-note-starts").is_none());
+}
+
 #[gpui_kit::test]
 fn what_an_answer_brings_at_once_is_not_news(cx: &mut TestAppContext) {
     // Approved, the run asks its next approval with no work in between.

@@ -17,10 +17,11 @@ pub(super) fn mono() -> Div {
 }
 
 /// A row of a diff as its sign and what it says, without the sign. A row of
-/// an excerpt also has its line number, which is no part of the text.
-fn parts(row: &str, numbered: bool) -> (&str, &str) {
+/// an excerpt also has its line number, which is no part of the text. Outside
+/// a hunk, "---" and "+++" name the files; inside, they are changed lines.
+fn parts(row: &str, numbered: bool, hunk: bool) -> (&str, &str) {
     let header = ["+++ ", "--- "].iter().any(|start| row.starts_with(start));
-    if header && !numbered || !row.starts_with(['+', '-', ' ']) {
+    if header && !hunk && !numbered || !row.starts_with(['+', '-', ' ']) {
         return ("", row);
     }
     let (sign, rest) = row.split_at(1);
@@ -31,6 +32,20 @@ fn parts(row: &str, numbered: bool) -> (&str, &str) {
         .trim_start()
         .trim_start_matches(|c: char| c.is_ascii_digit());
     (sign, rest.strip_prefix(' ').unwrap_or(rest))
+}
+
+/// Whether `row` is a diff's line for the file before or after it.
+fn names_a_file(row: &str) -> bool {
+    [
+        "--- a/",
+        "--- \"a/",
+        "--- /dev/null",
+        "+++ b/",
+        "+++ \"b/",
+        "+++ /dev/null",
+    ]
+    .iter()
+    .any(|start| row.starts_with(start))
 }
 
 /// One row of a diff: its sign stands apart, so that neither a selection nor
@@ -62,8 +77,15 @@ pub(super) fn diff_rows<'a>(
     whole: copy::Source,
 ) -> Div {
     let mut code = v_flex().min_w_0().p_2().rounded_md().bg(ui::surface());
+    let mut hunk = false;
     for (n, row) in rows.into_iter().enumerate() {
-        let (sign, content) = parts(row, numbered);
+        // A page of a long diff can start inside a hunk.
+        hunk = match row {
+            _ if row.starts_with("@@") => true,
+            _ if row.starts_with("diff ") => false,
+            _ => hunk || n == 0 && row.starts_with(['+', '-', ' ']) && !names_a_file(row),
+        };
+        let (sign, content) = parts(row, numbered, hunk);
         code = code.child(diff_row(format!("{id}-{n}"), sign, content, whole.clone()));
     }
     code
@@ -236,5 +258,18 @@ impl Merged {
                     })
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod row_tests {
+    use super::{names_a_file, parts};
+
+    #[test]
+    fn a_changed_line_that_looks_like_a_file_name_keeps_its_sign() {
+        assert_eq!(parts("--- old note", false, true), ("-", "-- old note"));
+        assert_eq!(parts("+++ new note", false, true), ("+", "++ new note"));
+        assert_eq!(parts("--- a/x.sql", false, false), ("", "--- a/x.sql"));
+        assert!(names_a_file("+++ /dev/null") && !names_a_file("--- old note"));
     }
 }
