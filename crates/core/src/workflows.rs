@@ -20,6 +20,9 @@ mod nesting_tests;
 pub mod optimization;
 #[cfg(test)]
 mod optimization_tests;
+pub mod options;
+#[cfg(test)]
+mod options_tests;
 mod planning;
 #[cfg(test)]
 mod planning_tests;
@@ -32,6 +35,7 @@ mod sidebar_tests;
 pub use planning::*;
 use serde::Deserialize;
 use serde_json::Value;
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Whether a workflow session has room for its progress rail beside the
@@ -243,9 +247,22 @@ fn routes<'de, D: serde::Deserializer<'de>>(d: D) -> Result<BTreeMap<String, Str
     })
 }
 
+/// A step's id as words: "diagram-second-pass" is "Diagram second pass".
+pub fn step_words(id: &str) -> String {
+    let words = id.replace(['-', '_'], " ");
+    let mut letters = words.chars();
+    letters.next().map_or_else(String::new, |first| {
+        first.to_uppercase().chain(letters).collect()
+    })
+}
+
 impl Node {
-    pub fn name(&self) -> &str {
-        self.label.as_deref().unwrap_or(&self.id)
+    /// The template's label, else the id as words.
+    pub fn name(&self) -> Cow<'_, str> {
+        match &self.label {
+            Some(label) => label.into(),
+            None => step_words(&self.id).into(),
+        }
     }
 
     /// Where this step goes when it succeeds or is approved.
@@ -407,7 +424,7 @@ impl Template {
         self.nodes.iter().filter(|node| !node.next.is_empty())
     }
 
-    pub fn main_path(&self) -> Vec<&str> {
+    pub fn main_path(&self) -> Vec<Cow<'_, str>> {
         let path = self.path_from(&self.entry);
         path.into_iter().map(Node::name).collect()
     }
@@ -432,6 +449,25 @@ impl Template {
 }
 
 impl Snapshot {
+    /// Whether nothing works on the run until the person asks for its next step.
+    pub fn awaits_step(&self) -> bool {
+        let working = self.attempt.is_some()
+            || self.automatic
+            || self.pausing
+            || self.running_agents() > 0
+            || self.fanouts.values().any(|group| {
+                list(&group["items"])
+                    .iter()
+                    .any(|job| job["status"] == "running")
+            });
+        self.run.status == "running"
+            && !working
+            && self
+                .actions()
+                .iter()
+                .any(|action| matches!(*action, "runs.step" | "runs.continue"))
+    }
+
     pub fn accepts(&self, incoming: &Self) -> bool {
         self.id == incoming.id && self.seq <= incoming.seq
     }
@@ -657,7 +693,7 @@ impl Snapshot {
     pub fn history_lines<'e>(&self, events: &'e [Event]) -> Vec<(Option<String>, &'e str)> {
         self.replay(events)
             .map(|(taken, event)| {
-                let step = taken.and_then(|(_, step)| Some(literal(self.node(step)?.name())));
+                let step = taken.and_then(|(_, step)| Some(literal(&self.node(step)?.name())));
                 (step, event.kind.as_str())
             })
             .collect()
@@ -773,7 +809,7 @@ mod tests {
         s.run.node = "draft".into();
         assert_eq!(
             s.run.template.main_path(),
-            ["Rounds", "review", "open-pr", "publish"]
+            ["Rounds", "Review", "Open pr", "Publish"]
         );
         assert_eq!(
             s.actions(),
@@ -827,6 +863,64 @@ mod tests {
     }
 
     #[test]
+    fn a_step_without_a_label_is_named_by_its_id_in_words() {
+        let node = |value| serde_json::from_value::<Node>(value).unwrap();
+        for (id, name) in [
+            ("clarify", "Clarify"),
+            ("diagram-second-pass", "Diagram second pass"),
+            ("write_the-tests", "Write the tests"),
+            ("", ""),
+        ] {
+            assert_eq!(node(serde_json::json!({"id": id})).name(), name);
+        }
+        let labelled = serde_json::json!({"id":"open-pr","label":"open the-PR_now"});
+        assert_eq!(node(labelled).name(), "open the-PR_now");
+    }
+
+    #[test]
+    fn a_run_waits_for_the_next_step_only_while_nothing_works_on_it() {
+        let run = |change: &dyn Fn(&mut serde_json::Value)| {
+            let mut value = serde_json::json!({"id":"a","seq":3,"attempts":{},"artifacts":{},
+                "nextTurns":1,"estimate":{"turns":3,"parallel":1},
+                "run":{"goal":"g","status":"running","node":"draft","template":{
+                    "entry":"draft","planning":true,"limits":{"maxAttemptsPerNode":3},"nodes":[
+                    {"id":"draft","type":"agent","next":{"success":"end"}},{"id":"end"}]}}});
+            change(&mut value);
+            serde_json::from_value::<Snapshot>(value).unwrap()
+        };
+        assert!(run(&|_| {}).awaits_step());
+        // A step offered alone, without a price to go on by itself.
+        assert!(run(&|v| v["estimate"] = serde_json::Value::Null).awaits_step());
+        let template = run(&|v| {
+            v.as_object_mut().unwrap().remove("nextTurns");
+        });
+        assert!(template.awaits_step());
+        for (what, value) in [
+            ("an attempt", ("attempt", serde_json::json!("x"))),
+            ("going on by itself", ("automatic", serde_json::json!(true))),
+            ("pausing", ("pausing", serde_json::json!(true))),
+            (
+                "a task at work",
+                (
+                    "fanouts",
+                    serde_json::json!({"draft":{"items":[{"status":"running"}]}}),
+                ),
+            ),
+        ] {
+            assert!(
+                !run(&|v| v[value.0] = value.1.clone()).awaits_step(),
+                "{what}"
+            );
+        }
+        for status in ["paused", "waiting_approval", "completed"] {
+            assert!(
+                !run(&|v| v["run"]["status"] = serde_json::json!(status)).awaits_step(),
+                "{status}"
+            );
+        }
+    }
+
+    #[test]
     fn only_show_nonstandard_common_directory() {
         let mut repo:Repository=serde_json::from_value(json!({"root":"/work","head":"a","branch":"topic","base":"main","commonDir":"/work/.git"})).unwrap();
         assert_eq!(repo.other_common_dir(), None);
@@ -857,7 +951,7 @@ mod tests {
             {"id":"review","type":"review-gate","next":{"choose":"choose","finish":"finish"}},
             {"id":"finish","type":"terminal"}]}))
         .unwrap();
-        assert_eq!(t.main_path(), ["choose", "reviewers", "review"]);
+        assert_eq!(t.main_path(), ["Choose", "Reviewers", "Review"]);
     }
 
     #[test]
@@ -871,16 +965,16 @@ mod tests {
             {"id":"review","next":{"success":"end","changes_requested":"fix"}}
         ]))
         .unwrap();
-        assert_eq!(t.main_path(), ["draft", "gate", "implement", "review"]);
+        assert_eq!(t.main_path(), ["Draft", "Gate", "Implement", "Review"]);
         t.nodes = serde_json::from_value(json!([
             {"id":"draft","next":{"success":"measure"}},
             {"id":"measure","next":{"success":"optimize"}},
             {"id":"optimize","next":{"success":"end"}}, {"id":"end"}
         ]))
         .unwrap();
-        assert_eq!(t.main_path(), ["draft", "measure", "optimize"]);
+        assert_eq!(t.main_path(), ["Draft", "Measure", "Optimize"]);
         t.nodes[2].next.insert("success".into(), "measure".into());
-        assert_eq!(t.main_path(), ["draft", "measure", "optimize"]);
+        assert_eq!(t.main_path(), ["Draft", "Measure", "Optimize"]);
     }
 
     #[test]

@@ -73,7 +73,7 @@ fn unreachable(machine: Option<&str>, cx: &App) -> String {
 fn leads(s: &Snapshot, on: &str, to: &'static str, ends: &'static str, cx: &App) -> Option<String> {
     let next = s.current()?.next.get(on)?;
     Some(match s.run.template.phases().find(|n| n.id == *next) {
-        Some(step) => fill(cx, to, &[("{step}", literal(step.name()))]),
+        Some(step) => fill(cx, to, &[("{step}", literal(&step.name()))]),
         None => text(cx, ends),
     })
 }
@@ -300,7 +300,7 @@ impl WorkflowsView {
         }
         let has = |action| offered.contains(&action);
         if has("answers.submit") {
-            (ask("workflows.session.askAnswers"), None)
+            (ask("workflows.session.askAnswers"), self.goes_on(s, cx))
         } else if has("confirmed") {
             // Why the ticked topics cannot be confirmed, or where it leads.
             let does = if self.planning.ticked(cx).next().is_none() {
@@ -309,13 +309,15 @@ impl WorkflowsView {
                 let max = s.current().and_then(|n| n.max.as_u64()).unwrap_or(0);
                 Some(text(cx, "workflows.invalidTopics").replace("{n}", &max.to_string()))
             } else {
-                leads(
-                    s,
-                    "confirmed",
-                    "workflows.session.confirmMoves",
-                    "workflows.session.confirmEnds",
-                    cx,
-                )
+                self.goes_on(s, cx).or_else(|| {
+                    leads(
+                        s,
+                        "confirmed",
+                        "workflows.session.confirmMoves",
+                        "workflows.session.confirmEnds",
+                        cx,
+                    )
+                })
             };
             (ask("workflows.session.askTopics"), does)
         } else if has("approved") {
@@ -517,7 +519,14 @@ impl WorkflowsView {
                 .flex_none()
                 .min_w_0()
                 .text_color(ui::muted())
-                .child(does)
+                .child(
+                    div()
+                        .id("session-consequence-text")
+                        .debug_selector(|| "session-consequence-text".into())
+                        .role(Role::Label)
+                        .aria_label(does.clone())
+                        .child(does),
+                )
                 .into_any_element()
         });
         let info: Vec<_> = info

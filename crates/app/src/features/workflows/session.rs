@@ -94,6 +94,11 @@ pub(super) struct Session {
     saved_title: Option<String>,
     /// What the person opened in the thread.
     thread: thread::Thread,
+    /// The run and the step or gate last shown.
+    at: Option<(String, String)>,
+    /// The room left under the current step, so that it can start at the top
+    /// of the thread; `None` until the run moves on.
+    room: Option<Pixels>,
     /// The agents' prose, as rendered.
     reader: document::Reader,
     /// The gate whose note field is open in the dock.
@@ -109,6 +114,22 @@ pub(super) struct Session {
 }
 
 impl Session {
+    /// Whether the run went on to another step or gate since last shown.
+    pub(super) fn moved(&mut self, s: &Snapshot) -> bool {
+        let at = (s.id.clone(), dock::gate(s));
+        let moved = self
+            .at
+            .as_ref()
+            .is_some_and(|(run, was)| *run == at.0 && *was != at.1);
+        self.at = Some(at);
+        moved
+    }
+
+    /// The room left under the current step.
+    pub(super) fn room(&self) -> Pixels {
+        self.room.unwrap_or_default()
+    }
+
     /// What a poll must sort by folder: the list of an unbound session.
     pub(super) fn to_sort(&self, selected: &Option<String>) -> Option<Places> {
         selected.is_none().then(|| self.places.clone())
@@ -158,6 +179,8 @@ impl WorkflowsView {
             width: None,
             saved_title: None,
             thread: Default::default(),
+            at: None,
+            room: None,
             reader: Default::default(),
             noting: None,
             docked: Default::default(),
@@ -173,6 +196,7 @@ impl WorkflowsView {
             self.selected = Some(id);
             if let Some(session) = &mut self.session {
                 session.thread = Default::default();
+                (session.at, session.room) = (None, None);
                 session.reader = Default::default();
                 session.noting = None;
                 session.side = Default::default();
@@ -254,7 +278,7 @@ impl WorkflowsView {
         self.prepare_launchers(window, cx);
         self.prepare_side(window, cx);
         let reveal_now = self.prepare_detail(window, cx);
-        // A run that newly waits, stops or ends shows its current step.
+        // A run that goes on, waits, stops or ends shows its current step.
         if reveal_now == Some(true)
             && let Some(session) = &mut self.session
         {
@@ -512,10 +536,14 @@ impl WorkflowsView {
 
     /// The run, or the runs, are still being read.
     fn loading(&self, cx: &App) -> Div {
-        let said = match self.host.name(cx) {
+        self.waiting(match self.host.name(cx) {
             Some(machine) => fill(cx, "workflows.connecting", &[("{machine}", machine)]),
             None => text(cx, "workflows.loading"),
-        };
+        })
+    }
+
+    /// Something is still being read: a spinner and what it is.
+    pub(super) fn waiting(&self, said: String) -> Div {
         h_flex()
             .gap_2()
             .child(ui::spinner(gpui_kit::component::Size::Small, ui::muted()))

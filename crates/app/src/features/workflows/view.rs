@@ -96,6 +96,11 @@ fn status(value: &str, snapshot: Option<&Snapshot>, node: Option<&str>, cx: &App
         return ui::chip(text(cx, label), ui::warning());
     }
     let (key, color) = match value {
+        // Nothing works until the person says so.
+        "running" if snapshot.is_some_and(Snapshot::awaits_step) => {
+            let ready = ui::chip(text(cx, "workflows.readyStep"), ui::warning());
+            return ready.debug_selector(|| "run-state-ready".into());
+        }
         "running" => ("workflows.running", ui::info()),
         "paused" => ("workflows.paused", ui::warning()),
         "completed" => ("workflows.completed", ui::success()),
@@ -105,7 +110,8 @@ fn status(value: &str, snapshot: Option<&Snapshot>, node: Option<&str>, cx: &App
         "failed" => ("workflows.failed", ui::danger()),
         _ => return ui::chip(literal(value), ui::muted()),
     };
-    ui::chip(text(cx, key), color)
+    let selector = format!("run-state-{value}");
+    ui::chip(text(cx, key), color).debug_selector(move || selector)
 }
 
 /// Replace `{name}` placeholders of a catalog text.
@@ -180,28 +186,33 @@ fn runs_heading(count: usize, cx: &App) -> String {
 impl WorkflowsView {
     pub(super) fn launcher(&self, page: &Page, cx: &Context<Self>) -> Div {
         let mut options = h_flex().flex_wrap().gap_2();
+        // Marked as picked at once, though its page is still to be read.
+        let chosen = self.choice.as_ref().unwrap_or(&page.revision);
         for (i, item) in page.catalog.iter().enumerate() {
             let revision = item.clone();
             let slug = item.slug.clone();
-            options = options.child(
-                ActionButton::new(("template", i))
-                    .small()
-                    .debug_selector(move || format!("template-{slug}"))
-                    .selected(
-                        item == &page.revision
-                            && !self.builtin_chosen(page)
-                            && !self.bench_chosen(page),
-                    )
-                    .label(format!("{} · #{}", literal(&item.slug), item.version))
-                    .on_click(cx.listener(move |view, _, _, cx| {
-                        view.implementation.chosen = false;
-                        view.optimization.chosen = false;
-                        view.choice = Some(revision.clone());
-                        view.generation += 1;
-                        view.refresh(cx);
-                        cx.notify();
-                    })),
-            );
+            let picked = item == chosen && !self.builtin_chosen(page) && !self.bench_chosen(page);
+            let button = ActionButton::new(("template", i))
+                .small()
+                .debug_selector(move || format!("template-{slug}"))
+                .selected(picked)
+                .label(format!("{} · #{}", literal(&item.slug), item.version))
+                .on_click(cx.listener(move |view, _, _, cx| {
+                    view.implementation.chosen = false;
+                    view.optimization.chosen = false;
+                    view.choice = Some(revision.clone());
+                    view.generation += 1;
+                    view.refresh(cx);
+                    cx.notify();
+                }));
+            let selector = format!("template-picked-{}", item.slug);
+            options = options.child(match picked {
+                true => div()
+                    .debug_selector(move || selector)
+                    .child(button)
+                    .into_any_element(),
+                false => button.into_any_element(),
+            });
         }
         // A run may still be pinned to an older revision. Edit the latest.
         let latest = page
@@ -240,6 +251,14 @@ impl WorkflowsView {
         }
         if let Some(hint) = import_hint(page, self.host.name(cx), cx) {
             options = v_flex().gap_2().min_w_0().child(options).child(hint);
+        }
+        // What shows below is still the last template's; Start waits.
+        if chosen != &page.revision && self.poll_error.is_none() {
+            let said = text(cx, "workflows.loadingTemplate");
+            let loading = self
+                .waiting(said)
+                .debug_selector(|| "template-loading".into());
+            options = v_flex().gap_2().min_w_0().child(options).child(loading);
         }
         if self.implementing(page) {
             return self.implementation_launcher(page, options, cx);
@@ -538,6 +557,24 @@ impl WorkflowsView {
         })
     }
 
+    /// What the gate's answer starts, where the run goes on by itself after it.
+    pub(super) fn goes_on(&self, s: &Snapshot, cx: &App) -> Option<String> {
+        let offered = s.actions();
+        let on = |next: &String| s.run.template.phases().any(|node| node.id == *next);
+        let key = if offered.contains(&"answers.submit") {
+            "workflows.answersContinue"
+        } else if offered.contains(&"confirmed")
+            && s.current()
+                .and_then(|node| node.next.get("confirmed"))
+                .is_some_and(on)
+        {
+            "workflows.topicsContinue"
+        } else {
+            return None;
+        };
+        Some(text(cx, key))
+    }
+
     pub(super) fn estimate_line(&self, s: &Snapshot, cx: &App) -> Option<Div> {
         let (turns, parallel) = s.estimate()?;
         let key = if turns == 1 {
@@ -680,7 +717,15 @@ impl WorkflowsView {
         if !said.is_empty() || !rows.is_empty() {
             bar = bar.child(v_flex().min_w_0().gap_1().children(said).children(rows));
         }
-        bar.child(self.controls(s, cx))
+        let starts = self.goes_on(s, cx).filter(|_| self.poll_error.is_none());
+        bar.children(starts.map(|said| {
+            div()
+                .debug_selector(|| "workflow-goes-on".into())
+                .min_w_0()
+                .text_color(ui::muted())
+                .child(said)
+        }))
+        .child(self.controls(s, cx))
     }
 
     /// The decisions of the gates that have their own: Implementation,
@@ -774,6 +819,7 @@ impl WorkflowsView {
                             row.child(
                                 ActionButton::new("dismiss")
                                     .small()
+                                    .debug_selector(|| "dismiss".into())
                                     .label(text(cx, "workflows.dismiss"))
                                     .on_click(cx.listener(|view, _, _, cx| {
                                         view.failure = None;
@@ -850,16 +896,19 @@ impl WorkflowsView {
                     .any(|f| f.read(cx).focus_handle(cx).is_focused(window))
                     || f.place.host.read(cx).focus_handle(cx).is_focused(window)
             });
-        let reveal_now = changed
-            && !typing
+        // A session also follows the run to each new step, whatever its state.
+        let moved = self.session.as_mut().is_some_and(|s| s.moved(snapshot));
+        let reveal_now = !typing
             && !self.reveal_detail
-            && (matches!(run.status.as_str(), "waiting_approval" | "paused")
-                // A finished Implementation run, benchmark run or
-                // Local review opens with its result.
-                || run.status == "completed"
-                    && (!snapshot.implementation.is_null()
-                        || !snapshot.optimization.is_null()
-                        || snapshot.local()));
+            && (moved
+                || changed
+                    && (matches!(run.status.as_str(), "waiting_approval" | "paused")
+                        // A finished Implementation run, benchmark run or
+                        // Local review opens with its result.
+                        || run.status == "completed"
+                            && (!snapshot.implementation.is_null()
+                                || !snapshot.optimization.is_null()
+                                || snapshot.local())));
         self.pr.prepare(snapshot, window, cx);
         let keeps = self.session.is_some();
         self.planning.prepare(snapshot, keeps, window, cx);
@@ -868,7 +917,7 @@ impl WorkflowsView {
         let drafts = if snapshot.reviewing() {
             Default::default()
         } else {
-            publication::drafts(snapshot, cx)
+            publication::drafts(snapshot, keeps, cx)
         };
         self.artifacts.retain(|name, state| {
             drafts
@@ -971,7 +1020,8 @@ impl WorkflowsView {
                     .overflow_y_scroll()
                     .track_scroll(&self.body_scroll)
                     .children(content)
-                    .child(div().flex_none().h(self.reveal_space)),
+                    .child(div().flex_none().h(self.reveal_space))
+                    .children(self.session.as_ref().map(|s| div().flex_none().h(s.room()))),
             )
             .vertical_scrollbar(&self.body_scroll)
     }

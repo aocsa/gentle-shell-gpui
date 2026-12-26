@@ -21,7 +21,7 @@ fn long_plan(paragraphs: usize) -> String {
 }
 
 /// The accessible name of the element `id`.
-fn name(cx: &mut VisualTestContext, id: &str) -> Option<String> {
+pub(super) fn name(cx: &mut VisualTestContext, id: &str) -> Option<String> {
     cx.simulate_accessibility_activation();
     cx.update(|window, _| window.refresh());
     settle(cx);
@@ -810,14 +810,13 @@ fn an_ended_run_leads_with_its_last_output(cx: &mut TestAppContext) {
 fn a_result_opens_the_group_and_its_row(cx: &mut TestAppContext) {
     let service = serve(finished_gate());
     let (_, cx) = open(cx);
-    // What no step made stays outside the group.
+    // At a gate, what no step made waits in the group with the rest.
     service.borrow_mut().run = edit(finished_gate(), |run| {
         run["seq"] = json!(4);
         run["artifacts"]["stray"] = json!("Nobody says who");
     });
     settle(cx);
-    shown(cx, &["fold-results"]);
-    hidden(cx, &["fold-goal"]);
+    hidden(cx, &["fold-results", "fold-goal"]);
     // The results, then the answers.
     click(cx, "session-open-0");
     shown(cx, &["fold-goal", "output-draft"]);

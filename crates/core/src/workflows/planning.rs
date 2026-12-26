@@ -1,3 +1,4 @@
+use super::document::holds_nothing;
 use super::*;
 
 pub fn literal(s: &str) -> String {
@@ -172,6 +173,40 @@ impl Snapshot {
         Some(files)
     }
 
+    /// Where the artifact `name` of a Planning run is read, given its
+    /// [`Self::planning_files`].
+    pub fn planning_read(&self, name: &str, files: &BTreeMap<String, String>) -> Read {
+        let Some(body) = self.artifacts.get(name).filter(|body| !holds_nothing(body)) else {
+            return Read::Nowhere;
+        };
+        if files.contains_key(name) || files.contains_key(&format!("{name}.md")) {
+            return Read::Itself;
+        }
+        // The proposal's sections say it, and are listed for themselves.
+        if name == "proposal" && !self.sections().is_empty() {
+            return Read::Nowhere;
+        }
+        // Diagrams the proposal already draws.
+        let drawn = |(key, body): (&String, &String)| {
+            let name = key.strip_prefix(".ai-helper/planning/diagrams/");
+            name.is_some_and(|name| files.get(&format!("diagrams/{name}")) == Some(body))
+        };
+        if let Ok(map) = serde_json::from_str::<BTreeMap<String, String>>(body)
+            && !map.is_empty()
+            && map.iter().all(drawn)
+        {
+            return Read::Diagrams;
+        }
+        // The files its step wrote.
+        let written = |(file, body): &(&String, &String)| {
+            *file != "request.md" && !holds_nothing(body) && self.output_step(file) == Some(name)
+        };
+        match files.iter().find(written) {
+            Some((file, _)) => Read::File(file.clone()),
+            None => Read::Itself,
+        }
+    }
+
     pub fn export(&self) -> Option<BTreeMap<String, String>> {
         if !self.run.template.planning || self.sections().is_empty() {
             return None;
@@ -187,6 +222,19 @@ impl Snapshot {
         }
         files.keys().all(|p| export_path(p)).then_some(files)
     }
+}
+
+/// Where a Planning artifact is read.
+#[derive(Debug, PartialEq)]
+pub enum Read {
+    /// As an output of its own name.
+    Itself,
+    /// In a file its step wrote.
+    File(String),
+    /// With the diagrams of the proposal.
+    Diagrams,
+    /// Nowhere, or only as what another result already is.
+    Nowhere,
 }
 
 pub fn export_path(path: &str) -> bool {

@@ -1,7 +1,8 @@
-use super::session::{Look, Reader, choose_all, frame, tick};
+use super::session::{Choice, choice_card, choose_all, frame, tick};
 use super::view::fill;
 use super::*;
 use crate::shared::{button::ActionButton, language::text, ui};
+use gentle_core::workflows::options::asked;
 use gentle_core::workflows::{complete, field, list, literal, valid_topics};
 use gpui_kit::component::{Selectable as _, h_flex, input::Textarea, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -158,8 +159,8 @@ impl Planning {
         Some(params)
     }
 
-    /// `reader` renders a session's questions; the Workflows screen has none.
-    pub fn form(&self, s: &Snapshot, reader: Option<&Reader>, cx: &Context<WorkflowsView>) -> Div {
+    /// `view` renders a session's questions; the Workflows screen's stay as sent.
+    pub fn form(&self, s: &Snapshot, view: &WorkflowsView, cx: &Context<WorkflowsView>) -> Div {
         let max = s.current().and_then(|n| n.max.as_u64()).unwrap_or(0) as usize;
         let topics = s.actions().contains(&"confirmed");
         let mut card = v_flex().gap_2().min_w_0();
@@ -243,8 +244,10 @@ impl Planning {
                         ),
                 );
             } else {
-                let rendered = reader.zip(s.questions.get(i)).and_then(|(reader, q)| {
-                    reader.show(("question", i.to_string()), "", q, Look::Prose, cx)
+                let rendered = s.questions.get(i).and_then(|q| {
+                    view.offered(i, q, state, cx)
+                        .map(IntoElement::into_any_element)
+                        .or_else(|| view.prose("question", i, q, cx))
                 });
                 card = match rendered {
                     Some(question) => card.child(question),
@@ -282,6 +285,73 @@ impl Planning {
 }
 
 impl WorkflowsView {
+    /// A session's question that offers options: what is asked, a card for
+    /// each option, and all of it behind a fold. Picking one only writes it in
+    /// the answer's field, which stays the person's and is what gets sent.
+    fn offered(
+        &self,
+        i: usize,
+        question: &str,
+        answer: &Entity<TextareaState>,
+        cx: &Context<Self>,
+    ) -> Option<Div> {
+        self.reader()?;
+        let question = literal(question);
+        let asked = asked(&question)?;
+        let written = answer.read(cx).value().to_string();
+        let cards = asked.options.into_iter().enumerate().map(|(n, offer)| {
+            let id = format!("ask-{i}-option-{n}");
+            let mut choice = Choice::new(
+                id.clone(),
+                format!("{id}-picked"),
+                offer.text.clone(),
+                written == offer.text,
+            );
+            choice.what = offer.recommended.then(|| {
+                let said = text(cx, "workflows.session.recommended");
+                h_flex()
+                    .child(
+                        ui::chip(said, ui::success())
+                            .debug_selector(move || format!("{id}-recommended")),
+                    )
+                    .into_any_element()
+            });
+            let answer = answer.clone();
+            let pick = move |_: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+                // Undoable, for what the person had written.
+                answer.update(cx, |field, cx| {
+                    field.replace_all(offer.text.clone(), window, cx)
+                });
+            };
+            choice_card(choice, pick, cx)
+        });
+        let first = self.prose_or("asked-first", i, &asked.question, cx);
+        let cards: Vec<_> = cards.collect();
+        let whole = self.detail_fold(
+            format!("ask:{i}"),
+            text(cx, "workflows.session.fullQuestion"),
+            || {
+                div()
+                    .min_w_0()
+                    .child(self.prose_or("question", i, &question, cx))
+            },
+            cx,
+        );
+        Some(
+            v_flex()
+                .gap_2()
+                .min_w_0()
+                .child(
+                    div()
+                        .debug_selector(move || format!("ask-{i}-question"))
+                        .min_w_0()
+                        .child(first),
+                )
+                .children(cards)
+                .child(whole),
+        )
+    }
+
     fn set_level(&mut self, i: usize, complex: bool, cx: &mut Context<Self>) {
         if let Some((_, level)) = self.planning.fields.get_mut(i) {
             *level = complex;

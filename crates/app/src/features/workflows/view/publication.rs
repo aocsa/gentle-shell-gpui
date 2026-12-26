@@ -1,9 +1,34 @@
 use super::*;
+use gentle_core::workflows::Read;
+use gentle_core::workflows::document::holds_nothing;
 use std::collections::BTreeMap;
 
-pub(super) fn drafts(s: &Snapshot, cx: &App) -> BTreeMap<String, String> {
+/// The outputs a run shows, by name. A `session` also shows what only the
+/// entry of a Planning run holds, so that each result it lists opens, and
+/// leaves out what holds nothing.
+pub(super) fn drafts(s: &Snapshot, session: bool, cx: &App) -> BTreeMap<String, String> {
+    let mut drafts = written(s, session, cx);
+    if session {
+        // ":" names a proposal's sections and the text to publish, kept as they are.
+        drafts.retain(|name, body| name.starts_with(':') || !holds_nothing(body));
+    }
+    drafts
+}
+
+fn written(s: &Snapshot, session: bool, cx: &App) -> BTreeMap<String, String> {
     if s.run.template.planning {
         let mut files = s.planning_files().unwrap_or_default();
+        let own: Vec<_> = s
+            .artifacts
+            .iter()
+            .filter(|(name, _)| {
+                session
+                    && !files.contains_key(&format!("{name}.md"))
+                    && s.planning_read(name, &files) == Read::Itself
+            })
+            .map(|(name, body)| (name.clone(), body.clone()))
+            .collect();
+        files.extend(own);
         files.remove("request.md");
         files.retain(|path, _| !path.starts_with("diagrams/"));
         for (i, section) in s.sections().iter().enumerate() {

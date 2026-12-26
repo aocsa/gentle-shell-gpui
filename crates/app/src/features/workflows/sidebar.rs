@@ -5,7 +5,10 @@ use super::session::Target;
 use super::view::fill;
 use super::*;
 use crate::shared::{button::ActionButton, language::text, ui};
-use gentle_core::workflows::{field, list, literal, review::comments, sidebar::*};
+use gentle_core::workflows::document::result_name;
+use gentle_core::workflows::{
+    Read, field, list, literal, review::comments, sidebar::*, step_words,
+};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{Icon, Selectable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -88,8 +91,9 @@ fn short(said: &str) -> String {
 /// The current step's mark takes the colour of the header's state: waiting
 /// for the person, or at work.
 pub(super) fn current_color(s: &Snapshot) -> Hsla {
-    let waits =
-        s.run.status == "paused" || s.run.status == "waiting_approval" && !s.builds_change();
+    let waits = s.run.status == "paused"
+        || s.run.status == "waiting_approval" && !s.builds_change()
+        || s.awaits_step();
     if waits { ui::warning() } else { ui::accent() }
 }
 
@@ -113,7 +117,7 @@ fn made(made: Made, cx: &App) -> String {
     let one = |key, name: &'static str, value: String| fill(cx, key, &[(name, value)]);
     let commit = |commit: String| format!("{commit:.12}");
     match made {
-        Made::Artifact(name) => name,
+        Made::Artifact(name) => result_name(&name),
         Made::Sections(n) => one("workflows.session.sections", "{n}", n.to_string()),
         Made::Approved(phase, at) => fill(
             cx,
@@ -212,7 +216,10 @@ impl WorkflowsView {
             agents.push(fill(cx, "workflows.implRunning", &n));
         }
         if agents.is_empty() && s.attempt.is_some() {
-            let node = literal(s.current().map_or(s.run.node.as_str(), |n| n.name()));
+            let node = literal(
+                &s.current()
+                    .map_or_else(|| step_words(&s.run.node).into(), |n| n.name()),
+            );
             agents.push(format!("{} · {node}", text(cx, "workflows.working")));
         }
         agents
@@ -221,13 +228,31 @@ impl WorkflowsView {
     /// Results, each opening its place in the thread, then what was said.
     fn produced(&self, s: &Snapshot, events: &[Event], cx: &App) -> Vec<Row> {
         let now = || Self::anchor_target("now");
+        let planning = s.run.template.planning;
+        let files = planning.then(|| s.planning_files().unwrap_or_default());
+        // Where an entry is read: as itself, in what its step wrote or with
+        // the proposal's diagrams. One with nothing to read is left out.
+        let read = |name: &str| {
+            // An output with nothing in it is not shown, so has no target.
+            let own = || self.output_target(s, events, &literal(name));
+            let Some(files) = &files else {
+                return own();
+            };
+            match s.planning_read(name, files) {
+                Read::Itself => own(),
+                Read::File(file) => self.output_target(s, events, &file),
+                Read::Diagrams => Some(Self::anchor_target("proposal")),
+                Read::Nowhere => None,
+            }
+        };
         // A step's name stands for its result while it is its only one.
         let artifacts: Vec<_> = s
             .artifacts
             .keys()
             .filter_map(|name| {
-                let target = self.output_target(s, events, &literal(name))?;
-                let step = s.output_step(target.output()?).map(str::to_owned);
+                let target = read(name)?;
+                let step = target.output().and_then(|output| s.output_step(output));
+                let step = step.map(str::to_owned);
                 Some((literal(name), target, step))
             })
             .collect();
@@ -235,27 +260,27 @@ impl WorkflowsView {
             let step = step.as_ref()?;
             let made = artifacts.iter().filter(|a| a.2.as_ref() == Some(step));
             let node = s.run.template.phases().find(|n| n.id == *step)?;
-            (made.count() == 1).then(|| literal(node.name()))
+            (made.count() == 1).then(|| literal(&node.name()))
         };
         let mut rows: Vec<Row> = s
             .produced()
             .into_iter()
-            .map(|produced| {
+            .filter_map(|produced| {
                 let (name, target) = match &produced {
                     Made::Artifact(name) => {
-                        let found = artifacts.iter().find(|a| a.0 == *name);
-                        (found.and_then(|a| named(&a.2)), found.map(|a| a.1.clone()))
+                        let found = artifacts.iter().find(|a| a.0 == *name)?;
+                        (named(&found.2), Some(found.1.clone()))
                     }
                     Made::Sections(_) => (None, Some(Self::anchor_target("proposal"))),
                     // Approved phases are with what came before.
                     Made::Approved(..) if !s.builds_change() => (None, Some(Self::before_target())),
                     _ => (None, Some(now())),
                 };
-                Row {
+                Some(Row {
                     text: name.unwrap_or_else(|| made(produced, cx)),
                     mark: None,
                     target,
-                }
+                })
             })
             .collect();
         let drafts = if self.pr.key.0 == s.id {

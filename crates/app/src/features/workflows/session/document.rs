@@ -129,13 +129,13 @@ impl Reader {
         {
             return made.clone();
         }
-        // Measured before anything parses it, and again as the renderer gets
-        // it: all of it, or its head.
+        // Measured as the renderer gets it: all of it, or its head.
         let shallow = |full: &String| {
             !nests_too_deep(full) && head(full).is_none_or(|(head, _)| !nests_too_deep(head))
         };
-        let made = (is_markdown(name, source) && !nests_too_deep(&literal(source)))
+        let made = is_markdown(name, source)
             .then(|| markdown_literal(source))
+            .flatten()
             .filter(shallow)
             .map(|full| {
                 let full: SharedString = full.into();

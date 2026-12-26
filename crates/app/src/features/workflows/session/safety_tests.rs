@@ -107,6 +107,19 @@ fn nested(shape: &str, levels: usize) -> String {
         "stars" => format!("{}x{}", "*".repeat(levels), "*".repeat(levels)),
         "links" => format!("{}x{}", "![".repeat(levels), "](u)".repeat(levels)),
         "html" => format!("<i>a</i>\n\n{} x", ">".repeat(levels)),
+        "table" => format!(
+            "|a|b|c|\n|-|-|-|\n|`|{}x{}|`|\n",
+            "*a ".repeat(levels),
+            " a*".repeat(levels)
+        ),
+        "number" => format!("{}x{}", "*a\n2. # y\n".repeat(levels), " a*".repeat(levels)),
+        "image" => format!("![{}x{}](u)", "*a ".repeat(levels), " a*".repeat(levels)),
+        // A byte order mark only counts where the text starts.
+        "mark" => {
+            return format!("\u{feff}$$\n```\n$$\n\n{} x", ">".repeat(levels));
+        }
+        // What the escaping of HTML takes for code, and the renderer does not.
+        "hidden html" => format!("$$\n```\n$$\n\n{}x", "<div>".repeat(levels)),
         _ => unreachable!(),
     };
     format!("# T\n\n{body}")
@@ -148,6 +161,27 @@ too_deep! {
     runs_of_stars_2000_show_as_text: "stars" 2000,
     nested_images_2000_show_as_text: "links" 2000,
     deep_text_after_html_2000_show_as_text: "html" 2000,
+    emphasis_in_a_table_2000_shows_as_text: "table" 2000,
+    deep_text_after_a_byte_order_mark_3000_shows_as_text: "mark" 3000,
+    emphasis_over_numbered_lines_2000_shows_as_text: "number" 2000,
+    emphasis_in_an_image_4000_shows_as_text: "image" 4000,
+    html_the_escaping_misses_3000_shows_as_text: "hidden html" 3000,
+}
+
+/// A long plan with everything agents write is still a document.
+#[gpui_kit::test]
+fn an_ordinary_long_plan_is_a_document(cx: &mut TestAppContext) {
+    let step = "## Step: move the *reader*\n\n\
+        1. Read `src/lib.rs` and [the notes](https://x.dev/a_b).\n\
+        2. Keep **every** call site:\n   - `open`\n   - ~~`close`~~\n\n\
+        > Note: run the checks before and after.\n\n\
+        | File | Change |\n|---|---|\n| `a.rs` | *new* |\n\n\
+        ![diagram](docs/a_b.png) costs $5 and $10, a <tag> too.\n\n\
+        ```rust\nfn main() {}\n```\n\n";
+    let service = serve(planned(&format!("# Plan\n\n{}", step.repeat(60))));
+    let (_, cx) = open(cx);
+    shown(cx, &["output-doc-plan"]);
+    assert!(sent(&service).is_empty());
 }
 
 /// The deepest text still shown as a document renders on a small stack.

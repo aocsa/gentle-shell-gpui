@@ -6,6 +6,10 @@ use gpui_kit::{Entity, Modifiers, TestAppContext, VisualTestContext, px, size};
 use serde_json::{Value, json};
 use std::{cell::RefCell, rc::Rc, time::Duration};
 
+#[path = "continue_tests.rs"]
+mod goes_on;
+#[path = "live_tests.rs"]
+mod live;
 #[path = "reading_tests.rs"]
 mod reading;
 #[path = "side_tests.rs"]
@@ -732,10 +736,13 @@ fn finished_steps_fold_to_a_line_and_keep_what_they_held(cx: &mut TestAppContext
     });
     let service = serve(run);
     let (view, cx) = open(cx);
-    shown(cx, &["fold-before", "fold-results", "session-current"]);
+    shown(cx, &["fold-before", "session-current"]);
     hidden(
         cx,
         &[
+            // At a gate, what is not being decided waits with what came before.
+            "fold-results",
+            "fold-before-results",
             "session-input",
             "session-answer",
             "session-note",
@@ -751,7 +758,7 @@ fn finished_steps_fold_to_a_line_and_keep_what_they_held(cx: &mut TestAppContext
     click(cx, "fold-before");
     click(cx, "fold-goal");
     click(cx, "fold-step-draft");
-    click(cx, "fold-results");
+    click(cx, "fold-before-results");
     shown(
         cx,
         &[

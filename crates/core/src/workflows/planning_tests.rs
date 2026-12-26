@@ -151,3 +151,32 @@ fn planning_validation_activity_and_export() {
         s.structured["proposal"]["files"] = json!({(path):"body"});
     }
 }
+
+/// Each entry of a Planning run's results, and where it can be read.
+#[test]
+fn an_artifact_of_a_planning_run_is_read_in_one_place_or_not_listed() {
+    let value = serde_json::json!({"id":"x","seq":2,"attempts":{},
+        "artifacts":{"architecture":"# A","proposal":"{}","research":"joined","topics":"[1]",
+            "draft":"words","empty":" \n","none":"{}",
+            "diagrams":"{\".ai-helper/planning/diagrams/01-a.json\":\"{}\"}",
+            "additional":"{\".ai-helper/planning/diagrams/02-b.json\":\"{}\"}"},
+        "structured":{"proposal":{"sections":[{"title":"One","body":"b"}]}},
+        "fanouts":{"research":{"items":[{"status":"done","slug":"api","artifact":"notes"}]}},
+        "run":{"goal":"g","status":"completed","node":"end","template":{
+            "entry":"research","planning":true,"limits":{"maxAttemptsPerNode":3},"nodes":[
+            {"id":"research","type":"fanout","next":{"success":"end"}},{"id":"end"}]}}});
+    let run: Snapshot = serde_json::from_value(value).unwrap();
+    let files = run.planning_files().unwrap();
+    let read = |name: &str| run.planning_read(name, &files);
+    assert_eq!(read("architecture"), Read::Itself);
+    assert_eq!(read("topics"), Read::Itself);
+    assert_eq!(read("draft"), Read::Itself);
+    assert_eq!(read("research"), Read::File("research/api.md".into()));
+    // Only what `additional` holds reaches the proposal's diagrams.
+    assert_eq!(read("additional"), Read::Diagrams);
+    assert_eq!(read("diagrams"), Read::Itself);
+    assert_eq!(read("proposal"), Read::Nowhere);
+    assert_eq!(read("empty"), Read::Nowhere);
+    assert_eq!(read("none"), Read::Nowhere);
+    assert_eq!(read("gone"), Read::Nowhere);
+}

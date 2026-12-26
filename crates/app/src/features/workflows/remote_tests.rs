@@ -57,6 +57,19 @@ fn answer(service: &mut Service, method: &str, params: &Value) -> Result<Value, 
             .cloned()
             .ok_or(Error::Invalid)?,
         "runs.events" => json!([]),
+        "answers.submit" | "runs.continue" => {
+            let run = service
+                .runs
+                .iter_mut()
+                .find(|r| r["id"] == params["id"])
+                .ok_or(Error::Invalid)?;
+            if method == "answers.submit" {
+                run["seq"] = json!(4);
+                run["run"]["status"] = json!("running");
+                run.as_object_mut().unwrap().remove("questions");
+            }
+            run.clone()
+        }
         "runs.create" => {
             let root = params["repository"].as_str().unwrap_or_default();
             let new = run("new", "New goal", root);
@@ -311,5 +324,43 @@ fn a_machine_lists_the_folders_runs_and_others_on_request(cx: &mut TestAppContex
         assert_eq!(v.bound_run(), Some("b"));
         assert_eq!(v.repository().as_deref(), Some("/srv/other"));
     });
+    assert!(local.borrow().calls.is_empty());
+}
+
+#[gpui_kit::test]
+fn answers_and_the_continue_both_go_to_their_machine(cx: &mut TestAppContext) {
+    let local = here();
+    let mut asking = run("a", "Goal", "/srv/sirius");
+    asking["nextTurns"] = json!(1);
+    asking["estimate"] = json!({"turns":2,"parallel":1});
+    asking["questions"] = json!(["Why?"]);
+    asking["run"]["template"] = json!({"entry":"gate","planning":true,
+        "limits":{"maxAttemptsPerNode":3},"nodes":[
+        {"id":"gate","type":"agent","next":{"success":"end"}},{"id":"end"}]});
+    let zeno = machine("me@zeno", vec![asking]);
+    let (view, cx) = open(cx, "ssh://me@zeno", Some("a"), false);
+    cx.update(|window, cx| {
+        view.update(cx, |v, cx| {
+            let field = v.planning.fields[0].0.clone();
+            field.update(cx, |s, cx| s.set_value("Because".to_owned(), window, cx));
+            cx.notify();
+        })
+    });
+    settle(cx);
+    click(cx, "answers.submit");
+    let sent: Vec<_> = zeno
+        .borrow()
+        .calls
+        .iter()
+        .filter(|(_, params)| params["key"].is_string())
+        .map(|(method, params)| (method.clone(), params["seq"].clone()))
+        .collect();
+    assert_eq!(
+        sent,
+        [
+            ("answers.submit".to_owned(), json!(3)),
+            ("runs.continue".to_owned(), json!(4)),
+        ]
+    );
     assert!(local.borrow().calls.is_empty());
 }

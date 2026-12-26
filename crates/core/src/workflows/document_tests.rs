@@ -36,6 +36,7 @@ fn markdown_is_a_markdown_file_or_unnamed_text_with_its_marks() {
 
 #[test]
 fn a_document_keeps_no_control_or_bidi_character_however_it_is_written() {
+    let markdown_literal = |source: &str| super::document::markdown_literal(source).unwrap();
     assert_eq!(markdown_literal("a\u{202e}b\u{1b}c\nd\te"), "a�b�c\nd\te");
     assert_eq!(
         markdown_literal("&#x202E; &#8238; &#X2066; &#27; &#13;"),
@@ -49,6 +50,12 @@ fn a_document_keeps_no_control_or_bidi_character_however_it_is_written() {
     let shown = markdown_literal("a <!-- hidden --> <img src=x>");
     assert!(!shown.contains('<') || shown.contains("\\<"), "{shown}");
     assert!(shown.contains("hidden"));
+}
+
+#[test]
+fn a_text_too_long_to_read_is_not_prepared_for_the_renderer() {
+    let long = "<a>".repeat(crate::workflows::nesting::MAX_BYTES / 3 + 1);
+    assert_eq!(markdown_literal(&long), None);
 }
 
 #[test]
@@ -148,4 +155,47 @@ fn only_a_parsed_web_or_email_address_is_a_link() {
 fn a_look_alike_host_shows_as_what_it_is() {
     let link = link("https://g\u{456}thub.com/").unwrap();
     assert!(link.host.unwrap().starts_with("xn--"), "{}", link.url);
+}
+
+#[test]
+fn an_empty_value_holds_nothing() {
+    for body in [
+        "",
+        " \n\t",
+        "{}",
+        " { } \n",
+        "[]",
+        "null",
+        r#"{"files":{}}"#,
+        r#"{"files":[]}"#,
+    ] {
+        assert!(holds_nothing(body), "{body:?}");
+    }
+    for body in [
+        "0",
+        "false",
+        "words",
+        "{",
+        r#"{"a":{}}"#,
+        "[[]]",
+        r#"{"files":{"a.md":""}}"#,
+        r#"{"files":{},"summary":"done"}"#,
+    ] {
+        assert!(!holds_nothing(body), "{body:?}");
+    }
+}
+
+#[test]
+fn a_result_is_named_in_words() {
+    for (output, name) in [
+        ("additional", "Additional"),
+        ("diagram-second-pass", "Diagram second pass"),
+        ("architecture.md", "Architecture"),
+        ("research/rename-it.md", "Research · rename it"),
+        ("prepare · setup.py", "Prepare · setup.py"),
+        ("design · NOTES.md", "Design · NOTES"),
+        ("diagrams/01-a.json", "diagrams/01-a.json"),
+    ] {
+        assert_eq!(result_name(output), name);
+    }
 }

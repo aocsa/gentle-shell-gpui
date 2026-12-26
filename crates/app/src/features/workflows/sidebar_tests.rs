@@ -369,7 +369,7 @@ fn a_gate_names_its_choices_and_where_each_leads(cx: &mut TestAppContext) {
                 &[AHEAD, "Reject → End of run", "Request changes → Draft"]
             ),
             ("session-pending", &["Waiting for your decision"]),
-            ("session-produced", &["plan"]),
+            ("session-produced", &["Plan"]),
         ])
     );
 }
@@ -385,7 +385,7 @@ fn a_completed_run_claims_nothing_more(cx: &mut TestAppContext) {
             ("session-where", &["✓ Draft", "– Check", "– Ship"]),
             ("session-next", &[ENDED]),
             ("session-pending", &["Nothing"]),
-            ("session-produced", &["plan"]),
+            ("session-produced", &["Plan"]),
         ])
     );
 }
@@ -412,7 +412,7 @@ fn a_paused_run_says_how_to_go_on_and_an_unknown_state_claims_nothing(cx: &mut T
         sections(&view, &cx, &unknown),
         told(&[
             ("session-where", &["✓ Draft", "● Check", "○ Ship"]),
-            ("session-produced", &["plan"]),
+            ("session-produced", &["Plan"]),
         ])
     );
     only_reads(&asked);
@@ -458,7 +458,7 @@ fn planning_reviews_and_publishing_are_told_from_their_own_state(cx: &mut TestAp
     };
     let (name, answers) = says(&planning);
     assert_eq!(name, "Planning");
-    assert_eq!(of(&answers, "session-where"), ["● topics", "○ research"]);
+    assert_eq!(of(&answers, "session-where"), ["● Topics", "○ Research"]);
     assert_eq!(
         of(&answers, "session-pending"),
         ["Waiting for you to confirm topics"]
@@ -468,7 +468,7 @@ fn planning_reviews_and_publishing_are_told_from_their_own_state(cx: &mut TestAp
     assert_eq!(name, "Local review");
     let (name, answers) = says(&pull);
     assert_eq!(name, "PR review");
-    assert_eq!(of(&answers, "session-where"), ["● read"]);
+    assert_eq!(of(&answers, "session-where"), ["● Read"]);
     assert_eq!(
         of(&answers, "session-pending"),
         ["Your go-ahead for the next step"]
@@ -512,7 +512,76 @@ fn a_result_is_named_by_its_step_only_when_that_names_it(cx: &mut TestAppContext
     run["artifacts"] = json!({"draft":"Words","plan":"Plan"});
     let answers = facts(cx, run);
     let produced = &answers.iter().find(|(id, _)| *id == "session-produced");
-    assert_eq!(produced.unwrap().1, ["Draft", "plan"]);
+    assert_eq!(produced.unwrap().1, ["Draft", "Plan"]);
+}
+
+/// A step the template gives no label shows its id as words.
+#[gpui_kit::test]
+fn a_step_without_a_label_is_listed_in_words(cx: &mut TestAppContext) {
+    let mut run = drafted();
+    run["run"]["template"]["nodes"][2] =
+        json!({"id":"diagram-second-pass","type":"agent","next":{"success":"end"}});
+    run["run"]["template"]["nodes"][1]["next"]["approved"] = json!("diagram-second-pass");
+    let answers = facts(cx, run);
+    assert!(
+        answers[0].1.contains(&"○ Diagram second pass".into()),
+        "{answers:?}"
+    );
+}
+
+/// Everything listed of a Planning run can be opened, or repeats what is
+/// listed and is left out.
+#[gpui_kit::test]
+fn every_result_of_a_planning_run_opens(cx: &mut TestAppContext) {
+    let diagram = |name: &str| format!("{{\".ai-helper/planning/diagrams/{name}\":\"{{}}\"}}");
+    let mut run = gate();
+    run["artifacts"] = json!({"architecture":"# A","proposal":"{}","research":"joined",
+        "topics":"[\"api\"]","draft":"words","diagrams":diagram("01-a.json"),
+        "additional":diagram("02-b.json"),"blank":" "});
+    run["structured"] = json!({"proposal":{"sections":[{"title":"One","body":"Body"}]}});
+    run["fanouts"] = json!({"research":{"items":[
+        {"status":"done","slug":"api","artifact":"notes"}]}});
+    run["attempts"] = json!({"research":1});
+    run["run"]["node"] = json!("accept");
+    run["run"]["status"] = json!("running");
+    run["run"]["template"] = json!({"name":"Planning","planning":true,"entry":"research",
+        "limits":{"maxAttemptsPerNode":3},"nodes":[
+        {"id":"research","type":"fanout","next":{"success":"accept"}},
+        {"id":"accept","type":"approval","input":"proposal","next":{"approved":"end"}},
+        {"id":"end"}]});
+    serve(run.clone());
+    let (view, mut cx) = open(cx, 1200.);
+    let snapshot: gentle_core::workflows::Snapshot = serde_json::from_value(run).unwrap();
+    let produced = view.read_with(&cx, |v, cx| {
+        let sections = v.sidebar_sections(&snapshot, &[], cx);
+        let results = sections
+            .iter()
+            .find(|s| s.id == "session-produced")
+            .unwrap();
+        let listed = results.rows.iter();
+        listed
+            .map(|row| (row.text.clone(), row.target.is_some()))
+            .collect::<Vec<_>>()
+    });
+    assert!(produced.iter().all(|(_, opens)| *opens), "{produced:?}");
+    let names: Vec<_> = produced.iter().map(|(name, _)| name.as_str()).collect();
+    for name in ["Architecture", "Draft", "Topics", "Diagrams", "Additional"] {
+        assert!(names.contains(&name), "{name}: {names:?}");
+    }
+    assert!(
+        !names.contains(&"proposal") && !names.contains(&"blank"),
+        "{names:?}"
+    );
+    assert!(names.contains(&"Proposal sections: 1"), "{names:?}");
+    // What only the service's own entry holds opens in the thread.
+    assert!(cx.debug_bounds("output-topics").is_none());
+    let topics = view.read_with(&cx, |v, _| v.output_target(&snapshot, &[], "topics"));
+    view.update(&mut cx, |v, cx| {
+        v.show_result(&topics.unwrap());
+        cx.notify();
+    });
+    settle(&mut cx);
+    assert!(cx.debug_bounds("output-topics").is_some());
 }
 
 #[gpui_kit::test]

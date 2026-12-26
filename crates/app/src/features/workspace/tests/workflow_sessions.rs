@@ -288,3 +288,54 @@ fn a_remote_session_is_restored_on_its_machine_and_never_here(cx: &mut TestAppCo
     assert_eq!(saved(&workspace, removed, &cx), pane);
     assert!(here.borrow().is_empty(), "{:?}", here.borrow());
 }
+
+#[gpui_kit::test]
+fn splitting_a_workflow_pane_stays_on_its_machine(cx: &mut TestAppContext) {
+    let (workspace, mut cx, root) = open(cx);
+    serve(&root);
+    fake::set_at("me@zeno", |_, _| {
+        Err(Error::Remote(Failure::Unreachable("timed out".into())))
+    });
+    let split = |pane: SavedPane, cx: &mut VisualTestContext| {
+        cx.update(|window, cx| {
+            workspace.update(cx, |ws, cx| {
+                let id = ws.restore_pane_in_space(0, &pane, window, cx).unwrap();
+                ws.push_pane_tab(id, window, cx);
+                ws.focus_pane(id, window, cx);
+                ws.split(super::SplitAxis::Horizontal, None, false, window, cx);
+                let new = ws.focused_pane().unwrap();
+                assert_ne!(new, id);
+                ws.saved_pane(new, cx).unwrap()
+            })
+        })
+    };
+    let mut pane = SavedPane {
+        kind: PaneKind::Workflow,
+        cwd: root.clone(),
+        path: None,
+        session: None,
+        title: None,
+        served: None,
+        run: Some("a".into()),
+        machine: Some("ssh://me@zeno".into()),
+        repository: Some("/srv/sirius".into()),
+    };
+    let beside = split(pane.clone(), &mut cx);
+    assert_eq!(
+        (beside.kind, beside.machine, beside.repository, beside.run),
+        (
+            PaneKind::Workflow,
+            pane.machine.clone(),
+            pane.repository.clone(),
+            None
+        )
+    );
+    // A split of this computer's is as before.
+    (pane.machine, pane.repository) = (None, None);
+    settle(&mut cx);
+    let beside = split(pane, &mut cx);
+    assert_eq!(
+        (beside.kind, beside.cwd, beside.machine, beside.run),
+        (PaneKind::Workflow, root, None, None)
+    );
+}

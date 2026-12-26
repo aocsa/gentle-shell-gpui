@@ -1,12 +1,51 @@
 //! An agent's output shown as a document: which outputs are Markdown, their
 //! text made safe to render, and where a long one folds.
-use super::literal;
+use super::nesting::{MAX_BYTES, on_deep_stack};
+use super::{literal, step_words};
 use crate::markdown::literal_html;
 use serde_json::Value;
 
 /// A long output shows this much until the person asks for all of it.
 pub const HEAD_LINES: usize = 200;
 pub const HEAD_BYTES: usize = 16_000;
+
+/// Whether an output holds nothing: blank, an empty JSON value, or a files
+/// object without files.
+pub fn holds_nothing(body: &str) -> bool {
+    let body = body.trim();
+    let none = |value: &Value| match value {
+        Value::Null => true,
+        Value::Array(items) => items.is_empty(),
+        Value::Object(entries) => entries.is_empty(),
+        _ => false,
+    };
+    // An empty value is short: a long one is not parsed to find out.
+    body.is_empty()
+        || body.len() <= 64
+            && serde_json::from_str::<Value>(body).is_ok_and(|value| {
+                let files = value.as_object().filter(|entries| entries.len() == 1);
+                none(&value) || files.and_then(|f| f.get("files")).is_some_and(none)
+            })
+}
+
+/// An output's name as it is read, as a step without a label is: words for an
+/// id and for a document. Another kind of file keeps its own name.
+pub fn result_name(output: &str) -> String {
+    let file = output.rsplit(" · ").next().unwrap_or(output);
+    let file = file.rsplit('/').next().unwrap_or(file);
+    let stem = match file.rsplit_once('.') {
+        None => output,
+        Some((_, md)) if md.eq_ignore_ascii_case("md") => &output[..output.len() - md.len() - 1],
+        // Another file is called what it is; its step still reads as words.
+        Some(_) => {
+            return match output.split_once(" · ") {
+                Some((step, file)) => format!("{} · {file}", step_words(step)),
+                None => output.to_owned(),
+            };
+        }
+    };
+    step_words(&stem.replace('/', " · "))
+}
 
 /// Whether an output reads as a Markdown document: a Markdown file, or
 /// unnamed text with Markdown's blocks or marks. Other files, data and diffs
@@ -50,8 +89,12 @@ fn marked(line: &str) -> bool {
 }
 
 /// `source` as the renderer may get it: no control or bidi character, also
-/// none written as a numeric reference, and HTML shown as written.
-pub fn markdown_literal(source: &str) -> String {
+/// none written as a numeric reference, and HTML shown as written. `None` for
+/// a text too long or too hard to read that way.
+pub fn markdown_literal(source: &str) -> Option<String> {
+    if source.len() > MAX_BYTES {
+        return None;
+    }
     let clean = literal(source);
     let mut out = String::with_capacity(clean.len());
     let mut rest = clean.as_str();
@@ -70,7 +113,11 @@ pub fn markdown_literal(source: &str) -> String {
         }
     }
     out.push_str(rest);
-    literal_html(&out).into_owned()
+    if !out.contains('<') {
+        return Some(out);
+    }
+    // Escaping parses the text, and what it uncovers may nest without bound.
+    on_deep_stack(move || literal_html(&out).into_owned())
 }
 
 /// The length of a numeric reference at the start of `text`, when it stands

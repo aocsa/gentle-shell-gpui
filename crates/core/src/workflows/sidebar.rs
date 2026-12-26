@@ -311,7 +311,7 @@ impl Snapshot {
             .into_iter()
             .skip(1)
             .filter(|n| !self.skipped(&n.id))
-            .map(|n| Label::Name(literal(n.name())))
+            .map(|n| Label::Name(literal(&n.name())))
             .collect();
         let ahead = node.ahead();
         let routes: Vec<_> = node
@@ -320,7 +320,7 @@ impl Snapshot {
             .filter(|(_, to)| Some(*to) != ahead)
             .map(|(on, to)| {
                 let step = template.phases().find(|n| n.id == *to);
-                (on.clone(), step.map(|n| literal(n.name())))
+                (on.clone(), step.map(|n| literal(&n.name())))
             })
             .collect();
         let lead = if !steps.is_empty() {
@@ -381,7 +381,7 @@ impl Snapshot {
                 Mark::Upcoming
             };
             Step {
-                label: Label::Name(literal(node.name())),
+                label: Label::Name(literal(&node.name())),
                 mark,
             }
         });

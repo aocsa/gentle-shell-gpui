@@ -1303,6 +1303,19 @@ impl Workspace {
             }
             return;
         };
+        // A workflow of another machine splits there: this computer's folder
+        // is not its repository, and nothing of it may run here.
+        let there = what
+            .is_none()
+            .then(|| self.panes[&focused].workflow_view())
+            .flatten()
+            .and_then(|view| {
+                let view = view.read(cx);
+                Some(WorkflowAt::Machine {
+                    id: view.machine()?.to_owned(),
+                    repository: view.repository()?,
+                })
+            });
         let (kind, target) = match what {
             Some(what) => what,
             None => {
@@ -1329,7 +1342,11 @@ impl Workspace {
                 (kind, target)
             }
         };
-        let Some(pane) = self.new_pane(kind, target, None, None, window, cx) else {
+        let pane = match there {
+            Some(at) => Some(self.new_workflow_pane(target, at, None, None, false, window, cx)),
+            None => self.new_pane(kind, target, None, None, window, cx),
+        };
+        let Some(pane) = pane else {
             return;
         };
         let room = self

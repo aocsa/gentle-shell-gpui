@@ -1,6 +1,6 @@
 use super::*;
 use gentle_core::workflows::name_runs;
-use gentle_core::workflows::{field, list};
+use gentle_core::workflows::{field, list, step_words};
 
 /// Implementation and benchmark runs have their own progress and questions.
 pub(in crate::features::workflows) fn drives_itself(s: &Snapshot) -> bool {
@@ -38,7 +38,7 @@ impl WorkflowsView {
             } else {
                 ("○", "workflows.pending", ui::faint())
             };
-            let label = literal(node.name());
+            let label = literal(&node.name());
             row = row.child(
                 h_flex()
                     .gap_1()
@@ -150,7 +150,10 @@ impl WorkflowsView {
                                 format!(
                                     "{} · {}",
                                     text(cx, "workflows.working"),
-                                    literal(s.current().map_or(s.run.node.as_str(), |n| n.name()))
+                                    literal(&s.current().map_or_else(
+                                        || step_words(&s.run.node).into(),
+                                        |n| n.name()
+                                    ))
                                 )
                             }),
                     )
@@ -360,7 +363,7 @@ impl WorkflowsView {
         }
         for node in s.run.template.phases() {
             let count = s.attempts.get(&node.id).copied().unwrap_or(0);
-            let mut phase = literal(node.name());
+            let mut phase = literal(&node.name());
             if let Some(round) = s.run.rounds.get(&node.id) {
                 let limit = node.max_rounds.unwrap_or(1).max(1);
                 let total = round.div_ceil(limit).saturating_mul(limit);

@@ -143,7 +143,7 @@ impl WorkflowsView {
         if topics && self.session.is_some() {
             card = card.child(self.topic_cards(s, cx));
         } else if topics || large && !self.planning.fields.is_empty() {
-            card = card.child(self.planning.form(s, self.reader(), cx));
+            card = card.child(self.planning.form(s, self, cx));
         }
         if let Some(note) = &s.feedback {
             card = card

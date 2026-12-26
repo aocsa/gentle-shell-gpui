@@ -566,7 +566,22 @@ impl WorkflowsView {
         }
     }
 
+    /// The `runs.continue` that follows the person's answers to an agent's
+    /// questions, or their confirmation of its topics: once, for the run still
+    /// shown, and only where its new state offers it.
+    fn continuation(&self, sent: &Request, answer: &Result<Snapshot, Error>) -> Option<Request> {
+        let answered = sent.method == "answers.submit"
+            || sent.method == "approvals.respond" && sent.params["decision"] == "confirmed";
+        let run = answer.as_ref().ok().filter(|_| answered)?;
+        let same = self.selected.as_deref() == Some(run.id.as_str())
+            && sent.params["id"] == run.id.as_str();
+        (same && run.actions().contains(&"runs.continue"))
+            .then(|| Request::new("runs.continue", json!({"id":run.id,"seq":run.seq})))
+    }
+
     fn send(&mut self, request: Option<Request>, window: &mut Window, cx: &mut Context<Self>) {
+        // Only what the person just pressed is followed: not a resend.
+        let pressed = request.is_some();
         let target = self.host.target(cx).ok();
         let Some((target, request)) =
             target.and_then(|target| Some((target, self.begin(request)?)))
@@ -596,7 +611,12 @@ impl WorkflowsView {
                             false => Error::Invalid,
                         })
                     });
+                    let next = view.continuation(&request, &snapshot).filter(|_| pressed);
                     view.finish(request, snapshot, window, cx);
+                    // Sending starts again at once: nothing can be pressed between.
+                    if next.is_some() {
+                        view.send(next, window, cx);
+                    }
                 }
                 view.refresh(cx);
                 cx.notify();

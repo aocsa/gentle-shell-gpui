@@ -6,7 +6,7 @@ use super::document::Look;
 use super::option::cited;
 use super::*;
 use crate::shared::{language::text, ui};
-use gentle_core::workflows::document::{is_markdown, repeats};
+use gentle_core::workflows::document::{is_markdown, repeats, result_name};
 use gentle_core::workflows::{Node, field, list, literal};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::Icon;
@@ -94,11 +94,30 @@ fn behind(s: &Snapshot) -> (&[Value], &[Value]) {
     (s.moved_approvals(), s.merged_tasks())
 }
 
+/// An entry of a Planning run shown beside the files it saves, so that the
+/// sidebar can open it.
+fn entry(s: &Snapshot, output: &str) -> bool {
+    s.run.template.planning && s.artifacts.contains_key(output)
+}
+
+/// Whether the current step shows what is decided, or an ended run its result.
+/// What no step made then goes with what came before, closed.
+fn tucked(s: &Snapshot, layout: &Layout) -> bool {
+    let decides = s.run.status == "waiting_approval"
+        && s.current().is_some_and(|node| {
+            // What is published is decided on its own card.
+            node.r#type == "approval" && node.input.is_some() && !node.next.contains_key("publish")
+        });
+    let shown = !layout.current.is_empty() || s.run.template.planning && !s.sections().is_empty();
+    !layout.rest.is_empty() && !drives_itself(s) && (decides || s.ended()) && shown
+}
+
 /// Whether the results without a step start open: when they are all there is to
 /// look at, at the end of a run or at a gate that names none of them.
 fn rest_open(s: &Snapshot, layout: &Layout) -> bool {
-    s.ended()
-        || !drives_itself(s) && s.run.status == "waiting_approval" && layout.current.is_empty()
+    layout.rest.iter().any(|output| !entry(s, output))
+        && (s.ended()
+            || !drives_itself(s) && s.run.status == "waiting_approval" && layout.current.is_empty())
 }
 
 fn first<'a>(outputs: &[&'a str], is: impl Fn(&str) -> bool) -> Option<&'a str> {
@@ -290,7 +309,15 @@ impl WorkflowsView {
             }
             let owner = s.output_step(name);
             let under_review = node.is_some_and(|node| {
+                // An entry leads only where it is what gets approved.
+                if entry(s, name) {
+                    return node.r#type == "approval" && node.input.as_deref() == Some(name);
+                }
                 owner == Some(node.id.as_str())
+                    // A Planning document goes by its file's name.
+                    || s.run.template.planning
+                        && node.r#type == "approval"
+                        && node.input.as_deref().is_some_and(|input| name.strip_suffix(".md") == Some(input))
                     // A loop asks about what its own step wrote.
                     || node.r#type == "loop" && owner == node.body.as_deref()
                     || node
@@ -355,8 +382,15 @@ impl WorkflowsView {
         let (output, folds) = if let Some(output) = first(&layout.current, is) {
             (output, vec![])
         } else if let Some(output) = first(&layout.rest, is) {
-            let results = ("results".to_owned(), rest_open(s, &layout));
-            (output, vec![results])
+            let folds = if tucked(s, &layout) {
+                vec![
+                    ("before".to_owned(), false),
+                    ("before:results".to_owned(), false),
+                ]
+            } else {
+                vec![("results".to_owned(), rest_open(s, &layout))]
+            };
+            (output, folds)
         } else {
             let (step, output) = layout
                 .finished
@@ -378,7 +412,8 @@ impl WorkflowsView {
         events: &[Event],
     ) -> Target {
         let mut folds = vec![("goal".to_owned(), false)];
-        if !self.layout(s, events).finished.is_empty() || self.has_earlier(s) {
+        let layout = self.layout(s, events);
+        if !layout.finished.is_empty() || self.has_earlier(s) || tucked(s, &layout) {
             folds.insert(0, ("before".to_owned(), false));
         }
         Target {
@@ -414,7 +449,60 @@ impl WorkflowsView {
         }
     }
 
-    /// `element`, scrolled to the top once when a result or a new state asks.
+    /// The current step, which starts at the top of the thread when the run
+    /// goes on to it: room is left under it for as long as it is too short.
+    fn step_top(&self, element: Div, preceded: bool, cx: &Context<Self>) -> Div {
+        let session = self.session.as_ref();
+        if !session.is_some_and(|s| s.room.is_some() || s.thread.jump.as_deref() == Some("current"))
+        {
+            return element;
+        }
+        let scroll = self.body_scroll.clone();
+        let weak = cx.entity().downgrade();
+        element.relative().child(
+            canvas(
+                move |bounds, window, cx| {
+                    let viewport = scroll.bounds();
+                    if viewport.size.height < window.rem_size() {
+                        return;
+                    }
+                    _ = weak.update(cx, |view, cx| {
+                        let Some(session) = &mut view.session else {
+                            return;
+                        };
+                        // What the thread pads under the step counts too. With
+                        // nothing above it, the step is at the top as it is.
+                        let under = match preceded {
+                            true => bounds.size.height + window.rem_size(),
+                            false => viewport.size.height,
+                        };
+                        let room = (viewport.size.height - under).max(px(0.));
+                        if session.room != Some(room) {
+                            // It scrolls once the room is there.
+                            session.room = Some(room);
+                            cx.notify();
+                        } else if session.thread.jump.as_deref() == Some("current") {
+                            let mut offset = scroll.offset();
+                            offset.y = match preceded {
+                                true => offset.y + viewport.top() - bounds.top(),
+                                false => px(0.),
+                            };
+                            scroll.set_offset(offset);
+                            session.thread.jump = None;
+                        } else {
+                            return;
+                        }
+                        window.on_next_frame(|window, _| window.refresh());
+                    });
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .inset_0(),
+        )
+    }
+
+    /// `element`, scrolled to the top once when a result asks.
     fn anchored(&self, anchor: &str, element: Div, cx: &Context<Self>) -> Div {
         let wanted = self
             .session
@@ -520,7 +608,8 @@ impl WorkflowsView {
             .map(|name| {
                 let selector = format!("output-{name}");
                 let labelled = format!("output-label-{name}");
-                let [label, plain] = self.output(name);
+                let [_, plain] = self.output(name);
+                let label = ui::section_label(result_name(&literal(name)));
                 let body = self.artifacts[*name].read(cx).value();
                 let composed = findings(s, name, cx);
                 let (file, source) = match &composed {
@@ -612,7 +701,7 @@ impl WorkflowsView {
     }
 
     fn finished_step(&self, s: &Snapshot, step: &Finished, cx: &Context<Self>) -> Div {
-        let name = literal(step.node.name());
+        let name = literal(&step.node.name());
         let mut count: Vec<String> = counted(
             cx,
             step.jobs,
@@ -661,7 +750,13 @@ impl WorkflowsView {
         earlier: Vec<String>,
         cx: &App,
     ) -> String {
-        let outputs = layout.finished.iter().flat_map(|step| &step.outputs);
+        let tucked = if tucked(s, layout) {
+            &layout.rest[..]
+        } else {
+            &[]
+        };
+        let finished = layout.finished.iter().flat_map(|step| &step.outputs);
+        let outputs = finished.chain(tucked);
         let research = outputs
             .clone()
             .filter(|o| o.starts_with("research/"))
@@ -698,7 +793,7 @@ impl WorkflowsView {
         // With nothing to count, the steps themselves.
         if parts.len() == 1 && !layout.finished.is_empty() {
             if layout.finished.len() <= 3 {
-                let names = layout.finished.iter().map(|f| literal(f.node.name()));
+                let names = layout.finished.iter().map(|f| literal(&f.node.name()));
                 parts.extend(names);
             } else {
                 parts.extend(counted(
@@ -726,24 +821,26 @@ impl WorkflowsView {
         Some(if node.id == "choose" && node.label.is_none() {
             text(cx, "workflows.choose")
         } else {
-            literal(node.name())
+            literal(&node.name())
         })
     }
 
     /// The goal and what is finished: behind one line once there is something.
-    /// `None` when there is nothing to put above the current step.
+    /// `rest` is the results it takes in. `None` when there is nothing to put
+    /// above the current step.
     fn before(
         &self,
         s: &Snapshot,
         events: &[Event],
         layout: &Layout,
+        rest: Option<Div>,
         cx: &Context<Self>,
     ) -> Option<Div> {
         let list = v_flex().min_w_0().gap_1();
         let goal = self.says_goal(s, events);
         // With nothing behind the run there is only the goal, shown as itself
         // unless the title already says it.
-        if layout.finished.is_empty() && !self.has_earlier(s) {
+        if layout.finished.is_empty() && !self.has_earlier(s) && rest.is_none() {
             return if !s.history.is_empty() || !s.notes.is_empty() {
                 Some(list.child(self.goal_fold(s, cx)))
             } else if goal {
@@ -788,7 +885,8 @@ impl WorkflowsView {
                                 .iter()
                                 .map(|step| self.finished_step(s, step, cx)),
                         )
-                        .children(rows.into_iter().map(|row| row.px_2())),
+                        .children(rows.into_iter().map(|row| row.px_2()))
+                        .children(rest),
                 )
             });
         Some(self.anchored("before", group, cx))
@@ -797,7 +895,9 @@ impl WorkflowsView {
     /// The run's inputs, outputs and open questions, oldest first.
     pub(super) fn conversation(&self, s: &Snapshot, events: &[Event], cx: &Context<Self>) -> Div {
         let layout = self.layout(s, events);
-        // Outside the group: what no step made never hides in it.
+        let tucked = tucked(s, &layout);
+        // Outside the group, what no step made never hides in it; beside what
+        // is decided, it waits there.
         let rest = (!layout.rest.is_empty()).then(|| {
             let count = counted(
                 cx,
@@ -811,10 +911,14 @@ impl WorkflowsView {
                 end: count.map(|count| div().child(count)),
                 open: None,
             };
+            let (fold, open) = match tucked {
+                true => ("before:results", false),
+                false => ("results", rest_open(s, &layout)),
+            };
             self.fold(
-                "results",
+                fold,
                 line,
-                rest_open(s, &layout),
+                open,
                 || {
                     v_flex()
                         .min_w_0()
@@ -825,7 +929,7 @@ impl WorkflowsView {
         });
         let heading = self
             .step_heading(s, cx)
-            .or_else(|| layout.last.map(|node| literal(node.name())));
+            .or_else(|| layout.last.map(|node| literal(&node.name())));
         let step = heading.clone().map(|name| {
             div()
                 .debug_selector(|| "session-step-heading".into())
@@ -839,7 +943,11 @@ impl WorkflowsView {
             let proposal = self.proposal(v_flex().min_w_0().gap_2(), s, cx);
             self.anchored("proposal", proposal, cx)
         });
-        let before = self.before(s, events, &layout, cx);
+        let (rest, within) = match tucked {
+            true => (None, rest),
+            false => (rest, None),
+        };
+        let before = self.before(s, events, &layout, within, cx);
         let preceded = before.is_some() || rest.is_some();
         let current = v_flex()
             .debug_selector(|| "session-current".into())
@@ -863,7 +971,7 @@ impl WorkflowsView {
             .when(self.reveal_detail, |c| c.child(self.reveal(None, cx)))
             .children(before)
             .children(rest)
-            .child(self.anchored("current", current, cx));
+            .child(self.step_top(current, preceded, cx));
         v_flex().flex_none().min_w_0().child(thread)
     }
 }

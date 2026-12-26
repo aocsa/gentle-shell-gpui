@@ -647,7 +647,7 @@ The same for native windows. Unlike `gentle-browser`, the command does the work 
 
 "Ask on the side" (`features/side_question/`, prompt in `gentle_core::side_question`) answers a question about a workflow without touching it: one run of the bundled Pi CLI with the bundled Node, never the `gentle-shell` launcher, so only a self-contained or managed install has it (`pi_rpc::installed_backend`). It runs in an empty temporary directory with `--print --offline --no-session --no-tools --no-extensions --no-mcp --no-skills --no-prompt-templates --no-context-files --no-themes --no-approve --thinking off` (plus `--model`), context and question on stdin, `PI_CODING_AGENT_DIR` set to this computer's Gentle Shell home, and without the variables of a hosting agent session (`pi_rpc::run_once`). The context goes to this computer's model provider, also for a run on another machine. Providers registered by extensions are not available to it.
 
-A workflow session asks from a line under its dock's decision (`features/workflows/session/side.rs`), with no `--model`: the home's default, since the pane has no model of its own. Each question is one model call, and the field's help says so. The context is what the session shows, most relevant first: workflow, step and what is asked, options, current outputs or offer, goal, answers and notes, sidebar facts; never diffs or run details. `gentle_core::side_question::context` bounds each part, writes paths inside the run's repository as relative, and replaces other paths and what looks like a credential (a best effort by shape, not a guarantee). The last five exchanges stay in the pane's memory, never on disk. An answer reaches a run only if the person presses "Use in my note", which adds it to a change request or send-back draft and sends nothing.
+A workflow session asks from a line under its dock's decision (`features/workflows/session/side.rs`), with no `--model`: the home's default, since the pane has no model of its own. Each question is one model call, and the field's help says so. The context is what the session shows, most relevant first: workflow, step and what is asked, options, current outputs or offer, goal, answers and notes, sidebar facts; never diffs or run details. `gentle_core::side_question::context` bounds each part, writes paths inside the run's repository as relative, and replaces other paths (also quoted ones with spaces, and those behind `@`, an arrow or a colon) and what looks like a credential, after its name, a colon or a command's flag (a best effort by shape, not a guarantee). The last five exchanges stay in the pane's memory, never on disk. An answer reaches a run only if the person presses "Use in my note", which adds it to a change request or send-back draft and sends nothing.
 
 ## Extension UI requests
 
@@ -769,6 +769,16 @@ step requests one potentially billable model turn for text drafts, not repositor
 edits. Review the artifact before deciding. Closing the overlay or app stops
 polling, not the service or its runs.
 
+Sending the answers to an agent's questions, or confirming its topics, goes on
+by itself: where the run that comes back offers **Continue until it needs me**,
+the app sends one `runs.continue` with its `seq` and a new key to the same
+service, and the line above the buttons says so before the press. Nothing else
+does this: no other decision, a resend with **Retry**, a poll, a restored tab or
+a reconnect; and nothing follows an answer that failed or may not have arrived,
+a run no longer shown, or one that offers no Continue. A refused or lost
+continue shows as any failed action and is not tried again. This holds for the
+Workflows screen and for workflow sessions, which send the same way.
+
 For **Push & open PR**, select the repository's absolute worktree root and
 check the base branch and draft setting. Start pins committed changes; check
 the resolved Git directory before requesting a turn. If review runs out of
@@ -787,11 +797,14 @@ conversation, beside the workspace's chats. The workspace's **+** menu (and its
 right-click menu) offers **New chat**, and under **Workflow Sessions**
 **New workflow** and **Resume workflow**; the title bar's **+** offers both for
 the workspace shown. The run is on this computer, or on a registered SSH machine
-(below). The Workflows screen is always this computer's.
+(below). The Workflows screen is always this computer's. Splitting a session of a
+machine opens a new one of that machine and repository, never one of this
+computer.
 
 - **New workflow** shows the same launcher as the Workflows screen, without
   **Edit template**: templates are edited on that screen, which asks before it
-  drops a draft. It starts runs only in the workspace's folder; a launcher
+  drops a draft. A picked template is marked at once and says it is loading;
+  **Start** waits for its page. It starts runs only in the workspace's folder; a launcher
   naming another repository is refused with a note.
 - **Resume workflow** lists the runs whose pinned repository root is the
   workspace folder (compared canonically). `runs.list` names no repository, so
@@ -804,11 +817,15 @@ the workspace shown. The run is on this computer, or on a registered SSH machine
   fallback to another run. The run ID is saved with the pane (`run` in
   `workspaces.json`), so a restored or reopened tab shows the same run.
 - **Header.** The run's title; under it the workflow and the repository folder
-  it runs in; its state in words; **Progress**; and a **•••** menu with Pause,
+  it runs in; its state in words (**Ready for the next step** while a running
+  run waits to be told to go on, **Running** while anything works on it); **Progress**; and a **•••** menu with Pause,
   Resume and **Cancel run…**, as far as the run offers them. A cancel chosen
   there is only asked: the dock shows **Confirm cancellation** and **Keep
   run**, the same two presses as on the Workflows screen.
-- **Thread** (`session/thread.rs`). Above the current step, one closed line says
+- **Thread** (`session/thread.rs`). When the run goes on to another step or
+  gate, the thread starts at that step's top (room is left under a short one);
+  a poll of the same step leaves the scroll where it is. A step the template
+  gives no label is named by its id as words ("Diagram second pass"). Above the current step, one closed line says
   what came before, from the run alone: the goal, the answers, notes, research
   notes and outputs, or with nothing to count the finished steps. **Show** opens
   the goal's row (with the answers and notes) and one row for each finished step,
@@ -823,7 +840,14 @@ the workspace shown. The run is on this computer, or on a registered SSH machine
   result leads with its last step's outputs. Lines are at most 48 rem. Opening
   and folding sends nothing, and polls and resizes leave them as set. A
   one-line goal is the pane's title: with no answers, notes or finished steps it
-  is not repeated in the thread, and **Run details** holds it. A benchmark run
+  is not repeated in the thread, and **Run details** holds it. Where an approval
+  gate shows what is decided (its `input`; for a Planning proposal, its
+  sections), and at the end of a run that shows its result, the step comes right
+  under that line and what no step made waits inside it, counted, in a closed
+  **Results** row, instead of the open group outside it. A gate that publishes
+  keeps its own card. An output with nothing in it (blank, `{}`, `[]`, `null`
+  or a files object without files) is not listed or counted, and results are
+  named in words, as steps without a label are ("Architecture"). A benchmark run
   groups its measurement facts, its baseline and the findings its proposals cite
   once the baseline is measured; an Implementation groups the approved phases
   and, once all are merged, this phase's tasks. What a decision rests on stays
@@ -844,6 +868,14 @@ the workspace shown. The run is on this computer, or on a registered SSH machine
   confirmation. The requests are the Workflows screen's. The main button names
   the count and waits, with its reason, while nothing is ticked. A benchmark
   run's notice that commands run with your access is in the dock until it ends.
+- **Questions with options** (`gentle_core::workflows::options`). An agent's
+  question that holds two or more options in order from a, as "(a) … (b) …" or
+  "a) …" at the start of lines, shows the question, one card each (the choice
+  card above; **Recommended** when the text says so) and the question as sent
+  behind **Full question**. Picking a card only writes its text in the answer
+  field, which stays editable and is what gets sent. Anything doubtful (out of
+  order, repeated, only mentioned, inside code or parentheses, or with text
+  after the last one) shows as written.
 - **Agent prose** (`session/document.rs`). Outputs, Planning files, proposal
   sections and phases, questions, Implementation's split problem, question and
   findings, Benchmark optimization's proposals, reasons, findings and question,
@@ -853,9 +885,12 @@ the workspace shown. The run is on this computer, or on a registered SSH machine
   characters are replaced, also those written as numeric references; HTML shows
   as written; no image is loaded. Only `http`, `https` and `mailto` links open,
   and a click first shows the whole address and the host, then opens on
-  confirmation; any other link does nothing. Text that may nest more than 64
-  levels deep (`gentle_core::workflows::nesting`) is not parsed and shows as
-  written, since the renderer recurses on each level. Selected text copies. Past 200 lines or 16,000 bytes, **Show all** says how many lines are
+  confirmation; any other link does nothing. Before it is rendered, the text is
+  parsed with the renderer's options on a thread of its own
+  (`gentle_core::workflows::nesting`): what nests more than 64 levels deep, is
+  over 256 KiB, makes the parser panic or takes it more than two seconds shows
+  as written, since the renderer recurses on each level. Selected text copies.
+  Past 200 lines or 16,000 bytes, **Show all** says how many lines are
   left. Data, diffs, command output and short facts keep their form, and so does
   what is approved for publication or posting: the pull request's title and
   body and the review preview stay as their source.
@@ -870,7 +905,8 @@ the workspace shown. The run is on this computer, or on a registered SSH machine
   the review preview) stay in the thread. With nothing to decide it says so and,
   where reported, what comes next. No keyboard shortcut runs the main button.
   There is no free chat: nothing typed outside a step's own field reaches the
-  run. In a small pane the dock's words scroll under a scrollbar that stays in
+  run. For answers and topics the line above the buttons says that sending them
+  continues the run until it needs you (see **Local workflows** above). In a small pane the dock's words scroll under a scrollbar that stays in
   sight and its buttons stay inside the pane; the thread keeps a few lines
   until the pane is too short for both.
 - **Live work.** While an agent works the thread shows the latest reads,
@@ -893,7 +929,10 @@ the workspace shown. The run is on this computer, or on a registered SSH machine
   - *Results.* Artifacts (named by their step when that names one), approved
     phases, changes, branch, offered commit, review comments, fix rounds,
     publication and your answers, only as reported. **Open** shows it in the
-    thread, opening what holds it.
+    thread, opening what holds it. An entry with nothing to read, or one that
+    only repeats another result (a Planning proposal listed as its sections, a
+    pull request's `publish`), is left out. A Planning entry opens the files its
+    step wrote, the proposal's diagrams, or else itself as an output.
   - *Run details* (`session/about.rs`), closed until asked for: folder, the
     branch and commit it started from, Git directory, workflow and version,
     attempts and rounds, parallel tasks, and the history as step and result (an

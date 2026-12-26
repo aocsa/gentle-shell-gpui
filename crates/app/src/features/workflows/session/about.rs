@@ -118,7 +118,7 @@ impl WorkflowsView {
                     text(cx, "workflows.of")
                 ));
             }
-            (!said.is_empty()).then(|| format!("{}: {}", literal(node.name()), said.join(" · ")))
+            (!said.is_empty()).then(|| format!("{}: {}", literal(&node.name()), said.join(" · ")))
         });
         fact("about-attempts", "workflows.attempts", attempts.collect());
         let jobs = s.fanouts.values().flat_map(|group| list(&group["items"]));
