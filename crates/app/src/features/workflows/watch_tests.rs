@@ -258,6 +258,35 @@ impl Render for Pane {
     }
 }
 
+/// A watch that was on already says nothing to a view opened later.
+#[gpui_kit::test]
+fn a_new_view_of_a_watched_machine_reads_at_once(cx: &mut TestAppContext) {
+    let service = machine();
+    cx.update(gpui_kit::init);
+    let make = |window: &mut Window, cx: &mut gpui_kit::App| {
+        let host = Host::machine("ssh://me@zeno");
+        let bound = Some("a".into());
+        cx.new(|cx| WorkflowsView::session(host, "/srv/sirius".into(), bound, false, window, cx))
+    };
+    let (pane, cx) = cx.add_window_view(|window, cx| Pane {
+        view: make(window, cx),
+        shown: true,
+    });
+    wait(cx, 3);
+    watching(&service, cx);
+    let second = cx.update(|window, cx| {
+        let second = make(window, cx);
+        pane.update(cx, |pane, cx| {
+            pane.view = second.clone();
+            cx.notify();
+        });
+        second
+    });
+    draw(cx);
+    wait(cx, 1);
+    assert!(second.read_with(cx, |v, _| v.page.is_some()));
+}
+
 #[gpui_kit::test]
 fn a_view_nobody_sees_reads_a_note_once_it_is_seen(cx: &mut TestAppContext) {
     let service = machine();

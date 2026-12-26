@@ -192,10 +192,37 @@ fn quoted_paths(text: &str) -> String {
     out
 }
 
+/// What a sentence about a route goes on with.
+const ROUTE_SAYS: [&str; 24] = [
+    "answers",
+    "answered",
+    "returns",
+    "returned",
+    "responds",
+    "responded",
+    "replies",
+    "replied",
+    "gives",
+    "gave",
+    "sends",
+    "sent",
+    "serves",
+    "served",
+    "fails",
+    "failed",
+    "is",
+    "was",
+    "does",
+    "did",
+    "has",
+    "should",
+    "must",
+    "timed",
+];
+
 /// Whether words that start with a path name one file with spaces, rather
-/// than say something about a route such as "/api/users returns 404": they
-/// start in a folder of a system or away from `/`, the path goes on after a
-/// space, or they end in a file's extension.
+/// than say something about a route such as "/api/users returns 404". Only
+/// what plainly reads as such a sentence is one: a name must not show.
 fn names_a_file(quoted: &str) -> bool {
     let start = quoted.trim_start_matches(['*', '_']);
     let goes_on = quoted
@@ -212,7 +239,9 @@ fn names_a_file(quoted: &str) -> bool {
                 && end.bytes().all(|b| b.is_ascii_alphanumeric())
                 && end.bytes().any(|b| b.is_ascii_alphabetic())
         });
+    let says = quoted.split(' ').nth(1).unwrap_or_default();
     !start.starts_with('/')
+        || !ROUTE_SAYS.contains(&says)
         || SYSTEM_FOLDERS.iter().any(|f| start.starts_with(f))
         || goes_on
         || extension
@@ -553,6 +582,9 @@ mod tests {
             (r#""/Users/bob/My Documents""#, r#""[path]""#),
             ("'~/My Files/notes' here", "'[path]' here"),
             (r#""/opt/My App/bin/run""#, r#""[path]""#),
+            (r#""/Applications/Acme Client Tool""#, r#""[path]""#),
+            (r#""/data/Acme Merger""#, r#""[path]""#),
+            (r#""/data/our merger""#, r#""[path]""#),
         ] {
             assert_eq!(clean(text, None), expected, "{text}");
         }

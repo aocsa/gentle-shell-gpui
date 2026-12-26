@@ -601,7 +601,9 @@ impl WorkflowsView {
             if self.unseen > 1 && !self.unseen.is_multiple_of(UNSEEN_EVERY) {
                 return;
             }
-            let watched = self.host.target(cx).is_ok_and(|at| watching(&at));
+            // A view opened after the watch began was told nothing yet.
+            let told = self.page.is_some();
+            let watched = told && self.host.target(cx).is_ok_and(|at| watching(&at));
             if watched && self.poll_error.is_none() && self.quiet < CHECK_EVERY {
                 match self.noted {
                     Some(what) => self.read(what, cx),

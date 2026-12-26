@@ -830,7 +830,8 @@ content. This computer's service is not watched.
   (and events only if the run moved on); `state`, whatever its `seq`, reads what
   a poll does. Notes that come while reading cause one more read.
 - **While watched**, a view asks by itself every 20 s instead of every second.
-  One that is not on screen reads nothing when told; it reads once it is shown.
+  One that is not on screen reads what it was told about every ten seconds, or
+  once it is shown. A view opened later reads at once.
 - **It falls back** to asking every second, with the same back-off, when the
   bridge does not offer the watch, answers it with an error (until the
   connection is replaced), says `ended` (watched again once a request succeeds)

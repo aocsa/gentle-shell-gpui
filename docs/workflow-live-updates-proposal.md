@@ -1,6 +1,18 @@
 # Proposal: faster remote workflows
 
-Status: step 1 is built (what a poll asks now: [integrations](integrations.md#what-a-poll-asks)); its delay is still to be measured on a real machine. Steps 2, 3 and 1b are not built. Written 2026-12-26 against commit `89168b14`, and "today" below means that commit.
+Status: steps 1, 2 and 3 are built; how they work now is in [integrations](integrations.md#what-a-poll-asks). Step 1b is not built. Written 2026-12-26 against commit `89168b14`, and "today" below means that commit.
+
+Measured on `zeno-01`, from a change in the engine to its new state in the app, with a round trip of 0.18 s:
+
+| | Changes | Typical | Nine of ten within |
+| --- | --- | --- | --- |
+| Before (nine requests, one after another) | 90 | 3.4 s | 6.7 s |
+| Step 1 | 94 | 0.8 s | 1.4 s |
+| Step 2 | 94 | 0.29 s | 0.52 s |
+
+Checking a real plan of 5 to 12 KB before showing it takes under 5 ms. One of 200 KB takes 142 ms, over the 100 ms target below; step 1b would be for that.
+
+Step 2 needs an engine with `runs.watch`, and step 3 a `gentle-shell-server` with the workflow messages, which no official release has yet. Without them the app keeps asking, over its own ssh connection.
 
 **Do it in this order: ask for less and ask together, then let the engine announce changes. Leave routing through `gentle-shell-server` for later, because it adds almost no speed.**
 
