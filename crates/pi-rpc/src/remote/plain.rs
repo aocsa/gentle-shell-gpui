@@ -6,6 +6,8 @@
 //! reads its Engram for the same clients, [`runs_engram`]), `"files": true`
 //! (it lists and reads its files for them, read-only, [`runs_files`]),
 //! `"login": true` (it runs its sign-in helper for them, [`runs_login`]),
+//! `"workflows": true` (it relays its workflow bridge to them, on Linux and
+//! macOS, [`runs_workflows`]),
 //! `"terminalSessions": true`
 //! (it opens terminals for the same clients, on Linux and macOS,
 //! [`supports_terminal_sessions`]), the system it runs on
@@ -87,6 +89,14 @@ pub fn runs_files(hello: &Value) -> bool {
 /// `login_open` "unknown message type".
 pub fn runs_login(hello: &Value) -> bool {
     hello["login"] == true
+}
+
+/// Whether the server whose `hello` this is relays its machine's
+/// `gentle-workflows bridge` to the machine's owner (`"workflows": true`: a
+/// Linux or macOS server); one that doesn't say so answers
+/// `workflows_open` "unknown message type".
+pub fn runs_workflows(hello: &Value) -> bool {
+    hello["workflows"] == true
 }
 
 /// Whether the server whose `hello` this is opens terminals for the
@@ -220,6 +230,16 @@ mod tests {
         assert!(!runs_login(&hello));
         hello["login"] = json!(true);
         assert!(runs_login(&hello));
+    }
+
+    #[test]
+    fn only_a_server_that_says_so_relays_workflows() {
+        let mut hello = hello();
+        assert!(!runs_workflows(&hello), "a server from before workflows");
+        hello["workflows"] = json!("yes");
+        assert!(!runs_workflows(&hello));
+        hello["workflows"] = json!(true);
+        assert!(runs_workflows(&hello));
     }
 
     #[test]

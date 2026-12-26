@@ -55,6 +55,7 @@ pub mod tailnet;
 #[cfg(test)]
 mod tests;
 mod tls;
+mod workflows;
 
 pub use client::{Unreachable, connect, pair};
 pub use connection::{Connection, Stream};
@@ -64,6 +65,7 @@ pub use host::{Host, Listener, PairingRequest};
 pub use identity::Identity;
 pub use pairing::{CODE_LIFETIME, CONFIRM_LIFETIME, PairingLink};
 pub use session::{RECONNECTING, RECORD_DROPPED, RESOLVED, RemoteSession, SNAPSHOT};
+pub use workflows::{NotSent, WorkflowStream, Workflows};
 
 use std::io::Write as _;
 use std::path::Path;

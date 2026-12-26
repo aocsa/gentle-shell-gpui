@@ -29,8 +29,9 @@
 //! machine's Engram the way the app's Memory does ([`crate::engram`]), and
 //! list and read its files, read-only, the way the app's Files does
 //! ([`crate::files`]), and sign in to model providers here, on this
-//! machine's `auth.json`, the way the app's Sign in does ([`crate::login`]);
-//! anyone else is refused all of them
+//! machine's `auth.json`, the way the app's Sign in does ([`crate::login`]),
+//! and, on Unix, talk to its workflow service through this machine's own
+//! bridge ([`crate::workflows`]); anyone else is refused all of them
 //! ([`Via::runs_programs`]). Made host
 //! (`make_host`), it keeps the owner's machine list ([`crate::role`]),
 //! keeps those machines connected ([`crate::hub`]) and, switched on
@@ -139,10 +140,10 @@ const WEB_RETRY: Duration = Duration::from_secs(30);
 const BACKLOG: usize = 256;
 
 /// Bytes a client may have unread before its forwarder waits for it.
-const WINDOW: usize = 1024 * 1024;
+pub(crate) const WINDOW: usize = 1024 * 1024;
 
 /// How often a forwarder waiting on its client looks again.
-const WAIT_STEP: Duration = Duration::from_millis(20);
+pub(crate) const WAIT_STEP: Duration = Duration::from_millis(20);
 
 /// How long a tailnet listener sleeps with nothing to accept: its stop's wait.
 const ACCEPT_PAUSE: Duration = Duration::from_millis(50);
@@ -312,6 +313,7 @@ pub fn serve(paths: &Paths, options: &Options) -> Result<()> {
         #[cfg(unix)]
         terminals,
         logins: Arc::default(),
+        workflows: Arc::default(),
         web: Mutex::new(Web {
             switch: web_switch,
             local: options.web_local,
@@ -435,6 +437,11 @@ pub fn hello(terminals: bool) -> Value {
     hello["files"] = json!(true);
     // It signs in to providers here for the same clients (plain::runs_login).
     hello["login"] = json!(true);
+    // It relays its workflow bridge to them (plain::runs_workflows), where
+    // the engine runs.
+    if cfg!(unix) {
+        hello["workflows"] = json!(true);
+    }
     // It says what its desktop app wears (wire::supports_theme).
     hello["theme"] = json!(true);
     if terminals {
@@ -503,6 +510,8 @@ struct Server {
     terminals: Option<crate::terminal::Terminals>,
     /// Sign-in helpers ([`crate::login`]), for the same clients.
     logins: Arc<crate::login::Logins>,
+    /// Workflow bridges ([`crate::workflows`]), for the same clients.
+    workflows: Arc<crate::workflows::Streams>,
     // Drop last: detached client workers and other fields may still write.
     _ownership: Option<Arc<std::fs::File>>,
 }
@@ -567,7 +576,8 @@ impl Via {
     }
 
     /// Whether it may run a program here (`exec`), open a terminal, read
-    /// this machine's Engram or files, or sign in to providers here: this
+    /// this machine's Engram or files, sign in to providers here, or run its
+    /// workflows: this
     /// machine's own programs
     /// (SSH comes in as one), a device the owner paired and confirmed, and
     /// the owner over the tailnet; not someone let in only by
@@ -577,6 +587,20 @@ impl Via {
             self,
             Self::Local | Self::Paired | Self::Tailnet { owner: true }
         )
+    }
+}
+
+/// Why a client that came in as `via` may not send `kind`, a message about
+/// this machine's workflow bridge: it is for whoever may run a program here,
+/// and where the engine runs (elsewhere it is unknown, as to any server
+/// without it).
+fn workflows_refusal(via: Option<Via>, kind: &str) -> Result<(), Refusal> {
+    if !cfg!(unix) {
+        Err(format!("unknown message type {kind:?}").into())
+    } else if !via.is_some_and(Via::runs_programs) {
+        Err("only this machine's owner may run its workflows".into())
+    } else {
+        Ok(())
     }
 }
 
@@ -1803,8 +1827,9 @@ impl Server {
         if let Some(terminals) = &self.terminals {
             terminals.detach(number);
         }
-        // Its sign-in helpers stop with it.
+        // Its sign-in helpers and its workflow bridge stop with it.
         self.logins.detach(number);
+        self.workflows.detach(number);
         self.state
             .lock()
             .unwrap()
@@ -2060,6 +2085,7 @@ impl Server {
         if let Some(terminals) = &self.terminals {
             terminals.stop();
         }
+        self.workflows.stop();
         // Before the local endpoint closes and `stop` (the command) returns,
         // so a server started next can listen on the same port.
         self.pairing.lock().unwrap().close();
@@ -3046,6 +3072,35 @@ impl Server {
                     return Err(NOT_OWNER_LOGIN.into());
                 }
                 self.logins
+                    .close(number, &id)
+                    .map(|()| None)
+                    .map_err(Refusal::from)
+            }
+            // The machine's workflow service is its owner's too.
+            DeviceMessage::WorkflowsOpen { id } => {
+                workflows_refusal(via(), "workflows_open")?;
+                let (connection, turn) = self
+                    .state
+                    .lock()
+                    .unwrap()
+                    .client(number)
+                    .map(|client| (client.connection.clone(), client.exec_turn.clone()))
+                    .ok_or("the client's connection is closed")?;
+                self.workflows
+                    .open(number, &id, connection, turn)
+                    .map(|()| None)
+                    .map_err(Refusal::from)
+            }
+            DeviceMessage::WorkflowsInput { id, line } => {
+                workflows_refusal(via(), "workflows_input")?;
+                self.workflows
+                    .input(number, &id, line)
+                    .map(|()| None)
+                    .map_err(Refusal::from)
+            }
+            DeviceMessage::WorkflowsClose { id } => {
+                workflows_refusal(via(), "workflows_close")?;
+                self.workflows
                     .close(number, &id)
                     .map(|()| None)
                     .map_err(Refusal::from)
@@ -5262,6 +5317,7 @@ mod tests {
             #[cfg(unix)]
             terminals,
             logins: Arc::default(),
+            workflows: Arc::default(),
             web: Mutex::new(Web {
                 switch: tailnet::Switch::read(&paths.dir.join("web.json"), web::DEFAULT_PORT),
                 local: false,
@@ -6105,6 +6161,48 @@ mod tests {
                 assert_eq!(
                     plain::first_message(&owner, HELLO_DEADLINE).unwrap(),
                     json!({"type":"error", "id":"s1", "message":"there is no such sign-in helper"}),
+                    "{via:?}"
+                );
+            }
+            drop(owner);
+            task.join().unwrap();
+        }
+    }
+
+    /// A machine's workflow bridge is for whoever may run a program here:
+    /// someone let in only by `--tailnet-allow-identified` is refused every
+    /// message about it before anything starts. Every client's `hello` says
+    /// the server relays it, where the engine runs (Unix).
+    #[cfg(unix)]
+    #[test]
+    fn workflow_bridges_are_for_whoever_may_run_a_program_here() {
+        let server = test_server("workflows-via", None);
+        let requests = [
+            json!({"type":"workflows_open", "id":"w1"}),
+            json!({"type":"workflows_input", "id":"w1", "line":"{}"}),
+            json!({"type":"workflows_close", "id":"w1"}),
+        ];
+        let (client, hello, task) = join(&server, Via::Tailnet { owner: false });
+        assert_eq!(hello["workflows"], true, "{hello}");
+        for message in &requests {
+            client.send(message).unwrap();
+            assert_eq!(
+                plain::first_message(&client, HELLO_DEADLINE).unwrap(),
+                json!({"type":"error", "id":"w1",
+                    "message":"only this machine's owner may run its workflows"})
+            );
+        }
+        drop(client);
+        task.join().unwrap();
+        // The owner is past the gate: no stream is open by that name.
+        for via in [Via::Local, Via::Paired, Via::Tailnet { owner: true }] {
+            let (owner, hello, task) = join(&server, via);
+            assert_eq!(hello["workflows"], true, "{via:?}");
+            for message in &requests[1..] {
+                owner.send(message).unwrap();
+                assert_eq!(
+                    plain::first_message(&owner, HELLO_DEADLINE).unwrap(),
+                    json!({"type":"error", "id":"w1", "message":"there is no such workflow stream"}),
                     "{via:?}"
                 );
             }

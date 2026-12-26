@@ -296,7 +296,7 @@ flowchart LR
 
 ## Sessions
 
-A session is one agent: a `gentle-shell --mode rpc` the server started. A tab on this computer *follows* it: closing the tab ends its agent after a 5-minute undo window (⇧⌘T brings it back); **Leave running in background** only detaches. A paired machine's tab asks what to do the first time: **Leave it running** only detaches there, **End it** sends the same close (with `undo` when its pairing host answered `"closeUndo": true`, plain otherwise), and **Cancel** keeps the tab. Tick **Remember this answer for other machines** to skip the question next time; Configuration → Remote → **Closing a tab whose agent runs on another machine** puts it back to asking. A server whose `hello` does not offer `"closeUndo"` asks the same question, because its close can't be undone; a session this computer's server runs, or a server that offers the undo window, keeps its undoable close with no question. A machine's `hello` reports what its server does (`"closeUndo": true`, `"exec": true`, `"engram": true`, `"files": true`, `"login": true`…), as SSH and tailnet clients hear it.
+A session is one agent: a `gentle-shell --mode rpc` the server started. A tab on this computer *follows* it: closing the tab ends its agent after a 5-minute undo window (⇧⌘T brings it back); **Leave running in background** only detaches. A paired machine's tab asks what to do the first time: **Leave it running** only detaches there, **End it** sends the same close (with `undo` when its pairing host answered `"closeUndo": true`, plain otherwise), and **Cancel** keeps the tab. Tick **Remember this answer for other machines** to skip the question next time; Configuration → Remote → **Closing a tab whose agent runs on another machine** puts it back to asking. A server whose `hello` does not offer `"closeUndo"` asks the same question, because its close can't be undone; a session this computer's server runs, or a server that offers the undo window, keeps its undoable close with no question. A machine's `hello` reports what its server does (`"closeUndo": true`, `"exec": true`, `"engram": true`, `"files": true`, `"login": true`, `"workflows": true`…), as SSH and tailnet clients hear it.
 
 ```mermaid
 sequenceDiagram
@@ -506,6 +506,34 @@ sequenceDiagram
 - **The sign-in page opens here.** A sign-in page or device code opens in this computer's browser; a provider whose sign-in returns to a local address on that machine can't reach it from here, so paste the code or the address the browser ended on into the screen, as the helper asks.
 - **Older servers.** The server's `hello` says `"login": true`; with one that doesn't, or a machine that isn't connected, the screen says so by the machine's name and offers a terminal there, to run `gentle-shell` and then `/login`. It never shows this computer's providers for that tab.
 
+## Its workflows (`workflows_open`, `workflows_input`, `workflows_close`)
+
+A client can talk to that machine's workflow service over the connection it already has, instead of opening `ssh` for it: the server starts the machine's own `gentle-workflows bridge` and passes its lines on unchanged, both ways. The server doesn't read them; there is no second protocol, scheduler or store. The app doesn't use this yet: its remote workflows still run their own `ssh`.
+
+```mermaid
+sequenceDiagram
+  participant App as App (the machine's owner)
+  participant Server as gentle-shell-server (that machine)
+  participant Bridge as gentle-workflows bridge (that machine's)
+  App->>Server: {"type":"workflows_open","id":"w1"}
+  Server->>Bridge: starts it (the installed engine, its workflow home)
+  Server-->>App: {"type":"workflows_opened","id":"w1"}
+  Bridge-->>Server: {"bridge":1,…}
+  Server-->>App: {"type":"workflows_output","id":"w1","line":"{\"bridge\":1,…}"}
+  App->>Server: {"type":"workflows_input","id":"w1","line":"{\"id\":1,\"request\":{…}}"}
+  Server->>Bridge: the line
+  Server-->>App: {"type":"workflows_taken","id":"w1","bytes":42}
+  App->>Server: {"type":"workflows_close","id":"w1"}
+  Server-->>App: {"type":"workflows_closed","id":"w1","reason":"closed by the client"}
+```
+
+- **Who may.** The same clients `exec` is for. Anyone else gets `error` "only this machine's owner may run its workflows", and nothing starts. Phone access has no way to it. The client gives no program, path or argument.
+- **One stream** for each connection. Closing it, the connection closing (it left, or was revoked) or the server stopping ends the bridge and what it started; that affects no workflow run.
+- **Limits.** A line to the bridge is at most 513 KiB; at most 1 MiB (or 64 lines) may wait for it to take them, and the client end waits rather than send more. A slow client holds back its own bridge only. A line from the bridge too long for the connection's 32 MiB closes the stream, not the connection.
+- **When it can't.** `workflows_closed` says why: the engine isn't installed (`"notInstalled": true`), or the bridge ended, with the end of its stderr.
+- **What was sent.** A line the client end couldn't send was not; one it sent may have reached the service whatever happens next, so it is never sent again by itself, over this path or the other.
+- **Older servers.** The server's `hello` says `"workflows": true` (Linux and macOS); one that doesn't answers `workflows_open` `error` "unknown message type".
+
 ## Where to find it in the app
 
 | Place | What it shows |
@@ -586,7 +614,7 @@ End of input (once the commands sent have their responses), and on Unix Ctrl+C o
 | What listens on the network? | Over SSH, only sshd. With `--tailnet`, the server on its Tailscale addresses only. Phone access listens on loopback only; `tailscale serve` puts it on the tailnet. With Remote access on, the server's pairing host, on the address and port set in that machine's app (it keeps listening after the app quits). |
 | Who can connect? | Phone access: the host's owner in Tailscale, through `tailscale serve` (its `Tailscale-User-Login`). SSH: whoever sshd admits. Tailscale: the machine's owner (by `tailscale whois`); with `--tailnet-allow-identified` anyone Tailscale identifies, who can read the machine list but not change it or the host. Pairing host: devices that paired with a one-time code, confirmed by the owner on that machine, and whose key it still lists; they can't change pairing, choose how an agent starts, or stop the server. |
 | Locally, on the server's machine? | Unix: a socket in a 0700 folder. Windows: `127.0.0.1` plus a 256-bit token in the account's `%LOCALAPPDATA%`, compared in constant time. |
-| What can a client do? | What the person could do at that machine's own app: run prompts, answer questions, open and close sessions, list folders. The machine's owner (local, SSH, a paired device, the owner over the tailnet) may also run a program there directly (`exec`), read its Engram (`engram`, read-only), list and read its files (`fs_list`, `fs_read`, read-only), sign in to model providers there with its own helper (`login_open`, `login_input`, `login_close`) and, on Linux and macOS, open a terminal there. Nothing an account there couldn't. |
+| What can a client do? | What the person could do at that machine's own app: run prompts, answer questions, open and close sessions, list folders. The machine's owner (local, SSH, a paired device, the owner over the tailnet) may also run a program there directly (`exec`), read its Engram (`engram`, read-only), list and read its files (`fs_list`, `fs_read`, read-only), sign in to model providers there with its own helper (`login_open`, `login_input`, `login_close`), talk to its workflow service through its own bridge (`workflows_open`, `workflows_input`, `workflows_close`) and, on Linux and macOS, open a terminal there. Nothing an account there couldn't. |
 | Encryption | SSH, WireGuard (Tailscale), or TLS with a pinned key (pairing host). |
 
 More in [`security.md`](security.md).
