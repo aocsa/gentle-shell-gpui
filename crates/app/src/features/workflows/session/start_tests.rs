@@ -154,6 +154,32 @@ fn start_runs_every_workflow_that_starts_with_an_agent(cx: &mut TestAppContext) 
     assert_eq!(methods(&asked), ["runs.create", "runs.continue"]);
 }
 
+/// Its form says that Start reads the pull request, which is no agent's turn.
+#[gpui_kit::test]
+fn start_reads_the_pull_request_of_a_review(cx: &mut TestAppContext) {
+    let run = edit(created(), |run| {
+        run["nextTurns"] = json!(0);
+        run["run"]["node"] = json!("pull-request");
+        run["run"]["template"] = json!({"entry":"pull-request","repository":"pull-request",
+            "limits":{"maxAttemptsPerNode":2},"nodes":[
+            {"id":"pull-request","type":"pull-request","next":{"success":"choose"}},
+            {"id":"choose","type":"review-gate","next":{"launch":"end"}},
+            {"id":"end","type":"terminal"}]});
+    });
+    let asked = serve_new(run["run"]["template"].clone(), Ok(run));
+    let (view, cx) = filled(cx);
+    cx.update(|window, cx| {
+        view.update(cx, |v, cx| {
+            v.goal
+                .update(cx, |goal, cx| goal.set_value("o/r#7", window, cx))
+        })
+    });
+    settle(cx);
+    click(cx, "start-ready");
+    settle(cx);
+    assert_eq!(methods(&asked), ["runs.create", "runs.step"]);
+}
+
 #[gpui_kit::test]
 fn what_an_answer_brings_at_once_is_not_news(cx: &mut TestAppContext) {
     // Approved, the run asks its next approval with no work in between.

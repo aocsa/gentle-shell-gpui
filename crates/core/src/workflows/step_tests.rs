@@ -71,6 +71,42 @@ fn a_waiting_step_says_what_it_takes() {
     );
 }
 
+/// The gate of a text to publish, of a service that takes it back or not.
+fn publishing(rework: bool, hash: &str) -> Snapshot {
+    let mut next = json!({"publish":"publish","rejected":"cancelled"});
+    if rework {
+        next["rework"] = json!("prepare");
+    }
+    at(json!({"id":"open-pr","type":"approval","next":next}), |v| {
+        v.as_object_mut().unwrap().remove("nextTurns");
+        v["run"]["template"]["planning"] = json!(false);
+        v["run"]["template"]["nodes"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id":"publish","type":"publish","next":{"success":"end"}}));
+        v["publicationHash"] = json!(hash.repeat(64));
+        v["publicationBody"] = json!("Body");
+        v["publication"] = json!({"host":"github.com","repo":"o/r","remote":"origin",
+            "branch":"f","head":"a".repeat(40),"base":"main","title":"T","draft":false,
+            "commits":1,"review":"passed","body_sha256":"b","bodySha256":"b"});
+    })
+}
+
+#[test]
+fn a_text_to_publish_can_be_sent_back_where_the_service_takes_it() {
+    let s = publishing(true, "a");
+    assert_eq!(s.actions()[..2], ["publish", "rework"], "{:?}", s.actions());
+    assert!(s.requires_note());
+    assert_eq!(takes(&s), Some(Takes::Note));
+    assert_ne!(id(&s), id(&publishing(true, "b")));
+    // The chat is told that publishing is the person's.
+    let guide = s.waiting_step().unwrap().guide();
+    assert!(guide.contains("publishing is not yours"), "{guide}");
+    let old = publishing(false, "a");
+    assert!(!old.actions().contains(&"rework") && !old.requires_note());
+    assert_eq!(takes(&old), Some(Takes::Nothing));
+}
+
 #[test]
 fn a_step_is_the_same_until_it_is_another_one() {
     let first = id(&asked(json!(["Why?"])));

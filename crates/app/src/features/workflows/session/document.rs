@@ -6,7 +6,7 @@ use super::super::view::fill;
 use super::*;
 use crate::features::browser::external;
 use crate::shared::{button::ActionButton, copy, language::text, ui};
-use gentle_core::workflows::document::{head, is_prose, link, markdown_ready};
+use gentle_core::workflows::document::{head, is_prose, link, markdown_ready, without_header};
 use gentle_core::workflows::literal;
 use gentle_core::workflows::nesting::Ready;
 use gpui_kit::base::ElementExt as _;
@@ -142,7 +142,7 @@ impl Reader {
         }
         // Ready only if it is safe to render, whole and folded.
         let ready = match is_prose(name, source) {
-            true => markdown_ready(source),
+            true => markdown_ready(without_header(source)),
             false => Ready::AsWritten,
         };
         let made = match ready {

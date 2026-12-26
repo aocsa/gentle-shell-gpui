@@ -447,6 +447,8 @@ impl WorkflowsView {
             .child(
                 self.scroller(vec![conversation])
                     .flex_basis(rems(5.))
+                    // Start follows a short form, and a long one scrolls.
+                    .when(start.is_some(), |form| form.flex_initial())
                     .contain_text_selection("session-thread-selection"),
             )
             .children(run.map(|(s, events)| {

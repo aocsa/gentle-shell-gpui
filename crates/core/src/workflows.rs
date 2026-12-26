@@ -558,7 +558,7 @@ impl Snapshot {
     pub fn requires_note(&self) -> bool {
         self.current().is_some_and(|n| {
             n.r#type == "approval"
-                && n.next.contains_key("approved")
+                && (n.next.contains_key("approved") || n.next.contains_key("publish"))
                 && n.next.contains_key("rework")
         })
     }
@@ -599,6 +599,10 @@ impl Snapshot {
                             "approval" | "" if node.next.contains_key("publish") => {
                                 if self.ticket().is_some() {
                                     actions.push("publish");
+                                    // Newer services take the text back.
+                                    if node.next.contains_key("rework") {
+                                        actions.push("rework");
+                                    }
                                 }
                                 if node.next.contains_key("rejected") {
                                     actions.push("rejected");

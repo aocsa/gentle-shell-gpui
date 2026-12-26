@@ -152,6 +152,10 @@ impl Snapshot {
             let proposed = self.structured["list"]["items"].to_string();
             return (Takes::Topics(most.unwrap_or(1) as usize), proposed);
         }
+        if has("publish") && has("rework") {
+            let (body, what) = (self.publication_hash.as_deref(), turn());
+            return (Takes::Note, format!("{what} {}", body.unwrap_or_default()));
+        }
         if has("approved") && !has("publish") {
             let notes = self.requires_note();
             return (Takes::Decision { notes }, turn());
@@ -192,7 +196,8 @@ impl Step {
             ),
             Takes::Note => (
                 r#""note":"what the agents should do differently""#.into(),
-                "Approving is not yours to propose: I do it beside you, where I read the change."
+                "Approving or publishing is not yours to propose: I do it beside you, where I \
+                 read what it is about."
                     .into(),
             ),
             Takes::Pick => (

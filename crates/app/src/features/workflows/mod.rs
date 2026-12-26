@@ -1254,8 +1254,14 @@ impl WorkflowsView {
             }
             _ => false,
         };
-        (follows && run.actions().contains(&"runs.continue"))
-            .then(|| Request::new("runs.continue", json!({"id":run.id,"seq":run.seq})))
+        let actions = run.actions();
+        // Reading a pull request is no agent's turn: Start said it does.
+        let reads = run.current().is_some_and(|n| n.r#type == "pull-request");
+        let next = ["runs.continue", "runs.step"].into_iter().find(|next| {
+            actions.contains(next) && (*next == "runs.continue" || sent.creates() && reads)
+        });
+        next.filter(|_| follows)
+            .map(|next| Request::new(next, json!({"id":run.id,"seq":run.seq})))
     }
 
     fn send(&mut self, request: Option<Request>, window: &mut Window, cx: &mut Context<Self>) {

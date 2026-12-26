@@ -457,9 +457,12 @@ impl WorkflowsView {
         s.requires_note() || s.pick_list().is_some() || read(s.offer()) || read(s.opt_offer())
     }
 
-    /// The comment field of a run that builds or measures.
+    /// Where the note of the step on screen is written.
     fn note_of_run(&self) -> Option<Entity<gpui_kit::component::input::TextareaState>> {
         let (s, _) = self.on_screen()?;
+        if s.requires_note() {
+            return self.planning.fields.first().map(|(field, _)| field.clone());
+        }
         match s.implementation.is_null() {
             false => self.implementation.comment.clone(),
             true => self.optimization.comment.clone(),
@@ -520,7 +523,10 @@ impl WorkflowsView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        let publishes = self.on_screen().is_some_and(|(s, _)| s.requires_note());
         let action = match step.takes {
+            // A text to publish goes back like any other.
+            Takes::Note if publishes => Some("rework"),
             Takes::Answers(_) => Some("answers.submit"),
             Takes::Topics(_) => Some("confirmed"),
             Takes::Decision { .. } if found.approve => Some("approved"),

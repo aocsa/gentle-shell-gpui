@@ -50,6 +50,30 @@ pub fn result_name(output: &str) -> String {
     step_words(&stem.replace('/', " · "))
 }
 
+/// A document without the header some agents write their files with, lines
+/// of `name: value` between `---`: it is for the engine, and Markdown would
+/// read it as a heading.
+pub fn without_header(body: &str) -> &str {
+    let Some(rest) = body.trim_start().strip_prefix("---\n") else {
+        return body;
+    };
+    let Some(end) = rest.find("\n---\n") else {
+        return body;
+    };
+    let named = |line: &str| {
+        line.split_once(':').is_some_and(|(name, _)| {
+            !name.is_empty()
+                && name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
+        })
+    };
+    match rest[..end].lines().all(named) {
+        true => rest[end + 5..].trim_start_matches('\n'),
+        false => body,
+    }
+}
+
 /// Whether what an agent wrote is shown as a Markdown document: a Markdown
 /// file, or unnamed text. Another file, data and a diff keep their text.
 pub fn is_prose(name: &str, body: &str) -> bool {

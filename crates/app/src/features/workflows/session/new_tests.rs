@@ -824,6 +824,10 @@ fn start_stays_in_sight_and_only_this_projects_plans_are_listed(cx: &mut TestApp
     assert!(start.top() >= body.bottom(), "{start:?} {body:?}");
     cx.simulate_resize(size(px(700.), px(1800.)));
     settle(cx);
+    // Under a form that fits, it follows the last field.
+    let last = at(cx, "impl-form");
+    let start = at(cx, "start-disabled");
+    assert!(start.top() - last.bottom() < px(60.), "{start:?} {last:?}");
     shown(cx, &["impl-plan-chosen-0"]);
     assert_eq!(name(cx, "impl-plan-0"), "Plan p2");
     hidden(cx, &["impl-plan-1"]);

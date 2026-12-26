@@ -193,3 +193,18 @@ fn a_result_is_named_in_words() {
         assert_eq!(result_name(output), name);
     }
 }
+
+#[test]
+fn a_files_header_is_not_part_of_what_is_read() {
+    let body = "---\ntitle: Add it\nbase: main\ndraft: false\n---\n\n## Summary\nWords";
+    assert_eq!(without_header(body), "## Summary\nWords");
+    for whole in [
+        "## Summary",
+        // A rule and text, not a header.
+        "---\nSome words\n---\nmore",
+        "---\ntitle: never closed\n",
+        "Text\n\n---\na: b\n---\n",
+    ] {
+        assert_eq!(without_header(whole), whole);
+    }
+}
