@@ -8,7 +8,6 @@ use super::super::view::{fill, left_behind, line};
 use super::*;
 use crate::shared::copy;
 use gentle_core::transcript::NoticeLevel;
-use gentle_core::workflows::document::is_markdown;
 use gentle_core::workflows::optimization::{
     Direction, Machine, Standing, Verdict, bar_key, current_standing, difference, measured_on,
     number, timed, unknown_fields, verdict,
@@ -107,12 +106,9 @@ fn findings(
         let selector = format!("{prefix}-finding-{i}-{j}");
         let (problem, mend) = (field(finding, "problem"), field(finding, "fix"));
         let fixed = |fix: String| fill(cx, "workflows.optFix", &[("{fix}", fix)]);
-        let marked = is_markdown("", problem) || is_markdown("", mend);
         let body = format!("{problem}\n\n{}", fixed(mend.to_owned()));
         let place = ("opt-finding", format!("{prefix}-{i}-{j}"));
-        let document = reader
-            .filter(|_| marked)
-            .and_then(|r| r.show(place, "finding.md", &body, Look::Prose, cx));
+        let document = reader.and_then(|r| r.show(place, "finding.md", &body, Look::Prose, cx));
         let by = format!(
             "{} · {}",
             literal(field(finding, "reviewer")),

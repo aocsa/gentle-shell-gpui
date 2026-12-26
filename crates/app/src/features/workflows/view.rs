@@ -3,7 +3,8 @@ use crate::platform::workflows::{Failure, NoTarget};
 mod proposal;
 mod publication;
 mod run;
-use super::session::Note;
+use super::diff::mono;
+use super::session::{Note, copy_button};
 use crate::shared::{button::ActionButton, copy, language::text, ui};
 use gentle_core::workflows::{literal, optimization::leftovers};
 use gpui_kit::assets::IconName;
@@ -141,6 +142,27 @@ pub(super) fn fill(cx: &App, key: &'static str, values: &[(&str, String)]) -> St
     values
         .iter()
         .fold(text(cx, key), |out, (name, value)| out.replace(name, value))
+}
+
+/// A name and its value on a row, with its Copy button: the value may be shown
+/// short, and is copied whole. `selector` names the value, `button` the button.
+pub(super) fn copied_row(
+    (selector, button): (&'static str, &'static str),
+    name: String,
+    shown: String,
+    whole: String,
+    cx: &App,
+) -> Div {
+    let label = copy::text(format!("{selector}-label"), name);
+    let value = copy::text(selector, shown).copies(copy::of(whole.clone()));
+    h_flex()
+        .flex_wrap()
+        .items_center()
+        .gap_2()
+        .min_w_0()
+        .child(div().text_color(ui::muted()).child(label))
+        .child(mono().debug_selector(move || selector.into()).child(value))
+        .child(copy_button(button, text(cx, "session.view.copy"), whole))
 }
 
 /// A wrapping line of text, found by tests under `selector`.

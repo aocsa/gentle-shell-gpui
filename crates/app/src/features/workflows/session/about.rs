@@ -20,7 +20,11 @@ pub(in crate::features::workflows) struct Fact {
 }
 
 /// The conversation's copy control: an icon, and it says it copied.
-pub(super) fn copy_button(id: &'static str, label: String, copied: String) -> ActionButton {
+pub(in crate::features::workflows) fn copy_button(
+    id: &'static str,
+    label: String,
+    copied: String,
+) -> ActionButton {
     ui::tab_stop(ActionButton::new(id).copyable())
         .small()
         .ghost()

@@ -1,4 +1,5 @@
 use super::super::diff::{diff_row, diff_rows, mono};
+use super::super::findings;
 use super::super::session::{Look, Reader};
 use super::*;
 
@@ -35,16 +36,8 @@ fn draft_body(c: &Value, diff: &Value, reader: Option<&Reader>, cx: &Cx) -> Div 
                 let words = copy::text(format!("{id}-code"), said.clone());
                 let title = copy::text(format!("{id}-title"), text(cx, "workflows.suggestion"));
                 let code = copy::hover(id, mono().child(words), copy::of(said), cx);
-                body = body.child(
-                    v_flex()
-                        .debug_selector(|| "pr-suggestion".into())
-                        .gap_1()
-                        .rounded_md()
-                        .bg(ui::surface())
-                        .p_2()
-                        .child(title)
-                        .child(code),
-                );
+                let block = findings::suggested(title, code);
+                body = body.child(block.debug_selector(|| "pr-suggestion".into()));
             }
             _ => {}
         }
@@ -480,38 +473,23 @@ impl Review {
             let words = |part: &str, shown: String| {
                 copy::text(format!("pr-{part}-text-{id}"), shown).all(Some(whole.clone()))
             };
-            let mut card = v_flex()
+            let color = match field(c, "severity") {
+                "blocking" => ui::danger(),
+                "major" => ui::warning(),
+                _ => ui::muted(),
+            };
+            let chip = copy::chip(words("severity", line(c, "severity")), color);
+            let mut card = findings::card()
                 .debug_selector(move || card_id)
-                .gap_1()
-                .min_w_0()
-                .bg(ui::well())
-                .p_2()
                 .child(
-                    h_flex()
-                        .gap_2()
-                        .flex_wrap()
-                        .child(copy::chip(
-                            words("severity", line(c, "severity")),
-                            match field(c, "severity") {
-                                "blocking" => ui::danger(),
-                                "major" => ui::warning(),
-                                _ => ui::muted(),
-                            },
-                        ))
+                    findings::head(chip)
                         .child(words("number", format!("#{id}")))
                         .child(
-                            mono()
-                                .debug_selector(move || place_id)
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(words("path", at.clone())),
+                            findings::place(words("path", at.clone()))
+                                .debug_selector(move || place_id),
                         )
                         .child(words("location", lines.clone()))
-                        .child(
-                            div()
-                                .min_w_0()
-                                .text_color(ui::muted())
-                                .child(words("by", reviewer_names(s, &c["roles"]))),
-                        ),
+                        .child(findings::by(words("by", reviewer_names(s, &c["roles"])))),
                 )
                 .child(
                     div()

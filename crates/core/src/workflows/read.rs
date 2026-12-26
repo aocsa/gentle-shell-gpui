@@ -88,6 +88,77 @@ fn without_backticks(line: &str) -> (Vec<char>, Vec<bool>) {
     (out, code)
 }
 
+/// Whether a finding has to be fixed, and is not a note.
+pub fn must_fix(finding: &Value) -> bool {
+    finding["severity"] == "blocking"
+}
+
+/// The catalog key of a reviewer of a build; another one is said as sent.
+pub fn reviewer_key(reviewer: &str) -> Option<&'static str> {
+    Some(match reviewer {
+        "legibility" => "workflows.read.legibility",
+        "duplication" => "workflows.read.duplication",
+        "frugality" => "workflows.read.frugality",
+        "race" => "workflows.read.race",
+        "gpu" => "workflows.read.gpu",
+        _ => return None,
+    })
+}
+
+/// A finding as plain Markdown, all of it: `severity` and `fix_label` are the
+/// words the card says, `by` its reviewer.
+pub fn finding_markdown(
+    severity: &str,
+    title: &str,
+    place: &str,
+    by: &str,
+    problem: &str,
+    fix_label: &str,
+    fix: &str,
+) -> String {
+    let mut head = match severity.is_empty() {
+        true => title.to_owned(),
+        false if title.is_empty() => format!("**{severity}**"),
+        false => format!("**{severity}** — {title}"),
+    };
+    let place = place.replace('`', "");
+    let place = (!place.is_empty()).then(|| format!("`{place}`"));
+    let by = (!by.is_empty()).then(|| by.to_owned());
+    let at: Vec<_> = place.into_iter().chain(by).collect();
+    let fixed = (!fix.is_empty()).then(|| format!("**{fix_label}**\n\n{fix}"));
+    let parts = [at.join(" · "), problem.to_owned()]
+        .into_iter()
+        .chain(fixed);
+    for part in parts.filter(|part| !part.is_empty()) {
+        if !head.is_empty() {
+            head.push_str("\n\n");
+        }
+        head.push_str(&part);
+    }
+    head
+}
+
+/// Whether the engine named a check itself, which then tells a person nothing.
+pub fn automatic_check(name: &str) -> bool {
+    let number = name
+        .strip_prefix("check-")
+        .or_else(|| name.strip_prefix("setup-"));
+    number.is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// A file that a build or a test run leaves behind.
+pub fn is_litter(path: &str) -> bool {
+    const FOLDERS: [&str; 6] = [
+        "__pycache__",
+        ".pytest_cache",
+        "node_modules",
+        "target",
+        "dist",
+        "build",
+    ];
+    path.ends_with(".pyc") || path.split(['/', '\\']).any(|part| FOLDERS.contains(&part))
+}
+
 /// Whether a folder is one of the engine's copies of a pull request, named
 /// `pr-<id>`, which tells a person nothing.
 pub fn is_pr_store(folder: &str) -> bool {
@@ -104,6 +175,37 @@ pub fn is_pr_store(folder: &str) -> bool {
 }
 
 impl Snapshot {
+    /// The reviewers' findings of a build as (reviewer, its place among that
+    /// reviewer's, finding): what must be fixed first, then the notes, each in
+    /// the order sent.
+    pub fn findings(&self) -> Vec<(&str, usize, &Value)> {
+        let reviews = self.implementation["reviews"].as_object();
+        let mut found: Vec<_> = reviews
+            .into_iter()
+            .flatten()
+            .flat_map(|(by, found)| {
+                let each = list(found).iter().enumerate();
+                each.map(move |(n, finding)| (by.as_str(), n, finding))
+            })
+            .collect();
+        found.sort_by_key(|(.., finding)| !must_fix(finding));
+        found
+    }
+
+    /// What each task of a build reported, as (task, Markdown). Older engines
+    /// send none.
+    pub fn reports(&self) -> Vec<(&str, &str)> {
+        let reports = list(&self.implementation["reports"]).iter();
+        let each = reports.map(|report| (field(report, "task"), field(report, "text")));
+        each.filter(|(_, text)| !text.trim().is_empty()).collect()
+    }
+
+    /// Whether a build's page shows what was built, rather than how far its
+    /// tasks are.
+    pub fn shows_work(&self) -> bool {
+        self.ended() || !self.reports().is_empty()
+    }
+
     /// The pull request's repository, as `owner/name`, of a run that reviews one.
     pub fn pull_repository(&self) -> Option<String> {
         let repo = field(&self.pull_request, "repo");

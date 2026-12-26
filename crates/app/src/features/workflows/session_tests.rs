@@ -233,7 +233,7 @@ fn the_session_is_a_conversation_with_a_rail_that_yields(cx: &mut TestAppContext
     };
     let input = y(cx, "session-input");
     let answer = y(cx, "session-answer");
-    let output = y(cx, "workflow-artifact");
+    let output = y(cx, "output-doc-plan");
     let now = y(cx, "workflow-now");
     assert!(input < answer && answer < output && output < now);
     let actions = cx.debug_bounds("workflow-actions").unwrap();

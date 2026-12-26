@@ -6,7 +6,7 @@ use super::super::view::fill;
 use super::*;
 use crate::features::browser::external;
 use crate::shared::{button::ActionButton, copy, language::text, ui};
-use gentle_core::workflows::document::{head, is_markdown, link, markdown_ready};
+use gentle_core::workflows::document::{head, is_prose, link, markdown_ready};
 use gentle_core::workflows::literal;
 use gentle_core::workflows::nesting::Ready;
 use gpui_kit::base::ElementExt as _;
@@ -141,7 +141,7 @@ impl Reader {
             return made.clone().map(|made| (was.clone(), made));
         }
         // Ready only if it is safe to render, whole and folded.
-        let ready = match is_markdown(name, source) {
+        let ready = match is_prose(name, source) {
             true => markdown_ready(source),
             false => Ready::AsWritten,
         };
@@ -170,6 +170,30 @@ impl Reader {
         name: &str,
         source: &str,
         look: Look,
+        cx: &Context<WorkflowsView>,
+    ) -> Option<AnyElement> {
+        self.draw(place, name, source, look, None, cx)
+    }
+
+    /// The prose of a card: its menu's Copy all takes the card, `whole`, whose
+    /// own button stands for it.
+    pub fn show_within(
+        &self,
+        place: Place,
+        source: &str,
+        whole: copy::Source,
+        cx: &Context<WorkflowsView>,
+    ) -> Option<AnyElement> {
+        self.draw(place, "", source, Look::Prose, Some(whole), cx)
+    }
+
+    fn draw(
+        &self,
+        place: Place,
+        name: &str,
+        source: &str,
+        look: Look,
+        whole: Option<copy::Source>,
         cx: &Context<WorkflowsView>,
     ) -> Option<AnyElement> {
         let (written, made) = self.made(&place, name, source)?;
@@ -245,11 +269,15 @@ impl Reader {
             .children(more);
         // All of it as written, however it shows.
         let source = copy::of(written.clone());
-        let menu = copy::menu(block, source.clone(), source.clone(), Some(source.clone()));
+        let all = whole.clone().unwrap_or_else(|| source.clone());
+        let menu = copy::menu(block, source.clone(), source.clone(), Some(all));
         if look == Look::Row {
             return Some(menu.into_any_element());
         }
         let framed = div().w_full().min_w_0().child(menu);
+        if whole.is_some() {
+            return Some(framed.into_any_element());
+        }
         Some(copy::hover(selector, framed, source, cx).into_any_element())
     }
 }

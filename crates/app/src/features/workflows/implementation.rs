@@ -434,8 +434,12 @@ pub(super) struct Implementation {
     question: String,
     /// The goal of the Local review of a fix run's result, while confirming it.
     result: Option<Entity<gpui_kit::component::input::InputState>>,
-    diff: Merged,
+    pub(super) diff: Merged,
     open: BTreeSet<usize>,
+    /// Every note of the reviewers was asked for.
+    notes: bool,
+    /// The list of build files that were not merged is open.
+    litter: bool,
 }
 
 pub(super) fn textarea(
@@ -529,6 +533,7 @@ impl Implementation {
             self.question.clear();
             self.diff = Merged::default();
             self.open.clear();
+            (self.notes, self.litter) = (false, false);
             self.result = None;
         }
         if !s.implementation.is_object() {

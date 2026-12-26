@@ -50,10 +50,9 @@ pub fn result_name(output: &str) -> String {
     step_words(&stem.replace('/', " · "))
 }
 
-/// Whether an output reads as a Markdown document: a Markdown file, or
-/// unnamed text with Markdown's blocks or marks. Other files, data and diffs
-/// keep their text.
-pub fn is_markdown(name: &str, body: &str) -> bool {
+/// Whether what an agent wrote is shown as a Markdown document: a Markdown
+/// file, or unnamed text. Another file, data and a diff keep their text.
+pub fn is_prose(name: &str, body: &str) -> bool {
     let file = name.rsplit(" · ").next().unwrap_or(name);
     let file = file.rsplit('/').next().unwrap_or(file);
     if let Some((_, extension)) = file.rsplit_once('.') {
@@ -68,27 +67,7 @@ pub fn is_markdown(name: &str, body: &str) -> bool {
     let diff = ["diff --git", "--- ", "@@ "]
         .iter()
         .any(|start| body.starts_with(start));
-    !data && !diff && body.lines().any(marked)
-}
-
-/// A line with a Markdown block or inline mark.
-fn marked(line: &str) -> bool {
-    let line = line.trim_start();
-    let heading = line.trim_start_matches('#');
-    let block =
-        heading.len() < line.len() && line.len() - heading.len() <= 6 && heading.starts_with(' ')
-            || ["- ", "* ", "+ ", "> ", "```", "~~~", "|"]
-                .iter()
-                .any(|start| line.starts_with(start));
-    let number = line.trim_start_matches(|c: char| c.is_ascii_digit());
-    let numbered = number.len() < line.len() && number.starts_with(". ");
-    // A pair around something: a code span or strong text; or a link.
-    let pair = |mark: &str| {
-        line.split_once(mark)
-            .and_then(|(_, rest)| rest.find(mark))
-            .is_some_and(|end| end > 0)
-    };
-    block || numbered || pair("`") || pair("**") || line.contains("](")
+    !data && !diff
 }
 
 /// `source` as the renderer may get it: no control or bidi character, also

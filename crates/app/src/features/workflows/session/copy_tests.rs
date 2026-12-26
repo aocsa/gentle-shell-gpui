@@ -150,11 +150,16 @@ fn a_text_that_does_nothing_is_selected_and_copied(cx: &mut TestAppContext) {
         ("workflow-stopped", "The disk is full"),
         ("about-started", "main"),
         ("output-label-plan", "PLAN"),
-        ("workflow-artifact", "Draft text"),
     ] {
         let copied = selected(cx, id);
         assert!(copied.contains(said), "{id}: {copied:?}");
     }
+    // A document, from inside its margins.
+    let document = bounds(cx, "output-doc-plan");
+    let from = point(document.left() + px(24.), document.top() + px(22.));
+    drag(cx, from, document.bottom_right() - point(px(2.), px(2.)));
+    let copied = press_copy(cx);
+    assert!(copied.contains("Draft text"), "{copied:?}");
     assert!(sent(&service).is_empty());
 }
 
@@ -187,7 +192,8 @@ fn a_fact_a_diff_and_an_output_are_selected_too(cx: &mut TestAppContext) {
     let service = serve(picking());
     let (_, mut cx) = open_window(cx);
     let cx = &mut cx;
-    let copied = selected(cx, "opt-proposal-p1-facts");
+    // What an agent wrote is its own document, selected within itself.
+    let copied = selected(cx, "opt-fail-doc-p1");
     assert!(copied.contains("Slower than before"), "{copied:?}");
     // A path's chip, from its first letter to past its last.
     let chip = bounds(cx, "opt-files-p1-0");
@@ -284,7 +290,7 @@ fn messages_documents_errors_and_code_have_a_copy_button_on_hover(cx: &mut TestA
     assert_eq!(hovered(cx, "session-answer"), "Because");
     assert_eq!(hovered(cx, "session-note"), "Keep it small");
     assert_eq!(hovered(cx, "output-doc-plan"), "# Plan\n\nRetry.");
-    assert_eq!(hovered(cx, "output-draft"), "Words with no mark");
+    assert_eq!(hovered(cx, "output-doc-draft"), "Words with no mark");
     assert_eq!(hovered(cx, "workflow-stopped"), "Stopped: The disk is full");
     service.borrow_mut().run = checked_implementation();
     settle(cx);

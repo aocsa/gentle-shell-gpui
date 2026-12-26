@@ -733,7 +733,7 @@ fn an_unreachable_service_shows_the_last_state_and_takes_no_decision(cx: &mut Te
             "session-current",
         ],
     );
-    shown(cx, &["workflow-artifact"]);
+    shown(cx, &["output-doc-plan"]);
     hidden(cx, &["approved", "rejected", "session-changes"]);
     // The menu's items are there, and do nothing.
     click(cx, "session-more");
@@ -916,7 +916,8 @@ fn the_turns_line_is_secondary_text_in_a_session(cx: &mut TestAppContext) {
     settle(cx);
     assert!(overlay.read_with(cx, |v, _| v.selected.is_some()));
     let screen = cx.debug_bounds("impl-turns").unwrap().size.height;
-    assert!(session < screen, "{session:?} {screen:?}");
+    // The counters are one quiet line wherever the run is shown.
+    assert_eq!(session, screen);
     drop(service);
 }
 

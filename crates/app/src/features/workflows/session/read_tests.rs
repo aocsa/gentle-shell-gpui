@@ -1,6 +1,6 @@
 //! A run's pages read at a glance: plain titles, checks and findings as cards,
 //! what was built, results first and a failure in one line.
-use super::copy::{COPY, clipboard, menu};
+use super::copy::{COPY, bounds, clipboard, hovered, menu, selected};
 use super::*;
 
 #[gpui_kit::test]
@@ -55,5 +55,268 @@ fn a_pull_request_review_names_its_repository_not_its_store(cx: &mut TestAppCont
         "{details:?}"
     );
     assert!(!details.contains("pr-bdea"), "{details:?}");
+    assert!(sent(&service).is_empty());
+}
+
+/// A finished build: two checks, four notes and one thing to fix.
+fn built() -> Value {
+    edit(implementation(), |run| {
+        run["run"]["status"] = json!("completed");
+        let i = &mut run["implementation"];
+        i["status"] = json!("completed");
+        i.as_object_mut().unwrap().remove("offer");
+        i["phases"] = json!([{"title":"Core"}]);
+        i["approvals"] = json!([{"phase":"core","commit":COMMIT}]);
+        i["approved"] = json!(COMMIT);
+        i["round"] = json!(1);
+        i["roundLimit"] = json!(5);
+        i["checkHost"] = json!("gpu-box");
+        i["tasks"] = json!([{"id":"a","title":"Store the `tree`"},{"id":"b","title":"Measure it"}]);
+        i["units"] = json!([]);
+        i["pending"] = json!([]);
+        i["commands"] = json!([{"name":"check-1","command":"make test"},
+            {"name":"lint","command":"make lint"}]);
+        i["results"] = json!([{"name":"check-1","code":0,"stopped":null,"output":"ok"},
+            {"name":"lint","code":1,"stopped":null}]);
+        let note = |n: u8| {
+            json!({"severity":"note","where":format!("src/{n}"),
+                "problem":format!("Note {n}"),"fix":"Rename it"})
+        };
+        i["reviews"] = json!({
+            "legibility":[note(1),note(2),note(3)],
+            "race":[note(4),{"severity":"blocking","title":"Races on `root`",
+                "where":"src/a.rs:4","problem":"Two writers share `root`.",
+                "fix":"Take the `lock`."}],
+            "frugality":[]});
+    })
+}
+
+/// A session tall enough to hold a whole run.
+fn open_run(cx: &mut TestAppContext) -> (Entity<WorkflowsView>, VisualTestContext) {
+    let (view, mut cx) = open_window(cx);
+    cx.simulate_resize(size(px(1200.), px(4000.)));
+    settle(&mut cx);
+    (view, cx)
+}
+
+#[gpui_kit::test]
+fn findings_are_cards_with_what_must_be_fixed_first(cx: &mut TestAppContext) {
+    let service = serve(built());
+    let (_, mut cx) = open_run(cx);
+    let cx = &mut cx;
+    assert_eq!(
+        menu(cx, "impl-findings-count", COPY),
+        "1 must fix · 4 notes"
+    );
+    let first = bounds(cx, "impl-finding-race-1");
+    assert!(first.bottom() <= bounds(cx, "impl-finding-legibility-0").top());
+    for (id, said) in [
+        ("impl-finding-chip-race-1", "Must fix"),
+        ("impl-finding-title-race-1", "Races on root"),
+        ("impl-finding-place-race-1", "src/a.rs:4"),
+        ("impl-finding-by-race-1", "Race conditions"),
+        ("impl-finding-chip-legibility-0", "Note"),
+        ("impl-finding-by-legibility-0", "Legibility"),
+        ("impl-no-findings", "Nothing found: Frugality"),
+    ] {
+        assert_eq!(menu(cx, id, COPY), said, "{id}");
+    }
+    shown(
+        cx,
+        &[
+            "impl-finding-doc-race-1",
+            "impl-finding-fix-doc-race-1",
+            "impl-finding-legibility-2",
+        ],
+    );
+    // All of it, as plain Markdown.
+    assert_eq!(
+        hovered(cx, "impl-finding-race-1"),
+        "**Must fix** — Races on `root`\n\n`src/a.rs:4` · Race conditions\n\n\
+         Two writers share `root`.\n\n**Suggested fix**\n\nTake the `lock`."
+    );
+    // The fourth note is asked for.
+    hidden(cx, &["impl-finding-race-0"]);
+    assert_eq!(menu(cx, "impl-more-notes", COPY), "Show 1 more note");
+    click(cx, "impl-more-notes");
+    shown(cx, &["impl-finding-race-0"]);
+    assert!(sent(&service).is_empty());
+}
+
+#[gpui_kit::test]
+fn a_check_is_one_row(cx: &mut TestAppContext) {
+    let service = serve(built());
+    let (_, mut cx) = open_run(cx);
+    let cx = &mut cx;
+    let row = bounds(cx, "impl-check-0");
+    for id in ["impl-command-0", "impl-result-0", "impl-show-output-0"] {
+        let part = bounds(cx, id);
+        assert!(row.contains(&part.center()), "{id}");
+        assert!(
+            (part.center().y - row.center().y).abs() < px(6.),
+            "{id}: {part:?} {row:?}"
+        );
+    }
+    // An automatic name says nothing; a given one does.
+    hidden(cx, &["impl-check-name-0"]);
+    for (id, said) in [
+        ("impl-check-name-1", "lint"),
+        ("impl-check-mark-0", "✓"),
+        ("impl-check-mark-1", "✗"),
+        ("impl-command-0", "make test"),
+        ("impl-result-0", "Passed"),
+        ("impl-result-1", "Failed · exit 1"),
+    ] {
+        assert_eq!(menu(cx, id, COPY), said, "{id}");
+    }
+    // A long command stays on its line and is copied whole.
+    let long = "make test ".repeat(40).trim_end().to_owned();
+    service.borrow_mut().run = edit(built(), |run| {
+        run["seq"] = json!(8);
+        run["implementation"]["commands"][0]["command"] = json!(long);
+    });
+    cx.simulate_resize(size(px(420.), px(5000.)));
+    settle(cx);
+    let (row, command) = (bounds(cx, "impl-check-0"), bounds(cx, "impl-command-0"));
+    assert!(
+        row.right() <= px(420.) && command.size.height < px(30.),
+        "{command:?}"
+    );
+    assert!(bounds(cx, "impl-show-output-0").right() <= px(420.));
+    // The whole page fits a narrow pane.
+    for id in [
+        "impl-result",
+        "impl-built",
+        "impl-finding-race-1",
+        "impl-counters",
+    ] {
+        let part = bounds(cx, id);
+        assert!(
+            part.left() >= px(0.) && part.right() <= px(420.),
+            "{id}: {part:?}"
+        );
+    }
+    assert_eq!(menu(cx, "impl-command-0", COPY), long);
+    assert!(sent(&service).is_empty());
+}
+
+#[gpui_kit::test]
+fn delivered_work_is_short_to_read_and_copied_whole(cx: &mut TestAppContext) {
+    let service = serve(built());
+    let (_, mut cx) = open_run(cx);
+    let cx = &mut cx;
+    assert_eq!(
+        menu(cx, "impl-branch", COPY),
+        "Approved work is on a branch of its own. Your branch and files are not changed; \
+         nothing is pushed."
+    );
+    assert_eq!(menu(cx, "impl-result-branch", COPY), "gw/a");
+    // Short to read, whole when copied.
+    assert_eq!(menu(cx, "impl-result-commit", COPY), COMMIT);
+    assert_eq!(selected(cx, "impl-result-commit"), &COMMIT[..12]);
+    click(cx, "impl-copy-branch");
+    assert_eq!(clipboard(cx), "gw/a");
+    click(cx, "impl-copy-commit");
+    assert_eq!(clipboard(cx), COMMIT);
+    click(cx, "impl-copy");
+    assert_eq!(clipboard(cx), "git log -p gw/a");
+    assert!(sent(&service).is_empty());
+}
+
+#[gpui_kit::test]
+fn a_finished_runs_counters_are_one_line_under_its_results(cx: &mut TestAppContext) {
+    let service = serve(built());
+    let (_, mut cx) = open_run(cx);
+    let cx = &mut cx;
+    let counters = bounds(cx, "impl-counters");
+    for above in [
+        "impl-check-1",
+        "impl-finding-legibility-2",
+        "impl-no-findings",
+    ] {
+        assert!(bounds(cx, above).bottom() <= counters.top(), "{above}");
+    }
+    let turns = bounds(cx, "impl-turns");
+    for id in ["impl-round", "impl-turns", "impl-limits", "impl-check-host"] {
+        let part = bounds(cx, id);
+        assert!(counters.contains(&part.center()), "{id}");
+        assert_eq!(part.size.height, turns.size.height, "{id}");
+    }
+    assert!(sent(&service).is_empty());
+}
+
+#[gpui_kit::test]
+fn what_was_built_comes_before_the_checks(cx: &mut TestAppContext) {
+    let service = serve(built());
+    let (_, mut cx) = open_run(cx);
+    let cx = &mut cx;
+    // An older run: its tasks, each with its state.
+    assert_eq!(menu(cx, "impl-task-0", COPY), "Store the tree · Merged");
+    assert!(bounds(cx, "impl-built").bottom() <= bounds(cx, "impl-check-0").top());
+    hidden(cx, &["impl-report-doc-0"]);
+    service.borrow_mut().run = edit(built(), |run| {
+        run["seq"] = json!(8);
+        run["implementation"]["reports"] = json!([
+            {"task":"a","text":"Stores the tree in `store.rs`."},
+            {"task":"@integration","text":"Fixed the build."}]);
+    });
+    settle(cx);
+    assert_eq!(menu(cx, "impl-task-0", COPY), "Store the tree");
+    assert_eq!(menu(cx, "impl-task-1", COPY), "Repair of shared problems");
+    // A task without a report still says where it stands.
+    assert_eq!(menu(cx, "impl-task-2", COPY), "Measure it · Merged");
+    shown(cx, &["impl-report-doc-0", "impl-report-doc-1"]);
+    assert!(bounds(cx, "impl-built").bottom() <= bounds(cx, "impl-check-0").top());
+    assert!(sent(&service).is_empty());
+}
+
+#[gpui_kit::test]
+fn build_litter_left_unmerged_is_one_quiet_line(cx: &mut TestAppContext) {
+    let left = |paths: &[&str]| {
+        let files: Vec<_> = paths.iter().map(|p| json!({"task":"a","path":p})).collect();
+        edit(implementation(), |run| {
+            run["implementation"]["merges"] = json!([{ "ignored": files }]);
+        })
+    };
+    let service = serve(left(&["src/__pycache__/x.pyc", "node_modules/a/i.js"]));
+    let (_, mut cx) = open_run(cx);
+    let cx = &mut cx;
+    hidden(cx, &["impl-unmerged", "impl-litter-list"]);
+    assert_eq!(
+        menu(cx, "impl-litter", COPY),
+        "New build files not merged: 2"
+    );
+    click(cx, "impl-litter-toggle");
+    shown(cx, &["impl-litter-list"]);
+    assert!(menu(cx, "impl-litter-0", COPY).starts_with("src/__pycache__/x.pyc"));
+    // Any other file keeps the warning.
+    service.borrow_mut().run = edit(left(&["target/a.o", "src/new.rs"]), |run| {
+        run["seq"] = json!(8);
+    });
+    settle(cx);
+    shown(cx, &["impl-unmerged"]);
+    hidden(cx, &["impl-litter", "impl-litter-list"]);
+    assert!(sent(&service).is_empty());
+}
+
+#[gpui_kit::test]
+fn an_offer_still_being_read_says_so_and_cannot_be_pressed(cx: &mut TestAppContext) {
+    let service = serve(implementation());
+    let (view, mut cx) = open_run(cx);
+    let cx = &mut cx;
+    shown(cx, &["impl-review-offer"]);
+    cx.update(|window, cx| {
+        view.update(cx, |v, cx| {
+            v.implementation.diff.text = None;
+            cx.notify();
+        });
+        _ = window.draw(cx);
+    });
+    hidden(cx, &["impl-review-offer"]);
+    let loading = bounds(cx, "impl-review-offer-loading");
+    cx.simulate_click(loading.center(), Modifiers::none());
+    view.read_with(cx, |v, _| {
+        assert!(v.pending.is_none() && v.review.is_none())
+    });
     assert!(sent(&service).is_empty());
 }

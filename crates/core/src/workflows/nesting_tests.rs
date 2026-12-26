@@ -155,7 +155,7 @@ fn a_mark_the_parser_does_not_take_as_closing_hides_nothing() {
 
 /// Marks that the parser never puts one inside another.
 #[test]
-fn what_the_parser_does_not_nest_is_markdown() {
+fn what_the_parser_does_not_nest_is_prose() {
     let around =
         |open: &str, close: &str| format!("{}x{}", open.repeat(2_000), close.repeat(2_000));
     for (what, text) in [
@@ -226,7 +226,7 @@ fn a_text_the_parser_panics_on_counts_as_too_deep() {
 }
 
 #[test]
-fn a_long_plan_is_markdown() {
+fn a_long_plan_is_prose() {
     let step = "## Step: move the *reader*\n\n\
         1. Read `crates/core/src/lib.rs` and [the notes](https://x.dev/a_b).\n\
         2. Keep **every** call site:\n   - `open`\n   - ~~`close`~~\n\n\

@@ -73,7 +73,7 @@ fn open_window(cx: &mut TestAppContext) -> (Entity<WorkflowsView>, VisualTestCon
 #[gpui_kit::test]
 fn a_markdown_output_is_a_document_at_its_natural_height(cx: &mut TestAppContext) {
     let service = serve(edit(planned(&long_plan(40)), |run| {
-        run["artifacts"]["draft"] = json!("Words with no mark");
+        run["artifacts"]["draft"] = json!("{\"words\":\"with no mark\"}");
     }));
     let (_, cx) = open(cx);
     shown(cx, &["output-plan", "output-doc-plan"]);
@@ -83,7 +83,7 @@ fn a_markdown_output_is_a_document_at_its_natural_height(cx: &mut TestAppContext
     assert!(document.size.height > px(700.), "{document:?}");
     assert!(current.size.height >= document.size.height, "{current:?}");
     hidden(cx, &["workflow-artifact", "output-more-plan"]);
-    // What is not Markdown keeps its box.
+    // Data keeps its box.
     click(cx, "fold-before");
     click(cx, "fold-step-draft");
     shown(cx, &["output-draft", "workflow-artifact"]);
@@ -429,15 +429,15 @@ fn a_proposals_phases_are_prose(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn questions_are_prose_where_they_have_marks(cx: &mut TestAppContext) {
+fn questions_are_prose_marked_or_not(cx: &mut TestAppContext) {
     let service = serve(planning(
         "agent",
         json!({"questions":["Should `retry` be visible?","Why?"],
             "history":[{"question":"Is it **safe**?","answer":"Yes"}]}),
     ));
     let (_, cx) = open(cx);
-    shown(cx, &["question-doc-0"]);
-    hidden(cx, &["question-doc-1", "asked-doc-0"]);
+    shown(cx, &["question-doc-0", "question-doc-1"]);
+    hidden(cx, &["asked-doc-0"]);
     click(cx, "fold-goal");
     shown(cx, &["asked-doc-0"]);
     assert!(sent(&service).is_empty());

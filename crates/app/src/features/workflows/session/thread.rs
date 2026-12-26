@@ -6,7 +6,7 @@ use super::document::Look;
 use super::option::cited;
 use super::*;
 use crate::shared::{copy, language::text, ui};
-use gentle_core::workflows::document::{is_markdown, repeats, result_name};
+use gentle_core::workflows::document::{repeats, result_name};
 use gentle_core::workflows::{Node, field, list, literal};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::Icon;
@@ -91,7 +91,12 @@ fn behind(s: &Snapshot) -> (&[Value], &[Value]) {
     if s.implementation.is_null() || s.builds_change() {
         return (&[], &[]);
     }
-    (s.moved_approvals(), s.merged_tasks())
+    // Where the run's page says what was built, its tasks are there.
+    let tasks = match s.shows_work() {
+        true => &[],
+        false => s.merged_tasks(),
+    };
+    (s.moved_approvals(), tasks)
 }
 
 /// An entry of a Planning run shown beside the files it saves, so that the
@@ -195,14 +200,9 @@ fn row(selector: &str, line: Line) -> Stateful<Div> {
         )
 }
 
-/// The findings of a step as one document, when any of them has marks.
+/// The findings of a step as one document.
 fn findings(s: &Snapshot, name: &str, cx: &App) -> Option<String> {
     let findings = s.structured[name]["findings"].as_array()?;
-    let marked = findings.iter().any(|f| {
-        ["problem", "fix"]
-            .iter()
-            .any(|key| is_markdown("", field(f, key)))
-    });
     let fix = text(cx, "workflows.fix");
     let each = findings.iter().map(|f| {
         format!(
@@ -213,7 +213,7 @@ fn findings(s: &Snapshot, name: &str, cx: &App) -> Option<String> {
             field(f, "fix")
         )
     });
-    marked.then(|| each.collect::<Vec<_>>().join("\n\n"))
+    (!findings.is_empty()).then(|| each.collect::<Vec<_>>().join("\n\n"))
 }
 
 impl WorkflowsView {

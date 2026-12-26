@@ -17,6 +17,7 @@ use gentle_core::workflows::Ticket;
 mod diff;
 pub(crate) mod drafts;
 mod editor;
+mod findings;
 mod form;
 mod implementation;
 mod optimization;

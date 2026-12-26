@@ -1,11 +1,11 @@
 //! One Implementation run: progress, the offer, questions and where the work is.
 use super::super::diff::mono;
-use super::super::session::{Look, Note, Reader};
-use super::super::view::{fill, line};
+use super::super::findings;
+use super::super::session::Note;
+use super::super::view::{copied_row, fill, line};
 use super::*;
 use crate::shared::copy;
-use gentle_core::workflows::document::is_markdown;
-use gentle_core::workflows::read::plain_title;
+use gentle_core::workflows::read::{automatic_check, is_litter, must_fix, plain_title};
 use gentle_core::workflows::sidebar::implementation_stage;
 
 /// `id` is for a heading drawn more than once.
@@ -17,6 +17,23 @@ fn heading(id: &str, cx: &App, key: &'static str) -> Div {
 fn command_block(id: String, command: String, cx: &App) -> Div {
     let words = copy::text(format!("{id}-text"), command.clone());
     copy::hover(id, mono().child(words), copy::of(command), cx)
+}
+
+/// A check's command on one line: whole in its tooltip, and where it is copied.
+fn check_command(id: String, command: String) -> impl IntoElement {
+    let shown = command.lines().collect::<Vec<_>>().join(" ");
+    let tip = SharedString::from(command.clone());
+    let selector = id.clone();
+    let words = copy::text(format!("{id}-text"), shown).copies(copy::of(command));
+    div()
+        .id(SharedString::from(id))
+        .debug_selector(move || selector)
+        .flex_1()
+        .min_w(rems(8.))
+        .font_family(ui::mono())
+        .text_size(ui::code_rems(12.))
+        .tooltip(move |window, cx| ui::tooltip(tip.clone()).build(window, cx))
+        .child(div().truncate().child(words))
 }
 
 fn count(value: &Value) -> u64 {
@@ -42,6 +59,33 @@ fn task_state(cx: &App, state: TaskState) -> String {
     text(cx, key)
 }
 
+/// A check's mark, so that its row reads at a glance.
+fn mark(id: String, passed: bool) -> Div {
+    let (mark, color) = match passed {
+        true => ("✓", ui::success()),
+        false => ("✗", ui::danger()),
+    };
+    let selector = id.clone();
+    div()
+        .flex_none()
+        .text_color(color)
+        .debug_selector(move || selector)
+        .child(copy::text(id, mark))
+}
+
+/// A check's name, where the engine did not make one up.
+fn check_name(n: impl std::fmt::Display, name: &str) -> Option<Div> {
+    let id = format!("impl-check-name-{n}");
+    let selector = id.clone();
+    (!automatic_check(name)).then(|| {
+        div()
+            .min_w_0()
+            .font_weight(FontWeight::SEMIBOLD)
+            .debug_selector(move || selector)
+            .child(copy::text(id, literal(name)))
+    })
+}
+
 fn result_label(id: String, cx: &App, result: &Value) -> Div {
     let (label, color) = if passed(result) {
         (text(cx, "workflows.implPassed"), ui::success())
@@ -56,7 +100,12 @@ fn result_label(id: String, cx: &App, result: &Value) -> Div {
             ui::danger(),
         )
     };
-    div().text_color(color).child(copy::text(id, label))
+    let selector = id.clone();
+    div()
+        .flex_none()
+        .text_color(color)
+        .debug_selector(move || selector)
+        .child(copy::text(id, label))
 }
 
 impl WorkflowsView {
@@ -94,73 +143,16 @@ impl WorkflowsView {
             card = card.child(line("impl-phase", said).font_weight(FontWeight::SEMIBOLD));
         }
         if !finished {
-            card = card.child(line(
-                "impl-stage",
-                format!(
-                    "{}: {}",
-                    text(cx, "workflows.implStage"),
-                    stage(cx, field(i, "stage"))
-                ),
-            ));
-        }
-        if count(&i["round"]) > 0 {
-            card = card.child(line(
-                "impl-round",
-                fill(
-                    cx,
-                    "workflows.implRound",
-                    &[
-                        ("{n}", count(&i["round"]).to_string()),
-                        ("{m}", count(&i["roundLimit"]).to_string()),
-                    ],
-                ),
-            ));
-        }
-        let turns = self
-            .page
-            .as_ref()
-            .and_then(|p| p.service.turns.as_ref())
-            .filter(|t| t.id == s.id);
-        let mut used = match turns {
-            Some(turns) => fill(
-                cx,
-                "workflows.implTurns",
-                &[("{n}", turns.count.to_string())],
-            ),
-            None => text(cx, "workflows.implTurnsUnknown"),
-        };
-        let running = s.running_agents();
-        if running > 0 {
-            let more = fill(cx, "workflows.implRunning", &[("{n}", running.to_string())]);
-            used.push_str(&format!(" (+{more})"));
-        }
-        card = card.child(line("impl-turns", used).map(|turns| {
-            if self.session.is_some() {
-                turns.text_xs().text_color(ui::muted())
-            } else {
-                turns.text_size(rems(1.15)).font_weight(FontWeight::BOLD)
-            }
-        }));
-        if count(&i["roundLimit"]) > 0 {
-            card = card.child(
-                line(
-                    "impl-limits",
-                    fill(
-                        cx,
-                        "workflows.implLimits",
-                        &[("{n}", count(&i["roundLimit"]).to_string())],
+            card = card
+                .child(line(
+                    "impl-stage",
+                    format!(
+                        "{}: {}",
+                        text(cx, "workflows.implStage"),
+                        stage(cx, field(i, "stage"))
                     ),
-                )
-                .text_xs()
-                .text_color(ui::muted()),
-            );
-        }
-        if !field(i, "checkHost").is_empty() {
-            let host = literal(field(i, "checkHost"));
-            card = card.child(line(
-                "impl-check-host",
-                fill(cx, "workflows.checksOnUsed", &[("{host}", host)]),
-            ));
+                ))
+                .child(self.implementation_counters(s, cx));
         }
         if let Some(problem) = i["problem"].as_str() {
             let said = text(cx, "workflows.implProblem");
@@ -181,7 +173,9 @@ impl WorkflowsView {
         // A session keeps merged tasks and approved phases with what came
         // before.
         let grouped = self.session.is_some() && !s.builds_change();
-        if !grouped || s.merged_tasks().is_empty() {
+        if s.shows_work() {
+            card = self.implementation_built(card, s, cx);
+        } else if !grouped || s.merged_tasks().is_empty() {
             card = self.implementation_tasks(card, s, cx);
         }
         for (n, merge) in list(&i["merges"]).iter().enumerate() {
@@ -202,7 +196,7 @@ impl WorkflowsView {
         if s.offer().is_none() {
             card = self.implementation_results(card, s, list(&i["results"]), cx);
         }
-        card = implementation_findings(card, s, self.reader(), cx);
+        card = self.implementation_findings(card, s, cx);
         let comments = list(&i["feedback"]);
         if !comments.is_empty() {
             card = card.child(heading("card", cx, "workflows.implComments"));
@@ -251,10 +245,125 @@ impl WorkflowsView {
             }
             card = card.child(asked);
         }
-        if !finished {
-            card = implementation_branch(card, s, cx);
+        if finished {
+            // Under everything that came out of it.
+            card.child(self.implementation_counters(s, cx))
+        } else {
+            implementation_branch(card, s, cx)
         }
-        card
+    }
+
+    /// The round, the turns used, the limits and where checks run, on one
+    /// quiet line.
+    fn implementation_counters(&self, s: &Snapshot, cx: &Context<Self>) -> Div {
+        let i = &s.implementation;
+        let mut row = h_flex()
+            .flex_wrap()
+            .gap_x_3()
+            .min_w_0()
+            .text_xs()
+            .text_color(ui::muted())
+            .debug_selector(|| "impl-counters".into());
+        if count(&i["round"]) > 0 {
+            row = row.child(line(
+                "impl-round",
+                fill(
+                    cx,
+                    "workflows.implRound",
+                    &[
+                        ("{n}", count(&i["round"]).to_string()),
+                        ("{m}", count(&i["roundLimit"]).to_string()),
+                    ],
+                ),
+            ));
+        }
+        let turns = self
+            .page
+            .as_ref()
+            .and_then(|p| p.service.turns.as_ref())
+            .filter(|t| t.id == s.id);
+        let mut used = match turns {
+            Some(turns) => fill(
+                cx,
+                "workflows.implTurns",
+                &[("{n}", turns.count.to_string())],
+            ),
+            None => text(cx, "workflows.implTurnsUnknown"),
+        };
+        let running = s.running_agents();
+        if running > 0 {
+            let more = fill(cx, "workflows.implRunning", &[("{n}", running.to_string())]);
+            used.push_str(&format!(" (+{more})"));
+        }
+        row = row.child(line("impl-turns", used));
+        if count(&i["roundLimit"]) > 0 {
+            row = row.child(line(
+                "impl-limits",
+                fill(
+                    cx,
+                    "workflows.implLimits",
+                    &[("{n}", count(&i["roundLimit"]).to_string())],
+                ),
+            ));
+        }
+        if !field(i, "checkHost").is_empty() {
+            let host = literal(field(i, "checkHost"));
+            row = row.child(line(
+                "impl-check-host",
+                fill(cx, "workflows.checksOnUsed", &[("{host}", host)]),
+            ));
+        }
+        row
+    }
+
+    /// What was built: each task's report under its title; a task without one
+    /// says where it stands.
+    fn implementation_built(&self, card: Div, s: &Snapshot, cx: &Context<Self>) -> Div {
+        const REPAIR: &str = "@integration";
+        let tasks = list(&s.implementation["tasks"]);
+        let reports = s.reports();
+        let mut rest: Vec<&str> = tasks.iter().map(|task| field(task, "id")).collect();
+        if list(&s.implementation["units"])
+            .iter()
+            .any(|u| u["task"] == REPAIR)
+        {
+            rest.push(REPAIR);
+        }
+        rest.retain(|id| !reports.iter().any(|(task, _)| task == id));
+        if rest.is_empty() && reports.is_empty() {
+            return card;
+        }
+        let title = |id: &str| {
+            if id == REPAIR {
+                return text(cx, "workflows.implRepair");
+            }
+            let task = tasks.iter().find(|task| task["id"] == id);
+            let title = task.map_or("", |task| field(task, "title"));
+            match title.is_empty() {
+                true => literal(id),
+                false => literal(&plain_title(title)),
+            }
+        };
+        let mut block = v_flex()
+            .gap_2()
+            .min_w_0()
+            .debug_selector(|| "impl-built".into())
+            .child(heading("card", cx, "workflows.read.built"));
+        for (n, (task, report)) in reports.iter().enumerate() {
+            let name = line(format!("impl-task-{n}"), title(task));
+            block = block.child(
+                v_flex()
+                    .gap_1()
+                    .min_w_0()
+                    .child(name.font_weight(FontWeight::SEMIBOLD))
+                    .child(self.prose_or("impl-report", n, report, cx)),
+            );
+        }
+        for (n, id) in rest.into_iter().enumerate() {
+            let said = format!("{} · {}", title(id), task_state(cx, s.task_state(id)));
+            block = block.child(line(format!("impl-task-{}", reports.len() + n), said));
+        }
+        card.child(block)
     }
 
     pub(in crate::features::workflows) fn comment_box(
@@ -337,20 +446,16 @@ impl WorkflowsView {
             let name = field(result, "name");
             let open = self.implementation.open.contains(&n);
             let output = field(result, "output");
-            let mut row = v_flex()
-                .gap_1()
+            let mut head = h_flex()
+                .flex_wrap()
+                .items_center()
+                .gap_2()
                 .min_w_0()
-                .debug_selector(move || format!("impl-check-{n}"))
-                .child(
-                    div()
-                        .min_w_0()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(copy::text(format!("impl-check-name-{n}"), literal(name))),
-                )
-                .child(command_block(
+                .child(mark(format!("impl-check-mark-{n}"), passed(result)))
+                .children(check_name(n, name))
+                .child(check_command(
                     format!("impl-command-{n}"),
                     literal(&s.command_line(name)),
-                    cx,
                 ))
                 .child(result_label(format!("impl-result-{n}"), cx, result));
             if !output.trim().is_empty() {
@@ -362,52 +467,57 @@ impl WorkflowsView {
                         "workflows.implShowOutput"
                     },
                 );
-                row = row.child(
-                    h_flex().child(
-                        ActionButton::new(("impl-show-output", n))
-                            .copyable()
-                            .small()
-                            .ghost()
-                            .debug_selector(move || format!("impl-show-output-{n}"))
-                            .label(label)
-                            .on_click(cx.listener(move |view, _, _, cx| {
-                                let open = &mut view.implementation.open;
-                                if !open.remove(&n) {
-                                    open.insert(n);
-                                }
-                                cx.notify();
-                            })),
-                    ),
+                head = head.child(
+                    ActionButton::new(("impl-show-output", n))
+                        .copyable()
+                        .small()
+                        .ghost()
+                        .debug_selector(move || format!("impl-show-output-{n}"))
+                        .label(label)
+                        .on_click(cx.listener(move |view, _, _, cx| {
+                            let open = &mut view.implementation.open;
+                            if !open.remove(&n) {
+                                open.insert(n);
+                            }
+                            cx.notify();
+                        })),
                 );
-                if open {
-                    // One text, however many lines, so that they select together.
-                    let said = output.lines().collect::<Vec<_>>().join("\n");
-                    let said = SharedString::from(literal(&said));
-                    let id = format!("impl-output-{n}");
-                    let words = copy::text(format!("{id}-text"), said.clone());
-                    let well = ui::well_box()
-                        .p_2()
-                        .min_w_0()
-                        .child(words)
-                        .debug_selector(move || format!("impl-output-{n}"));
-                    row = row.child(copy::hover(id, well, copy::of(said), cx));
-                }
+            }
+            let mut row = v_flex()
+                .gap_1()
+                .min_w_0()
+                .debug_selector(move || format!("impl-check-{n}"))
+                .child(head);
+            if open && !output.trim().is_empty() {
+                // One text, however many lines, so that they select together.
+                let said = output.lines().collect::<Vec<_>>().join("\n");
+                let said = SharedString::from(literal(&said));
+                let id = format!("impl-output-{n}");
+                let words = copy::text(format!("{id}-text"), said.clone());
+                let well = ui::well_box()
+                    .p_2()
+                    .min_w_0()
+                    .child(words)
+                    .debug_selector(move || format!("impl-output-{n}"));
+                row = row.child(copy::hover(id, well, copy::of(said), cx));
             }
             card = card.child(row);
         }
         for name in missing {
-            let said = format!(
-                "{} · {}",
-                literal(&name),
-                text(cx, "workflows.implNoResult")
-            );
             let id = format!("impl-check-missing-{name}");
+            let command = literal(&s.command_line(&name));
+            let said = copy::text(format!("{id}-result"), text(cx, "workflows.implNoResult"));
             card = card.child(
-                div()
+                h_flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
                     .min_w_0()
                     .debug_selector(|| "impl-check-missing".into())
-                    .text_color(ui::danger())
-                    .child(copy::text(id, said)),
+                    .child(mark(format!("{id}-mark"), false))
+                    .children(check_name(format!("missing-{name}"), &name))
+                    .child(check_command(format!("{id}-command"), command))
+                    .child(div().flex_none().text_color(ui::danger()).child(said)),
             );
         }
         card
@@ -479,7 +589,11 @@ impl WorkflowsView {
         };
         card = self.implementation_results(card, s, list(&offer["results"]), cx);
         let (files, cut) = s.unmerged_files();
-        if !files.is_empty() || cut {
+        // Only what a build left behind is no warning; a cut list may hide more.
+        let litter = !cut && !files.is_empty() && files.iter().all(|(path, ..)| is_litter(path));
+        if litter {
+            card = card.child(self.implementation_litter(&files, cx));
+        } else if !files.is_empty() || cut {
             let mut warning = v_flex()
                 .gap_1()
                 .min_w_0()
@@ -518,6 +632,132 @@ impl WorkflowsView {
                 (self.session.is_none())
                     .then(|| self.comment_box("workflows.implSendBackHint", cx)),
             )
+    }
+
+    /// Build files that were not merged: a count that opens to them.
+    fn implementation_litter(&self, files: &[(String, String, bool)], cx: &Context<Self>) -> Div {
+        let open = self.implementation.litter;
+        let count = [("{n}", files.len().to_string())];
+        let said = fill(cx, "workflows.read.litter", &count);
+        let label = text(
+            cx,
+            match open {
+                true => "workflows.session.hide",
+                false => "workflows.session.show",
+            },
+        );
+        let toggle = ActionButton::new("impl-litter-toggle")
+            .copyable()
+            .small()
+            .ghost()
+            .debug_selector(|| "impl-litter-toggle".into())
+            .label(label)
+            .on_click(cx.listener(|view, _, _, cx| {
+                view.implementation.litter = !view.implementation.litter;
+                cx.notify();
+            }));
+        let head = h_flex()
+            .flex_wrap()
+            .items_center()
+            .gap_2()
+            .min_w_0()
+            .child(line("impl-litter", said))
+            .child(toggle);
+        v_flex()
+            .min_w_0()
+            .text_xs()
+            .text_color(ui::muted())
+            .child(head)
+            .when(open, |block| {
+                let each = files.iter().enumerate().map(|(n, (path, task, _))| {
+                    let said = format!("{} · {}", literal(path), literal(task));
+                    line(format!("impl-litter-{n}"), said)
+                });
+                block.child(
+                    v_flex()
+                        .min_w_0()
+                        .debug_selector(|| "impl-litter-list".into())
+                        .children(each),
+                )
+            })
+    }
+
+    /// The reviewers' findings as cards, what must be fixed first, then the
+    /// notes; past three of those, the rest are asked for.
+    fn implementation_findings(&self, mut card: Div, s: &Snapshot, cx: &Context<Self>) -> Div {
+        const NOTES: usize = 3;
+        let reviews = s.implementation["reviews"].as_object();
+        if reviews.is_none_or(|reviews| reviews.is_empty()) {
+            return card;
+        }
+        let found = s.findings();
+        let must = found.iter().filter(|(.., f)| must_fix(f)).count();
+        let notes = found.len() - must;
+        let number = |key, n: usize| fill(cx, key, &[("{n}", n.to_string())]);
+        let mut counts = vec![];
+        if must > 0 {
+            counts.push(number("workflows.read.mustFixCount", must));
+        }
+        match notes {
+            0 => {}
+            1 => counts.push(text(cx, "workflows.read.oneNote")),
+            n => counts.push(number("workflows.read.noteCount", n)),
+        }
+        let count = (!counts.is_empty()).then(|| {
+            let count = line("impl-findings-count", counts.join(" · "));
+            count.text_xs().text_color(ui::muted())
+        });
+        card = card.child(
+            h_flex()
+                .flex_wrap()
+                .items_baseline()
+                .gap_2()
+                .min_w_0()
+                .debug_selector(|| "impl-findings".into())
+                .child(heading("card", cx, "workflows.implFindings"))
+                .children(count),
+        );
+        let all = self.implementation.notes;
+        let shown = must + if all { notes } else { notes.min(NOTES) };
+        for (reviewer, n, finding) in found.into_iter().take(shown) {
+            card = card.child(findings::finding(
+                ("impl-finding", "impl-finding-fix"),
+                &format!("{reviewer}-{n}"),
+                reviewer,
+                finding,
+                self.reader(),
+                cx,
+            ));
+        }
+        if notes > NOTES {
+            let label = match (all, notes - NOTES) {
+                (true, _) => text(cx, "workflows.session.showLess"),
+                (false, 1) => text(cx, "workflows.read.moreNote"),
+                (false, n) => number("workflows.read.moreNotes", n),
+            };
+            card = card.child(
+                h_flex().child(
+                    ActionButton::new("impl-more-notes")
+                        .copyable()
+                        .small()
+                        .ghost()
+                        .debug_selector(|| "impl-more-notes".into())
+                        .label(label)
+                        .on_click(cx.listener(|view, _, _, cx| {
+                            view.implementation.notes = !view.implementation.notes;
+                            cx.notify();
+                        })),
+                ),
+            );
+        }
+        let clean = s.clean_reviewers();
+        if !clean.is_empty() {
+            let names = clean.into_iter().map(|sent| findings::reviewer(cx, sent));
+            let names = [("{names}", names.collect::<Vec<_>>().join(", "))];
+            let words = fill(cx, "workflows.read.nothingFound", &names);
+            card = card.child(findings::said("impl-no-findings", words));
+        }
+        card
     }
 
     /// `runs.create` for a Local review of what a fix run delivered.
@@ -745,8 +985,12 @@ impl WorkflowsView {
                         .copyable()
                         .small()
                         .primary()
-                        .debug_selector(|| "impl-review-offer".into())
+                        .debug_selector(move || match reading {
+                            true => "impl-review-offer-loading".into(),
+                            false => "impl-review-offer".into(),
+                        })
                         .label(text(cx, "workflows.implReviewOffer"))
+                        .loading(reading)
                         .disabled(!idle || reading)
                         .on_click(cx.listener(move |view, _, _, cx| {
                             let current = view.page.as_ref().and_then(|p| p.detail.as_ref());
@@ -815,28 +1059,24 @@ fn implementation_branch(card: Div, s: &Snapshot, cx: &App) -> Div {
         .debug_selector(|| "impl-result".into());
     result = result.child(match delivered {
         // Cancelled too late to stop the delivery.
-        Some(commit) => line(
-            "impl-delivered",
-            fill(
-                cx,
-                "workflows.implDelivered",
-                &[("{branch}", branch), ("{commit}", literal(commit))],
-            ),
-        )
-        .text_color(ui::warning()),
-        None => line(
-            "impl-branch",
-            fill(cx, "workflows.implBranch", &[("{branch}", branch)]),
-        ),
+        Some(_) => line("impl-delivered", text(cx, "workflows.read.deliveredLate"))
+            .text_color(ui::warning()),
+        None => line("impl-branch", text(cx, "workflows.read.delivered")),
     });
+    result = result.child(copied_row(
+        ("impl-result-branch", "impl-copy-branch"),
+        text(cx, "workflows.read.branch"),
+        branch.clone(),
+        branch,
+        cx,
+    ));
     if !commit.is_empty() {
-        result = result.child(line(
-            "impl-result-commit",
-            format!(
-                "{}: {}",
-                text(cx, "workflows.implApprovedCommit"),
-                literal(commit)
-            ),
+        result = result.child(copied_row(
+            ("impl-result-commit", "impl-copy-commit"),
+            text(cx, "workflows.read.commit"),
+            format!("{:.12}", literal(commit)),
+            literal(commit),
+            cx,
         ));
     }
     card.child(
@@ -860,65 +1100,6 @@ fn implementation_branch(card: Div, s: &Snapshot, cx: &App) -> Div {
                 ),
             ),
     )
-}
-
-fn implementation_findings(
-    mut card: Div,
-    s: &Snapshot,
-    reader: Option<&Reader>,
-    cx: &Context<WorkflowsView>,
-) -> Div {
-    let Some(reviews) = s.implementation["reviews"]
-        .as_object()
-        .filter(|reviews| !reviews.is_empty())
-    else {
-        return card;
-    };
-    let title = heading("card", cx, "workflows.implFindings");
-    card = card.child(title.debug_selector(|| "impl-findings".into()));
-    for (reviewer, findings) in reviews {
-        for (n, finding) in list(findings).iter().enumerate() {
-            let heading = format!(
-                "{} · {} · {}",
-                literal(reviewer),
-                literal(field(finding, "severity")),
-                literal(field(finding, "where"))
-            );
-            let fix = text(cx, "workflows.fix");
-            let (problem, mend) = (field(finding, "problem"), field(finding, "fix"));
-            let marked = is_markdown("", problem) || is_markdown("", mend);
-            let body = format!("{problem}\n\n{fix}: {mend}");
-            let key = format!("impl-finding-{reviewer}-{n}");
-            let place = ("impl-finding", format!("{reviewer}-{n}"));
-            let document = reader
-                .filter(|_| marked)
-                .and_then(|r| r.show(place, "finding.md", &body, Look::Prose, cx));
-            card = card.child(match document {
-                Some(document) => v_flex()
-                    .min_w_0()
-                    .child(copy::text(format!("{key}-title"), heading))
-                    .child(document),
-                None => {
-                    let said = format!("{heading}\n{}\n{fix}: {}", literal(problem), literal(mend));
-                    let words = copy::text(format!("{key}-text"), said.clone());
-                    copy::hover(key, div().min_w_0().child(words), copy::of(said), cx)
-                }
-            });
-        }
-    }
-    let clean = s.clean_reviewers();
-    if !clean.is_empty() {
-        let names = clean
-            .into_iter()
-            .map(literal)
-            .collect::<Vec<_>>()
-            .join(", ");
-        card = card.child(line(
-            "impl-no-findings",
-            format!("{names}: {}", text(cx, "workflows.noFindings")),
-        ));
-    }
-    card
 }
 
 #[cfg(test)]

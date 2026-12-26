@@ -99,3 +99,102 @@ fn a_single_phase_named_like_its_run_is_not_said_twice() {
     assert_eq!(two.phase_title(0).as_deref(), Some("Faster find"));
     assert_eq!(two.phase_title(2), None);
 }
+
+#[test]
+fn what_must_be_fixed_comes_first_then_the_notes_as_sent() {
+    let s = run(|run| {
+        run["implementation"] = json!({"reviews":{
+            "legibility":[{"severity":"note"},{"severity":"blocking"}],
+            "race":[{"severity":"blocking"},{}],
+            "gpu":7}});
+    });
+    let order: Vec<_> = s
+        .findings()
+        .into_iter()
+        .map(|(by, n, f)| format!("{by}-{n}-{}", must_fix(f)))
+        .collect();
+    assert_eq!(
+        order,
+        [
+            "legibility-1-true",
+            "race-0-true",
+            "legibility-0-false",
+            "race-1-false"
+        ]
+    );
+}
+
+#[test]
+fn a_reviewer_is_named_in_words_where_the_app_knows_it() {
+    for (sent, key) in [
+        ("legibility", Some("workflows.read.legibility")),
+        ("duplication", Some("workflows.read.duplication")),
+        ("frugality", Some("workflows.read.frugality")),
+        ("race", Some("workflows.read.race")),
+        ("gpu", Some("workflows.read.gpu")),
+        ("security", None),
+    ] {
+        assert_eq!(reviewer_key(sent), key, "{sent}");
+    }
+}
+
+#[test]
+fn a_finding_is_copied_as_markdown() {
+    assert_eq!(
+        finding_markdown("Note", "", "`src/a`", "GPU", "Slow", "Suggested fix", ""),
+        "**Note**\n\n`src/a` · GPU\n\nSlow"
+    );
+    assert_eq!(
+        finding_markdown(
+            "Must fix",
+            "Races",
+            "a.rs:4",
+            "Race",
+            "Two writers",
+            "Fix",
+            "Lock"
+        ),
+        "**Must fix** — Races\n\n`a.rs:4` · Race\n\nTwo writers\n\n**Fix**\n\nLock"
+    );
+}
+
+#[test]
+fn only_checks_named_by_the_engine_go_unnamed() {
+    for (name, automatic) in [
+        ("check-1", true),
+        ("setup-12", true),
+        ("check-", false),
+        ("check-1a", false),
+        ("lint", false),
+    ] {
+        assert_eq!(automatic_check(name), automatic, "{name}");
+    }
+}
+
+#[test]
+fn build_litter_is_told_from_a_persons_files() {
+    for (path, litter) in [
+        ("src/__pycache__/a.cpython-312.pyc", true),
+        (".pytest_cache/v/cache", true),
+        ("web/node_modules/x/index.js", true),
+        ("target/debug/app", true),
+        ("dist/app.js", true),
+        ("build/", true),
+        ("lib/a.pyc", true),
+        ("src/builder.rs", false),
+        ("targets/a", false),
+        ("src/new.rs", false),
+    ] {
+        assert_eq!(is_litter(path), litter, "{path}");
+    }
+}
+
+#[test]
+fn only_reports_that_say_something_are_read() {
+    let s = run(|run| {
+        run["implementation"] = json!({"reports":[{"task":"a","text":"Did it."},
+            {"task":"b","text":"  "},{"task":"c"},7]});
+    });
+    assert_eq!(s.reports(), [("a", "Did it.")]);
+    assert!(run(|_| {}).reports().is_empty());
+}

@@ -1,36 +1,30 @@
 use super::document::*;
 
 #[test]
-fn markdown_is_a_markdown_file_or_unnamed_text_with_its_marks() {
+fn an_agents_words_are_prose_unless_they_are_a_file_data_or_a_diff() {
     for (name, body) in [
         ("research/api.md", "plain words"),
         ("design · NOTES.MARKDOWN", "plain words"),
         (":section0", "## Changes"),
         ("plan", "# Retry once\n\nText"),
-        ("plan", "Do it.\n\n- first\n- second"),
-        ("plan", "1. first"),
-        ("plan", "```rust\nlet a = 1;\n```"),
         ("plan", "Change `client.cpp` only."),
-        ("plan", "This is **not** optional."),
-        ("plan", "See [the docs](https://example.com)."),
-        ("plan", "> quoted"),
-        ("plan", "| a | b |\n|---|---|"),
+        ("plan", "Draft text"),
+        ("", "one line\nand another, 2 * 3 * 4"),
     ] {
-        assert!(is_markdown(name, body), "{name}: {body}");
+        assert!(is_prose(name, body), "{name}: {body}");
     }
     for (name, body) in [
         // Another kind of file keeps its text, whatever it holds.
         ("prepare · setup.py", "# a comment\n- not a list"),
         ("diagrams/01-a.json", "{\"a\":\"`x`\"}"),
-        // Data, a diff and prose with no mark keep theirs too.
+        ("write · main.rs", "fn main() {}"),
+        // Data and a diff keep theirs too.
         ("publish", "{\"url\":\"https://example.com/**a**\"}"),
         ("plan", "[\"`a`\"]"),
         ("plan", "diff --git a/x b/x\n- gone\n+ here"),
         ("plan", "--- a/x\n+++ b/x\n- gone"),
-        ("plan", "Draft text"),
-        ("plan", "one line\nand another, 2 * 3 * 4"),
     ] {
-        assert!(!is_markdown(name, body), "{name}: {body}");
+        assert!(!is_prose(name, body), "{name}: {body}");
     }
 }
 

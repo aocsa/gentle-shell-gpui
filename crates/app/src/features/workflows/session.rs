@@ -14,6 +14,7 @@ mod thread;
 use crate::features::workspaces::root_key;
 use crate::platform::workflows::{Target as Service, call_all};
 use crate::shared::{button::ActionButton, copy, language::text, ui};
+pub(super) use about::copy_button;
 pub(super) use dock::Note;
 pub(super) use document::{Look, Reader};
 use gentle_core::paths::folder_name;
