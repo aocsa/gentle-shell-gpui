@@ -1,0 +1,166 @@
+//! Start starts: a run just made goes on until it needs the person, by the
+//! rules of the continue that follows answers.
+use super::*;
+use crate::platform::workflows::Failure;
+
+/// A planning run the service has just made; its first step is an agent's.
+fn created() -> Value {
+    edit(
+        planning(
+            "agent",
+            json!({"nextTurns":1,"estimate":{"turns":3,"parallel":1}}),
+        ),
+        |run| {
+            run["id"] = json!("new");
+            run["seq"] = json!(1);
+            run["run"]["status"] = json!("running");
+        },
+    )
+}
+
+type Asked = Rc<RefCell<Vec<(String, Value)>>>;
+
+/// A service whose "New workflow" offers `template`; it answers a create with
+/// `made`, and records every change it is asked for.
+fn serve_new(template: Value, made: Result<Value, Error>) -> Asked {
+    let asked = Asked::default();
+    let seen = asked.clone();
+    let made = RefCell::new(Some(made));
+    let run = RefCell::new(created());
+    fake::set(move |method, params| {
+        if params["key"].is_string() {
+            seen.borrow_mut().push((method.into(), params.clone()));
+            return match method {
+                "runs.create" => match made.borrow_mut().take() {
+                    Some(answer) => {
+                        if let Ok(snapshot) = &answer {
+                            *run.borrow_mut() = snapshot.clone();
+                        }
+                        answer
+                    }
+                    None => Ok(run.borrow().clone()),
+                },
+                _ => Ok(run.borrow().clone()),
+            };
+        }
+        Ok(match method {
+            "templates.catalog" => json!([{"slug":"planning","version":1,"builtin":false}]),
+            "templates.get" => template.clone(),
+            "runs.list" => json!([]),
+            "runs.get" => run.borrow().clone(),
+            "runs.events" => json!([]),
+            _ => return Err(Error::Invalid),
+        })
+    });
+    asked
+}
+
+fn template() -> Value {
+    created()["run"]["template"].clone()
+}
+
+/// A new workflow with its goal written, ready to start.
+fn filled(cx: &mut TestAppContext) -> (Entity<WorkflowsView>, &mut VisualTestContext) {
+    cx.update(gpui_kit::init);
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let host = crate::features::workflows::Host::local();
+        WorkflowsView::session(host, "/w".into(), None, false, window, cx)
+    });
+    cx.simulate_resize(size(px(1200.), px(1800.)));
+    settle(cx);
+    cx.update(|window, cx| {
+        view.update(cx, |v, cx| {
+            v.goal
+                .update(cx, |s, cx| s.set_value("Ship it", window, cx));
+        })
+    });
+    settle(cx);
+    (view, cx)
+}
+
+fn methods(asked: &Asked) -> Vec<String> {
+    asked.borrow().iter().map(|(m, _)| m.clone()).collect()
+}
+
+#[gpui_kit::test]
+fn start_creates_the_run_and_continues_it_once(cx: &mut TestAppContext) {
+    let asked = serve_new(template(), Ok(created()));
+    let (_, cx) = filled(cx);
+    // The form says so beside Start.
+    let note = cx.debug_bounds("launch-note-starts");
+    assert!(note.is_some());
+    click(cx, "start-ready");
+    settle(cx);
+    assert_eq!(methods(&asked), ["runs.create", "runs.continue"]);
+    let calls = asked.borrow();
+    let (create, next) = (&calls[0].1, &calls[1].1);
+    assert_eq!((&next["id"], &next["seq"]), (&json!("new"), &json!(1)));
+    assert_ne!(create["key"], next["key"]);
+}
+
+#[gpui_kit::test]
+fn a_refused_or_lost_create_is_not_continued_also_on_retry(cx: &mut TestAppContext) {
+    for failure in [
+        Error::Service("no".into()),
+        Error::Remote(Failure::Lost),
+        Error::Offline,
+    ] {
+        let asked = serve_new(template(), Err(failure));
+        let (_, cx) = filled(cx);
+        click(cx, "start-ready");
+        settle(cx);
+        assert_eq!(methods(&asked), ["runs.create"]);
+        // Retry sends the create again under its key, and nothing after it.
+        click(cx, "retry");
+        settle(cx);
+        assert_eq!(methods(&asked), ["runs.create", "runs.create"]);
+        let calls = asked.borrow();
+        assert_eq!(calls[0].1["key"], calls[1].1["key"]);
+    }
+}
+
+#[gpui_kit::test]
+fn a_first_step_that_is_not_an_agents_keeps_its_own_start(cx: &mut TestAppContext) {
+    // An approval comes first: nothing is continued, and the note says so.
+    let approval = edit(gate(), |run| {
+        run["id"] = json!("new");
+        run["nextTurns"] = json!(1);
+        run["estimate"] = json!({"turns":1,"parallel":1});
+        run["run"]["template"]["entry"] = json!("gate");
+    });
+    let asked = serve_new(approval["run"]["template"].clone(), Ok(approval.clone()));
+    let (_, cx) = filled(cx);
+    assert!(cx.debug_bounds("launch-note-starts").is_none());
+    click(cx, "start-ready");
+    settle(cx);
+    assert_eq!(methods(&asked), ["runs.create"]);
+}
+
+#[gpui_kit::test]
+fn what_an_answer_brings_at_once_is_not_news(cx: &mut TestAppContext) {
+    // Approved, the run asks its next approval with no work in between.
+    let next = edit(gate(), |run| {
+        run["seq"] = json!(4);
+        run["run"]["node"] = json!("again");
+        run["run"]["template"]["nodes"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id":"again","type":"approval","next":{"approved":"end"}}));
+    });
+    let service = serve(gate());
+    let (view, cx) = open(cx);
+    let told = Rc::new(RefCell::new(0));
+    let seen = told.clone();
+    let _watch = cx.update(|_, cx| {
+        cx.subscribe(
+            &view,
+            move |_, _: &crate::features::workflows::Happened, _| {
+                *seen.borrow_mut() += 1;
+            },
+        )
+    });
+    service.borrow_mut().run = next;
+    click(cx, "approved");
+    settle(cx);
+    assert_eq!(*told.borrow(), 0);
+}

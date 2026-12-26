@@ -41,6 +41,7 @@ impl Workspace {
             .get(&id)
             .and_then(|pane| pane.session.as_ref())
             .is_some_and(|session| session.read(cx).listed_failed(cx))
+            || self.panes.get(&id).is_some_and(|pane| pane.stopped)
     }
 
     /// The sleep mark shared by horizontal tabs and the workspace navigator.
@@ -90,6 +91,10 @@ impl Workspace {
     pub(super) fn space_activity(&self, space: &Space) -> Activity {
         let mut activity = Activity::default();
         for id in space.tabs.iter().flat_map(|tab| tab.leaves()) {
+            // Another machine's workflow counts on that machine's rows.
+            if self.panes.get(&id).is_some_and(|pane| pane.elsewhere) {
+                continue;
+            }
             match self.pane_status(id) {
                 Some(TabStatus::NeedsYou) => activity.needs_you += 1,
                 Some(TabStatus::Running) => activity.working += 1,
@@ -280,6 +285,10 @@ impl Workspace {
                     .map(|(i, tab)| {
                         let active = i == shown;
                         let status = self.strip_status(tab);
+                        let stopped = tab
+                            .leaves()
+                            .into_iter()
+                            .any(|id| self.panes.get(&id).is_some_and(|pane| pane.stopped));
                         let asleep = self.tab_asleep(tab, cx);
                         let focused = tab.focused();
                         let saved = tab.state.saved_focused();
@@ -414,6 +423,13 @@ impl Workspace {
                                             .size(rems(7. / 16.))
                                             .rounded_full()
                                             .bg(ui::success())
+                                            .into_any_element(),
+                                        // A workflow run that stopped.
+                                        None if stopped => div()
+                                            .debug_selector(move || format!("tab-stopped-{i}"))
+                                            .size(rems(7. / 16.))
+                                            .rounded_full()
+                                            .bg(ui::danger())
                                             .into_any_element(),
                                         None if kind == PaneKind::Agent => div()
                                             .text_size(rems(13. / 16.))
@@ -1797,6 +1813,7 @@ done
                     run: None,
                     machine: None,
                     repository: None,
+                    draft: None,
                 }),
                 pinned: false,
                 focused: 0,
@@ -2852,6 +2869,8 @@ done"#;
                         title: "Pane".into(),
                         running,
                         needs_you,
+                        stopped: false,
+                        elsewhere: false,
                         done_unseen,
                         seen_run: 0,
                         todo: None,
@@ -3083,6 +3102,7 @@ exec /bin/cat >/dev/null
                             run: None,
                             machine: None,
                             repository: None,
+                            draft: None,
                         }),
                         pinned: false,
                         focused: 0,
@@ -4085,6 +4105,8 @@ exec /bin/cat >/dev/null
                             title: "Terminal".into(),
                             running: false,
                             needs_you: false,
+                            stopped: false,
+                            elsewhere: false,
                             done_unseen: false,
                             seen_run: 0,
                             todo: None,

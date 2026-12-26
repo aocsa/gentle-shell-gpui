@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 use gentle_core::workflows::Ticket;
 
 mod diff;
+pub(crate) mod drafts;
 mod editor;
 mod form;
 mod implementation;
@@ -24,9 +25,12 @@ mod planning;
 mod review;
 mod session;
 mod sidebar;
+mod standing;
+mod timing;
 mod view;
 
 pub use place::Host;
+pub use standing::{Happened, Standing};
 
 /// The longest wait, in polls, between asks of a machine that does not answer.
 const LONGEST_WAIT: u32 = 30;
@@ -219,7 +223,8 @@ impl Page {
         let listed = selected
             .as_ref()
             .is_some_and(|id| runs.iter().any(|r| &r.id == id));
-        let list_at = (lists || !listed).then(|| batch.add("runs.list", json!({})));
+        let list_at =
+            (lists || selected.is_some() && !listed).then(|| batch.add("runs.list", json!({})));
         let run_at = selected.as_ref().map(|id| {
             (
                 batch.add("runs.get", json!({"id":id})),
@@ -477,6 +482,16 @@ pub struct WorkflowsView {
     last_run: Option<(String, String, String)>,
     launcher_open: bool,
     details_open: bool,
+    /// The answer field Send goes to, until it is on screen.
+    seek: Option<EntityId>,
+    /// When the run shown was read, by this computer's clock.
+    read_at: Option<Instant>,
+    /// The run as last looked at, for what is new about it.
+    moment: Option<standing::Moment>,
+    /// What a new form's goal is kept under, while no run holds it.
+    draft: Option<String>,
+    /// The note field on screen and what it is kept as.
+    note: Option<(drafts::Key, EntityId, Subscription)>,
     review: Option<Ticket>,
     checking_preview: bool,
     pending: Option<Ticket>,
@@ -516,8 +531,9 @@ impl WorkflowsView {
 
     fn on(host: Host, workspace: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let goal = cx.new(|cx| TextareaState::new(window, cx).auto_grow(3, 6));
-        cx.subscribe(&goal, |_, _, event: &InputEvent, cx| {
+        cx.subscribe(&goal, |view, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
+                view.keep_goal(cx);
                 cx.notify();
             }
         })
@@ -561,6 +577,11 @@ impl WorkflowsView {
             last_run: None,
             launcher_open: false,
             details_open: false,
+            seek: None,
+            read_at: None,
+            moment: None,
+            draft: None,
+            note: None,
             review: None,
             checking_preview: false,
             pending: None,
@@ -581,6 +602,121 @@ impl WorkflowsView {
             refreshing: false,
             generation: 0,
             _poll: poll,
+        }
+    }
+
+    /// Whose drafts these are: the machine's, this computer's being unnamed.
+    fn at(&self, run: &str, what: String) -> drafts::Key {
+        let machine = self.host.machine_id().unwrap_or_default();
+        [machine.to_owned(), run.to_owned(), what]
+    }
+
+    /// The form this pane was saved with: its goal comes back.
+    pub fn set_draft(&mut self, draft: String, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(goal) = drafts::get(&self.at(&draft, "goal".into()), cx) {
+            self.goal.update(cx, |s, cx| s.set_value(goal, window, cx));
+        }
+        self.draft = Some(draft);
+    }
+
+    /// What this pane's goal is kept under, while it has no run.
+    pub fn draft(&self) -> Option<&str> {
+        self.draft.as_deref().filter(|_| self.selected.is_none())
+    }
+
+    fn keep_goal(&mut self, cx: &mut Context<Self>) {
+        if let Some(draft) = self.draft().map(str::to_owned) {
+            let goal = self.goal.read(cx).value();
+            drafts::set(self.at(&draft, "goal".into()), &goal, cx);
+        }
+    }
+
+    /// Keep what is written in the note field on screen, and bring back what
+    /// was written for the same question before.
+    fn keep_note(&mut self, s: &Snapshot, window: &mut Window, cx: &mut Context<Self>) {
+        let note = self.written_field(s);
+        let Some((what, field)) = note else {
+            self.note = None;
+            drafts::forget(
+                self.host.machine_id().unwrap_or_default(),
+                &s.id,
+                |what| what.starts_with("note:"),
+                cx,
+            );
+            return;
+        };
+        let key = self.at(&s.id, what.clone());
+        if self
+            .note
+            .as_ref()
+            .is_some_and(|(at, id, _)| *at == key && *id == field.entity_id())
+        {
+            return;
+        }
+        let machine = key[0].clone();
+        let other = |at: &str| at.starts_with("note:") && at != what;
+        drafts::forget(&machine, &s.id, other, cx);
+        if field.read(cx).value().is_empty()
+            && let Some(written) = drafts::get(&key, cx)
+        {
+            field.update(cx, |s, cx| s.set_value(written, window, cx));
+        }
+        let at = key.clone();
+        let kept = cx.subscribe(&field, move |_, field, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                let written = field.read(cx).value();
+                drafts::set(at.clone(), &written, cx);
+            }
+        });
+        self.note = Some((key, field.entity_id(), kept));
+    }
+
+    /// The field a note is written in for what the run asks now, and what
+    /// that note is about.
+    fn written_field(&self, s: &Snapshot) -> Option<(String, Entity<TextareaState>)> {
+        let about = |what: &str| format!("note:{}:{what}", s.run.node);
+        let offered = |offer: &Value| about(offer["commit"].as_str().unwrap_or_default());
+        if !s.implementation.is_null() {
+            let what = match (s.question(), s.offer()) {
+                (Some(question), _) => about(&question.id),
+                (None, Some(_)) => offered(&s.implementation["offer"]),
+                _ => return None,
+            };
+            return Some((what, self.implementation.comment.clone()?));
+        }
+        if !s.optimization.is_null() {
+            let what = match (s.opt_question(), s.opt_offer(), s.pick_list()) {
+                (Some(question), ..) => about(&question.id),
+                (None, Some(_), _) => offered(&s.optimization["offer"]),
+                (None, None, Some(list)) => about(list),
+                _ => return None,
+            };
+            return Some((what, self.optimization.comment.clone()?));
+        }
+        let noted = s.run.status == "waiting_approval" && s.requires_note();
+        let (field, _) = self.planning.fields.first().filter(|_| noted)?;
+        Some((about("rework"), field.clone()))
+    }
+
+    /// What was just sent is no draft any more.
+    fn sent_drafts(&mut self, request: &Request, cx: &mut Context<Self>) {
+        let machine = self.host.machine_id().unwrap_or_default().to_owned();
+        if request.creates() {
+            if let Some(draft) = &self.draft {
+                drafts::forget(&machine, draft, |what| what == "goal", cx);
+            }
+            return;
+        }
+        let answered = request.method == "answers.submit";
+        let noted = !answered && request.params["note"].is_string()
+            || request.params["feedback"].is_string();
+        if let Some(run) = request.params["id"].as_str() {
+            let kind = match (answered, noted) {
+                (true, _) => "q:",
+                (false, true) => "note:",
+                _ => return,
+            };
+            drafts::forget(&machine, run, |what| what.starts_with(kind), cx);
         }
     }
 
@@ -715,6 +851,8 @@ impl WorkflowsView {
                         }
                         (view.skip, view.wait) = (0, 0);
                         view.accept_page(page);
+                        view.read_at = Some(cx.background_executor().now());
+                        view.notice(true, cx);
                         // Notes that came while reading cause one more.
                         view.follow(cx);
                     }
@@ -736,11 +874,19 @@ impl WorkflowsView {
             Some(session) => self.selected.is_none() && !session.resume,
             None => self.launcher_open || !self.page.as_ref().is_some_and(Page::active),
         };
+        // A new workflow needs no run, but one that is built from a plan.
+        let lists = match &self.session {
+            Some(session) => {
+                let plans = self.page.as_ref().is_some_and(|p| self.implementing(p));
+                self.selected.is_none() && (session.resume || plans)
+            }
+            None => true,
+        };
         Show {
             choice: self.choice.clone(),
             selected: self.selected.clone(),
             attach_default: self.session.is_none(),
-            lists: self.session.is_none() || self.selected.is_none(),
+            lists,
             starts: picked || launcher,
         }
     }
@@ -767,6 +913,8 @@ impl WorkflowsView {
     }
 
     fn missed_poll(&mut self, error: Error) {
+        // What is found on the way back was not seen to happen.
+        self.moment = None;
         // Keep the layout and local drafts, but lose both levels of consent.
         // Only an identical fresh ticket may resume the reveal.
         self.queue_preview(self.pending.clone().or_else(|| self.review.clone()));
@@ -923,6 +1071,7 @@ impl WorkflowsView {
         }
         match result {
             Ok(snapshot) => {
+                self.sent_drafts(&request, cx);
                 if request.creates()
                     && request.params["goal"] == self.goal.read(cx).value().to_string()
                 {
@@ -969,6 +1118,8 @@ impl WorkflowsView {
                         .unwrap_or_default();
                     page.detail = Some((snapshot, events));
                 }
+                self.read_at = Some(cx.background_executor().now());
+                self.notice(false, cx);
             }
             Err(error)
                 if request.method.starts_with("review.")
@@ -980,16 +1131,24 @@ impl WorkflowsView {
         }
     }
 
-    /// The `runs.continue` that follows the person's answers to an agent's
-    /// questions, or their confirmation of its topics: once, for the run still
-    /// shown, and only where its new state offers it.
+    /// The `runs.continue` that follows Start, the person's answers to an
+    /// agent's questions, or their confirmation of its topics: once, for the
+    /// run just made or still shown, and only where its new state offers it.
+    /// A run another run drives, or one that builds, offers none.
     fn continuation(&self, sent: &Request, answer: &Result<Snapshot, Error>) -> Option<Request> {
-        let answered = sent.method == "answers.submit"
-            || sent.method == "approvals.respond" && sent.params["decision"] == "confirmed";
-        let run = answer.as_ref().ok().filter(|_| answered)?;
-        let same = self.selected.as_deref() == Some(run.id.as_str())
-            && sent.params["id"] == run.id.as_str();
-        (same && run.actions().contains(&"runs.continue"))
+        let run = answer.as_ref().ok()?;
+        let shown = || {
+            self.selected.as_deref() == Some(run.id.as_str())
+                && sent.params["id"] == run.id.as_str()
+        };
+        let follows = match sent.method.as_str() {
+            // Answered, the view shows the run it made.
+            "runs.create" => true,
+            "answers.submit" => shown(),
+            "approvals.respond" => sent.params["decision"] == "confirmed" && shown(),
+            _ => false,
+        };
+        (follows && run.actions().contains(&"runs.continue"))
             .then(|| Request::new("runs.continue", json!({"id":run.id,"seq":run.seq})))
     }
 

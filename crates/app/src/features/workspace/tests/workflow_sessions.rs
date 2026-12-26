@@ -7,8 +7,12 @@ use serde_json::{Value, json};
 use super::render::tests::drawn_workspace;
 use super::view::tests::workspace_window;
 use super::{PaneId, PaneKind, SavedPane, Workspace};
+use crate::features::alerts::fired;
 use crate::features::workflows::WorkflowsView;
 use crate::platform::workflows::{Error, Failure, fake};
+use gentle_core::notifications::Alert;
+use gentle_core::remote_machines::Tone;
+use gentle_core::tab_attention::TabStatus;
 
 /// A service with one running run "a" of `root`, recording what it is asked.
 fn serve(root: &std::path::Path) -> Rc<RefCell<Vec<String>>> {
@@ -131,6 +135,7 @@ fn a_restored_workflow_session_keeps_its_run_and_closing_it_stops_nothing(cx: &m
             run: Some(run.into()),
             machine: None,
             repository: None,
+            draft: None,
         };
         let id = cx.update(|window, cx| {
             workspace.update(cx, |ws, cx| {
@@ -159,6 +164,7 @@ fn a_restored_workflow_session_keeps_its_run_and_closing_it_stops_nothing(cx: &m
                 run: Some("never".into()),
                 machine: None,
                 repository: None,
+                draft: None,
             };
             let id = ws.restore_pane_in_space(0, &pane, window, cx).unwrap();
             assert_eq!(ws.saved_pane(id, cx), Some(pane));
@@ -251,6 +257,7 @@ fn a_remote_session_is_restored_on_its_machine_and_never_here(cx: &mut TestAppCo
         run: Some("a".into()),
         machine: Some("ssh://me@zeno".into()),
         repository: Some("/srv/sirius".into()),
+        draft: None,
     };
     let restore = |cx: &mut VisualTestContext| {
         let id = cx.update(|window, cx| {
@@ -319,6 +326,7 @@ fn splitting_a_workflow_pane_stays_on_its_machine(cx: &mut TestAppContext) {
         run: Some("a".into()),
         machine: Some("ssh://me@zeno".into()),
         repository: Some("/srv/sirius".into()),
+        draft: None,
     };
     let beside = split(pane.clone(), &mut cx);
     assert_eq!(
@@ -338,4 +346,148 @@ fn splitting_a_workflow_pane_stays_on_its_machine(cx: &mut TestAppContext) {
         (beside.kind, beside.cwd, beside.machine, beside.run),
         (PaneKind::Workflow, root, None, None)
     );
+}
+
+/// A service whose one run "a" the test moves on.
+fn serve_moving(root: &std::path::Path) -> Rc<RefCell<(Value, bool)>> {
+    let template = json!({"entry":"gate","limits":{"maxAttemptsPerNode":3},"nodes":[
+        {"id":"gate","type":"approval","next":{"approved":"end"}},{"id":"end"}]});
+    let run = json!({"id":"a","seq":3,"attempts":{},"artifacts":{},"attempt":"x",
+        "run":{"goal":"Goal a","status":"running","node":"gate","template":template,
+            "repository":{"root":root,"head":"a","branch":"topic"}}});
+    // The run, and whether the service answers.
+    let shared = Rc::new(RefCell::new((run, true)));
+    let served = shared.clone();
+    fake::set(move |method, _| {
+        let (run, up) = &*served.borrow();
+        if !up {
+            return Err(Error::Offline);
+        }
+        Ok(match method {
+            "templates.catalog" => json!([{"slug":"draft","version":1,"builtin":false}]),
+            "templates.get" => template.clone(),
+            "runs.list" => json!([{"id":"a","goal":"Goal a","status":"running"}]),
+            "runs.get" => run.clone(),
+            "runs.events" => json!([]),
+            _ => return Err(Error::Invalid),
+        })
+    });
+    shared
+}
+
+fn moves(
+    service: &Rc<RefCell<(Value, bool)>>,
+    status: &str,
+    reason: Value,
+    cx: &mut VisualTestContext,
+) -> Vec<Alert> {
+    {
+        let run = &mut service.borrow_mut().0;
+        run["seq"] = json!(run["seq"].as_u64().unwrap() + 1);
+        run["run"]["status"] = json!(status);
+        run["reason"] = reason;
+        run["attempt"] = match status {
+            "running" => json!("x"),
+            _ => Value::Null,
+        };
+    }
+    settle(cx);
+    settle(cx);
+    fired::take()
+}
+
+#[gpui_kit::test]
+fn a_run_that_waits_stops_or_finishes_alerts_once_and_marks_its_tab(cx: &mut TestAppContext) {
+    let (workspace, mut cx, root) = open(cx);
+    let service = serve_moving(&root);
+    cx.update(|window, _| window.activate_window());
+    fired::take();
+    pick_from_plus(&workspace, "up enter", &mut cx);
+    let (pane, _, _) = last_pane(&workspace, &cx);
+    let row = cx.debug_bounds("run-a").expect("no run to resume").center();
+    cx.simulate_click(row, Modifiers::none());
+    settle(&mut cx);
+    // The person looks at it: nothing is told.
+    assert_eq!(
+        moves(&service, "waiting_approval", Value::Null, &mut cx),
+        []
+    );
+    assert_eq!(moves(&service, "running", Value::Null, &mut cx), []);
+    // Another tab is shown from here on.
+    pick_from_plus(&workspace, "down down down down enter", &mut cx);
+    let status = |cx: &VisualTestContext| workspace.read_with(cx, |ws, _| ws.pane_status(pane));
+    let stopped =
+        |cx: &VisualTestContext| workspace.read_with(cx, |ws, cx| ws.pane_failed(pane, cx));
+    assert_eq!(
+        moves(&service, "waiting_approval", Value::Null, &mut cx),
+        [Alert::NeedsYou]
+    );
+    assert_eq!(status(&cx), Some(TabStatus::NeedsYou));
+    assert_eq!(
+        moves(&service, "paused", json!("Time ran out"), &mut cx),
+        [Alert::NeedsYou]
+    );
+    assert!(stopped(&cx));
+    assert_eq!(moves(&service, "running", Value::Null, &mut cx), []);
+    // Found on the way back from a lost service: not told.
+    service.borrow_mut().1 = false;
+    settle(&mut cx);
+    service.borrow_mut().1 = true;
+    assert_eq!(
+        moves(&service, "waiting_approval", Value::Null, &mut cx),
+        []
+    );
+    assert_eq!(moves(&service, "running", Value::Null, &mut cx), []);
+    assert_eq!(
+        moves(&service, "completed", Value::Null, &mut cx),
+        [Alert::TurnEnded]
+    );
+    assert_eq!(status(&cx), Some(TabStatus::DoneUnseen));
+}
+
+#[gpui_kit::test]
+fn another_machines_waiting_run_marks_its_row_not_this_workspace(cx: &mut TestAppContext) {
+    let (workspace, mut cx, root) = open(cx);
+    let template = json!({"entry":"gate","limits":{"maxAttemptsPerNode":3},"nodes":[
+        {"id":"gate","type":"approval","next":{"approved":"end"}},{"id":"end"}]});
+    let run = json!({"id":"a","seq":3,"attempts":{},"artifacts":{},
+        "run":{"goal":"Goal a","status":"waiting_approval","node":"gate","template":template,
+            "repository":{"root":"/srv/app","head":"a","branch":"topic"}}});
+    fake::set_at("me@zeno", move |method, _| {
+        Ok(match method {
+            "templates.catalog" => json!([{"slug":"draft","version":1,"builtin":false}]),
+            "templates.get" => template.clone(),
+            "runs.list" => json!([{"id":"a","goal":"Goal a","status":"waiting_approval"}]),
+            "runs.get" => run.clone(),
+            "runs.events" => json!([]),
+            _ => return Err(Error::Invalid),
+        })
+    });
+    let pane = SavedPane {
+        kind: PaneKind::Workflow,
+        cwd: root.clone(),
+        path: None,
+        session: None,
+        title: None,
+        served: None,
+        run: Some("a".into()),
+        machine: Some("ssh://me@zeno".into()),
+        repository: Some("/srv/app".into()),
+        draft: None,
+    };
+    let id = cx.update(|window, cx| {
+        workspace.update(cx, |ws, cx| {
+            let id = ws.restore_pane_in_space(0, &pane, window, cx).unwrap();
+            ws.push_pane_tab(id, window, cx);
+            id
+        })
+    });
+    settle(&mut cx);
+    settle(&mut cx);
+    // The window's next title poll.
+    cx.update(|_, cx| workspace.update(cx, |ws, cx| ws.refresh_titles(cx)));
+    workspace.read_with(&cx, |ws, _| {
+        assert_eq!(ws.workflow_tone(id), Some(Tone::Waiting));
+        assert_eq!(ws.space_activity(&ws.spaces[0]).needs_you, 0);
+    });
 }

@@ -8,14 +8,24 @@ use std::{cell::RefCell, rc::Rc, time::Duration};
 
 #[path = "depth_tests.rs"]
 mod depth;
+#[path = "goal_tests.rs"]
+mod goal;
 #[path = "continue_tests.rs"]
 mod goes_on;
+#[path = "drafts_tests.rs"]
+mod kept;
 #[path = "live_tests.rs"]
 mod live;
+#[path = "answers_tests.rs"]
+mod missing;
 #[path = "reading_tests.rs"]
 mod reading;
 #[path = "side_tests.rs"]
 mod side;
+#[path = "start_tests.rs"]
+mod start;
+#[path = "time_tests.rs"]
+mod timed;
 
 const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
 

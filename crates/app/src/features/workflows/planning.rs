@@ -1,3 +1,4 @@
+use super::drafts;
 use super::session::{Choice, choice_card, choose_all, frame, tick};
 use super::view::fill;
 use super::*;
@@ -6,13 +7,7 @@ use gentle_core::workflows::options::asked;
 use gentle_core::workflows::{complete, field, list, literal, valid_topics};
 use gpui_kit::component::{Selectable as _, h_flex, input::Textarea, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
-use std::collections::{BTreeMap, BTreeSet};
-
-// The workspace drops the overlay on close. Keep only pending answer text in memory,
-// never window-bound input entities. A new question batch has a new history length.
-#[derive(Default)]
-struct Answers(BTreeMap<(String, usize, usize, String), String>);
-impl Global for Answers {}
+use std::collections::BTreeSet;
 
 #[derive(Default)]
 pub(super) struct Planning {
@@ -46,6 +41,7 @@ impl Planning {
     pub fn prepare(
         &mut self,
         s: &Snapshot,
+        machine: &str,
         keeps: bool,
         window: &mut Window,
         cx: &mut Context<WorkflowsView>,
@@ -59,9 +55,12 @@ impl Planning {
             *self = Self::default();
         }
         self.key = key;
-        cx.default_global::<Answers>()
-            .0
-            .retain(|(id, n, _, _), _| id != &s.id || *n >= s.history.len());
+        // A question that is gone takes its draft along.
+        let asked = |what: &str| {
+            what.strip_prefix("q:")
+                .is_some_and(|q| !s.questions.iter().any(|asked| asked == q))
+        };
+        drafts::forget(machine, &s.id, asked, cx);
         let proposed = (kind == "items" && keeps).then(|| {
             let name = s.current().and_then(|n| n.input.as_ref());
             let items = name.map_or(&[][..], |name| list(&s.structured[name]["items"]));
@@ -78,19 +77,14 @@ impl Planning {
         if s.run.status != "waiting_approval" {
             return;
         }
-        for (i, q) in s.questions.iter().enumerate() {
-            let k = (s.id.clone(), s.history.len(), i, q.clone());
-            let value = cx
-                .global::<Answers>()
-                .0
-                .get(&k)
-                .cloned()
-                .unwrap_or_default();
+        for q in &s.questions {
+            let key = [machine.to_owned(), s.id.clone(), format!("q:{q}")];
+            let value = drafts::get(&key, cx).unwrap_or_default();
             let answer = input(value, window, cx);
             cx.subscribe(&answer, move |_, state, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
-                    let value = state.read(cx).value().to_string();
-                    cx.global_mut::<Answers>().0.insert(k.clone(), value);
+                    let value = state.read(cx).value();
+                    drafts::set(key.clone(), &value, cx);
                 }
             })
             .detach();
@@ -248,6 +242,9 @@ impl Planning {
                     view.offered(i, q, state, cx)
                         .map(IntoElement::into_any_element)
                         .or_else(|| view.prose("question", i, q, cx))
+                });
+                let entry = entry.when(view.seek == Some(state.entity_id()), |entry| {
+                    entry.relative().child(view.sought(cx))
                 });
                 card = match rendered {
                     Some(question) => card.child(question),

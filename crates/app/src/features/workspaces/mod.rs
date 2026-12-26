@@ -53,6 +53,10 @@ pub struct SavedPane {
     /// The repository on that machine, as it spells it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repository: Option<String>,
+    /// What a workflow form's unsent goal is kept under (the workflows'
+    /// drafts), so that it comes back with the pane.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub draft: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

@@ -384,6 +384,7 @@ impl Workspace {
             run,
             machine: workflow.and_then(|view| view.machine().map(str::to_owned)),
             repository: workflow.and_then(|view| view.repository()),
+            draft: workflow.and_then(|view| view.draft().map(str::to_owned)),
         })
     }
 
@@ -569,6 +570,7 @@ mod tests {
             run: None,
             machine: None,
             repository: None,
+            draft: None,
         }
     }
 

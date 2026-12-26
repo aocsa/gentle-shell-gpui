@@ -621,6 +621,7 @@ mod tests {
                     run: None,
                     machine: None,
                     repository: None,
+                    draft: None,
                 }),
                 pinned: false,
                 focused: 0,

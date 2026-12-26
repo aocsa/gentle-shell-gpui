@@ -19,6 +19,7 @@ fn sample() -> SavedState {
         run: None,
         machine: None,
         repository: None,
+        draft: None,
     };
     let terminal = SavedPane {
         kind: PaneKind::Terminal,
@@ -30,6 +31,7 @@ fn sample() -> SavedState {
         run: None,
         machine: None,
         repository: None,
+        draft: None,
     };
     let file = SavedPane {
         kind: PaneKind::File,
@@ -41,6 +43,7 @@ fn sample() -> SavedState {
         run: None,
         machine: None,
         repository: None,
+        draft: None,
     };
     SavedState {
         version: VERSION,

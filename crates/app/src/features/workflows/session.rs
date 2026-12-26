@@ -51,6 +51,13 @@ impl Places {
     /// Keep the runs this session may resume. A run that cannot be read now
     /// is not offered, and is asked again at the next poll.
     pub(super) fn sort(mut self, target: &Service, runs: &mut Vec<Summary>) -> Self {
+        // The list may name each folder itself.
+        for run in runs.iter() {
+            if let Some(root) = &run.root {
+                let place = self.place(root);
+                self.known.insert(run.id.clone(), place);
+            }
+        }
         let unknown: Vec<_> = runs
             .iter()
             .map(|run| &run.id)
@@ -67,8 +74,7 @@ impl Places {
             {
                 let place = match snapshot["run"]["repository"]["root"].as_str() {
                     None => Place::Unknown,
-                    Some(root) if self.same(root, &self.root) => Place::Here,
-                    Some(root) => Place::Elsewhere(literal(root)),
+                    Some(root) => self.place(root),
                 };
                 self.known.insert(id, place);
             }
@@ -79,6 +85,14 @@ impl Places {
                 .is_some_and(|place| self.remote || !matches!(place, Place::Elsewhere(_)))
         });
         self
+    }
+
+    /// Where a run of the folder `root` is, from here.
+    fn place(&self, root: &str) -> Place {
+        match self.same(root, &self.root) {
+            true => Place::Here,
+            false => Place::Elsewhere(literal(root)),
+        }
     }
 
     fn same(&self, a: &str, b: &str) -> bool {
@@ -179,6 +193,16 @@ impl WorkflowsView {
     ) -> Self {
         let remote = host.remote();
         let mut view = Self::on(host, root.clone(), window, cx);
+        // A new form is told apart from every other, so that none starts
+        // with another's goal.
+        if run.is_none() {
+            view.draft = Some(
+                Request::new("runs.create", json!({})).params["key"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned(),
+            );
+        }
         view.selected = run;
         view.session = Some(Session {
             places: Places {

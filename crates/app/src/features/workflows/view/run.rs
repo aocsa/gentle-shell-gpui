@@ -46,7 +46,13 @@ impl WorkflowsView {
                 ("○", "workflows.pending", ui::faint())
             };
             let label = literal(&node.name());
-            let said = format!("{label} · {}", text(cx, key));
+            let mut said = format!("{label} · {}", text(cx, key));
+            if let Some((time, live)) = self.time_said(s, &node.id, cx) {
+                said = format!("{said} · {time}");
+                if live {
+                    row = row.child(ui::each_second());
+                }
+            }
             lines.push(said.clone());
             let said = copy::text(format!("progress-{i}"), said).all(Some(all.clone()));
             row = row.child(
@@ -263,6 +269,10 @@ impl WorkflowsView {
                         .child(copy::text(format!("failures-{group}"), warning)),
                 );
             }
+        }
+        // A run that drives itself has no steps of its own to say it at.
+        if drives_itself(s) {
+            now = now.children(self.step_time(s, &s.run.node, cx));
         }
         now = self.activity_card(now, s, cx);
         if s.reviewing() {

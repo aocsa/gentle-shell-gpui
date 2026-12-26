@@ -10,11 +10,13 @@ use gentle_core::transcript::NoticeLevel;
 use gentle_core::workflows::literal;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{SelectableText, StyledExt as _, TextSelection};
-use gpui_kit::component::Icon;
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
+use gpui_kit::component::{ActiveTheme as _, Icon};
 use gpui_kit::{
-    App, ClipboardItem, Context, Div, ElementId, Hsla, InteractiveElement as _, IntoElement,
-    ParentElement, RenderOnce, SharedString, StyleRefinement, Styled, Window, div,
+    AnyElement, App, AvailableSpace, Bounds, ClipboardItem, Context, Div, Element, ElementId,
+    FontWeight, GlobalElementId, Hsla, InspectorElementId, InteractiveElement as _, IntoElement,
+    LayoutId, ParentElement, Pixels, RenderOnce, SharedString, Style, StyleRefinement, Styled,
+    TruncateFrom, Window, div, phi, point, px, size,
 };
 
 use crate::shared::{button::ActionButton, language, ui};
@@ -52,26 +54,39 @@ pub fn items(
     let selected = TextSelection::selected_text(window, cx);
     let selected = selected.trim().to_owned();
     let own = own.clone();
-    let menu = menu.item(
-        PopupMenuItem::new(language::text(cx, "session.view.copy")).on_click(move |_, _, cx| {
-            let text = match selected.is_empty() {
-                true => own(cx),
-                false => selected.clone().into(),
-            };
-            write(&text, cx);
-        }),
-    );
+    let copy = entry(language::text(cx, "session.view.copy"));
+    let menu = menu.item(copy.on_click(move |_, _, cx| {
+        let text = match selected.is_empty() {
+            true => own(cx),
+            false => selected.clone().into(),
+        };
+        write(&text, cx);
+    }));
     let Some(all) = all.cloned() else {
         return menu;
     };
-    menu.item(
-        PopupMenuItem::new(language::text(cx, "session.view.copy_all")).on_click(
-            move |_, _, cx| {
-                let text = all(cx);
-                write(&text, cx);
-            },
-        ),
-    )
+    let copy = entry(language::text(cx, "session.view.copy_all"));
+    menu.item(copy.on_click(move |_, _, cx| {
+        let text = all(cx);
+        write(&text, cx);
+    }))
+}
+
+/// A menu entry that looks the same wherever its menu opens: the menu is drawn
+/// inside what it was opened on, and would take its weight and font.
+fn entry(label: String) -> PopupMenuItem {
+    let label = SharedString::from(label);
+    let said = label.clone();
+    PopupMenuItem::element(move |_, cx| {
+        div()
+            .font_family(cx.theme().font_family.clone())
+            .font_weight(FontWeight::NORMAL)
+            .not_italic()
+            .text_sm()
+            .line_height(phi())
+            .child(said.clone())
+    })
+    .accessibility_label(label)
 }
 
 /// A text as it is, never read as Markdown or a link, its control and bidi
@@ -149,12 +164,143 @@ impl RenderOnce for Text {
         let element = div().id(self.id).max_w_full().refine_style(&self.style);
         let element = match self.pressed {
             true => element.child(self.shown.clone()),
+            false if window.text_style().text_overflow.is_some() => element.child(Cut {
+                text: self.shown.clone(),
+                order: place(window, cx),
+            }),
             false => {
                 let words = SelectableText::new("text", self.shown.clone());
                 element.child(words.document_order(place(window, cx)))
             }
         };
         menu(element, of(self.shown), own, self.all)
+    }
+}
+
+/// A line that what is around it cuts with an ellipsis. The kit maps a
+/// selection onto the text it was given, which a line cut by the layout is not:
+/// here the part that fits is the selectable text, and the ellipsis is drawn
+/// after it.
+struct Cut {
+    text: SharedString,
+    order: u64,
+}
+
+impl Cut {
+    fn line(&self) -> SharedString {
+        self.text
+            .lines()
+            .next()
+            .unwrap_or_default()
+            .to_owned()
+            .into()
+    }
+}
+
+/// The width of `line` in the text style around it.
+fn width(line: &SharedString, window: &mut Window) -> Pixels {
+    let style = window.text_style();
+    let size = style.font_size.to_pixels(window.rem_size());
+    let runs = [style.to_run(line.len())];
+    let shaped = window
+        .text_system()
+        .shape_line(line.clone(), size, &runs, None);
+    shaped.width
+}
+
+impl Element for Cut {
+    type RequestLayoutState = ();
+    type PrepaintState = Vec<AnyElement>;
+
+    fn id(&self) -> Option<ElementId> {
+        Some("cut".into())
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        _: &mut App,
+    ) -> (LayoutId, ()) {
+        let line = self.line();
+        let natural = width(&line, window);
+        let height = window.line_height();
+        let mut style = Style::default();
+        style.min_size.width = px(0.).into();
+        let id = window.request_measured_layout(style, move |known, available, _, _| {
+            let wide = known.width.unwrap_or(match available.width {
+                AvailableSpace::Definite(room) => natural.min(room),
+                AvailableSpace::MinContent => px(0.),
+                AvailableSpace::MaxContent => natural,
+            });
+            size(wide, height)
+        });
+        (id, ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Vec<AnyElement> {
+        let line = self.line();
+        let cut = width(&line, window) > bounds.size.width || line.len() < self.text.len();
+        let shown = match cut {
+            false => line,
+            true => {
+                let style = window.text_style();
+                let size = style.font_size.to_pixels(window.rem_size());
+                let runs = [style.to_run(line.len())];
+                let mut wrapper = cx.text_system().line_wrapper(style.font(), size);
+                let room = bounds.size.width;
+                let (fits, _) =
+                    wrapper.truncate_line(line, room, "\u{2026}", &runs, TruncateFrom::End);
+                fits.trim_end_matches('\u{2026}').to_owned().into()
+            }
+        };
+        let room = |width| {
+            size(
+                AvailableSpace::Definite(width),
+                AvailableSpace::Definite(bounds.size.height),
+            )
+        };
+        let dots = cut.then(|| width(&shown, window));
+        let words = SelectableText::new("text", shown).document_order(self.order);
+        let mut words = words.into_any_element();
+        words.prepaint_as_root(bounds.origin, room(bounds.size.width), window, cx);
+        let mut drawn = vec![words];
+        if let Some(after) = dots {
+            let mut dots = SharedString::from("\u{2026}").into_any_element();
+            let at = bounds.origin + point(after, px(0.));
+            let space = size(AvailableSpace::MaxContent, AvailableSpace::MaxContent);
+            dots.prepaint_as_root(at, space, window, cx);
+            drawn.push(dots);
+        }
+        drawn
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        drawn: &mut Vec<AnyElement>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        for element in drawn {
+            element.paint(window, cx);
+        }
     }
 }
 

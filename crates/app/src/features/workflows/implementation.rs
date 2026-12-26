@@ -574,7 +574,8 @@ impl WorkflowsView {
             .debug_selector(|| "workflow-implementation".into())
             .selected(self.implementation.chosen)
             .label(text(cx, "workflows.implName"))
-            .on_click(cx.listener(|view, _, _, cx| {
+            .on_click(cx.listener(|view, _, window, cx| {
+                view.goal.focus_handle(cx).focus(window, cx);
                 view.implementation.chosen = true;
                 view.optimization.chosen = false;
                 cx.notify();

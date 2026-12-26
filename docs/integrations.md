@@ -769,7 +769,8 @@ step requests one potentially billable model turn for text drafts, not repositor
 edits. Review the artifact before deciding. Closing the overlay or app stops
 polling, not the service or its runs.
 
-Sending the answers to an agent's questions, or confirming its topics, goes on
+Starting a run whose first step is an agent's, sending the answers to an agent's
+questions, or confirming its topics, goes on
 by itself: where the run that comes back offers **Continue until it needs me**,
 the app sends one `runs.continue` with its `seq` and a new key to the same
 service, and the line above the buttons says so before the press. Nothing else
@@ -778,6 +779,16 @@ a reconnect; and nothing follows an answer that failed or may not have arrived,
 a run no longer shown, or one that offers no Continue. A refused or lost
 continue shows as any failed action and is not tried again. This holds for the
 Workflows screen and for workflow sessions, which send the same way.
+
+A workflow tab alerts (the app's sound and notification) when a poll finds its
+run newly waiting, stopped or finished, unless the person is looking at it.
+Known limit: a restored tab nobody has shown yet stays silent and its sidebar
+row claims no state, so that no connection is opened to a machine nobody asked
+for.
+
+What is written and not sent (answers, notes, a new form's goal) is kept in
+`workflow-drafts.json` in the app's folder, readable by its user only, at most
+200 entries and 256 KiB.
 
 For **Push & open PR**, select the repository's absolute worktree root and
 check the base branch and draft setting. Start pins committed changes; check

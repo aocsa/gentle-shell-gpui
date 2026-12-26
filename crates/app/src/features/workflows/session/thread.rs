@@ -732,12 +732,15 @@ impl WorkflowsView {
             "workflows.session.output",
             "workflows.session.outputs",
         ));
+        let time = self.time_said(s, &step.node.id, cx);
+        let said = count.iter().cloned().chain(time.map(|(time, _)| time));
+        let said: Vec<_> = said.collect();
         let line = Line {
             marked: true,
             name: name.clone(),
-            end: (!count.is_empty()).then(|| {
+            end: (!said.is_empty()).then(|| {
                 let fold = format!("step-{}", step.node.id);
-                said_at_end(&fold, count.join(" · "))
+                said_at_end(&fold, said.join(" · "))
             }),
             open: None,
         };
@@ -949,12 +952,14 @@ impl WorkflowsView {
         let heading = self
             .step_heading(s, cx)
             .or_else(|| layout.last.map(|node| literal(&node.name())));
+        let at = s.run.node.clone();
         let step = heading.clone().map(|name| {
             div()
                 .debug_selector(|| "session-step-heading".into())
                 .text_base()
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(copy::text("step-heading", name))
+                .children(self.step_time(s, &at, cx))
         });
         // Only what has something in it takes room: an empty block would
         // leave a gap above the step.

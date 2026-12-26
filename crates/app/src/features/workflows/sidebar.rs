@@ -183,7 +183,15 @@ impl WorkflowsView {
             written: None,
             text: match step.label {
                 Label::Key(key) => text(cx, key),
-                Label::Name(name) => name,
+                // With the time it worked, where the run says it.
+                Label::Name(name) => {
+                    let mut nodes = s.run.template.phases();
+                    let node = nodes.find(|node| literal(&node.name()) == name);
+                    match node.and_then(|node| self.time_said(s, &node.id, cx)) {
+                        Some((time, _)) => format!("{name} · {time}"),
+                        None => name,
+                    }
+                }
             },
             mark: Some(step.mark),
             target: None,

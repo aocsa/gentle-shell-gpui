@@ -32,6 +32,7 @@ mod review_tests;
 pub mod sidebar;
 #[cfg(test)]
 mod sidebar_tests;
+mod times;
 pub use planning::*;
 use serde::Deserialize;
 use serde_json::Value;
@@ -91,6 +92,14 @@ pub struct Summary {
     /// The optimization run this run builds a change for.
     #[serde(default, rename = "parentRunId", deserialize_with = "optional_text")]
     pub parent_run_id: Option<String>,
+    /// The folder of its repository; older services do not send it.
+    #[serde(default, deserialize_with = "optional_text")]
+    pub root: Option<String>,
+}
+
+/// The service names the folder each run works in.
+pub fn names_roots(runs: &[Summary]) -> bool {
+    runs.iter().any(|run| run.root.is_some())
 }
 
 /// The service names the parents of change runs.
@@ -345,6 +354,12 @@ pub struct Snapshot {
     /// Public state of a benchmark optimization run, read field by field.
     #[serde(default)]
     pub optimization: Value,
+    /// The service's clock, and when each step worked, both sent by
+    /// `runs.get` alone. The clock moves at every read: it is no change.
+    #[serde(default)]
+    pub now: Value,
+    #[serde(default)]
+    pub times: Value,
     /// What the run waits for, and remote folders its checks left behind.
     /// Sent by `runs.get` alone, and changing without a new `seq`.
     #[serde(default)]

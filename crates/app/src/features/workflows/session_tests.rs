@@ -8,6 +8,8 @@ use std::{cell::RefCell, rc::Rc, time::Duration};
 
 struct Service {
     runs: Vec<Value>,
+    /// The engine names each run's folder in its list.
+    roots: bool,
     calls: Vec<String>,
     created: Vec<Value>,
     decided: Vec<Value>,
@@ -32,6 +34,7 @@ fn run(id: &str, root: Option<&str>) -> Value {
 fn serve(runs: Vec<Value>) -> Rc<RefCell<Service>> {
     let service = Rc::new(RefCell::new(Service {
         runs,
+        roots: false,
         calls: vec![],
         created: vec![],
         decided: vec![],
@@ -43,8 +46,14 @@ fn serve(runs: Vec<Value>) -> Rc<RefCell<Service>> {
         Ok(match method {
             "templates.catalog" => json!([{"slug":"draft","version":1,"builtin":false}]),
             "templates.get" => template(),
-            "runs.list" => json!(s.runs.iter().map(|r| json!({"id":r["id"],"goal":r["run"]["goal"],
-                "status":r["run"]["status"]})).collect::<Vec<_>>()),
+            "runs.list" => json!(s.runs.iter().map(|r| {
+                let mut row = json!({"id":r["id"],"goal":r["run"]["goal"],
+                    "status":r["run"]["status"]});
+                if s.roots && let Some(root) = r["run"]["repository"]["root"].as_str() {
+                    row["root"] = json!(root);
+                }
+                row
+            }).collect::<Vec<_>>()),
             "runs.get" => s
                 .runs
                 .iter()
@@ -476,5 +485,33 @@ fn new_and_resume_are_chosen_from_the_keyboard(cx: &mut TestAppContext) {
     settle(cx);
     assert_eq!(title(cx), new);
     assert_eq!(bound(&view, cx), None);
+    only_reads(&service);
+}
+
+#[gpui_kit::test]
+fn a_new_workflow_asks_for_no_run(cx: &mut TestAppContext) {
+    let service = serve(vec![run("a", Some("/code/sirius"))]);
+    let (_, cx) = open(cx, "/code/sirius", None, false);
+    assert!(cx.debug_bounds("start-disabled").is_some());
+    let calls = &service.borrow().calls;
+    for method in ["runs.list", "runs.get"] {
+        assert!(!calls.iter().any(|m| m == method), "{method}: {calls:?}");
+    }
+}
+
+#[gpui_kit::test]
+fn an_engine_that_names_folders_is_asked_for_no_run(cx: &mut TestAppContext) {
+    let dir = crate::TestDir::new();
+    let other = crate::TestDir::new();
+    let root = dir.0.to_str().unwrap().to_owned();
+    let service = serve(vec![
+        run("a", Some(&root)),
+        run("b", Some(other.0.to_str().unwrap())),
+    ]);
+    service.borrow_mut().roots = true;
+    let (_, cx) = open(cx, &root, None, true);
+    assert!(cx.debug_bounds("run-a").is_some());
+    assert!(cx.debug_bounds("run-b").is_none());
+    assert!(!service.borrow().calls.iter().any(|m| m == "runs.get"));
     only_reads(&service);
 }

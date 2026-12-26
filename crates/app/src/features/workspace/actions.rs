@@ -1216,6 +1216,7 @@ mod tests {
             run: None,
             machine: None,
             repository: None,
+            draft: None,
         };
         let space = Space::new("A".into(), std::env::temp_dir());
         let (workspace, mut cx) = drawn_workspaces(cx, vec![space], 0, 1000., 1.);

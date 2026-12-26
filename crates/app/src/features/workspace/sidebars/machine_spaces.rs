@@ -965,11 +965,16 @@ impl Workspace {
         let tip: SharedString = format!("{} · {}", space.name, space.root).into();
         let fold_label =
             language::text(cx, "workspace.machines.toggle_sessions").replace("{}", &space.name);
+        let flows = inside.workflows.iter().filter_map(|tab| match tab.slot {
+            WorkflowSlot::Open(pane) => self.workflow_tone(pane),
+            WorkflowSlot::Restored { .. } => None,
+        });
         let tone = machines::folder_tone(
             inside
                 .sessions
                 .iter()
-                .filter_map(|session| session.status.as_ref().map(|status| status.tone)),
+                .filter_map(|session| session.status.as_ref().map(|status| status.tone))
+                .chain(flows),
         );
         // Folded, its sessions' most urgent state stays visible on the row.
         let tone = tone.filter(|_| !open);
@@ -3960,6 +3965,7 @@ mod tests {
             run: Some("a".into()),
             machine: Some(saved.fingerprint.clone()),
             repository: Some(chosen.to_str().unwrap().into()),
+            draft: None,
         };
         let followed = |folder: Option<crate::features::git::Folder>| {
             let folder = folder.expect("no folder of the machine");
@@ -4102,6 +4108,7 @@ mod tests {
             run: None,
             machine: Some("ssh://me@gone".into()),
             repository: Some("/srv/app".into()),
+            draft: None,
         };
         cx.update(|window, cx| {
             workspace.update(cx, |ws, cx| {
@@ -4289,6 +4296,7 @@ mod tests {
             run: run.map(str::to_owned),
             machine: Some(machine.to_owned()),
             repository: Some(repository.to_owned()),
+            draft: None,
         }
     }
 

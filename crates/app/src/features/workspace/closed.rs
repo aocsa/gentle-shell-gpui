@@ -443,6 +443,7 @@ mod tests {
                 run: None,
                 machine: None,
                 repository: None,
+                draft: None,
             }),
             pinned: false,
             focused: 0,
@@ -626,6 +627,8 @@ mod tests {
             title: "Pane".into(),
             running: false,
             needs_you: false,
+            stopped: false,
+            elsewhere: false,
             done_unseen: false,
             seen_run: 0,
             todo: None,
@@ -688,6 +691,7 @@ mod tests {
                 run: None,
                 machine: None,
                 repository: None,
+                draft: None,
             };
             ws.closed.push(Closed {
                 space: 0,
@@ -816,6 +820,7 @@ mod tests {
             run: None,
             machine: None,
             repository: None,
+            draft: None,
         }
     }
 

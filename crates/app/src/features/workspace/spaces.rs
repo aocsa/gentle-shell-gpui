@@ -1149,6 +1149,7 @@ mod tests {
             run: None,
             machine: None,
             repository: None,
+            draft: None,
         };
         let tab = |id, layout: PaneTree<SavedPane>, focused| Tab {
             id,

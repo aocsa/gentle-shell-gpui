@@ -225,7 +225,9 @@ impl WorkflowsView {
                 .debug_selector(move || format!("template-{slug}"))
                 .selected(picked)
                 .label(format!("{} · #{}", literal(&item.slug), item.version))
-                .on_click(cx.listener(move |view, _, _, cx| {
+                .on_click(cx.listener(move |view, _, window, cx| {
+                    // What is typed stays; the cursor goes to it.
+                    view.goal.focus_handle(cx).focus(window, cx);
                     view.implementation.chosen = false;
                     view.optimization.chosen = false;
                     view.choice = Some(revision.clone());
@@ -313,6 +315,13 @@ impl WorkflowsView {
             || self.failure.is_some()
             || self.choice.as_ref() != Some(&page.revision)
             || self.goal.read(cx).value().to_string().trim().is_empty();
+        // Where the first step is an agent's, Start goes on by itself.
+        let starts = !pull
+            && !local
+            && page.template.nodes.iter().any(|node| {
+                node.id == page.template.entry
+                    && matches!(node.r#type.as_str(), "agent" | "fanout" | "items")
+            });
         let text_only = !local
             && !pull
             && page.template.repository != "read"
@@ -408,6 +417,9 @@ impl WorkflowsView {
                         .flex_1()
                         .min_w_0()
                         .when(local, |note| note.debug_selector(|| "local-note".into()))
+                        .when(starts, |note| {
+                            note.debug_selector(|| "launch-note-starts".into())
+                        })
                         .child(copy::text(
                             "launcher-note",
                             text(
@@ -417,11 +429,20 @@ impl WorkflowsView {
                                 } else if pull {
                                     "workflows.noTurn"
                                 } else if page.template.repository == "read" {
-                                    "workflows.readOnly"
+                                    match starts {
+                                        true => "workflows.readOnlyStarts",
+                                        false => "workflows.readOnly",
+                                    }
                                 } else if page.template.needs_repository() {
-                                    "workflows.pin"
+                                    match starts {
+                                        true => "workflows.pinStarts",
+                                        false => "workflows.pin",
+                                    }
                                 } else {
-                                    "workflows.draft"
+                                    match starts {
+                                        true => "workflows.draftStarts",
+                                        false => "workflows.draft",
+                                    }
                                 },
                             ),
                         )),
@@ -502,7 +523,9 @@ impl WorkflowsView {
             "rework" => "workflows.rework",
             _ => return None,
         };
-        let disabled = shown.params.is_none()
+        // With answers missing, Send is pressed to find the first of them.
+        let missing = action == "answers.submit" && shown.params.is_none();
+        let disabled = shown.params.is_none() && !missing
             || self.sending
             || self.failure.is_some()
             || self.poll_error.is_some();
@@ -586,6 +609,14 @@ impl WorkflowsView {
             cx.notify();
         } else if let Some(params) = &shown.params {
             self.send(Some(Request::new(action, params.clone())), window, cx);
+        } else if action == "answers.submit" {
+            let mut fields = self.planning.fields.iter();
+            let empty = fields.find(|(f, _)| f.read(cx).value().trim().is_empty());
+            if let Some(field) = empty.map(|(field, _)| field.clone()) {
+                field.focus_handle(cx).focus(window, cx);
+                self.seek = Some(field.entity_id());
+                cx.notify();
+            }
         }
     }
 
@@ -606,6 +637,18 @@ impl WorkflowsView {
     }
 
     /// What the gate's answer starts, where the run goes on by itself after it.
+    /// While answers are missing, how many are there.
+    pub(super) fn answers_counted(&self, s: &Snapshot, cx: &App) -> Option<String> {
+        if !s.actions().contains(&"answers.submit") {
+            return None;
+        }
+        let fields = self.planning.fields.iter();
+        let written = fields.filter(|(f, _)| !f.read(cx).value().trim().is_empty());
+        let (n, m) = (written.count(), s.questions.len());
+        let counts = [("{n}", n.to_string()), ("{m}", m.to_string())];
+        (n < m).then(|| fill(cx, "workflows.answered", &counts))
+    }
+
     pub(super) fn goes_on(&self, s: &Snapshot, cx: &App) -> Option<String> {
         let offered = s.actions();
         let on = |next: &String| s.run.template.phases().any(|node| node.id == *next);
@@ -743,6 +786,27 @@ impl WorkflowsView {
         .inset_0()
     }
 
+    /// Scrolls the body to what it is laid over, once.
+    pub(super) fn sought(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let scroll = self.body_scroll.clone();
+        let weak = cx.entity().downgrade();
+        canvas(
+            move |bounds, window, cx| {
+                let viewport = scroll.bounds();
+                if bounds.top() < viewport.top() || bounds.bottom() > viewport.bottom() {
+                    let mut offset = scroll.offset();
+                    offset.y += viewport.top() - bounds.top() + window.rem_size() * 2.;
+                    scroll.set_offset(offset);
+                    window.on_next_frame(|window, _| window.refresh());
+                }
+                _ = weak.update(cx, |view, _| view.seek = None);
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .inset_0()
+    }
+
     pub(super) fn footer(&self, s: &Snapshot, cx: &Context<Self>) -> Div {
         let mut bar = v_flex()
             .flex_none()
@@ -790,6 +854,11 @@ impl WorkflowsView {
         cx: &Context<Self>,
     ) -> (Vec<AnyElement>, Vec<Div>) {
         let (mut said, mut rows) = (vec![], vec![]);
+        if let Some(counted) = self.answers_counted(s, cx) {
+            let words = copy::text("answered", counted);
+            let line = div().debug_selector(|| "answered-count".into());
+            said.push(line.child(words).into_any_element());
+        }
         if !s.implementation.is_null() && !s.builds_change() {
             rows.extend(self.implementation_bar(s, note, &mut said, cx));
         }
@@ -976,7 +1045,8 @@ impl WorkflowsView {
                                 || snapshot.local())));
         self.pr.prepare(snapshot, window, cx);
         let keeps = self.session.is_some();
-        self.planning.prepare(snapshot, keeps, window, cx);
+        let machine = self.host.machine_id().unwrap_or_default().to_owned();
+        self.planning.prepare(snapshot, &machine, keeps, window, cx);
         self.implementation.prepare(snapshot, window, cx);
         self.optimization.prepare(snapshot, window, cx);
         let drafts = if snapshot.reviewing() {
@@ -997,6 +1067,12 @@ impl WorkflowsView {
                         .default_value(body.clone())
                 })
             });
+        }
+        if let Some((snapshot, events)) = self.page.as_mut().and_then(|p| p.detail.take()) {
+            self.keep_note(&snapshot, window, cx);
+            if let Some(page) = &mut self.page {
+                page.detail = Some((snapshot, events));
+            }
         }
         Some(reveal_now)
     }

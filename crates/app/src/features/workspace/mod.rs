@@ -37,7 +37,7 @@ use crate::features::settings::{SettingsEvent, SettingsView};
 use crate::features::tower::TowerView;
 use crate::features::usage::{UsageEvent, UsageView};
 use crate::features::welcome::{WelcomeEvent, WelcomeView};
-use crate::features::workflows::{Changed, WorkflowsView};
+use crate::features::workflows::{Changed, Happened, Standing, WorkflowsView};
 use crate::features::workspaces::{
     self, Badge, LayoutPreset, LayoutProfiles, LayoutTool, SavedPane, SavedState, SavedTab,
     SavedWorkspace, TabLayout, ToolPlacement,
@@ -229,6 +229,10 @@ struct Pane {
     running: bool,
     /// An agent waits on a dialog only you can answer.
     needs_you: bool,
+    /// Its workflow run stopped with a reason.
+    stopped: bool,
+    /// Its workflow is another machine's: not this workspace's activity.
+    elsewhere: bool,
     /// The agent's last finished run is of the conversation shown and isn't
     /// `seen_run` (issue #586), as of the last [`Pane::sync_mark`].
     done_unseen: bool,
@@ -284,16 +288,23 @@ impl Pane {
                 let s = s.read(cx);
                 (s.is_running(), s.needs_you(), s.todo_brief(cx))
             });
+        let (mut stopped, mut elsewhere) = (false, false);
         if let Some(workflow) = self.workflow_view() {
-            (running, needs_you) = workflow.read(cx).session_state();
+            let workflow = workflow.read(cx);
+            (running, needs_you) = workflow.session_state();
+            stopped = workflow.standing() == Standing::Stopped;
+            elsewhere = workflow.machine().is_some();
         }
         let changed = title != self.title
             || running != self.running
             || needs_you != self.needs_you
+            || stopped != self.stopped
             || todo != self.todo;
         self.title = title;
         self.running = running;
         self.needs_you = needs_you;
+        self.stopped = stopped;
+        self.elsewhere = elsewhere;
         self.todo = todo;
         changed
     }
@@ -317,6 +328,8 @@ impl Pane {
 
 /// A tab is either restored but not yet built (it holds its saved layout
 /// until first shown), or has live panes.
+// Few are ever held, and only until shown.
+#[allow(clippy::large_enum_variant)]
 pub(super) enum TabState {
     Unbuilt(SavedTab),
     Built {

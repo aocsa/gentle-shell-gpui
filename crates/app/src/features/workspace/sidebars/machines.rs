@@ -362,7 +362,12 @@ impl Workspace {
                     .sessions
                     .iter()
                     .filter_map(|session| session.status.as_ref().map(|status| status.tone));
-                machines::folder_tone(sessions.chain(Self::bots_tone(&saved.fingerprint, cx)))
+                let flows = listing.workflows.iter().filter_map(|tab| match tab.slot {
+                    WorkflowSlot::Open(pane) => self.workflow_tone(pane),
+                    WorkflowSlot::Restored { .. } => None,
+                });
+                let tones = sessions.chain(flows);
+                machines::folder_tone(tones.chain(Self::bots_tone(&saved.fingerprint, cx)))
             };
             section = section.child(self.machine_sidebar_row(
                 ix,
@@ -424,8 +429,17 @@ impl Workspace {
                         InFolder::Workflow(_) => None,
                     })
                 };
+                let flows = group.sessions.iter().filter_map(|row| match row {
+                    InFolder::Workflow(WorkflowTab {
+                        slot: WorkflowSlot::Open(pane),
+                        ..
+                    }) => self.workflow_tone(*pane),
+                    _ => None,
+                });
                 let tone = machines::folder_tone(
-                    held().filter_map(|session| session.status.as_ref().map(|status| status.tone)),
+                    held()
+                        .filter_map(|session| session.status.as_ref().map(|status| status.tone))
+                        .chain(flows),
                 );
                 let ids: Vec<String> = held().map(|session| session.id.clone()).collect();
                 guide = guide.child(self.remote_folder_row(
@@ -525,6 +539,16 @@ impl Workspace {
                 false,
             ),
         };
+        // As a chat's row: working, needs you, stopped, or finished unseen.
+        // One not built yet claims nothing.
+        let indicator = match slot {
+            WorkflowSlot::Open(pane) => {
+                let finished = self.finished_unseen(Some(pane));
+                let tone = self.workflow_tone(pane);
+                super::session_status(tone, finished, cx.reduce_motion())
+            }
+            WorkflowSlot::Restored { .. } => None,
+        };
         Self::terminal_row(
             id,
             (
@@ -533,6 +557,7 @@ impl Workspace {
             ),
             title,
             shown,
+            indicator,
             move |this, window, cx| match slot {
                 WorkflowSlot::Open(pane) => this.close_pane(pane, window, cx),
                 WorkflowSlot::Restored { tab, leaf } => {
@@ -615,6 +640,18 @@ impl Workspace {
         }
     }
 
+    /// What the workflow in `pane` does, in a session row's words.
+    pub(in super::super) fn workflow_tone(&self, pane: PaneId) -> Option<Tone> {
+        let pane = self.panes.get(&pane)?;
+        if pane.needs_you {
+            Some(Tone::Waiting)
+        } else if pane.running {
+            Some(Tone::Working)
+        } else {
+            pane.stopped.then_some(Tone::Error)
+        }
+    }
+
     /// A relay terminal open in pane `pane`, titled `title`: a click shows
     /// it, or attaches it again when its connection dropped.
     pub(super) fn open_terminal_row(
@@ -632,6 +669,7 @@ impl Workspace {
             (IconName::SquareTerminal, "terminal.relay.end"),
             title.clone(),
             self.focused_pane() == Some(pane),
+            None,
             move |this, window, cx| this.close_pane(pane, window, cx),
             cx,
         )
@@ -1310,6 +1348,7 @@ impl Workspace {
             (IconName::SquareTerminal, "terminal.relay.end"),
             label.clone(),
             false,
+            None,
             move |_, window, cx| match remote::close_detached_terminal(&owner, &terminal, cx) {
                 Ok(close) => {
                     cx.spawn_in(window, async move |this, cx| {
@@ -1345,6 +1384,7 @@ impl Workspace {
         (icon, close): (IconName, &'static str),
         label: SharedString,
         shown: bool,
+        indicator: Option<Div>,
         end: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
@@ -1377,6 +1417,7 @@ impl Workspace {
                     .text_size(rems(ui::SIDEBAR_TEXT_SIZE / 16.))
                     .child(label),
             )
+            .children(indicator)
             .child(
                 h_flex()
                     .id("close-relay-terminal")
@@ -3918,6 +3959,7 @@ mod tests {
                     run: None,
                     machine: None,
                     repository: None,
+                    draft: None,
                 }),
                 pinned: false,
                 focused: 0,
@@ -4682,6 +4724,7 @@ mod tests {
                     run: None,
                     machine: None,
                     repository: None,
+                    draft: None,
                 }),
                 pinned: false,
                 focused: 0,
@@ -5391,6 +5434,7 @@ mod tests {
                     run: None,
                     machine: None,
                     repository: None,
+                    draft: None,
                 }),
                 pinned: false,
                 focused: 0,
@@ -5790,6 +5834,7 @@ mod tests {
                     run: None,
                     machine: None,
                     repository: None,
+                    draft: None,
                 }),
                 pinned: false,
                 focused: 0,
@@ -5901,6 +5946,7 @@ mod tests {
                 run: None,
                 machine: None,
                 repository: None,
+                draft: None,
             })
         };
         let mut space = Space::new("app".into(), root.clone());
@@ -6208,6 +6254,7 @@ mod tests {
                     run: None,
                     machine: None,
                     repository: None,
+                    draft: None,
                 }),
                 pinned: false,
                 focused: 0,

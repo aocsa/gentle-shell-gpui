@@ -215,6 +215,8 @@ impl Workspace {
             title: SharedString::default(),
             running: false,
             needs_you: false,
+            stopped: false,
+            elsewhere: false,
             done_unseen: false,
             seen_run,
             todo: None,
@@ -446,6 +448,7 @@ impl Workspace {
             this.schedule_save(cx);
         });
         let focus = view.focus_handle(cx);
+        let view_of_events = view.clone();
         let title_view = view.clone();
         let item = PaneItem {
             kind: PaneKind::Workflow,
@@ -455,10 +458,36 @@ impl Workspace {
             unsaved: None,
         };
         let id = self.register_built_pane(item, cwd, None, cx);
+        let happened = cx.subscribe_in(
+            &view_of_events,
+            window,
+            move |this, _, event, window, cx| this.workflow_happened(id, event, window, cx),
+        );
         if let Some(pane) = self.panes.get_mut(&id) {
-            pane._subscriptions.push(bound);
+            pane._subscriptions.extend([bound, happened]);
         }
         id
+    }
+
+    /// A workflow in pane `id` started to wait, stopped or finished: told
+    /// as a chat tells it, unless the person is looking at it.
+    fn workflow_happened(
+        &mut self,
+        id: PaneId,
+        event: &Happened,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let looking = self.seen_pane(window) == Some(id);
+        if let Some(pane) = self.panes.get_mut(&id) {
+            pane.sync_chrome(cx);
+            // Its mark stays until the tab is seen.
+            pane.done_unseen = event.finished && !looking;
+        }
+        if !looking {
+            crate::features::alerts::fire(event.alert, window.is_window_active(), cx);
+        }
+        cx.notify();
     }
 
     /// A terminal or history (`target` = folder), file (`target` = file) or
@@ -572,6 +601,8 @@ impl Workspace {
             title: SharedString::default(),
             running: false,
             needs_you: false,
+            stopped: false,
+            elsewhere: false,
             done_unseen: false,
             seen_run: 0,
             todo: None,
@@ -658,6 +689,8 @@ impl Workspace {
             title: SharedString::default(),
             running: false,
             needs_you: false,
+            stopped: false,
+            elsewhere: false,
             done_unseen: false,
             seen_run: 0,
             todo: None,
@@ -982,15 +1015,15 @@ impl Workspace {
                     },
                     None => WorkflowAt::Here,
                 };
-                return Some(self.new_workflow_pane(
-                    saved.cwd.clone(),
-                    at,
-                    run,
-                    title,
-                    false,
-                    window,
-                    cx,
-                ));
+                let pane =
+                    self.new_workflow_pane(saved.cwd.clone(), at, run, title, false, window, cx);
+                // Its form's unsent goal comes back with it.
+                if let Some(draft) = saved.draft.clone()
+                    && let Some(view) = self.panes.get(&pane).and_then(|p| p.workflow_view())
+                {
+                    view.update(cx, |view, cx| view.set_draft(draft, window, cx));
+                }
+                return Some(pane);
             }
             PaneKind::Agent => {
                 let resume = saved.session.clone().filter(|path| {
@@ -2692,6 +2725,7 @@ mod tests {
                     run: None,
                     machine: None,
                     repository: None,
+                    draft: None,
                 }),
                 pinned: false,
                 focused: 0,
@@ -2958,6 +2992,7 @@ mod tests {
             run: None,
             machine: None,
             repository: None,
+            draft: None,
         };
         let space = Space::new("shop".into(), std::env::temp_dir());
         with_workspace(cx, vec![space], 0, move |workspace, window, cx| {
@@ -2988,6 +3023,7 @@ mod tests {
             run: None,
             machine: None,
             repository: None,
+            draft: None,
         };
         let space = Space::new("shop".into(), root.clone());
         with_workspace(cx, vec![space], 0, move |workspace, window, cx| {

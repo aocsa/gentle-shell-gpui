@@ -358,8 +358,67 @@ fn the_clipboard_keeps_line_breaks_and_tabs_and_no_other_control(cx: &mut TestAp
     );
 }
 
-/// Records every line of text that is laid out.
-struct Recording(Arc<Mutex<BTreeSet<String>>>);
+#[test]
+fn a_menu_looks_the_same_wherever_it_opens() {
+    let (mut cx, _, looks) = recording();
+    let service = serve(gate());
+    let (_, mut window) = open_window(&mut cx);
+    let window = &mut window;
+    // A large bold title, then a small muted line.
+    for id in ["session-title", "session-context"] {
+        let at = bounds(window, id).center();
+        window.simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
+        window.simulate_mouse_up(at, MouseButton::Right, Modifiers::none());
+        frame(window);
+        window.simulate_keystrokes("escape");
+        frame(window);
+    }
+    let copy: Vec<_> = looks
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(text, ..)| text == "Copy")
+        .map(|(_, size, weight)| (*size, *weight))
+        .collect();
+    assert_eq!(copy.len(), 1, "one look for both: {copy:?}");
+    assert_eq!(copy[0].1, 400, "{copy:?}");
+    assert!(sent(&service).is_empty());
+    cx.quit();
+}
+
+#[gpui_kit::test]
+fn a_title_cut_with_an_ellipsis_is_selected_too(cx: &mut TestAppContext) {
+    let goal = "Retry the upload once and then say what failed, without ever \
+                sending the same file twice over a slow connection";
+    let service = serve(edit(gate(), |run| run["run"]["goal"] = json!(goal)));
+    let (_, mut cx) = open_window(cx);
+    let cx = &mut cx;
+    cx.simulate_resize(size(px(560.), px(900.)));
+    settle(cx);
+    let line = bounds(cx, "session-title");
+    drag(
+        cx,
+        point(line.left() + px(1.), line.center().y),
+        point(line.right() - px(1.), line.center().y),
+    );
+    // What shows is selected, without the ellipsis that stands for the rest.
+    let copied = press_copy(cx);
+    assert!(
+        copied.len() >= 15 && goal.starts_with(&copied) && copied != goal,
+        "{copied:?}"
+    );
+    // Copy takes it whole.
+    click(cx, "session-context");
+    assert_eq!(menu(cx, "session-title", COPY), goal);
+    assert!(sent(&service).is_empty());
+}
+
+/// Records every line of text that is laid out, and how it looks.
+struct Recording(Lines, Looks);
+
+type Lines = Arc<Mutex<BTreeSet<String>>>;
+/// Each line with its size in pixels and its weight.
+type Looks = Arc<Mutex<BTreeSet<(String, u32, usize)>>>;
 
 impl PlatformTextSystem for Recording {
     fn add_fonts(&self, fonts: Vec<std::borrow::Cow<'static, [u8]>>) -> gpui::Result<()> {
@@ -369,7 +428,8 @@ impl PlatformTextSystem for Recording {
         NoopTextSystem.all_font_names()
     }
     fn font_id(&self, font: &Font) -> gpui::Result<FontId> {
-        NoopTextSystem.font_id(font)
+        // Its weight, so that a line's look tells it.
+        Ok(FontId(font.weight.0 as usize))
     }
     fn font_metrics(&self, font: FontId) -> FontMetrics {
         NoopTextSystem.font_metrics(font)
@@ -398,6 +458,11 @@ impl PlatformTextSystem for Recording {
     }
     fn layout_line(&self, text: &str, size: Pixels, runs: &[FontRun]) -> LineLayout {
         self.0.lock().unwrap().insert(text.to_owned());
+        if let Some(run) = runs.first() {
+            let size = f32::from(size).round() as u32;
+            let look = (text.to_owned(), size, run.font_id.0);
+            self.1.lock().unwrap().insert(look);
+        }
         NoopTextSystem.layout_line(text, size, runs)
     }
     fn recommended_rendering_mode(&self, font: FontId, size: Pixels) -> TextRenderingMode {
@@ -630,14 +695,14 @@ fn open_in(
 }
 
 /// A context that records what it lays out.
-fn recording() -> (TestAppContext, Arc<Mutex<BTreeSet<String>>>) {
-    let lines = Arc::new(Mutex::new(BTreeSet::new()));
+fn recording() -> (TestAppContext, Lines, Looks) {
+    let (lines, looks) = (Lines::default(), Looks::default());
     let cx = TestAppContext::build_with_text_system(
         gpui::TestDispatcher::new(0),
         None,
-        Arc::new(Recording(lines.clone())),
+        Arc::new(Recording(lines.clone(), looks.clone())),
     );
-    (cx, lines)
+    (cx, lines, looks)
 }
 
 struct Field(Entity<gpui_kit::component::input::TextareaState>);
@@ -654,7 +719,7 @@ impl gpui_kit::Render for Field {
 
 /// What the Kit lays out to measure its fields, which no one sees.
 fn measured() -> BTreeSet<String> {
-    let (cx, lines) = recording();
+    let (cx, lines, _) = recording();
     cx.update(gpui_kit::init);
     let opening = cx.update(|cx| {
         gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
@@ -673,7 +738,7 @@ fn measured() -> BTreeSet<String> {
 /// What a screen laid out that nothing copies, and what it drew whose menu
 /// does not copy it.
 fn walk(screen: Screen, measured: &BTreeSet<String>) -> Vec<String> {
-    let (mut cx, lines) = recording();
+    let (mut cx, lines, _) = recording();
     let service = serve(screen.run);
     drawn::take();
     service.borrow_mut().fixes = true;

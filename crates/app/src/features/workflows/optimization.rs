@@ -211,7 +211,8 @@ impl WorkflowsView {
             .debug_selector(|| "workflow-optimization".into())
             .selected(self.optimization.chosen)
             .label(text(cx, "workflows.optName"))
-            .on_click(cx.listener(|view, _, _, cx| {
+            .on_click(cx.listener(|view, _, window, cx| {
+                view.goal.focus_handle(cx).focus(window, cx);
                 view.optimization.chosen = true;
                 view.implementation.chosen = false;
                 cx.notify();
