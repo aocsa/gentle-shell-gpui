@@ -603,7 +603,11 @@ fn a_finished_runs_chat_is_one_real_chat_beside_it_until_closed(cx: &mut TestApp
     // Pressed again before that: still one chat and one first message.
     press(&mut cx, "next-send");
     assert_eq!(chats(&workspace, workflow, &cx).len(), 1);
+    // Another request does not replace the one it has not sent.
+    press(&mut cx, "next-merge");
+    assert!(cx.debug_bounds("next-failed").is_some());
     let first = taken(&chat, &mut cx);
+    assert!(cx.debug_bounds("next-failed").is_none());
     assert!(first.starts_with("create the PR\n\n---\n"), "{first}");
     assert!(first.contains("Delivered: gw/a at done2"), "{first}");
 
@@ -621,6 +625,20 @@ fn a_finished_runs_chat_is_one_real_chat_beside_it_until_closed(cx: &mut TestApp
         Some(pane)
     );
 
+    // The app restarted: the restored chat is still the run's.
+    let kept = saved(&workspace, pane, &cx);
+    let pane = workspace.update_in(&mut cx, |ws, window, cx| {
+        ws.close_pane(pane, window, cx);
+        cx.set_global(crate::features::workflows::RunChats::default());
+        let id = ws.restore_pane_in_space(0, &kept, window, cx).unwrap();
+        ws.put_beside(workflow, id, window, cx);
+        id
+    });
+    settle(&mut cx);
+    press(&mut cx, "next-merge");
+    let [(same, chat)] = chats(&workspace, workflow, &cx).try_into().ok().unwrap();
+    assert_eq!(same, pane);
+    assert!(!taken(&chat, &mut cx).contains("run-context"));
     // Closed: the input is back and opens a new one, with the facts again.
     cx.update(|window, cx| workspace.update(cx, |ws, cx| ws.close_pane(pane, window, cx)));
     drop(chat);
@@ -732,11 +750,24 @@ fn another_machines_chat_opens_there_or_says_why_not(cx: &mut TestAppContext) {
         crate::features::remote::hear(&server, &opened, cx)
     });
     settle(&mut cx);
-    let [(_, chat)] = chats(&workspace, workflow, &cx).try_into().ok().unwrap();
+    let [(pane, chat)] = chats(&workspace, workflow, &cx).try_into().ok().unwrap();
     let at = chat
         .read_with(&cx, |c, _| c.remote_session().cloned())
         .unwrap();
-    assert_eq!((at.machine, at.session), (server, "s1".into()));
+    assert_eq!((at.machine, at.session), (server.clone(), "s1".into()));
     let pending = chat.read_with(&cx, |c, _| c.pending_request().map(str::to_owned));
     assert!(pending.unwrap().starts_with("create the PR\n\n---\n"));
+    // The app restarted: the chat is still that machine's, which lists it.
+    workspace.update_in(&mut cx, |ws, window, cx| {
+        ws.close_pane(pane, window, cx);
+        cx.set_global(crate::features::workflows::RunChats::default());
+        let listed = json!({"type":"sessions","sessions":[{"id":"s1","title":"PR"}]});
+        crate::features::remote::hear(&server, &listed, cx)
+    });
+    settle(&mut cx);
+    press(&mut cx, "next-merge");
+    let [(_, chat)] = chats(&workspace, workflow, &cx).try_into().ok().unwrap();
+    let id = |c: &SessionView| c.remote_session().unwrap().session.clone();
+    assert_eq!(chat.read_with(&cx, |c, _| id(c)), "s1");
+    assert!(!taken(&chat, &mut cx).contains("run-context"));
 }

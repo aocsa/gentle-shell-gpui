@@ -1,6 +1,7 @@
 //! Session lookup, layout snapshots and debounced saving.
 
 use super::*;
+use crate::features::workflows::RunChats;
 
 impl Workspace {
     pub(super) fn active_cwd(&self, cx: &App) -> PathBuf {
@@ -359,7 +360,10 @@ impl Workspace {
         }
         let workflow = pane.workflow_view();
         let workflow = workflow.as_ref().map(|view| view.read(cx));
-        let run = workflow.and_then(|view| view.bound_run().map(str::to_owned));
+        let run = match workflow {
+            Some(view) => view.bound_run().map(str::to_owned),
+            None => (pane.session.as_ref()).and_then(|chat| RunChats::run_of(chat, cx)),
+        };
         Some(SavedPane {
             kind: pane.item.kind,
             cwd: self.pane_cwd(pane, cx),

@@ -1,7 +1,7 @@
 //! Pane creation, preview placement, focus, splits, closing and swapping.
 
 use super::*;
-use crate::features::workflows::{Host, Next};
+use crate::features::workflows::{Host, Next, RunChats};
 use crate::shared::language;
 
 /// Where a workflow session works.
@@ -1048,6 +1048,10 @@ impl Workspace {
                         s.set_restored_title(title, cx);
                         s.follow_served(served);
                     });
+                    if let Some(run) = saved.run.clone() {
+                        let chats = cx.default_global::<RunChats>();
+                        chats.0.insert((String::new(), run), session.downgrade());
+                    }
                 }
                 if let Some(pane) = self.panes.get_mut(&id) {
                     pane.sync_chrome(cx);

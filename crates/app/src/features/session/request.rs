@@ -14,6 +14,14 @@ impl SessionView {
         self.backend.pending_prompt.as_deref()
     }
 
+    /// The request not sent yet when it is not `message`, with or without the
+    /// facts below it: a second one waits until the first is sent.
+    pub fn holds_another(&self, message: &str) -> bool {
+        let facts = format!("{message}\n\n---\n");
+        self.pending_request()
+            .is_some_and(|held| held != message && !held.starts_with(&facts))
+    }
+
     /// Whether its agent stopped or could not start.
     pub fn cannot_start(&self) -> bool {
         matches!(
@@ -24,14 +32,14 @@ impl SessionView {
 
     /// Say `text` as if typed here and sent: now, by the chat's own sending,
     /// or once the agent is up, which is started again when it stopped. False
-    /// while it can take nothing, and then nothing is kept.
+    /// while it can take nothing or holds another one: `text` is not kept.
     pub fn take_request(
         &mut self,
         text: String,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.fork_pending || self.reconnecting {
+        if self.fork_pending || self.reconnecting || self.holds_another(&text) {
             return false;
         }
         let ready = self.link().is_some() && !self.awaiting_workspace_snapshot;
@@ -39,7 +47,7 @@ impl SessionView {
             self.run_text(text, cx);
             return true;
         }
-        self.backend.pending_prompt = Some(text);
+        self.backend.pending_prompt.get_or_insert(text);
         if matches!(self.backend.status, BackendStatus::FolderMissing) {
             self.retry_start(window, cx);
         } else if self.cannot_start() {

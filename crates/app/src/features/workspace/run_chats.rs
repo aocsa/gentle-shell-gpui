@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::features::remote::SessionRef;
-use crate::features::workflows::{Next, Open, Prefill, RunChat, RunChats, WorkflowsView};
+use crate::features::workflows::{Next, Open, Prefill, RunChats, WorkflowsView, drafts};
 use crate::shared::language;
 use gentle_core::workflows::next::opening_message;
 use panes::WorkflowAt;
@@ -33,34 +33,37 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let held = cx
-            .try_global::<RunChats>()
-            .and_then(|chats| chats.0.get(&open.run))
-            .and_then(|chat| Some((chat.session.upgrade()?, chat.first.clone())));
+        // Not known here: perhaps from before the app started.
+        let before = !cx.default_global::<RunChats>().0.contains_key(&open.run);
+        let link = [open.run.0.clone(), open.run.1.clone(), "chat".into()];
+        let link = before.then(|| drafts::get(&link, cx)).flatten();
+        if before && open.run.0.is_empty() {
+            self.build_chat_tab(&open.run.1, window, cx);
+        } else if let Some(session) = &link
+            && let Some(pane) = self.remote_session_pane(&open.run.0, session, cx)
+            && let Some(chat) = &self.panes[&pane].session
+        {
+            let chats = cx.default_global::<RunChats>();
+            chats.0.insert(open.run.clone(), chat.downgrade());
+        }
+        let held = cx.default_global::<RunChats>().0.get(&open.run);
         // Its chat only while a pane still shows it.
-        let shown = held.and_then(|(chat, first)| {
+        let shown = held.and_then(|chat| chat.upgrade()).and_then(|chat| {
             let pane = self.panes.iter();
             let mut pane = pane.filter(|(_, pane)| pane.session.as_ref() == Some(&chat));
-            pane.next().map(|(id, _)| (*id, chat, first))
+            pane.next().map(|(id, _)| (*id, chat))
         });
-        if let Some((pane, chat, mut first)) = shown {
+        if let Some((pane, chat)) = shown {
             self.reveal_pane(pane, window, cx);
-            if let Some((words, message)) = open.say {
-                // One that never got its first message gets this one instead:
-                // the run's facts go once.
-                let unsent = first.is_some() && chat.read(cx).pending_request() == first.as_deref();
-                let said = match unsent {
-                    true => message,
-                    false => opening_message(&words, &[]),
-                };
-                first = unsent.then(|| said.clone());
+            if let Some((words, _)) = open.say {
+                let said = opening_message(&words, &[]);
                 if !chat.update(cx, |chat, cx| chat.take_request(said, window, cx)) {
                     let why = language::text(cx, "workflows.next.busy");
                     view.update(cx, |view, cx| view.chat_failed(why, cx));
                     return;
                 }
             }
-            self.keep_chat(Some(view), open.run, &chat, first, open.draft, window, cx);
+            self.keep_chat(Some(view), open.run, &chat, open.draft, window, cx);
             return;
         }
         // Nothing to go to: its input comes back.
@@ -69,8 +72,18 @@ impl Workspace {
             view.update(cx, |_, cx| cx.notify());
             return;
         }
-        let first = open.say.map(|(_, message)| message);
         let machine = open.run.0.clone();
+        // A session its machine still lists goes on, with only the new words.
+        let link = link.filter(|id| {
+            let remote = crate::features::remote::get(cx);
+            let mut there = remote.iter().flat_map(|remote| remote.machines());
+            let there = there.find(|m| m.saved.fingerprint == machine);
+            there.is_some_and(|m| m.sessions.iter().any(|s| s.id == *id))
+        });
+        let first = open.say.map(|(words, message)| match link {
+            Some(_) => opening_message(&words, &[]),
+            None => message,
+        });
         if machine.is_empty() {
             let folder = PathBuf::from(&open.folder);
             if !folder.is_dir() {
@@ -78,15 +91,23 @@ impl Workspace {
                 view.update(cx, |view, cx| view.chat_failed(why, cx));
                 return;
             }
-            let pane = self.new_agent_pane(folder, first.clone(), None, true, window, cx);
+            let pane = self.new_agent_pane(folder, first, None, true, window, cx);
             let Some(chat) = self.panes.get(&pane).and_then(|p| p.session.clone()) else {
                 return;
             };
             self.put_beside(beside, pane, window, cx);
-            self.keep_chat(Some(view), open.run, &chat, first, open.draft, window, cx);
+            self.keep_chat(Some(view), open.run, &chat, open.draft, window, cx);
             return;
         }
-        let started = match crate::features::remote::open_chat(&machine, &open.folder, cx) {
+        let started = match link {
+            Some(session) => {
+                let (answer, started) = async_channel::bounded(1);
+                _ = answer.try_send(Ok(session));
+                Ok(started)
+            }
+            None => crate::features::remote::open_chat(&machine, &open.folder, cx),
+        };
+        let started = match started {
             Ok(started) => started,
             Err(key) => {
                 let why = language::text(cx, key);
@@ -117,35 +138,39 @@ impl Workspace {
                 };
                 let root = this.root();
                 let chat = cx.new(|cx| SessionView::new_remote(root.clone(), at, window, cx));
-                if let Some(first) = first.clone() {
+                if let Some(first) = first {
                     chat.update(cx, |chat, _| chat.set_first_request(first));
                 }
                 let pane = this.agent_pane(chat.clone(), root, None, window, cx);
                 this.put_beside(beside, pane, window, cx);
                 chat.update(cx, |chat, cx| chat.ensure_started(window, cx));
                 let view = view.upgrade();
-                this.keep_chat(
-                    view.as_ref(),
-                    open.run,
-                    &chat,
-                    first,
-                    open.draft,
-                    window,
-                    cx,
-                );
+                this.keep_chat(view.as_ref(), open.run, &chat, open.draft, window, cx);
             });
         })
         .detach();
     }
 
+    /// Build the saved tab that has the chat of this computer's `run`.
+    fn build_chat_tab(&mut self, run: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let its = |tab: &Tab| {
+            let leaves = tab.state.unbuilt().map(|tab| tab.layout.leaves());
+            let mut leaves = leaves.unwrap_or_default().into_iter();
+            leaves.any(|p| p.kind == PaneKind::Agent && p.run.as_deref() == Some(run))
+        };
+        let mut spaces = self.spaces.iter().enumerate();
+        let found = spaces.find_map(|(i, space)| Some((i, space.tabs.iter().position(its)?)));
+        if let Some((space, tab)) = found {
+            self.ensure_tab_built(space, tab, window, cx);
+        }
+    }
+
     /// Remember `chat` as the run's, and tell its tab.
-    #[allow(clippy::too_many_arguments)]
     fn keep_chat(
         &mut self,
         view: Option<&Entity<WorkflowsView>>,
         run: (String, String),
         chat: &Entity<SessionView>,
-        first: Option<String>,
         draft: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -153,11 +178,12 @@ impl Workspace {
         if let Some(draft) = draft {
             chat.update(cx, |chat, cx| chat.add_draft(&draft, window, cx));
         }
-        let held = RunChat {
-            session: chat.downgrade(),
-            first,
-        };
-        cx.default_global::<RunChats>().0.insert(run, held);
+        if let Some(at) = chat.read(cx).remote_session().cloned() {
+            let link = [run.0.clone(), run.1.clone(), "chat".into()];
+            drafts::set(link, &at.session, cx);
+        }
+        let chats = cx.default_global::<RunChats>();
+        chats.0.insert(run, chat.downgrade());
         // Its tab may have been closed while the chat opened.
         if let Some(view) = view {
             view.update(cx, |view, cx| view.chat_opened(chat, window, cx));
@@ -166,7 +192,7 @@ impl Workspace {
 
     /// Split the new pane beside `beside` in its tab, wherever that is; a tab
     /// of its own when there is no room or `beside` was closed.
-    fn put_beside(
+    pub(super) fn put_beside(
         &mut self,
         beside: PaneId,
         pane: PaneId,

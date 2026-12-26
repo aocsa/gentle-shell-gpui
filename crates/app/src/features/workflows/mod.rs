@@ -30,7 +30,7 @@ mod timing;
 mod view;
 
 pub use place::Host;
-pub use session::{Next, Open, Prefill, RunChat, RunChats};
+pub use session::{Next, Open, Prefill, RunChats};
 pub use standing::{Happened, Standing};
 
 /// The longest wait, in polls, between asks of a machine that does not answer.

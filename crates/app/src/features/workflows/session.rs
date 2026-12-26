@@ -23,7 +23,7 @@ use gentle_core::workflows::{RAIL_REMS, Summary, literal, rail_fits};
 use gpui_kit::base::ElementExt as _;
 use gpui_kit::component::{Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
-pub use next::{Next, Open, Prefill, RunChat, RunChats};
+pub use next::{Next, Open, Prefill, RunChats};
 pub(super) use option::{Choice, choice_card, choose_all, code, dragged, frame, tick};
 use std::collections::BTreeMap;
 use std::path::PathBuf;

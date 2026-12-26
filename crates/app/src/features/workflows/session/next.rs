@@ -15,14 +15,17 @@ const ANSWER_CHARS: usize = 6000;
 
 /// The chat of each run, by machine (empty: this computer) and run id.
 #[derive(Default)]
-pub struct RunChats(pub HashMap<(String, String), RunChat>);
+pub struct RunChats(pub HashMap<(String, String), WeakEntity<SessionView>>);
 
 impl Global for RunChats {}
 
-pub struct RunChat {
-    pub session: WeakEntity<SessionView>,
-    /// The first message made for it, until it has it.
-    pub first: Option<String>,
+impl RunChats {
+    /// The run of this computer whose chat is `chat`.
+    pub fn run_of(chat: &Entity<SessionView>, cx: &App) -> Option<String> {
+        let mut chats = cx.try_global::<Self>()?.0.iter();
+        let (key, _) = chats.find(|((at, _), held)| at.is_empty() && **held == chat.downgrade())?;
+        Some(key.1.clone())
+    }
 }
 
 #[derive(Default)]
@@ -224,7 +227,7 @@ impl WorkflowsView {
     /// The run's chat, while it is open.
     fn chat(&self, cx: &App) -> Option<Entity<SessionView>> {
         let held = cx.try_global::<RunChats>()?.0.get(&self.run_key()?)?;
-        held.session.upgrade()
+        held.upgrade()
     }
 
     fn chat_folder(&self, s: &Snapshot) -> Option<String> {
@@ -282,6 +285,15 @@ impl WorkflowsView {
             let message = opening_message(&words, &self.chat_facts(s, cx));
             (words, message)
         });
+        if let (Some((words, _)), Some(chat)) = (&say, self.chat(cx))
+            && chat.read(cx).holds_another(&opening_message(words, &[]))
+        {
+            let why = text(cx, "workflows.next.busy");
+            if let Some(session) = &mut self.session {
+                session.next.failed = Some(why);
+            }
+            return cx.notify();
+        }
         let opening = self.host.machine_id().is_some() && self.chat(cx).is_none();
         if let Some(session) = &mut self.session {
             session.next.waiting = say.as_ref().map(|(words, _)| words.clone());
@@ -387,6 +399,9 @@ impl WorkflowsView {
         let Some(session) = &mut self.session else {
             return;
         };
+        if !holds && session.next.failed.take().is_some() {
+            cx.notify();
+        }
         let Some(words) = session.next.waiting.clone() else {
             return;
         };
@@ -396,7 +411,6 @@ impl WorkflowsView {
             return;
         }
         session.next.waiting = None;
-        session.next.failed = None;
         session.next.watch = None;
         if let Some(input) = session.next.input.clone()
             && input.read(cx).value().trim() == words
