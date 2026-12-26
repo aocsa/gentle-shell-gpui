@@ -1050,7 +1050,9 @@ impl Workspace {
                     });
                     if let Some(run) = saved.run.clone() {
                         let chats = cx.default_global::<RunChats>();
-                        chats.0.insert((String::new(), run), session.downgrade());
+                        chats
+                            .0
+                            .insert((String::new(), run), (session.downgrade(), false));
                     }
                 }
                 if let Some(pane) = self.panes.get_mut(&id) {

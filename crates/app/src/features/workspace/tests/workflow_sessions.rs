@@ -638,6 +638,9 @@ fn a_finished_runs_chat_is_one_real_chat_beside_it_until_closed(cx: &mut TestApp
     press(&mut cx, "next-merge");
     let [(same, chat)] = chats(&workspace, workflow, &cx).try_into().ok().unwrap();
     assert_eq!(same, pane);
+    // It is told of the run again, once: it may never have got it.
+    assert!(taken(&chat, &mut cx).contains("run-context"));
+    press(&mut cx, "next-pr");
     assert!(!taken(&chat, &mut cx).contains("run-context"));
     // Closed: the input is back and opens a new one, with the facts again.
     cx.update(|window, cx| workspace.update(cx, |ws, cx| ws.close_pane(pane, window, cx)));
@@ -792,5 +795,5 @@ fn another_machines_chat_opens_there_or_says_why_not(cx: &mut TestAppContext) {
     let [(_, chat)] = chats(&workspace, workflow, &cx).try_into().ok().unwrap();
     let id = |c: &SessionView| c.remote_session().unwrap().session.clone();
     assert_eq!(chat.read_with(&cx, |c, _| id(c)), "s1");
-    assert!(!taken(&chat, &mut cx).contains("run-context"));
+    assert!(taken(&chat, &mut cx).contains("run-context"));
 }

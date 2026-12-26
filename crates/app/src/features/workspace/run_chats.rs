@@ -44,23 +44,31 @@ impl Workspace {
             && let Some(chat) = &self.panes[&pane].session
         {
             let chats = cx.default_global::<RunChats>();
-            chats.0.insert(open.run.clone(), chat.downgrade());
+            let held = (chat.downgrade(), false);
+            chats.0.insert(open.run.clone(), held);
         }
-        let held = cx.default_global::<RunChats>().0.get(&open.run);
+        let held = cx.default_global::<RunChats>().0.get(&open.run).cloned();
+        let told = held.as_ref().is_some_and(|(_, told)| *told);
         // Its chat only while a pane still shows it.
-        let shown = held.and_then(|chat| chat.upgrade()).and_then(|chat| {
+        let shown = held.and_then(|(chat, _)| chat.upgrade()).and_then(|chat| {
             let pane = self.panes.iter();
             let mut pane = pane.filter(|(_, pane)| pane.session.as_ref() == Some(&chat));
             pane.next().map(|(id, _)| (*id, chat))
         });
         if let Some((pane, chat)) = shown {
             self.reveal_pane(pane, window, cx);
-            if let Some((words, _)) = open.say {
-                let said = opening_message(&words, &[]);
+            if let Some((words, message)) = open.say {
+                let said = match told {
+                    true => opening_message(&words, &[]),
+                    false => message,
+                };
                 if !chat.update(cx, |chat, cx| chat.take_request(said, window, cx)) {
                     let why = language::text(cx, "workflows.next.busy");
                     view.update(cx, |view, cx| view.chat_failed(why, cx));
                     return;
+                }
+                if let Some(held) = cx.default_global::<RunChats>().0.get_mut(&open.run) {
+                    held.1 = true;
                 }
             }
             self.keep_chat(Some(view), open.run, &chat, open.draft, window, cx);
@@ -73,17 +81,14 @@ impl Workspace {
             return;
         }
         let machine = open.run.0.clone();
-        // A session its machine still lists goes on, with only the new words.
+        // A session its machine still lists goes on.
         let link = link.filter(|id| {
             let remote = crate::features::remote::get(cx);
             let mut there = remote.iter().flat_map(|remote| remote.machines());
             let there = there.find(|m| m.saved.fingerprint == machine);
             there.is_some_and(|m| m.sessions.iter().any(|s| s.id == *id))
         });
-        let first = open.say.map(|(words, message)| match link {
-            Some(_) => opening_message(&words, &[]),
-            None => message,
-        });
+        let first = open.say.map(|(_, message)| message);
         if machine.is_empty() {
             let folder = PathBuf::from(&open.folder);
             if !folder.is_dir() {
@@ -183,7 +188,8 @@ impl Workspace {
             drafts::set(link, &at.session, cx);
         }
         let chats = cx.default_global::<RunChats>();
-        chats.0.insert(run, chat.downgrade());
+        let held = chats.0.entry(run).or_insert((chat.downgrade(), true));
+        held.0 = chat.downgrade();
         // Its tab may have been closed while the chat opened.
         if let Some(view) = view {
             view.update(cx, |view, cx| view.chat_opened(chat, window, cx));

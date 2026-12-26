@@ -13,9 +13,12 @@ use std::collections::HashMap;
 /// The most of a side answer a draft carries, in characters.
 const ANSWER_CHARS: usize = 6000;
 
-/// The chat of each run, by machine (empty: this computer) and run id.
+/// The chat of each run, by machine (empty: this computer) and run id, and
+/// whether it was told of the run since the app started: a chat from before
+/// may never have got its first message, and would guess which branch it is
+/// about.
 #[derive(Default)]
-pub struct RunChats(pub HashMap<(String, String), WeakEntity<SessionView>>);
+pub struct RunChats(pub HashMap<(String, String), (WeakEntity<SessionView>, bool)>);
 
 impl Global for RunChats {}
 
@@ -23,7 +26,7 @@ impl RunChats {
     /// The run of this computer whose chat is `chat`.
     pub fn run_of(chat: &Entity<SessionView>, cx: &App) -> Option<String> {
         let mut chats = cx.try_global::<Self>()?.0.iter();
-        let (key, _) = chats.find(|((at, _), held)| at.is_empty() && **held == chat.downgrade())?;
+        let (key, _) = chats.find(|((at, _), held)| at.is_empty() && held.0 == chat.downgrade())?;
         Some(key.1.clone())
     }
 }
@@ -227,7 +230,7 @@ impl WorkflowsView {
     /// The run's chat, while it is open.
     fn chat(&self, cx: &App) -> Option<Entity<SessionView>> {
         let held = cx.try_global::<RunChats>()?.0.get(&self.run_key()?)?;
-        held.upgrade()
+        held.0.upgrade()
     }
 
     fn chat_folder(&self, s: &Snapshot) -> Option<String> {
