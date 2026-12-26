@@ -2,11 +2,14 @@
 use super::bridge::{Bridges, Limits};
 use super::{CallError, Error, Failure, Target, call_on, fake};
 use gentle_core::workflows::bridge::{BRIDGE_COMMAND, Note, SshTarget, ssh_arguments};
+use pi_rpc::remote::Connection;
+use pi_rpc::remote::relay::{self as wire, WorkflowsClosed};
 use serde_json::{Value, json};
 use std::cell::Cell;
 use std::path::PathBuf;
 use std::process::Command;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const PRELUDE: &str = r#"
@@ -584,12 +587,9 @@ fn requests_asked_together_are_all_sent_before_any_is_answered() {
 answer "$c" '"result":3'; answer "$b" '"result":2'; answer "$a" '"result":1'; next"#,
     );
     let bridges = fake.bridges(|_| {});
-    let Target::Ssh(login) = host("box") else {
-        panic!()
-    };
     let calls = ["runs.get", "runs.events", "runs.list"].map(|m| (m, json!({})));
     assert_eq!(
-        bridges.call_all(&login, &calls),
+        bridges.call_all(&host("box"), &calls),
         [Ok(json!(1)), Ok(json!(2)), Ok(json!(3))]
     );
     assert_eq!((fake.pids().len(), fake.requests()), (1, 3));
@@ -600,11 +600,8 @@ fn a_long_list_of_requests_never_crowds_the_connection_out() {
     let fake = Fake::new(ECHO);
     // Fewer than are asked for, and as many as go at once.
     let bridges = fake.bridges(|limits| limits.waiting = 16);
-    let Target::Ssh(login) = host("box") else {
-        panic!()
-    };
     let calls = vec![("runs.get", json!({})); 50];
-    let answers = bridges.call_all(&login, &calls);
+    let answers = bridges.call_all(&host("box"), &calls);
     assert_eq!(answers, vec![Ok(json!("box")); 50]);
 }
 
@@ -612,12 +609,9 @@ fn a_long_list_of_requests_never_crowds_the_connection_out() {
 fn a_machine_that_cannot_be_reached_is_tried_once_for_a_whole_list() {
     let fake = Fake::new("echo nope >&2; exit 1");
     let bridges = fake.bridges(|_| {});
-    let Target::Ssh(login) = host("box") else {
-        panic!()
-    };
     let calls = vec![("runs.get", json!({})); 3];
     let down = Err(Failure::Unreachable("nope".into()));
-    assert_eq!(bridges.call_all(&login, &calls), vec![down; 3]);
+    assert_eq!(bridges.call_all(&host("box"), &calls), vec![down; 3]);
     assert_eq!(fake.pids().len(), 1);
 }
 
@@ -625,15 +619,12 @@ fn a_machine_that_cannot_be_reached_is_tried_once_for_a_whole_list() {
 fn a_connection_replaced_is_told_apart() {
     let fake = Fake::new(r#"hello; next; answer "$id" '"result":1'"#);
     let bridges = fake.bridges(|_| {});
-    let Target::Ssh(login) = host("box") else {
-        panic!()
-    };
-    assert_eq!(bridges.connection(&login), 0);
+    assert_eq!(bridges.connection(&host("box")), 0);
     assert_eq!(get(&bridges, &host("box"), "runs.get"), Ok(json!(1)));
-    assert_eq!(bridges.connection(&login), 1);
+    assert_eq!(bridges.connection(&host("box")), 1);
     until("the script ended", || gone(fake.pids()[0]));
     assert_eq!(get(&bridges, &host("box"), "runs.get"), Ok(json!(1)));
-    assert_eq!(bridges.connection(&login), 2);
+    assert_eq!(bridges.connection(&host("box")), 2);
 }
 
 /// A bridge that watches: hello, then the watch answered, notes and one
@@ -648,13 +639,6 @@ fn watching(body: &str) -> Fake {
     Fake::new(&format!(
         "{WATCHING}\necho '{{\"bridge\":1,\"watch\":1}}'\n{body}"
     ))
-}
-
-fn login(destination: &str) -> SshTarget {
-    let Target::Ssh(login) = host(destination) else {
-        panic!()
-    };
-    login
 }
 
 /// The next note, within a few seconds.
@@ -686,7 +670,7 @@ say "$w" '{"run":"b","seq":2,"kind":"activity"}'
 answer "$id" '"result":1'; next; answer "$id" '"result":2'; next"#,
     );
     let bridges = fake.bridges(|_| {});
-    let box_ = login("box");
+    let box_ = host("box");
     let one = bridges.subscribe(&box_);
     let two = bridges.subscribe(&box_);
     assert!(!bridges.watching(&box_));
@@ -720,7 +704,7 @@ next; answer "$id" '"result":1'
 next; watched "$id"; next"#,
     );
     let bridges = fake.bridges(|_| {});
-    let box_ = login("box");
+    let box_ = host("box");
     let notes = bridges.subscribe(&box_);
     let down = remote(Failure::NotRunning("down".into()));
     assert_eq!(get(&bridges, &host("box"), "runs.get"), down);
@@ -738,7 +722,7 @@ fn a_bridge_that_does_not_offer_or_refuses_a_watch_is_only_asked() {
     // No "watch" in its hello.
     let fake = Fake::new(r#"hello; next; answer "$id" '"result":1'; next"#);
     let bridges = fake.bridges(|_| {});
-    let notes = bridges.subscribe(&login("box"));
+    let notes = bridges.subscribe(&host("box"));
     assert_eq!(get(&bridges, &host("box"), "runs.get"), Ok(json!(1)));
     assert_eq!(watches(&fake), 0);
     assert!(notes.try_recv().is_err());
@@ -748,7 +732,7 @@ fn a_bridge_that_does_not_offer_or_refuses_a_watch_is_only_asked() {
 next; answer "$id" '"result":1'; next; answer "$id" '"result":2'; next"#,
     );
     let bridges = fake.bridges(|_| {});
-    let box_ = login("box");
+    let box_ = host("box");
     let notes = bridges.subscribe(&box_);
     for result in [1, 2] {
         assert_eq!(get(&bridges, &host("box"), "runs.get"), Ok(json!(result)));
@@ -768,7 +752,7 @@ while IFS= read -r line; do
 done"#,
     );
     let bridges = fake.bridges(|limits| limits.answer = Duration::from_millis(600));
-    let box_ = login("box");
+    let box_ = host("box");
     let _notes = bridges.subscribe(&box_);
     let lost = remote(Failure::Lost);
     assert_eq!(get(&bridges, &host("box"), "runs.get"), lost);
@@ -782,7 +766,7 @@ done"#,
 fn a_watched_link_stays_while_a_view_needs_it_and_no_longer() {
     let fake = watching(r#"next; watched "$id"; next; answer "$id" '"result":1'; next"#);
     let bridges = fake.bridges(|limits| limits.idle = Duration::from_millis(100));
-    let box_ = login("box");
+    let box_ = host("box");
     let notes = bridges.subscribe(&box_);
     assert_eq!(get(&bridges, &host("box"), "runs.get"), Ok(json!(1)));
     assert_eq!(heard(&notes), Note::Watching);
@@ -796,10 +780,195 @@ fn a_watched_link_stays_while_a_view_needs_it_and_no_longer() {
 fn a_lost_link_ends_the_watch() {
     let fake = watching(r#"next; watched "$id"; next; answer "$id" '"result":1'; sleep 0.3"#);
     let bridges = fake.bridges(|_| {});
-    let box_ = login("box");
+    let box_ = host("box");
     let notes = bridges.subscribe(&box_);
     assert_eq!(get(&bridges, &host("box"), "runs.get"), Ok(json!(1)));
     assert_eq!(heard(&notes), Note::Watching);
     assert_eq!(heard(&notes), Note::Ended);
     assert!(!bridges.watching(&box_));
+}
+
+/// A machine's server, as the app is connected to it: the route offered over
+/// that connection, and the server's end of it.
+struct Served {
+    far: Connection,
+    _near: Arc<Connection>,
+}
+
+impl Served {
+    fn offered(bridges: &Bridges, key: &str) -> Self {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let near = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (far, _) = listener.accept().unwrap();
+        let connection = |socket, name: &str| {
+            Connection::plain(pi_rpc::remote::Stream::Tcp(socket), name.into()).unwrap()
+        };
+        let near = Arc::new(connection(near, "server"));
+        let far = connection(far, "app");
+        let route = bridges.offer(key, &near);
+        let incoming = near.incoming();
+        // The app's reader of that connection.
+        std::thread::spawn(move || {
+            while let Ok(message) = incoming.recv_blocking() {
+                route.deliver(&message);
+            }
+        });
+        Self { far, _near: near }
+    }
+
+    /// The next message the app sends, of `kind`.
+    fn sent(&self, kind: &str) -> Value {
+        let message = pi_rpc::remote::plain::first_message(&self.far, Duration::from_secs(5));
+        let message = message.expect("a message");
+        assert_eq!(message["type"], kind, "{message}");
+        message
+    }
+
+    fn say(&self, id: &str, line: &str) {
+        let output = wire::workflows_output(id, line.into()).unwrap();
+        self.far.send(&output).unwrap();
+    }
+
+    /// The app opens a stream, and its bridge says `hello`.
+    fn opened(&self, hello: &str) -> String {
+        let id = self.sent("workflows_open")["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        self.far.send(&wire::workflows_opened(&id)).unwrap();
+        self.say(&id, hello);
+        id
+    }
+
+    /// The next request line, and its id.
+    fn request(&self) -> (u64, Value) {
+        let message = self.sent("workflows_input");
+        let line: Value = serde_json::from_str(message["line"].as_str().unwrap()).unwrap();
+        (line["id"].as_u64().unwrap(), line["request"].clone())
+    }
+
+    fn answer(&self, stream: &str, id: u64, result: Value) {
+        let response = json!({"jsonrpc":"2.0","v":1,"id":id,"result":result});
+        self.say(stream, &json!({"id":id,"response":response}).to_string());
+    }
+
+    fn not_installed(&self, stream: &str) {
+        let closed = WorkflowsClosed {
+            not_installed: true,
+            ..WorkflowsClosed::new("gentle-workflows is not installed on this machine")
+        };
+        self.far
+            .send(&wire::workflows_closed(stream, &closed))
+            .unwrap();
+    }
+}
+
+const HELLO: &str = r#"{"bridge":1,"engine":"0.0.1","running":true}"#;
+
+#[test]
+fn an_offered_server_carries_the_bridge_and_ssh_is_not_run() {
+    let fake = Fake::new(ECHO);
+    let bridges = fake.bridges(|_| {});
+    let served = Served::offered(&bridges, "ssh://box");
+    std::thread::scope(|scope| {
+        let call = scope.spawn(|| get(&bridges, &host("box"), "runs.get"));
+        let stream = served.opened(HELLO);
+        let (id, request) = served.request();
+        assert_eq!(request["method"], "runs.get");
+        served.answer(&stream, id, json!("there"));
+        assert_eq!(call.join().unwrap(), Ok(json!("there")));
+    });
+    assert_eq!(fake.pids(), [0; 0]);
+}
+
+#[test]
+fn a_server_without_the_engine_or_too_slow_leaves_it_to_ssh() {
+    let fake = Fake::new(ECHO);
+    let bridges = fake.bridges(|limits| limits.server = Duration::from_millis(300));
+    let served = Served::offered(&bridges, "ssh://box");
+    std::thread::scope(|scope| {
+        let call = scope.spawn(|| get(&bridges, &host("box"), "runs.get"));
+        let id = served.sent("workflows_open")["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        served.far.send(&wire::workflows_opened(&id)).unwrap();
+        served.not_installed(&id);
+        assert_eq!(call.join().unwrap(), Ok(json!("box")));
+    });
+    // One that never answers is waited for only that long.
+    let _wedged = Served::offered(&bridges, "ssh://other");
+    let asked = Instant::now();
+    assert_eq!(
+        get(&bridges, &host("other"), "runs.get"),
+        Ok(json!("other"))
+    );
+    assert!(asked.elapsed() < Duration::from_secs(5));
+}
+
+#[test]
+fn a_machine_only_a_server_reaches_says_when_it_cannot() {
+    let fake = Fake::new(ECHO);
+    let bridges = fake.bridges(|_| {});
+    let paired = Target::Server("SHA256:abc".into());
+    let none = remote(Failure::NoServer);
+    assert_eq!(get(&bridges, &paired, "runs.get"), none);
+    let served = Served::offered(&bridges, "SHA256:abc");
+    std::thread::scope(|scope| {
+        let call = scope.spawn(|| get(&bridges, &paired, "runs.get"));
+        let id = served.sent("workflows_open")["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        served.far.send(&wire::workflows_opened(&id)).unwrap();
+        served.not_installed(&id);
+        assert_eq!(call.join().unwrap(), remote(Failure::NotInstalled));
+    });
+    assert_eq!(fake.pids(), [0; 0]);
+}
+
+#[test]
+fn a_link_in_use_is_never_moved_to_another_path() {
+    let fake = Fake::new(ECHO);
+    let bridges = fake.bridges(|_| {});
+    assert_eq!(get(&bridges, &host("box"), "runs.get"), Ok(json!("box")));
+    let served = Served::offered(&bridges, "ssh://box");
+    assert_eq!(get(&bridges, &host("box"), "runs.get"), Ok(json!("box")));
+    assert!(served.far.incoming().try_recv().is_err());
+}
+
+#[test]
+fn a_request_sent_through_the_server_is_never_sent_again_over_ssh() {
+    let fake = Fake::new(ECHO);
+    let bridges = fake.bridges(|_| {});
+    let served = Served::offered(&bridges, "ssh://box");
+    std::thread::scope(|scope| {
+        let call = scope.spawn(|| get(&bridges, &host("box"), "approvals.respond"));
+        served.opened(HELLO);
+        served.request();
+        served.far.finish();
+        drop(served);
+        assert_eq!(call.join().unwrap(), remote(Failure::Lost));
+    });
+    assert_eq!(fake.requests(), 0);
+}
+
+#[test]
+fn a_watch_and_its_notes_go_through_the_server_too() {
+    let fake = Fake::new(ECHO);
+    let bridges = fake.bridges(|_| {});
+    let served = Served::offered(&bridges, "SHA256:abc");
+    let paired = Target::Server("SHA256:abc".into());
+    let notes = bridges.subscribe(&paired);
+    std::thread::scope(|scope| {
+        let call = scope.spawn(|| get(&bridges, &paired, "runs.get"));
+        let stream = served.opened(r#"{"bridge":1,"watch":1}"#);
+        let (watch, request) = served.request();
+        assert_eq!(request["method"], "runs.watch");
+        served.answer(&stream, watch, json!({"watching":true}));
+        let (id, _) = served.request();
+        served.answer(&stream, id, json!(1));
+        assert_eq!(call.join().unwrap(), Ok(json!(1)));
+        assert_eq!(heard(&notes), Note::Watching);
+    });
 }

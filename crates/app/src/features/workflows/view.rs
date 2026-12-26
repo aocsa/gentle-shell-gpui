@@ -56,6 +56,7 @@ fn message_at(error: &Error, machine: Option<String>, cx: &App) -> String {
             Failure::Invalid => there("workflows.remote.invalid", ""),
             Failure::TooLarge => there("workflows.remote.tooLarge", ""),
             Failure::Busy => there("workflows.remote.busy", ""),
+            Failure::NoServer => there("workflows.remote.notSsh", ""),
             Failure::Service(message) => literal(message),
         },
         Error::Place(NoTarget::NotSsh) => there("workflows.remote.notSsh", ""),

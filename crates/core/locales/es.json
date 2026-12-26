@@ -4979,7 +4979,7 @@
   "workflows.error": "Falló la solicitud del flujo de trabajo.",
   "workflows.connecting": "Conectando con {machine}…",
   "workflows.thatMachine": "esa máquina",
-  "workflows.remote.notSsh": "{machine} no está registrada por SSH, la única vía por la que los flujos llegan a una máquina. Agrégala con su dirección SSH (usuario@host) en Configuración → Acceso remoto → Máquinas y abre el flujo desde esa entrada.",
+  "workflows.remote.notSsh": "{machine} no está registrada por SSH y ningún gentle-shell-server ejecuta sus flujos: no está conectado, es anterior o es de Windows. Conéctalo o actualízalo, o agrega la máquina con su dirección SSH (usuario@host) en Configuración → Acceso remoto → Máquinas y abre el flujo desde esa entrada.",
   "workflows.remote.refused": "La app no pasa a ssh la dirección SSH de {machine}. Vuelve a agregar la máquina como usuario@host simple o como un alias de tu configuración SSH.",
   "workflows.remote.removed": "{machine} ya no está en tus máquinas. Vuelve a agregarla para llegar a esta ejecución. Nada se lee ni se ejecuta en esta computadora en su lugar.",
   "workflows.remote.unreachable": "No se puede conectar con {machine} por SSH. Comprueba que esté encendida y que ssh inicie sesión allí sin preguntar, y pulsa Reintentar. {why}",

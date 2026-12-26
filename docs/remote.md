@@ -508,7 +508,9 @@ sequenceDiagram
 
 ## Its workflows (`workflows_open`, `workflows_input`, `workflows_close`)
 
-A client can talk to that machine's workflow service over the connection it already has, instead of opening `ssh` for it: the server starts the machine's own `gentle-workflows bridge` and passes its lines on unchanged, both ways. The server doesn't read them; there is no second protocol, scheduler or store. The app doesn't use this yet: its remote workflows still run their own `ssh`.
+A client can talk to that machine's workflow service over the connection it already has, instead of opening `ssh` for it: the server starts the machine's own `gentle-workflows bridge` and passes its lines on unchanged, both ways. The server doesn't read them; there is no second protocol, scheduler or store.
+
+The app uses this for a workflow tab of a machine it is connected to, when that server's `hello` says `"workflows": true`, over SSH, tailnet or pairing alike; never for this computer's own server. Without it (an older or Windows server, no connection yet, or an engine that isn't installed for the server's account) a machine registered by SSH address is reached with the app's own `ssh`, as before, and a paired or tailnet machine says it can't run workflows. A link in use stays on its path until it ends, and a request is never sent again over the other one (how it chooses: [integrations](integrations.md#workflows-on-another-machine)).
 
 ```mermaid
 sequenceDiagram

@@ -146,9 +146,11 @@ impl Session {
         selected.is_none().then(|| self.places.clone())
     }
 
-    /// An unbound session starts workflows only in its workspace.
+    /// An unbound session starts workflows only in its workspace. One of
+    /// another machine opened with no folder picked takes the one typed.
     pub(super) fn may_send(&mut self, request: &Request, unbound: bool) -> bool {
         self.elsewhere = unbound
+            && !self.places.root.is_empty()
             && request.creates()
             && request.params["repository"]
                 .as_str()

@@ -50,6 +50,7 @@ use pi_rpc::remote::{Connection, Execs, Identity, PairingLink, RemoteSession, pl
 use serde_json::{Value, json};
 
 use super::{Remote, Runner, SessionRef, TerminalInfo};
+use crate::platform::workflows::{ServerRoute, offer_server_route};
 use crate::shared::language;
 
 /// The machine list, in the host's directory.
@@ -800,9 +801,11 @@ impl Machine {
                         let connection = Arc::new(connection);
                         let incoming = connection.incoming();
                         let source = Arc::downgrade(&connection);
+                        let workflows = workflow_route(&target.fingerprint, &connection, &hello);
                         let execs =
                             cx.update(|cx| attached(&target.fingerprint, connection, &hello, cx));
-                        serve(&target.fingerprint, &source, incoming, &execs, cx).await
+                        let id = &target.fingerprint;
+                        serve(id, &source, incoming, &execs, workflows, cx).await
                     }
                     Err(error) => failure(&error, &target, false),
                 };
@@ -1985,8 +1988,21 @@ fn set_state(fingerprint: &str, state: State, cx: &mut App) {
     }
 }
 
+/// The way of a machine's workflows over `connection`, where its server says
+/// it relays them. Never this computer's own server.
+fn workflow_route(
+    fingerprint: &str,
+    connection: &Arc<Connection>,
+    hello: &Value,
+) -> Option<ServerRoute> {
+    (fingerprint != remote_machines::THIS_MACHINE && plain::runs_workflows(hello))
+        .then(|| offer_server_route(fingerprint, connection))
+        .flatten()
+}
+
 /// Read the machine's connection until it ends: each message from
-/// `incoming` goes to the exec waiting for it through `execs`, else to whom
+/// `incoming` goes to the exec waiting for it through `execs`, to the
+/// workflow stream of `workflows` it is about, else to whom
 /// it is for; then its execs still waiting fail at once and its tabs show
 /// they reconnect. What the machine shows next: refused, or connecting.
 async fn serve(
@@ -1994,12 +2010,13 @@ async fn serve(
     source: &Weak<Connection>,
     incoming: async_channel::Receiver<Value>,
     execs: &Execs,
+    workflows: Option<ServerRoute>,
     cx: &mut AsyncApp,
 ) -> State {
     let mut refused = None;
     while let Ok(message) = incoming.recv().await {
         // An exec's answer goes to the run waiting for it.
-        if execs.deliver(&message) {
+        if execs.deliver(&message) || workflows.as_ref().is_some_and(|w| w.deliver(&message)) {
             continue;
         }
         // After `hello`: the host can't serve it now.
@@ -2043,6 +2060,7 @@ async fn serve(
         }
     }
     execs.lost();
+    drop(workflows);
     cx.update(|cx| {
         if is_current_connection(fingerprint, source, cx) {
             lost(fingerprint, cx);
@@ -3293,10 +3311,11 @@ pub(crate) fn reconnect(
         let connection = Arc::new(connection);
         let incoming = connection.incoming();
         let source = Arc::downgrade(&connection);
+        let workflows = workflow_route(fingerprint, &connection, hello);
         let execs = attached(fingerprint, connection, hello, cx);
         let target = fingerprint.to_string();
         let reading = cx.spawn(async move |cx| {
-            serve(&target, &source, incoming, &execs, cx).await;
+            serve(&target, &source, incoming, &execs, workflows, cx).await;
         });
         if let Some(machine) = machine(fingerprint, cx) {
             machine._follow = reading;

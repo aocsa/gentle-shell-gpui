@@ -28,7 +28,8 @@ impl Host {
     pub fn machine(id: &str) -> Self {
         Self {
             machine: Some(id.to_owned()),
-            target: Target::machine(id),
+            // Without SSH, its server may still reach its workflows.
+            target: Target::server(id).map_or_else(|| Target::machine(id), Ok),
         }
     }
 

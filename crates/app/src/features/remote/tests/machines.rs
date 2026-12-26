@@ -1863,3 +1863,71 @@ fn a_remote_tabs_git_after_a_reconnect_is_answered_and_fails_at_once_when_it_dro
         ))
     );
 }
+
+/// A machine whose server relays workflows is asked over the app's
+/// connection to it, its answers read by the same loop as its sessions'.
+#[cfg(unix)]
+#[gpui_kit::test]
+fn workflows_go_over_the_connection_to_a_server_that_relays_them(cx: &mut TestAppContext) {
+    use super::super::machines::reconnect;
+    use super::super::serve_machine;
+    use crate::platform::workflows::{Target, call_on};
+    use pi_rpc::remote::Stream;
+    use pi_rpc::remote::relay as wire;
+    use serde_json::Value;
+    use std::os::unix::net::UnixStream;
+
+    let scratch = Scratch::new("machines-workflows");
+    start(&scratch, cx);
+    let address = remote_machines::SshAddress::parse("me@relaying").unwrap();
+    let saved = Saved::over_ssh(&address);
+    let hello = json!({"type": "hello", "version": 1});
+    let (ours, _theirs) = UnixStream::pair().unwrap();
+    let first = Connection::plain(Stream::Unix(ours), "here".into()).unwrap();
+    cx.update(|cx| serve_machine(saved.clone(), first, &hello, Vec::new(), cx));
+
+    let hello = json!({"type": "hello", "version": 1, "workflows": true});
+    let (ours, theirs) = UnixStream::pair().unwrap();
+    let again = Connection::plain(Stream::Unix(ours), "relaying".into()).unwrap();
+    let far = Connection::plain(Stream::Unix(theirs), "app".into()).unwrap();
+    cx.update(|cx| reconnect(&saved.fingerprint, Some(again), &hello, cx));
+
+    let target = Target::machine(&saved.fingerprint).unwrap();
+    let call = std::thread::spawn(move || call_on::<Value>(&target, "runs.list", json!({})));
+    let incoming = far.incoming();
+    let next = |kind: &str, cx: &mut TestAppContext| {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            cx.run_until_parked();
+            if let Ok(message) = incoming.try_recv()
+                && message["type"] == kind
+            {
+                return message;
+            }
+            assert!(Instant::now() < deadline, "no {kind} reached the machine");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    let id = next("workflows_open", cx)["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    far.send(&wire::workflows_opened(&id)).unwrap();
+    let say = |line: Value| {
+        let output = wire::workflows_output(&id, line.to_string()).unwrap();
+        far.send(&output).unwrap();
+    };
+    say(json!({"bridge": 1}));
+    let sent = next("workflows_input", cx);
+    let line: Value = serde_json::from_str(sent["line"].as_str().unwrap()).unwrap();
+    assert_eq!(line["request"]["method"], "runs.list");
+    let response = json!({"jsonrpc":"2.0","v":1,"id":line["id"],"result":[]});
+    say(json!({"id": line["id"], "response": response}));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !call.is_finished() {
+        cx.run_until_parked();
+        assert!(Instant::now() < deadline, "the answer was not read");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(call.join().unwrap(), Ok(json!([])));
+}

@@ -14,8 +14,6 @@ mod bridge;
 #[cfg(all(test, unix))]
 mod bridge_tests;
 
-#[cfg(test)]
-use gentle_core::workflows::bridge::SshTarget;
 pub use gentle_core::workflows::bridge::{Failure, NoTarget, Note, Target};
 
 /// Why [`bridge::Bridges::call_on`] has no result.
@@ -63,16 +61,16 @@ pub fn decode<T: serde::de::DeserializeOwned>(
 ) -> Result<T, Error> {
     serde_json::from_value(answer?).map_err(|_| match target {
         Target::Local => Error::Invalid,
-        Target::Ssh(_) => Error::Remote(Failure::Invalid),
+        _ => Error::Remote(Failure::Invalid),
     })
 }
 
 fn ask(target: &Target, method: &str, params: Value) -> Result<Value, Error> {
-    let Target::Ssh(_login) = target else {
+    if *target == Target::Local {
         return call(method, params);
-    };
+    }
     #[cfg(test)]
-    if let Some(answer) = fake::answer_at(_login, method, &params) {
+    if let Some(answer) = fake::answer_at(target, method, &params) {
         return answer;
     }
     #[cfg(unix)]
@@ -95,13 +93,13 @@ fn ask_all(target: &Target, calls: &[(&str, Value)]) -> Vec<Result<Value, Error>
         };
     }
     #[cfg(unix)]
-    if let Target::Ssh(login) = target {
+    if *target != Target::Local {
         #[cfg(test)]
-        if fake::stands_for(login) {
+        if fake::stands_for(target) {
             return one_by_one(target, calls);
         }
         let remote = |failure| Error::from(CallError::Remote(failure));
-        let answers = bridges().call_all(login, calls).into_iter();
+        let answers = bridges().call_all(target, calls).into_iter();
         return answers.map(|answer| answer.map_err(remote)).collect();
     }
     one_by_one(target, calls)
@@ -127,37 +125,60 @@ fn bridges() -> std::sync::Arc<bridge::Bridges> {
 /// The notes of `target`'s runs, while it watches them. `None`: this
 /// computer's service is only asked.
 pub fn subscribe(target: &Target) -> Option<async_channel::Receiver<Note>> {
-    let Target::Ssh(login) = target else {
+    if *target == Target::Local {
         return None;
-    };
+    }
     #[cfg(test)]
-    if fake::stands_for(login) {
-        return Some(fake::subscribe(login));
+    if fake::stands_for(target) {
+        return Some(fake::subscribe(target));
     }
     #[cfg(unix)]
-    return Some(bridges().subscribe(login));
+    return Some(bridges().subscribe(target));
     #[cfg(not(unix))]
-    {
-        let _ = login;
-        None
-    }
+    None
 }
 
 /// Whether `target` tells of its changes now. It never waits on a connection.
 pub fn watching(target: &Target) -> bool {
-    let Target::Ssh(login) = target else {
+    if *target == Target::Local {
         return false;
-    };
+    }
     #[cfg(test)]
-    if fake::stands_for(login) {
-        return fake::watching(login);
+    if fake::stands_for(target) {
+        return fake::watching(target);
     }
     #[cfg(unix)]
-    return bridges().watching(login);
+    return bridges().watching(target);
+    #[cfg(not(unix))]
+    false
+}
+
+#[cfg(unix)]
+pub use bridge::ServerRoute;
+
+/// There is no bridge here to route.
+#[cfg(not(unix))]
+pub struct ServerRoute;
+
+#[cfg(not(unix))]
+impl ServerRoute {
+    pub fn deliver(&self, _: &Value) -> bool {
+        false
+    }
+}
+
+/// Let the workflows of the machine `machine` names in the list go over
+/// `connection`, to its server, for as long as the route lives.
+pub fn offer_server_route(
+    machine: &str,
+    connection: &std::sync::Arc<pi_rpc::remote::Connection>,
+) -> Option<ServerRoute> {
+    #[cfg(unix)]
+    return Some(bridges().offer(machine, connection));
     #[cfg(not(unix))]
     {
-        let _ = login;
-        false
+        let _ = (machine, connection);
+        None
     }
 }
 
@@ -242,7 +263,7 @@ fn home() -> Result<std::path::PathBuf, Error> {
 
 #[cfg(test)]
 pub mod fake {
-    use super::{Error, SshTarget, Value};
+    use super::{Error, Target, Value};
     use std::cell::RefCell;
     use std::collections::HashMap;
 
@@ -260,17 +281,27 @@ pub mod fake {
         WATCHED.with_borrow_mut(|all| all.remove(destination));
     }
 
-    pub(super) fn stands_for(login: &SshTarget) -> bool {
-        MACHINES.with_borrow(|all| all.contains_key(login.destination()))
+    /// What a scripted machine is set as: an ssh destination, or the key of
+    /// one only a server reaches.
+    fn named(target: &Target) -> String {
+        match target {
+            Target::Ssh(login) => login.destination().into(),
+            Target::Server(key) => key.clone(),
+            Target::Local => String::new(),
+        }
+    }
+
+    pub(super) fn stands_for(target: &Target) -> bool {
+        MACHINES.with_borrow(|all| all.contains_key(&named(target)))
     }
 
     pub(super) fn answer_at(
-        login: &SshTarget,
+        target: &Target,
         method: &str,
         params: &Value,
     ) -> Option<Result<Value, Error>> {
         MACHINES.with_borrow_mut(|all| {
-            let service = all.get_mut(login.destination())?;
+            let service = all.get_mut(&named(target))?;
             Some(service(method, params))
         })
     }
@@ -325,17 +356,17 @@ pub mod fake {
     type Watched = (bool, Vec<async_channel::Sender<super::Note>>);
     thread_local!(static WATCHED: RefCell<HashMap<String, Watched>> = Default::default());
 
-    pub(super) fn subscribe(login: &SshTarget) -> async_channel::Receiver<super::Note> {
+    pub(super) fn subscribe(target: &Target) -> async_channel::Receiver<super::Note> {
         let (view, notes) = async_channel::unbounded();
         WATCHED.with_borrow_mut(|all| {
-            let watched = all.entry(login.destination().into()).or_default();
+            let watched = all.entry(named(target)).or_default();
             watched.1.push(view);
         });
         notes
     }
 
-    pub(super) fn watching(login: &SshTarget) -> bool {
-        WATCHED.with_borrow(|all| all.get(login.destination()).is_some_and(|w| w.0))
+    pub(super) fn watching(target: &Target) -> bool {
+        WATCHED.with_borrow(|all| all.get(&named(target)).is_some_and(|w| w.0))
     }
 
     /// The machine reached as `destination` says this by itself:
@@ -411,10 +442,7 @@ fn offered<R>(with: impl FnOnce(&mut Offered) -> R) -> R {
 /// request, and only an error or time tells a replaced service.
 fn connection(target: &Target) -> u64 {
     #[cfg(unix)]
-    let made = match target {
-        Target::Ssh(login) => bridges().connection(login),
-        Target::Local => 0,
-    };
+    let made = bridges().connection(target);
     #[cfg(not(unix))]
     let made = {
         let _ = target;

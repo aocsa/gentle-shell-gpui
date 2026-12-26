@@ -10,6 +10,9 @@ pub enum Target {
     /// This machine's private socket.
     Local,
     Ssh(SshTarget),
+    /// A machine with no SSH address: only its server reaches it. The key the
+    /// machine list knows it by.
+    Server(String),
 }
 
 /// An ssh login, made only by [`Target::ssh`], so always a checked one.
@@ -25,7 +28,8 @@ pub struct BadDestination;
 /// Why a registered machine has no [`Target`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NoTarget {
-    /// Paired or on the tailnet: workflows are reached over SSH only.
+    /// No SSH address: paired or on the tailnet, which [`Target::server`]
+    /// reaches, or no machine at all.
     NotSsh,
     /// Its SSH address is one [`Target::ssh`] refuses.
     Refused,
@@ -46,8 +50,31 @@ impl SshTarget {
 }
 
 impl Target {
+    /// The key the machine list knows the machine by; `None` for this
+    /// computer.
+    pub fn machine_key(&self) -> Option<String> {
+        match self {
+            Self::Local => None,
+            Self::Ssh(login) => {
+                let address = SshAddress {
+                    destination: login.destination.clone(),
+                    port: login.port,
+                };
+                Some(address.to_url())
+            }
+            Self::Server(key) => Some(key.clone()),
+        }
+    }
+
+    /// A machine with no SSH address, which only its server reaches: paired
+    /// or on the tailnet. Never this computer.
+    pub fn server(key: &str) -> Option<Self> {
+        let server = key.starts_with("SHA256:") || key.starts_with("tailscale://");
+        server.then(|| Self::Server(key.into()))
+    }
+
     /// The service of the machine whose key in the machine list is `key`,
-    /// never this computer's.
+    /// reached over SSH, never this computer's.
     pub fn machine(key: &str) -> Result<Self, NoTarget> {
         if !key.starts_with("ssh://") {
             return Err(NoTarget::NotSsh);
@@ -100,6 +127,9 @@ pub enum Failure {
     Incompatible(Option<u64>),
     /// The request was sent and no usable answer came: it may have been done.
     Lost,
+    /// Only a server reaches the machine, and none does now: it is not
+    /// connected, or it relays no workflows. Not sent.
+    NoServer,
     /// The request is over the service's limit. Not sent.
     TooLarge,
     /// Too many requests already wait for this machine. Not sent.

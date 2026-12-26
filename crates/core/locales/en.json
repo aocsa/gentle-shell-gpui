@@ -4979,7 +4979,7 @@
   "workflows.error": "Workflow request failed.",
   "workflows.connecting": "Connecting to {machine}…",
   "workflows.thatMachine": "that machine",
-  "workflows.remote.notSsh": "{machine} isn't registered over SSH, the only way workflows reach a machine. Add it by its SSH address (user@host) in Configuration → Remote access → Machines, and open the workflow from that entry.",
+  "workflows.remote.notSsh": "{machine} isn't registered over SSH, and no gentle-shell-server runs its workflows: it isn't connected, or it is older or on Windows. Connect or update it, or add the machine by its SSH address (user@host) in Configuration → Remote access → Machines and open the workflow from that entry.",
   "workflows.remote.refused": "This app won't pass the SSH address of {machine} to ssh. Add the machine again as a plain user@host, or as an alias from your SSH config.",
   "workflows.remote.removed": "{machine} is no longer in your machines. Add it again to reach this run. Nothing is read or run on this computer instead.",
   "workflows.remote.unreachable": "Can't connect to {machine} over SSH. Check that it is on and that ssh logs in there without asking, then Retry. {why}",

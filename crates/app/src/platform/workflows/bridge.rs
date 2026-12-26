@@ -1,18 +1,21 @@
-//! One ssh bridge process per machine, kept open and shared by calls. A
-//! request is written at most once: what happens to it afterwards is told to
-//! its caller, never retried.
+//! One bridge per machine, kept open and shared by calls: over the app's
+//! connection to the machine's server where it relays workflows, else the
+//! system `ssh`. A request is written at most once: what happens to it
+//! afterwards is told to its caller, never retried.
 
 use super::{AT_ONCE, CallError, Failure, Target, call, unix::patience};
 use gentle_core::workflows::bridge::{
     Note, SshTarget, answer, ended_before_greeting, greeting, note, offers_watch, request_line,
     ssh_arguments,
 };
+use pi_rpc::remote::relay::WorkflowsClosed;
+use pi_rpc::remote::{Connection, WorkflowStream, Workflows};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::process::CommandExt as _;
 use std::path::PathBuf;
-use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Stdio};
+use std::process::{Child, ChildStderr, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, Weak};
@@ -52,6 +55,37 @@ impl Watchers {
     }
 }
 
+/// A server's way to its machine's workflow bridge, while this lives: links
+/// opened meanwhile go through it.
+pub struct ServerRoute {
+    key: String,
+    routes: Routes,
+    workflows: Arc<Workflows>,
+}
+
+impl Drop for ServerRoute {
+    /// The connection ended: its streams do too.
+    fn drop(&mut self) {
+        let mut routes = self.routes.lock().unwrap();
+        let ours = routes
+            .get(&self.key)
+            .is_some_and(|route| Arc::ptr_eq(&route.workflows, &self.workflows));
+        if ours {
+            routes.remove(&self.key);
+        }
+        drop(routes);
+        self.workflows.lost();
+    }
+}
+
+impl ServerRoute {
+    /// Take `message` of the server's connection when it is about a workflow
+    /// stream; whether it was.
+    pub fn deliver(&self, message: &Value) -> bool {
+        self.workflows.deliver(message)
+    }
+}
+
 /// The one watch of a link.
 #[derive(Clone, Copy, PartialEq)]
 enum Watch {
@@ -73,6 +107,8 @@ pub(super) struct Limits {
     pub idle: Duration,
     /// A cap on each request's wait, under the local rule.
     pub answer: Duration,
+    /// How long a server is tried where ssh would answer too.
+    pub server: Duration,
     /// The longest answer line, as for the local socket.
     pub line: usize,
     /// The most a login may print before the hello.
@@ -87,6 +123,7 @@ impl Default for Limits {
             hello: Duration::from_secs(30),
             idle: Duration::from_secs(60),
             answer: Duration::MAX,
+            server: Duration::from_secs(5),
             line: 64 << 20,
             noise: 64 * 1024,
             waiting: 64,
@@ -110,7 +147,7 @@ struct State {
     /// Told once how the hello went.
     greeting: Option<SyncSender<Result<(), Failure>>>,
     pending: HashMap<u64, Pending>,
-    child: Option<Child>,
+    end: Option<End>,
     said: Vec<u8>,
     /// Lines read since the hello, notes apart.
     received: u64,
@@ -165,7 +202,93 @@ impl Sent {
     }
 }
 
-/// One ssh process and who waits on it.
+/// What a link talks through: its lines both ways, and how it is ended.
+struct Pipes {
+    input: Box<dyn Write + Send>,
+    output: Box<dyn Read + Send>,
+    /// Where ssh says why it failed.
+    errors: Option<ChildStderr>,
+    end: End,
+}
+
+/// The other end of a link.
+enum End {
+    Ssh(Child),
+    Server(Arc<WorkflowStream>),
+}
+
+impl End {
+    fn end(self) {
+        match self {
+            Self::Ssh(mut child) => {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+            Self::Server(stream) => stream.close(),
+        }
+    }
+}
+
+/// A server's workflow stream as the input of a bridge: a line each write.
+struct Input(Arc<WorkflowStream>);
+
+impl Write for Input {
+    fn write(&mut self, line: &[u8]) -> std::io::Result<usize> {
+        let text = std::str::from_utf8(line).map_err(std::io::Error::other)?;
+        self.0
+            .send(text)
+            .map_err(|_| std::io::ErrorKind::BrokenPipe)?;
+        Ok(line.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// The same as its output. Once closed, the error says why as ssh's stderr
+/// would.
+struct Output {
+    stream: Arc<WorkflowStream>,
+    line: Vec<u8>,
+    read: usize,
+}
+
+impl Read for Output {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        if self.read == self.line.len() {
+            let line = self
+                .stream
+                .recv()
+                .map_err(|closed| std::io::Error::other(said(&closed)))?;
+            self.line = (line + "\n").into_bytes();
+            self.read = 0;
+        }
+        let count = (&self.line[self.read..]).read(buffer)?;
+        self.read += count;
+        Ok(count)
+    }
+}
+
+/// Why a server's stream closed, as [`ended_before_greeting`] reads it.
+fn said(closed: &WorkflowsClosed) -> String {
+    if closed.not_installed {
+        return "gw-not-installed".into();
+    }
+    let mut said = vec![closed.reason.clone()];
+    said.extend(closed.stderr.iter().cloned());
+    said.join("\n")
+}
+
+/// A server's way to its machine's workflows.
+struct Route {
+    connection: Weak<Connection>,
+    workflows: Arc<Workflows>,
+}
+
+type Routes = Arc<Mutex<HashMap<String, Route>>>;
+
+/// One ssh process or server stream and who waits on it.
 struct Link(Mutex<State>);
 
 impl Link {
@@ -173,7 +296,7 @@ impl Link {
         self.0.lock().unwrap()
     }
 
-    /// Ends ssh and tells everyone waiting. A request already written may
+    /// Ends the other end and tells everyone waiting. A request already written may
     /// have been done; one still queued was not, for the reason `why`, or
     /// else what ssh said.
     fn end(&self, why: Option<Failure>) {
@@ -197,11 +320,10 @@ impl Link {
             };
             let _ = pending.answer.try_send(Err(failure));
         }
-        let child = state.child.take();
+        let end = state.end.take();
         drop(state);
-        if let Some(mut child) = child {
-            let _ = child.kill();
-            let _ = child.wait();
+        if let Some(end) = end {
+            end.end();
         }
     }
 
@@ -258,8 +380,8 @@ impl Link {
 }
 
 /// Reads the hello, past what a login prints, then the answers.
-fn read(link: Arc<Link>, stdout: ChildStdout, limits: Limits, said: Receiver<()>) {
-    let mut out = BufReader::new(stdout);
+fn read(link: Arc<Link>, output: Box<dyn Read + Send>, limits: Limits, said: Receiver<()>) {
+    let mut out = BufReader::new(output);
     let mut line = Vec::new();
     let mut greeted = false;
     let mut noise = 0;
@@ -269,11 +391,16 @@ fn read(link: Arc<Link>, stdout: ChildStdout, limits: Limits, said: Receiver<()>
             true => limits.line,
             false => limits.noise - noise,
         };
-        let Ok(read) = (&mut out)
+        let read = match (&mut out)
             .take(bound as u64 + 1)
             .read_until(b'\n', &mut line)
-        else {
-            break;
+        {
+            Ok(read) => read,
+            Err(error) => {
+                let why = error.to_string();
+                link.state().said.extend_from_slice(why.as_bytes());
+                break;
+            }
         };
         if read > bound {
             return link.end(Some(Failure::Incompatible(None)));
@@ -355,7 +482,12 @@ fn read(link: Arc<Link>, stdout: ChildStdout, limits: Limits, said: Receiver<()>
 
 /// Writes the queued requests, and ends a connection that is unused or whose
 /// ssh has gone while something it left behind holds its pipes open.
-fn keep(link: Arc<Link>, queue: Receiver<(u64, String)>, mut stdin: ChildStdin, idle: Duration) {
+fn keep(
+    link: Arc<Link>,
+    queue: Receiver<(u64, String)>,
+    mut input: Box<dyn Write + Send>,
+    idle: Duration,
+) {
     let mut gone = 0;
     loop {
         match queue.recv_timeout(TICK.min(idle)) {
@@ -369,14 +501,18 @@ fn keep(link: Arc<Link>, queue: Receiver<(u64, String)>, mut stdin: ChildStdin, 
                     None => continue,
                 }
                 drop(state);
-                if stdin.write_all(line.as_bytes()).is_err() {
+                if input.write_all(line.as_bytes()).is_err() {
                     return link.end(None);
                 }
             }
             Err(RecvTimeoutError::Disconnected) => return,
             Err(RecvTimeoutError::Timeout) => {
                 let mut state = link.state();
-                if matches!(state.child.as_mut().map(Child::try_wait), Some(Ok(Some(_)))) {
+                let exited = match &mut state.end {
+                    Some(End::Ssh(child)) => matches!(child.try_wait(), Ok(Some(_))),
+                    _ => false,
+                };
+                if exited {
                     // A moment's grace for what is still to be read.
                     gone += 1;
                     if gone > 2 {
@@ -417,9 +553,10 @@ pub(super) struct Bridges {
     /// The ssh to run; `None`: the system's, looked for at each start.
     pub program: Option<PathBuf>,
     pub limits: Limits,
-    slots: Mutex<HashMap<SshTarget, Arc<Slot>>>,
-    watchers: Mutex<HashMap<SshTarget, Arc<Watchers>>>,
+    slots: Mutex<HashMap<Target, Arc<Slot>>>,
+    watchers: Mutex<HashMap<Target, Arc<Watchers>>>,
     live: Mutex<Live>,
+    routes: Routes,
 }
 
 /// The connections that exist, and whether more may.
@@ -437,6 +574,7 @@ impl Bridges {
             slots: Mutex::default(),
             watchers: Mutex::default(),
             live: Mutex::default(),
+            routes: Routes::default(),
         }
     }
 
@@ -453,8 +591,8 @@ impl Bridges {
     ) -> Result<T, CallError> {
         match target {
             Target::Local => call(method, params).map_err(CallError::Local),
-            Target::Ssh(login) => self
-                .request(login, method, &params)
+            _ => self
+                .request(target, method, &params)
                 .and_then(|value| serde_json::from_value(value).map_err(|_| Failure::Invalid))
                 .map_err(CallError::Remote),
         }
@@ -463,7 +601,7 @@ impl Bridges {
     /// Several requests of one machine, answered in the order asked: each
     /// batch of [`AT_ONCE`] is queued before any of it is waited for. Once the
     /// connection fails, what is left is not sent.
-    pub fn call_all(&self, login: &SshTarget, calls: &[(&str, Value)]) -> Vec<Answer> {
+    pub fn call_all(&self, target: &Target, calls: &[(&str, Value)]) -> Vec<Answer> {
         let mut down: Option<Failure> = None;
         // Why what comes after `failure` is not sent, unless it was of its
         // own request alone.
@@ -480,7 +618,7 @@ impl Bridges {
                     if let Some(failure) = &down {
                         return Err(failure.clone());
                     }
-                    let sent = self.send(login, method, params);
+                    let sent = self.send(target, method, params);
                     sent.inspect_err(|failure| down = ends(failure))
                 })
                 .collect();
@@ -495,29 +633,45 @@ impl Bridges {
         answers
     }
 
-    /// The notes of `login`'s runs, while its bridge watches them. The watch
+    /// Let the workflows of the machine `key` names go over `connection`, to
+    /// its server, for as long as the route lives.
+    pub fn offer(&self, key: &str, connection: &Arc<Connection>) -> ServerRoute {
+        let workflows = Arc::new(Workflows::default());
+        let route = Route {
+            connection: Arc::downgrade(connection),
+            workflows: workflows.clone(),
+        };
+        self.routes.lock().unwrap().insert(key.into(), route);
+        ServerRoute {
+            key: key.into(),
+            routes: self.routes.clone(),
+            workflows,
+        }
+    }
+
+    /// The notes of `target`'s runs, while its bridge watches them. The watch
     /// is asked for on whichever connection is up while anything receives.
-    pub fn subscribe(&self, login: &SshTarget) -> async_channel::Receiver<Note> {
+    pub fn subscribe(&self, target: &Target) -> async_channel::Receiver<Note> {
         let (view, notes) = async_channel::unbounded();
-        self.watchers_of(login).views.lock().unwrap().push(view);
+        self.watchers_of(target).views.lock().unwrap().push(view);
         notes
     }
 
-    /// Whether `login`'s bridge tells of its changes now.
-    pub fn watching(&self, login: &SshTarget) -> bool {
-        self.watchers_of(login).on.load(Ordering::SeqCst)
+    /// Whether `target`'s bridge tells of its changes now.
+    pub fn watching(&self, target: &Target) -> bool {
+        self.watchers_of(target).on.load(Ordering::SeqCst)
     }
 
-    fn watchers_of(&self, login: &SshTarget) -> Arc<Watchers> {
+    fn watchers_of(&self, target: &Target) -> Arc<Watchers> {
         let mut all = self.watchers.lock().unwrap();
-        all.entry(login.clone()).or_default().clone()
+        all.entry(target.clone()).or_default().clone()
     }
 
-    /// Which connection to `login` this is; 0 before the first.
-    pub fn connection(&self, login: &SshTarget) -> u64 {
+    /// Which connection to `target` this is; 0 before the first.
+    pub fn connection(&self, target: &Target) -> u64 {
         let slots = self.slots.lock().unwrap();
         slots
-            .get(login)
+            .get(target)
             .map_or(0, |slot| slot.tries.load(Ordering::SeqCst))
     }
 
@@ -533,12 +687,12 @@ impl Bridges {
         }
     }
 
-    fn request(&self, login: &SshTarget, method: &str, params: &Value) -> Answer {
-        self.send(login, method, params)?.answer()
+    fn request(&self, target: &Target, method: &str, params: &Value) -> Answer {
+        self.send(target, method, params)?.answer()
     }
 
     /// Queues one request, connecting when needed.
-    fn send(&self, login: &SshTarget, method: &str, params: &Value) -> Result<Sent, Failure> {
+    fn send(&self, target: &Target, method: &str, params: &Value) -> Result<Sent, Failure> {
         let id = next_id();
         let line = request_line(id, method, params)?;
         // Connecting counts in the request's patience.
@@ -547,7 +701,7 @@ impl Bridges {
         // A connection can end between being found and being used. Nothing
         // was sent then, so one more is tried.
         for _ in 0..2 {
-            let link = self.link(login)?;
+            let link = self.link(target)?;
             let left = wait.saturating_sub(asked.elapsed());
             if left.is_zero() {
                 break;
@@ -569,12 +723,12 @@ impl Bridges {
     }
 
     /// The open connection to `login`, made when there is none.
-    fn link(&self, login: &SshTarget) -> Result<Arc<Link>, Failure> {
+    fn link(&self, target: &Target) -> Result<Arc<Link>, Failure> {
         let slot = self
             .slots
             .lock()
             .unwrap()
-            .entry(login.clone())
+            .entry(target.clone())
             .or_default()
             .clone();
         let tries = slot.tries.load(Ordering::SeqCst);
@@ -587,18 +741,74 @@ impl Bridges {
             }
             _ => {}
         }
-        let opened = self.open(login);
+        let opened = self.open(target);
         slot.tries.fetch_add(1, Ordering::SeqCst);
         *last = Some(opened.clone());
         opened
     }
 
-    /// Starts ssh and waits for the bridge's hello.
-    fn open(&self, login: &SshTarget) -> Result<Arc<Link>, Failure> {
-        let closed = || Failure::Unreachable(String::new());
+    /// Opens a link and waits for the bridge's hello: through the machine's
+    /// server where one is offered now, else over ssh. A server that fails
+    /// before the hello was sent nothing, so ssh may still answer.
+    fn open(&self, target: &Target) -> Result<Arc<Link>, Failure> {
         if self.live.lock().unwrap().closed {
-            return Err(closed());
+            return Err(Failure::Unreachable(String::new()));
         }
+        let server = target.machine_key().and_then(|key| {
+            let routes = self.routes.lock().unwrap();
+            let route = routes.get(&key)?;
+            Some((route.connection.upgrade()?, route.workflows.clone()))
+        });
+        let server =
+            server.map(|(connection, workflows)| self.through(target, connection, workflows));
+        match (server, target) {
+            (Some(Ok(link)), _) => Ok(link),
+            (_, Target::Ssh(login)) => {
+                let pipes = self.ssh(login)?;
+                self.start(target, pipes, self.limits.hello)
+            }
+            (Some(Err(failure)), _) => Err(failure),
+            (None, _) => Err(Failure::NoServer),
+        }
+    }
+
+    /// A link over a workflow stream of the server at the end of
+    /// `connection`.
+    fn through(
+        &self,
+        target: &Target,
+        connection: Arc<Connection>,
+        workflows: Arc<Workflows>,
+    ) -> Result<Arc<Link>, Failure> {
+        // Where ssh would answer, a server is not waited for long.
+        let wait = match target {
+            Target::Ssh(_) => self.limits.server,
+            _ => self.limits.hello,
+        };
+        let asked = Instant::now();
+        let (opened, stream) = sync_channel(1);
+        // A stream that opens too late is dropped, which closes it.
+        std::thread::spawn(move || opened.send(workflows.open(&connection)));
+        let stream = stream
+            .recv_timeout(wait)
+            .map_err(|_| Failure::Unreachable(String::new()))?
+            .map_err(|closed| ended_before_greeting(&said(&closed)))?;
+        let stream = Arc::new(stream);
+        let pipes = Pipes {
+            input: Box::new(Input(stream.clone())),
+            output: Box::new(Output {
+                stream: stream.clone(),
+                line: Vec::new(),
+                read: 0,
+            }),
+            errors: None,
+            end: End::Server(stream),
+        };
+        self.start(target, pipes, wait.saturating_sub(asked.elapsed()))
+    }
+
+    /// Starts the system's ssh.
+    fn ssh(&self, login: &SshTarget) -> Result<Pipes, Failure> {
         let program = self
             .program
             .clone()
@@ -615,9 +825,23 @@ impl Bridges {
         let mut child = command
             .spawn()
             .map_err(|error| Failure::Unreachable(format!("ssh could not be started: {error}")))?;
-        let stdin = child.stdin.take().expect("piped");
-        let stdout = child.stdout.take().expect("piped");
-        let stderr = child.stderr.take().expect("piped");
+        Ok(Pipes {
+            input: Box::new(child.stdin.take().expect("piped")),
+            output: Box::new(child.stdout.take().expect("piped")),
+            errors: child.stderr.take(),
+            end: End::Ssh(child),
+        })
+    }
+
+    /// Runs a link over `pipes` and waits for its hello.
+    fn start(&self, target: &Target, pipes: Pipes, hello: Duration) -> Result<Arc<Link>, Failure> {
+        let closed = || Failure::Unreachable(String::new());
+        let Pipes {
+            input,
+            output,
+            errors,
+            end,
+        } = pipes;
         let (queue, queued) = sync_channel(self.limits.waiting);
         let (greeting, greeted) = sync_channel(1);
         let (said, all_said) = sync_channel(0);
@@ -625,12 +849,12 @@ impl Bridges {
             queue: Some(queue),
             greeting: Some(greeting),
             pending: HashMap::new(),
-            child: Some(child),
+            end: Some(end),
             said: Vec::new(),
             received: 0,
             used: Instant::now(),
             watch: Watch::Unoffered,
-            watchers: self.watchers_of(login),
+            watchers: self.watchers_of(target),
         })));
         {
             let mut live = self.live.lock().unwrap();
@@ -643,13 +867,19 @@ impl Bridges {
             live.links.push(Arc::downgrade(&link));
         }
         let limits = self.limits;
+        match errors {
+            Some(errors) => {
+                let shared = link.clone();
+                std::thread::spawn(move || drain(shared, errors, said));
+            }
+            // Nothing else will be said: the reader need not wait for it.
+            None => drop(said),
+        }
         let shared = link.clone();
-        std::thread::spawn(move || drain(shared, stderr, said));
+        std::thread::spawn(move || read(shared, output, limits, all_said));
         let shared = link.clone();
-        std::thread::spawn(move || read(shared, stdout, limits, all_said));
-        let shared = link.clone();
-        std::thread::spawn(move || keep(shared, queued, stdin, limits.idle));
-        let hello = greeted.recv_timeout(limits.hello).or_else(|_| {
+        std::thread::spawn(move || keep(shared, queued, input, limits.idle));
+        let hello = greeted.recv_timeout(hello).or_else(|_| {
             // Ending it tells why, unless it was greeted or ended just now.
             link.end(None);
             greeted.recv()
@@ -657,7 +887,7 @@ impl Bridges {
         match hello {
             Ok(Ok(())) => Ok(link),
             Ok(Err(failure)) => Err(failure),
-            Err(_) => Err(Failure::Unreachable(String::new())),
+            Err(_) => Err(closed()),
         }
     }
 }

@@ -84,7 +84,7 @@ svg marker path{fill:var(--accent)}
 <ul>
 <li><strong>The app is a remote control.</strong> It shows a run and sends your decisions. It never runs a workflow agent itself.</li>
 <li><strong>The engine does the work.</strong> A service called Gentle Workflows owns the runs, starts the agents and saves everything, on the machine where it is installed.</li>
-<li><strong>Local and remote use the same requests.</strong> Locally they go through a private socket. For another machine they go through one <code>ssh</code> process to a small program there, the bridge, which passes them to that machine's socket.</li>
+<li><strong>Local and remote use the same requests.</strong> Locally they go through a private socket. For another machine they go to a small program there, the bridge, which passes them to that machine's socket. The app reaches the bridge through its connection to the machine's <code>gentle-shell-server</code> where that server offers it, else through one <code>ssh</code> process.</li>
 <li><strong>A tab belongs to one machine for good.</strong> If that machine can't be reached, the tab says so. It never uses this computer instead.</li>
 <li><strong>Closing the app doesn't stop a run.</strong> The engine carries on until the run needs a person.</li>
 </ul>
@@ -93,19 +93,19 @@ svg marker path{fill:var(--accent)}
 <figure>
 <svg viewBox="0 0 980 560" role="img" aria-labelledby="t1 d1">
 <title id="t1">Components on this computer and on the remote machine</title>
-<desc id="d1">On this computer, the workflow tab calls one client, which reaches either the local service through a socket or a remote bridge through ssh. On the remote machine, the bridge passes requests to the service, which stores runs, starts agents and reads the repository. Agents ask the model provider, and the service talks to GitHub.</desc>
+<desc id="d1">On this computer, the workflow tab calls one client, which reaches either the local service through a socket or a remote bridge through the machine's server or ssh. On the remote machine, the bridge passes requests to the service, which stores runs, starts agents and reads the repository. Agents ask the model provider, and the service talks to GitHub.</desc>
 <defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z"/></marker></defs>
 <rect class="mac" x="10" y="10" width="400" height="480" rx="12"/>
 <text class="b" x="28" y="38">This computer</text>
 <rect class="box" x="36" y="56" width="348" height="74" rx="8"/><text class="b" x="52" y="82">Workflow tab</text><text class="s" x="52" y="104">thread, decision box, progress sidebar</text><text class="s" x="52" y="120">features/workflows</text>
 <rect class="box" x="36" y="172" width="348" height="74" rx="8"/><text class="b" x="52" y="198">One client: call_on(target, request)</text><text class="s" x="52" y="220">the only way to reach any service</text><text class="s" x="52" y="236">platform/workflows.rs</text>
 <rect class="box" x="36" y="296" width="160" height="78" rx="8"/><text class="b" x="50" y="322">Local socket</text><text class="s" x="50" y="342">one connection</text><text class="s" x="50" y="358">per request</text>
-<rect class="box" x="224" y="296" width="160" height="78" rx="8"/><text class="b" x="238" y="322">ssh, one process</text><text class="s" x="238" y="342">per machine, shared</text><text class="s" x="238" y="358">platform/…/bridge.rs</text>
+<rect class="box" x="224" y="296" width="160" height="78" rx="8"/><text class="b" x="238" y="322">Server or ssh</text><text class="s" x="238" y="342">one link per machine</text><text class="s" x="238" y="358">platform/…/bridge.rs</text>
 <rect class="box" x="36" y="416" width="160" height="56" rx="8"/><text class="b" x="50" y="440">Local service</text><text class="s" x="50" y="458">same engine, if installed</text>
 <rect class="box" x="224" y="416" width="160" height="56" rx="8"/><text class="b" x="238" y="440">Ask on the side</text><text class="s" x="238" y="458">always here, no tools</text>
 <rect class="far" x="500" y="10" width="470" height="480" rx="12"/>
 <text class="b" x="518" y="38">Remote machine, for example zeno-01</text>
-<rect class="box" x="526" y="296" width="160" height="78" rx="8"/><text class="b" x="540" y="322">Bridge</text><text class="s" x="540" y="342">gentle-workflows bridge</text><text class="s" x="540" y="358">lives as long as ssh</text>
+<rect class="box" x="526" y="296" width="160" height="78" rx="8"/><text class="b" x="540" y="322">Bridge</text><text class="s" x="540" y="342">gentle-workflows bridge</text><text class="s" x="540" y="358">lives as long as the link</text>
 <rect class="box" x="526" y="172" width="418" height="74" rx="8"/><text class="b" x="542" y="198">Workflow service</text><text class="s" x="542" y="220">checks every request, moves runs forward, starts agents</text><text class="s" x="542" y="236">a systemd user service, server/service.ts</text>
 <rect class="box" x="526" y="56" width="196" height="74" rx="8"/><text class="b" x="542" y="82">Agents</text><text class="s" x="542" y="104">pi, under a guard that</text><text class="s" x="542" y="120">ends it with the service</text>
 <rect class="box" x="748" y="56" width="196" height="74" rx="8"/><text class="b" x="764" y="82">Your repository</text><text class="s" x="764" y="104">read at a fixed commit;</text><text class="s" x="764" y="120">changes go to copies</text>
@@ -113,7 +113,7 @@ svg marker path{fill:var(--accent)}
 <path class="ln" d="M210 130V170"/><text class="s" x="220" y="155">requests</text>
 <path class="ln" d="M116 246V294"/><path class="ln" d="M304 246V294"/>
 <path class="ln" d="M116 374V414"/>
-<path class="ln" d="M384 335H524"/><text class="s" x="416" y="326">JSON lines</text><text class="s" x="416" y="352">over SSH</text>
+<path class="ln" d="M384 335H524"/><text class="s" x="416" y="326">JSON lines</text><text class="s" x="416" y="352">either way</text>
 <path class="ln" d="M606 296V248"/><text class="s" x="616" y="276">socket</text>
 <path class="ln" d="M846 246V294"/><text class="s" x="856" y="276">saves</text>
 <path class="ln" d="M624 172V132"/><text class="s" x="634" y="156">starts</text>
@@ -131,20 +131,20 @@ svg marker path{fill:var(--accent)}
 <tr><td>Workflow view</td><td>One view for the Workflows screen and for a workflow tab. It draws, collects your input and asks the client.</td><td><a href="../crates/app/src/features/workflows/mod.rs"><code>features/workflows/mod.rs</code></a></td></tr>
 <tr><td>Place</td><td>Which machine a tab belongs to. Fixed when the tab opens.</td><td><a href="../crates/app/src/features/workflows/place.rs"><code>place.rs</code></a></td></tr>
 <tr><td>Client</td><td><code>call_on</code> sends one request to one target.</td><td><a href="../crates/app/src/platform/workflows.rs"><code>platform/workflows.rs</code></a></td></tr>
-<tr><td>Bridge pool</td><td>Keeps one <code>ssh</code> process per machine and matches answers to requests.</td><td><a href="../crates/app/src/platform/workflows/bridge.rs"><code>platform/workflows/bridge.rs</code></a></td></tr>
+<tr><td>Bridge pool</td><td>Keeps one link per machine (a server's stream or an <code>ssh</code> process), matches answers to requests and passes notes to the views.</td><td><a href="../crates/app/src/platform/workflows/bridge.rs"><code>platform/workflows/bridge.rs</code></a></td></tr>
 <tr><td>Workflow rules</td><td>What a run looks like, which actions it offers, how text is made safe, the ssh arguments. Pure code, no input or output.</td><td><a href="../crates/core/src/workflows.rs"><code>core/src/workflows.rs</code></a> and <a href="../crates/core/src/workflows/"><code>workflows/</code></a></td></tr>
 <tr><td>Ask on the side</td><td>A separate question to a model, with no tools and no way to act on the run.</td><td><a href="../crates/app/src/features/side_question/"><code>features/side_question</code></a></td></tr>
 <tr><td>Engine service</td><td>Accepts requests on a private socket and moves runs forward.</td><td>engine <code>packages/server/service.ts</code></td></tr>
 <tr><td>Ledger</td><td>Saves each step as an event, so a repeated request can't act twice.</td><td>engine <code>packages/storage/ledger.ts</code></td></tr>
 <tr><td>Workflow graph</td><td>Which steps exist and which may follow which.</td><td>engine <code>packages/core/src/graph.ts</code></td></tr>
 <tr><td>Agent runner</td><td>Runs one <code>pi</code> process for each agent turn, under a guard.</td><td>engine <code>packages/adapters/pi/rpc.ts</code>, <code>server/guard.ts</code></td></tr>
-<tr><td>Bridge (far side)</td><td>Reads requests from ssh and passes each one to the local socket.</td><td>engine <code>packages/cli/bridge.ts</code></td></tr>
+<tr><td>Bridge (far side)</td><td>Reads requests from the link, passes each one to the local socket, and relays what the service says changed.</td><td>engine <code>packages/cli/bridge.ts</code></td></tr>
 </table></div>
 <h3>Who may use whom</h3>
 <ul>
 <li><code>app</code> may use <code>core</code> and <code>pi-rpc</code>. <code>core</code> uses neither, and has no windows, files or network.</li>
 <li>Put a rule in <code>core</code> and its effect in <code>platform</code>. The view connects them.</li>
-<li><code>gentle-shell-server</code> hosts ordinary chats on a machine. It is <em>not</em> the workflow engine. The app uses it to browse folders there.</li>
+<li><code>gentle-shell-server</code> hosts ordinary chats on a machine. It is <em>not</em> the workflow engine. The app uses it to browse folders there and, where it offers it, to carry the bridge's lines unchanged.</li>
 </ul>
 
 <h2 id="click">What a click does</h2>
@@ -187,11 +187,13 @@ svg marker path{fill:var(--accent)}
 <h2 id="remote">The link to a machine</h2>
 <h3>Before it works</h3>
 <ol>
-<li>The machine is in the app's list under its SSH address, and <code>ssh</code> logs in there without asking anything.</li>
+<li>The machine is in the app's list: under its SSH address, where <code>ssh</code> logs in without asking anything, or paired or on the tailnet with its server connected.</li>
 <li>The engine is installed there with <code>gw remote setup</code>, run from the engine's own command line. The app never installs anything.</li>
 <li>The service runs there as a user service, with its own model sign-in.</li>
 </ol>
-<h3>What the app starts</h3>
+<h3>Which way it goes</h3>
+<p>When a link opens, a connected server that says <code>"workflows": true</code> is asked for a workflow stream. If there is none, or it fails before the bridge's greeting (engine not installed, refused, 5 s without an answer), a machine with an SSH address is reached with <code>ssh</code>. A link in use is never moved, and a request that may have been sent is never sent again on the other path. This computer's own server is never used for a remote tab.</p>
+<h3>What the app starts over ssh</h3>
 <pre><code>ssh -T -a -x -o BatchMode=yes -o ConnectTimeout=15 -o ClearAllForwardings=yes \
     -o ServerAliveInterval=10 -o ServerAliveCountMax=3 [-p PORT] \
     -- user@zeno-01  '… exec gentle-workflows bridge'</code></pre>
@@ -205,7 +207,8 @@ svg marker path{fill:var(--accent)}
 <tr><th>Limit</th><th>Value</th></tr>
 <tr><td>Wait for an answer, connecting included</td><td>15 s, or 190 s for requests that read a repository</td></tr>
 <tr><td>Wait for the greeting</td><td>30 s</td></tr>
-<tr><td>Close an unused link</td><td>after 60 s</td></tr>
+<tr><td>Close an unused link</td><td>after 60 s; a watched one only once no view is open</td></tr>
+<tr><td>Wait for a server's stream where ssh would answer too</td><td>5 s</td></tr>
 <tr><td>Requests waiting at once</td><td>64</td></tr>
 <tr><td>Request size</td><td>128 KiB, or 512 KiB for templates</td></tr>
 <tr><td>Answer size</td><td>64 MiB</td></tr>
@@ -222,16 +225,18 @@ svg marker path{fill:var(--accent)}
 <tr><td>The link goes silent</td><td><code>give_up</code></td><td>The link is replaced. Sent requests count as lost, waiting ones as not sent.</td></tr>
 <tr><td>A sent request gets no answer</td><td><code>Lost</code></td><td>It may have been done. Check the run first.</td></tr>
 <tr><td>You removed the machine from the list</td><td><code>Removed</code></td><td>Nothing is read or run on this computer instead</td></tr>
-<tr><td>The machine was paired without SSH</td><td><code>NotSsh</code></td><td>Add it by its SSH address</td></tr>
+<tr><td>A paired machine's server isn't connected or offers no workflows</td><td><code>NoServer</code></td><td>Connect or update it, or add it by its SSH address</td></tr>
 </table></div>
 <p>While a machine is out of reach, the last known state stays on screen and every decision is off. The app tries again by itself, waiting up to 30 seconds between tries. <strong>Retry</strong> tries at once.</p>
 <p>Failures are defined in <a href="../crates/core/src/workflows/bridge.rs"><code>core/src/workflows/bridge.rs</code></a>. Their text is chosen by <code>message_at</code> in <a href="../crates/app/src/features/workflows/view.rs"><code>view.rs</code></a>, from <code>workflows.remote.*</code>.</p>
 
 <h2 id="fresh">Staying up to date</h2>
-<p>The app asks; the engine never pushes. Each open view reads its run about once a second, never two reads at a time.</p>
+<p>A machine whose bridge offers it says when a run changes; the app then reads. This computer's service, and a machine that doesn't offer it, are asked about once a second, never two reads at a time.</p>
 <ul>
-<li><strong>A remote view that isn't on screen</strong> reads every tenth time.</li>
-<li><strong>One read is about nine requests</strong>: templates, the list of runs, the run, its events, and what this version of the engine supports. Over a slow link, this is why a change can take a second or two to show.</li>
+<li><strong>A note carries no content</strong>, only which run changed. A run's tab reads for its own run, a list for any run; notes that come during a read cause one more. While watched, the app also reads every 20 s.</li>
+<li><strong>A remote view that isn't on screen</strong> reads every tenth time at most, and not because of a note.</li>
+<li><strong>One read of an open run is two requests</strong>, sent together: the run and its new events. Implementation and optimization runs add their records. What the engine supports is asked once per link, templates only where a workflow is started.</li>
+<li><strong>Notes are no sign of life.</strong> A request without an answer still replaces the link.</li>
 <li><strong>Old answers are thrown away.</strong> Each action raises a <code>generation</code> number, and an answer from an earlier one is dropped. A lower <code>seq</code> is refused.</li>
 <li><strong>A missed read cancels a half-given confirmation</strong>, so you never confirm something you can no longer see.</li>
 </ul>
@@ -332,7 +337,7 @@ svg marker path{fill:var(--accent)}
 
 <details><summary>Another kind of machine or connection</summary>
 <ol>
-<li>Extend <code>Target</code>, <code>NoTarget</code> and <code>Target::machine</code> in <code>core/src/workflows/bridge.rs</code>.</li>
+<li>Extend <code>Target</code>, <code>NoTarget</code>, <code>Target::machine</code> and <code>Target::server</code> in <code>core/src/workflows/bridge.rs</code>.</li>
 <li>Connect it in <code>call_on</code> and the pool in <code>platform/workflows/bridge.rs</code>.</li>
 <li>Name it in <code>place.rs</code> and explain its failures in <code>message_at</code>.</li>
 <li>Offer it in the machine menus. Saved tabs already keep the machine's key.</li>
@@ -380,9 +385,9 @@ node scripts/check-locales.mjs                          # both languages</code><
 
 <h2 id="limits">Known limits</h2>
 <ul>
-<li>Only machines added by SSH address can run workflows. Windows can't reach a remote service.</li>
+<li>A paired or tailnet machine runs workflows only through its server, and its folder is typed. Windows can't reach a remote service.</li>
 <li>The + on a machine appears only while its Gentle Shell server is connected, because that is how you pick a folder.</li>
-<li>Each read fetches the run's whole event history, and the engine doesn't say which repository a run in the list belongs to, so finding that out costs an extra request per run.</li>
+<li>The engine doesn't say which repository a run in the list belongs to, so finding that out costs an extra request per run.</li>
 <li>The Files and Git panels keep showing the local folder beside a remote tab. Splitting a remote tab stays on its machine, but choosing “New agent pane” or “New terminal pane” there can open one on this computer.</li>
 <li>On a slow connection, the first load can take up to a minute. The tab keeps trying by itself.</li>
 <li>The command that starts the bridge exists twice, in the app and in the engine's <code>cli/ssh.ts</code>. Change both.</li>

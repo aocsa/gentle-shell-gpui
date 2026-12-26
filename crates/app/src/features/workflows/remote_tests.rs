@@ -364,3 +364,30 @@ fn answers_and_the_continue_both_go_to_their_machine(cx: &mut TestAppContext) {
     );
     assert!(local.borrow().calls.is_empty());
 }
+
+#[gpui_kit::test]
+fn a_machine_only_its_server_reaches_starts_in_the_folder_typed(cx: &mut TestAppContext) {
+    let local = here();
+    let paired = machine("SHA256:abc", vec![]);
+    cx.update(gpui_kit::init);
+    // Opened with no folder picked.
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let host = Host::machine("SHA256:abc");
+        WorkflowsView::session(host, String::new(), None, false, window, cx)
+    });
+    cx.simulate_resize(size(px(1200.), px(1400.)));
+    settle(cx);
+    cx.update(|window, cx| {
+        view.update(cx, |v, cx| {
+            v.goal.update(cx, |s, cx| s.set_value("Plan", window, cx));
+            let repository = v.forms.values().find_map(|f| f.repository.clone());
+            let typed = repository.expect("a folder to type");
+            typed.update(cx, |s, cx| s.set_value("/srv/sirius", window, cx));
+        })
+    });
+    settle(cx);
+    click(cx, "start-ready");
+    let created = paired.borrow().count("runs.create");
+    assert_eq!(created, 1);
+    assert!(local.borrow().calls.is_empty());
+}

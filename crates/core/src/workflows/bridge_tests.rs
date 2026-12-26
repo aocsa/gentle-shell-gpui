@@ -249,8 +249,8 @@ fn only_an_ssh_machine_key_names_a_remote_service() {
         Target::machine("ssh://me@box:2222"),
         Target::ssh("me@box", Some(2222)).map_err(|_| NoTarget::Refused)
     );
-    // Paired and tailnet machines have no service to reach, and none of them
-    // is ever this computer.
+    // Paired and tailnet machines have no SSH to reach, and none of them is
+    // ever this computer.
     for key in [
         "SHA256:abc",
         "tailscale://box:47471",
@@ -259,6 +259,17 @@ fn only_an_ssh_machine_key_names_a_remote_service() {
         "",
     ] {
         assert_eq!(Target::machine(key), Err(NoTarget::NotSsh), "{key:?}");
+    }
+    // Their server does reach those two.
+    for key in ["SHA256:abc", "tailscale://box:47471"] {
+        assert_eq!(
+            Target::server(key),
+            Some(Target::Server(key.into())),
+            "{key:?}"
+        );
+    }
+    for key in ["local://this-machine", "ssh://me@box", "box", ""] {
+        assert_eq!(Target::server(key), None, "{key:?}");
     }
     // An address the machine list takes but no shell may read.
     for key in ["ssh://me@box(1)", "ssh://"] {
@@ -334,4 +345,20 @@ fn a_hello_says_whether_it_watches_and_notes_say_what_changed() {
     let answered = br#"{"id":4,"response":{"jsonrpc":"2.0","v":1,"id":4,"result":1}}"#;
     assert_eq!(note(answered), None);
     assert_eq!(note(b"motd"), None);
+}
+
+#[test]
+fn a_target_names_its_machine_as_the_list_does() {
+    for key in [
+        "ssh://me@box",
+        "ssh://me@box:2222",
+        "SHA256:abc",
+        "tailscale://box:47471",
+    ] {
+        let target = Target::server(key)
+            .map_or_else(|| Target::machine(key), Ok)
+            .unwrap();
+        assert_eq!(target.machine_key().as_deref(), Some(key));
+    }
+    assert_eq!(Target::Local.machine_key(), None);
 }
