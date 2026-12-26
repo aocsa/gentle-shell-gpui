@@ -1,4 +1,7 @@
 //! Local workflow service v1.
+pub mod document;
+#[cfg(test)]
+mod document_tests;
 pub mod fix;
 #[cfg(test)]
 mod fix_tests;
@@ -180,6 +183,9 @@ pub struct Template {
     /// Set on draft reviews.
     #[serde(default)]
     pub review: Value,
+    /// The revision's number, when the run's copy carries it.
+    #[serde(default)]
+    pub version: Value,
     pub entry: String,
     pub nodes: Vec<Node>,
     pub limits: Limits,
@@ -589,29 +595,32 @@ impl Snapshot {
             .find(|n| n.id == self.run.node)
     }
 
+    fn node(&self, id: &str) -> Option<&Node> {
+        self.run.template.nodes.iter().find(|n| n.id == id)
+    }
+
     // Replay actual routes, not array positions: branches can skip nodes or loop.
-    pub fn done(&self, events: &[Event]) -> BTreeSet<&str> {
-        let mut done = BTreeSet::new();
+    // Each event comes with the step that was current and the step that
+    // answered it, a loop's body; `None` for one no route takes.
+    fn replay<'a, 'e>(
+        &'a self,
+        events: &'e [Event],
+    ) -> impl Iterator<Item = (Option<(&'a str, &'a str)>, &'e Event)> {
         let mut at = &self.run.template.entry;
-        for event in events.iter().take_while(|e| e.seq <= self.seq) {
-            if let Some(next) = self
-                .run
-                .template
-                .nodes
-                .iter()
-                .find(|n| n.id == *at)
-                .and_then(|n| {
+        events
+            .iter()
+            .take_while(|e| e.seq <= self.seq)
+            .map(move |event| {
+                let taken = self.node(at).and_then(|n| {
                     // Entering a loop automatically starts its body unless exhausted.
                     if let Some(body) = &n.body
                         && event.kind != "skip"
                     {
                         if event.kind == "continue" {
-                            return Some(body);
+                            return Some((body, at.as_str()));
                         }
-                        let step = self.run.template.nodes.iter().find(|n| n.id == *body)?;
-                        let next = step.next.get(&event.kind)?;
-                        done.insert(body.as_str());
-                        return Some(next);
+                        let next = self.node(body)?.next.get(&event.kind)?;
+                        return Some((next, body.as_str()));
                     }
                     if event.kind == "joined" && n.r#type == "fanout" {
                         let failed = self.fanouts.get(&n.id).is_some_and(|group| {
@@ -619,18 +628,40 @@ impl Snapshot {
                                 .iter()
                                 .any(|item| item["status"] == "failed")
                         });
-                        return n.next.get(if failed { "degraded" } else { "success" });
+                        let route = if failed { "degraded" } else { "success" };
+                        return Some((n.next.get(route)?, at.as_str()));
                     }
-                    n.next.get(if event.kind == "pr-created" {
+                    let route = if event.kind == "pr-created" {
                         "success"
                     } else {
                         &event.kind
-                    })
-                })
-            {
-                done.insert(at.as_str());
-                at = next;
-            }
+                    };
+                    Some((n.next.get(route)?, at.as_str()))
+                });
+                let step = taken.map(|(next, step)| {
+                    let was = at.as_str();
+                    at = next;
+                    (was, step)
+                });
+                (step, event)
+            })
+    }
+
+    /// Each event in order: the step's name where one took it, and its kind.
+    pub fn history_lines<'e>(&self, events: &'e [Event]) -> Vec<(Option<String>, &'e str)> {
+        self.replay(events)
+            .map(|(taken, event)| {
+                let step = taken.and_then(|(_, step)| Some(literal(self.node(step)?.name())));
+                (step, event.kind.as_str())
+            })
+            .collect()
+    }
+
+    pub fn done(&self, events: &[Event]) -> BTreeSet<&str> {
+        let mut done = BTreeSet::new();
+        for (node, step) in self.replay(events).filter_map(|(taken, _)| taken) {
+            done.insert(node);
+            done.insert(step);
         }
         // Command receipts precede event replay. An attempted step that the
         // run has already left is complete, even during this gap.

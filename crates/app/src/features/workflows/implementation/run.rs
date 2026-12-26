@@ -1,7 +1,9 @@
 //! One Implementation run: progress, the offer, questions and where the work is.
 use super::super::diff::mono;
+use super::super::session::{Look, Note, Reader};
 use super::super::view::{fill, line};
 use super::*;
+use gentle_core::workflows::document::is_markdown;
 use gentle_core::workflows::sidebar::implementation_stage;
 
 fn heading(cx: &App, key: &'static str) -> Div {
@@ -125,11 +127,13 @@ impl WorkflowsView {
             let more = fill(cx, "workflows.implRunning", &[("{n}", running.to_string())]);
             used.push_str(&format!(" (+{more})"));
         }
-        card = card.child(
-            line("impl-turns", used)
-                .text_size(rems(1.15))
-                .font_weight(FontWeight::BOLD),
-        );
+        card = card.child(line("impl-turns", used).map(|turns| {
+            if self.session.is_some() {
+                turns.text_xs().text_color(ui::muted())
+            } else {
+                turns.text_size(rems(1.15)).font_weight(FontWeight::BOLD)
+            }
+        }));
         if count(&i["roundLimit"]) > 0 {
             card = card.child(
                 line(
@@ -152,13 +156,22 @@ impl WorkflowsView {
             ));
         }
         if let Some(problem) = i["problem"].as_str() {
-            card = card.child(div().text_color(ui::warning()).child(format!(
-                "{}: {}",
-                text(cx, "workflows.implProblem"),
-                literal(problem)
-            )));
+            let said = text(cx, "workflows.implProblem");
+            let warning = div().min_w_0().text_color(ui::warning());
+            card = card.child(match self.prose("impl-problem", 0, problem, cx) {
+                Some(document) => v_flex()
+                    .min_w_0()
+                    .child(warning.child(format!("{said}:")))
+                    .child(document),
+                None => warning.child(format!("{said}: {}", literal(problem))),
+            });
         }
-        card = self.implementation_tasks(card, s, cx);
+        // A session keeps merged tasks and approved phases with what came
+        // before.
+        let grouped = self.session.is_some() && !s.builds_change();
+        if !grouped || s.merged_tasks().is_empty() {
+            card = self.implementation_tasks(card, s, cx);
+        }
         for merge in list(&i["merges"]) {
             let refused = &merge["refused"];
             if refused.is_object() {
@@ -175,7 +188,7 @@ impl WorkflowsView {
         if s.offer().is_none() {
             card = self.implementation_results(card, s, list(&i["results"]), cx);
         }
-        card = implementation_findings(card, s, cx);
+        card = implementation_findings(card, s, self.reader(), cx);
         let comments = list(&i["feedback"]);
         if !comments.is_empty() {
             card = card.child(heading(cx, "workflows.implComments"));
@@ -184,6 +197,12 @@ impl WorkflowsView {
             }
         }
         let approvals = list(&i["approvals"]);
+        let behind = if grouped {
+            s.moved_approvals().len()
+        } else {
+            0
+        };
+        let approvals = &approvals[behind..];
         if !approvals.is_empty() {
             card = card.child(heading(cx, "workflows.implApproved"));
             for approval in approvals {
@@ -207,8 +226,8 @@ impl WorkflowsView {
                         .text_color(ui::warning())
                         .child(text(cx, "workflows.implQuestion")),
                 )
-                .child(literal(&question.reason));
-            if question.kind != "service" {
+                .child(self.prose_or("impl-question", 0, &question.reason, cx));
+            if question.kind != "service" && self.session.is_none() {
                 asked = asked.child(self.comment_box("workflows.implRetryHint", cx));
             }
             card = card.child(asked);
@@ -219,7 +238,11 @@ impl WorkflowsView {
         card
     }
 
-    fn comment_box(&self, key: &'static str, cx: &Context<Self>) -> Div {
+    pub(in crate::features::workflows) fn comment_box(
+        &self,
+        key: &'static str,
+        cx: &Context<Self>,
+    ) -> Div {
         let label = text(cx, key);
         v_flex().gap_1().min_w_0().child(label.clone()).when_some(
             self.implementation.comment.as_ref(),
@@ -236,7 +259,12 @@ impl WorkflowsView {
         )
     }
 
-    fn implementation_tasks(&self, mut card: Div, s: &Snapshot, cx: &Context<Self>) -> Div {
+    pub(in crate::features::workflows) fn implementation_tasks(
+        &self,
+        mut card: Div,
+        s: &Snapshot,
+        cx: &Context<Self>,
+    ) -> Div {
         let tasks = list(&s.implementation["tasks"]);
         if tasks.is_empty() {
             return card;
@@ -443,7 +471,10 @@ impl WorkflowsView {
         self.implementation
             .diff
             .show(card.child(heading(cx, "workflows.implDiff")), &DIFF, cx)
-            .child(self.comment_box("workflows.implSendBackHint", cx))
+            .children(
+                (self.session.is_none())
+                    .then(|| self.comment_box("workflows.implSendBackHint", cx)),
+            )
     }
 
     /// `runs.create` for a Local review of what a fix run delivered.
@@ -580,10 +611,11 @@ impl WorkflowsView {
         Some(block.child(row).child(confirm))
     }
 
-    /// The decisions the run is waiting for, kept in the footer.
+    /// The decisions the run is waiting for, kept in the footer or the dock.
     pub(in crate::features::workflows) fn implementation_bar(
         &self,
         s: &Snapshot,
+        note: Note,
         cx: &Context<Self>,
     ) -> Div {
         let mut bar = v_flex().gap_1().min_w_0();
@@ -619,32 +651,42 @@ impl WorkflowsView {
         };
         if let Some(ticket) = s.offer() {
             if self.pending.as_ref() == Some(&ticket) && self.poll_error.is_none() {
-                if s.approvable().is_some() && self.implementation.diff_read(s) {
+                let approvable = s.approvable().is_some() && self.implementation.diff_read(s);
+                let approve = approvable.then(|| {
                     let commit = format!("{:.12}", field(&s.implementation["offer"], "commit"));
-                    row = row.child(
-                        send(
-                            "impl-approve",
-                            fill(cx, "workflows.implApprove", &[("{commit}", commit)]),
-                            "implementation.approve",
-                        )
-                        .primary(),
-                    );
-                }
-                row = row
-                    .child(send(
+                    send(
+                        "impl-approve",
+                        fill(cx, "workflows.implApprove", &[("{commit}", commit)]),
+                        "implementation.approve",
+                    )
+                    .when(note != Note::Open, |b| b.primary())
+                });
+                let back = match note {
+                    Note::Closed => self
+                        .note_opener(s, "workflows.implSendBack", cx)
+                        .when(!approvable, |b| b.primary()),
+                    _ => send(
                         "impl-send-back",
                         text(cx, "workflows.implSendBack"),
                         "implementation.send_back",
-                    ))
-                    .child(
-                        ActionButton::new("impl-back")
-                            .small()
-                            .label(text(cx, "workflows.back"))
-                            .on_click(cx.listener(|view, _, _, cx| {
-                                view.queue_preview(None);
-                                cx.notify();
-                            })),
-                    );
+                    )
+                    .when(note == Note::Open, |b| b.primary()),
+                };
+                // The note being written is the main action, and comes first.
+                row = match (note, approve) {
+                    (Note::Open, approve) => row.child(back).children(approve),
+                    (_, approve) => row.children(approve).child(back),
+                };
+                row = row.child(
+                    ActionButton::new("impl-back")
+                        .small()
+                        .label(text(cx, "workflows.back"))
+                        .on_click(cx.listener(|view, _, _, cx| {
+                            view.close_note();
+                            view.queue_preview(None);
+                            cx.notify();
+                        })),
+                );
             } else {
                 let reading = self.implementation.diff.text.is_none();
                 row = row.child(
@@ -671,7 +713,7 @@ impl WorkflowsView {
                     .id("impl-asked")
                     .max_h(rems(4.))
                     .overflow_y_scroll()
-                    .child(literal(&question.reason)),
+                    .child(self.prose_or("impl-asked", 0, &question.reason, cx)),
             );
             row = row.child(
                 send(
@@ -762,7 +804,12 @@ fn implementation_branch(card: Div, s: &Snapshot, cx: &App) -> Div {
     )
 }
 
-fn implementation_findings(mut card: Div, s: &Snapshot, cx: &App) -> Div {
+fn implementation_findings(
+    mut card: Div,
+    s: &Snapshot,
+    reader: Option<&Reader>,
+    cx: &Context<WorkflowsView>,
+) -> Div {
     let Some(reviews) = s.implementation["reviews"]
         .as_object()
         .filter(|reviews| !reviews.is_empty())
@@ -772,16 +819,29 @@ fn implementation_findings(mut card: Div, s: &Snapshot, cx: &App) -> Div {
     card =
         card.child(heading(cx, "workflows.implFindings").debug_selector(|| "impl-findings".into()));
     for (reviewer, findings) in reviews {
-        for finding in list(findings) {
-            card = card.child(div().min_w_0().child(format!(
-                "{} · {} · {}\n{}\n{}: {}",
+        for (n, finding) in list(findings).iter().enumerate() {
+            let heading = format!(
+                "{} · {} · {}",
                 literal(reviewer),
                 literal(field(finding, "severity")),
-                literal(field(finding, "where")),
-                literal(field(finding, "problem")),
-                text(cx, "workflows.fix"),
-                literal(field(finding, "fix"))
-            )));
+                literal(field(finding, "where"))
+            );
+            let fix = text(cx, "workflows.fix");
+            let (problem, mend) = (field(finding, "problem"), field(finding, "fix"));
+            let marked = is_markdown("", problem) || is_markdown("", mend);
+            let body = format!("{problem}\n\n{fix}: {mend}");
+            let place = ("impl-finding", format!("{reviewer}-{n}"));
+            let document = reader
+                .filter(|_| marked)
+                .and_then(|r| r.show(place, "finding.md", &body, Look::Prose, cx));
+            card = card.child(match document {
+                Some(document) => v_flex().min_w_0().child(heading).child(document),
+                None => div().min_w_0().child(format!(
+                    "{heading}\n{}\n{fix}: {}",
+                    literal(problem),
+                    literal(mend)
+                )),
+            });
         }
     }
     let clean = s.clean_reviewers();

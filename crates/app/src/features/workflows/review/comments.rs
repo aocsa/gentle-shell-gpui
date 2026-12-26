@@ -1,16 +1,24 @@
 use super::super::diff::{diff_rows, mono};
+use super::super::session::{Look, Reader};
 use super::*;
 
 const PAGE: usize = 12;
 
-fn draft_body(c: &Value, diff: &Value, cx: &App) -> Div {
+fn draft_body(c: &Value, diff: &Value, reader: Option<&Reader>, cx: &Cx) -> Div {
     let mut body = v_flex().gap_1().min_w_0();
     let excerpt = excerpt(diff, c);
     let parts = draft_parts(field(c, "body"));
     let deletes = parts.contains(&DraftPart::Deletion);
-    for part in parts {
+    for (n, part) in parts.into_iter().enumerate() {
         match part {
-            DraftPart::Text(prose) => body = body.child(literal(&prose)),
+            DraftPart::Text(prose) => {
+                let place = ("comment", format!("{}-{n}", c["id"]));
+                let document = reader.and_then(|r| r.show(place, "", &prose, Look::Prose, cx));
+                body = match document {
+                    Some(document) => body.child(document),
+                    None => body.child(literal(&prose)),
+                };
+            }
             DraftPart::Suggestion(code) if excerpt.is_none() => {
                 body = body.child(
                     v_flex()
@@ -317,7 +325,7 @@ impl Review {
         Some(block)
     }
 
-    pub(super) fn comments(&self, s: &Snapshot, cx: &Cx) -> Div {
+    pub(super) fn comments(&self, s: &Snapshot, reader: Option<&Reader>, cx: &Cx) -> Div {
         let editable = s.gate("review") && self.editing.is_none();
         let mut row = h_flex().gap_2().flex_wrap();
         for (i, key) in [
@@ -443,8 +451,8 @@ impl Review {
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(line(c, "title")),
                 )
-                .child(draft_body(c, &self.diff, cx))
-                .children(fix::comment_line(s, c, cx));
+                .child(draft_body(c, &self.diff, reader, cx))
+                .children(fix::comment_line(s, c, reader, cx));
             let history = list(&c["history"]);
             let show = self.history == id;
             for h in history.iter().rev().take(if show {

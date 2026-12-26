@@ -2,13 +2,35 @@ use super::*;
 mod proposal;
 mod publication;
 mod run;
+use super::session::Note;
 use crate::shared::{button::ActionButton, language::text, ui};
 use gentle_core::workflows::{literal, optimization::leftovers};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{Icon, Selectable as _, Sizable as _, h_flex, input::Textarea, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
+pub(super) use proposal::{activity_line, job_title};
 pub(super) use run::drives_itself;
+
+/// An action as one button showed it: nothing else is ever sent for it.
+pub(super) struct Shown {
+    id: String,
+    seq: u64,
+    action: String,
+    params: Option<Value>,
+    ticket: Option<Ticket>,
+    /// The publication preview was read: this press confirms.
+    publishing: bool,
+    /// The press that confirms a cancel.
+    confirming: bool,
+}
+
+impl Shown {
+    /// From a menu a cancel is only asked, never confirmed.
+    pub(super) fn ask_first(&mut self) {
+        self.confirming = false;
+    }
+}
 
 pub(super) fn message(error: &Error, cx: &App) -> String {
     match error {
@@ -350,114 +372,174 @@ impl WorkflowsView {
             })
     }
 
+    /// One of the run's actions as the footer offers it now, or `None` for one
+    /// with no button.
+    pub(super) fn action_button(
+        &self,
+        s: &Snapshot,
+        action: &str,
+        cx: &Context<Self>,
+    ) -> Option<ActionButton> {
+        let shown = self.shown_action(s, action, cx);
+        let label = match action {
+            "publish" if shown.publishing => "workflows.github",
+            "publish" => "workflows.reviewPublication",
+            "review.reconcile" => "workflows.reconcile",
+            "runs.step" if s.current().is_some_and(|n| n.r#type == "pull-request") => {
+                "workflows.readPr"
+            }
+            "runs.publish" => "workflows.reconcile",
+            "continue" => "workflows.continue",
+            "skip" => "workflows.skip",
+            "runs.continue" => "workflows.auto",
+            "runs.retry" => "workflows.again",
+            "runs.step" if s.next_turns.is_some() => "workflows.one",
+            "answers.submit" => "workflows.send",
+            "confirmed" => "workflows.confirmTopics",
+            "rework" if s.requires_note() => "workflows.changes",
+            "runs.step" => "workflows.step",
+            "runs.pause" => "workflows.pause",
+            "runs.resume" => "workflows.resume",
+            "runs.cancel" | "cancel" if shown.confirming => "workflows.confirm",
+            "runs.cancel" | "cancel" => "workflows.cancel",
+            "approved" => "workflows.approve",
+            "rejected" => "workflows.reject",
+            "rework" => "workflows.rework",
+            _ => return None,
+        };
+        let disabled = shown.params.is_none()
+            || self.sending
+            || self.failure.is_some()
+            || self.poll_error.is_some();
+        let selector = if shown.params.is_none() {
+            format!("{action}-disabled")
+        } else {
+            action.to_owned()
+        };
+        let mut caption = text(cx, label);
+        if matches!(action, "runs.step" | "runs.retry")
+            && !s.current().is_some_and(|n| n.r#type == "pull-request")
+            && let Some(turns) = s.next_turns
+        {
+            let unit = if turns == 1 {
+                "workflows.turn"
+            } else {
+                "workflows.turns"
+            };
+            caption.push_str(&format!(" · {turns} {}", text(cx, unit)));
+        }
+        let button = ActionButton::new(SharedString::from(action.to_owned()))
+            .small()
+            .debug_selector(move || selector)
+            .when(action == "runs.continue", |b| b.primary())
+            .label(caption)
+            .disabled(disabled)
+            .on_click(cx.listener(move |view, event: &ClickEvent, window, cx| {
+                if event.click_count() <= 1 {
+                    view.act(&shown, window, cx);
+                }
+            }));
+        Some(button)
+    }
+
+    /// What pressing `action` would do, as the run stands now.
+    pub(super) fn shown_action(&self, s: &Snapshot, action: &str, cx: &App) -> Shown {
+        Shown {
+            id: s.id.clone(),
+            seq: s.seq,
+            action: action.to_owned(),
+            params: self.planning.params(s, action, cx),
+            ticket: s.ticket(),
+            publishing: action == "publish" && self.pending.is_some(),
+            confirming: self
+                .confirm
+                .as_ref()
+                .is_some_and(|(seq, name)| *seq == s.seq && name == action),
+        }
+    }
+
+    /// Press one of the run's actions.
+    pub(super) fn act(&mut self, shown: &Shown, window: &mut Window, cx: &mut Context<Self>) {
+        if self.poll_error.is_some() || self.selected.as_ref() != Some(&shown.id) {
+            return;
+        }
+        let action = shown.action.as_str();
+        if action == "publish" {
+            let Some(ticket) = &shown.ticket else {
+                return;
+            };
+            if shown.publishing {
+                if let Some(request) = self.confirm_publication(ticket) {
+                    self.send(Some(request), window, cx);
+                }
+            } else if self
+                .page
+                .as_ref()
+                .and_then(|p| p.detail.as_ref()?.0.ticket())
+                .as_ref()
+                == Some(ticket)
+            {
+                self.queue_preview(shown.ticket.clone());
+                cx.notify();
+            }
+            return;
+        }
+        self.queue_preview(None);
+        if matches!(action, "runs.cancel" | "cancel") && !shown.confirming {
+            self.confirm = Some((shown.seq, shown.action.clone()));
+            cx.notify();
+        } else if let Some(params) = &shown.params {
+            self.send(Some(Request::new(action, params.clone())), window, cx);
+        }
+    }
+
+    /// Withdraws a confirmation, where one is pending.
+    pub(super) fn keep_button(&self, s: &Snapshot, cx: &Context<Self>) -> Option<ActionButton> {
+        let confirm = self.confirm.as_ref().is_some_and(|(seq, _)| *seq == s.seq);
+        (confirm || self.pending.is_some() && s.publication.is_some()).then(|| {
+            ActionButton::new("keep")
+                .small()
+                .debug_selector(|| "keep".into())
+                .label(text(cx, "workflows.keep"))
+                .on_click(cx.listener(|view, _, _, cx| {
+                    view.queue_preview(None);
+                    cx.notify();
+                }))
+        })
+    }
+
+    pub(super) fn estimate_line(&self, s: &Snapshot, cx: &App) -> Option<Div> {
+        let (turns, parallel) = s.estimate()?;
+        let key = if turns == 1 {
+            "workflows.estimateOne"
+        } else {
+            "workflows.estimate"
+        };
+        let estimate = text(cx, key)
+            .replace("{n}", &turns.to_string())
+            .replace("{m}", &parallel.to_string());
+        Some(
+            div()
+                .debug_selector(|| "workflow-estimate".into())
+                .text_xs()
+                .text_color(ui::muted())
+                .child(estimate),
+        )
+    }
+
     fn controls(&self, s: &Snapshot, cx: &Context<Self>) -> Div {
         let mut row = h_flex().flex_wrap().gap_2();
         let mut safety = h_flex().justify_between().gap_2().flex_wrap().w_full();
         let mut has_main = false;
         let mut has_safety = false;
-        let confirm = self.confirm.as_ref().filter(|(seq, _)| *seq == s.seq);
         let mut actions = s.actions();
         let can_pause = actions.contains(&"runs.pause");
         actions.sort_by_key(|a| matches!(*a, "cancel" | "runs.cancel"));
         for action in actions {
-            let confirming = confirm.is_some_and(|(_, name)| name == action);
-            let ticket = s.ticket();
-            let publishing = action == "publish" && self.pending.is_some();
-            let label = match action {
-                "publish" if publishing => "workflows.github",
-                "publish" => "workflows.reviewPublication",
-                "review.reconcile" => "workflows.reconcile",
-                "runs.step" if s.current().is_some_and(|n| n.r#type == "pull-request") => {
-                    "workflows.readPr"
-                }
-                "runs.publish" => "workflows.reconcile",
-                "continue" => "workflows.continue",
-                "skip" => "workflows.skip",
-                "runs.continue" => "workflows.auto",
-                "runs.retry" => "workflows.again",
-                "runs.step" if s.next_turns.is_some() => "workflows.one",
-                "answers.submit" => "workflows.send",
-                "confirmed" => "workflows.confirmTopics",
-                "rework" if s.requires_note() => "workflows.changes",
-                "runs.step" => "workflows.step",
-                "runs.pause" => "workflows.pause",
-                "runs.resume" => "workflows.resume",
-                "runs.cancel" | "cancel" if confirming => "workflows.confirm",
-                "runs.cancel" | "cancel" => "workflows.cancel",
-                "approved" => "workflows.approve",
-                "rejected" => "workflows.reject",
-                "rework" => "workflows.rework",
-                _ => continue,
+            let Some(button) = self.action_button(s, action, cx) else {
+                continue;
             };
-            let action = action.to_owned();
-            let seq = s.seq;
-            let id = s.id.clone();
-            let params = self.planning.params(s, &action, cx);
-            let disabled = params.is_none()
-                || self.sending
-                || self.failure.is_some()
-                || self.poll_error.is_some();
-            let selector = if params.is_none() {
-                format!("{action}-disabled")
-            } else {
-                action.clone()
-            };
-            let mut caption = text(cx, label);
-            if matches!(action.as_str(), "runs.step" | "runs.retry")
-                && !s.current().is_some_and(|n| n.r#type == "pull-request")
-                && let Some(turns) = s.next_turns
-            {
-                let unit = if turns == 1 {
-                    "workflows.turn"
-                } else {
-                    "workflows.turns"
-                };
-                caption.push_str(&format!(" · {turns} {}", text(cx, unit)));
-            }
-            let safety_action = matches!(action.as_str(), "runs.pause" | "runs.cancel" | "cancel");
-            let auto = action == "runs.continue";
-            let button = ActionButton::new(SharedString::from(action.clone()))
-                .small()
-                .debug_selector(move || selector)
-                .when(action == "runs.continue", |b| b.primary())
-                .label(caption)
-                .disabled(disabled)
-                .on_click(cx.listener(move |view, event: &ClickEvent, window, cx| {
-                    if event.click_count() > 1
-                        || view.poll_error.is_some()
-                        || view.selected.as_ref() != Some(&id)
-                    {
-                        return;
-                    }
-                    if action == "publish" {
-                        let Some(shown) = &ticket else {
-                            return;
-                        };
-                        if publishing {
-                            if let Some(request) = view.confirm_publication(shown) {
-                                view.send(Some(request), window, cx);
-                            }
-                        } else if view
-                            .page
-                            .as_ref()
-                            .and_then(|p| p.detail.as_ref()?.0.ticket())
-                            .as_ref()
-                            == Some(shown)
-                        {
-                            view.queue_preview(ticket.clone());
-                            cx.notify();
-                        }
-                        return;
-                    }
-                    view.queue_preview(None);
-                    if matches!(action.as_str(), "runs.cancel" | "cancel") && !confirming {
-                        view.confirm = Some((seq, action.clone()));
-                        cx.notify();
-                    } else if let Some(params) = &params {
-                        view.send(Some(Request::new(&action, params.clone())), window, cx);
-                    }
-                }));
-            if safety_action {
+            if matches!(action, "runs.pause" | "runs.cancel" | "cancel") {
                 if !has_safety && !can_pause {
                     safety = safety.child(div());
                 }
@@ -466,40 +548,17 @@ impl WorkflowsView {
             } else {
                 has_main = true;
                 row = row.child(button);
-                if auto && let Some((turns, parallel)) = s.estimate() {
-                    let key = if turns == 1 {
-                        "workflows.estimateOne"
-                    } else {
-                        "workflows.estimate"
-                    };
-                    let estimate = text(cx, key)
-                        .replace("{n}", &turns.to_string())
-                        .replace("{m}", &parallel.to_string());
-                    row = row.child(
-                        div()
-                            .debug_selector(|| "workflow-estimate".into())
-                            .text_xs()
-                            .text_color(ui::muted())
-                            .child(estimate),
-                    );
+                if action == "runs.continue" {
+                    row = row.children(self.estimate_line(s, cx));
                 }
             }
         }
-        let keep = confirm.is_some() || self.pending.is_some() && s.publication.is_some();
-        let row = row.when(keep, |row| {
-            row.child(
-                ActionButton::new("keep")
-                    .small()
-                    .label(text(cx, "workflows.keep"))
-                    .on_click(cx.listener(|view, _, _, cx| {
-                        view.queue_preview(None);
-                        cx.notify();
-                    })),
-            )
-        });
+        let keep = self.keep_button(s, cx);
+        let keeps = keep.is_some();
+        let row = row.children(keep);
         v_flex()
             .gap_2()
-            .when(has_main || keep, |bar| bar.child(row))
+            .when(has_main || keeps, |bar| bar.child(row))
             .when(has_safety, |bar| bar.child(safety))
     }
 
@@ -587,11 +646,24 @@ impl WorkflowsView {
                     .child(message(error, cx)),
             );
         }
+        self.gate_bars(bar, s, Note::Inline, cx)
+            .child(self.controls(s, cx))
+    }
+
+    /// The decisions of the gates that have their own: Implementation,
+    /// benchmark, publication and review.
+    pub(super) fn gate_bars(
+        &self,
+        mut bar: Div,
+        s: &Snapshot,
+        note: Note,
+        cx: &Context<Self>,
+    ) -> Div {
         if !s.implementation.is_null() && !s.builds_change() {
-            bar = bar.child(self.implementation_bar(s, cx));
+            bar = bar.child(self.implementation_bar(s, note, cx));
         }
         if !s.optimization.is_null() {
-            bar = bar.child(self.optimization_bar(s, cx));
+            bar = bar.child(self.optimization_bar(s, note, cx));
         }
         if self.pending.is_some()
             && let Some(p) = &s.publication
@@ -610,7 +682,7 @@ impl WorkflowsView {
         if s.reviewing() {
             bar = bar.child(self.review_bar(s, cx));
         }
-        bar.child(self.controls(s, cx))
+        bar
     }
 }
 

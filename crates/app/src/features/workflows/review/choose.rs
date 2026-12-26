@@ -1,20 +1,5 @@
+use super::super::session::{Choice, choice_card, choose_all};
 use super::*;
-
-/// An empty box shows that several rows can be picked.
-pub(in crate::features::workflows) fn pick_box(selected: bool) -> Div {
-    h_flex()
-        .size(rems(1.))
-        .flex_none()
-        .justify_center()
-        .rounded_sm()
-        .border_1()
-        .border_color(ui::muted())
-        .when(selected, |d| {
-            d.child(gpui_kit::component::Icon::new(
-                gpui_kit::assets::IconName::Check,
-            ))
-        })
-}
 
 impl Review {
     /// Pull requests withhold possible secrets; a Local review also withholds
@@ -84,7 +69,7 @@ impl Review {
         let row = ui::option_row(SharedString::from(id.clone()), selected)
             .debug_selector(move || id)
             .aria_label(format!("{label} · {focus}"))
-            .child(pick_box(selected))
+            .child(ui::checkbox_box(selected))
             .child(
                 v_flex()
                     .flex_1()
@@ -108,54 +93,61 @@ impl Review {
             .test_support();
         let mut card = v_flex().min_w_0().rounded_md().child(row);
         if selected {
-            let name = format!("{k}-effort");
-            let current = self.value(&name, cx);
-            let mut choices = h_flex().flex_wrap().gap_1();
-            for effort in ["off", "minimal", "low", "medium", "high", "xhigh", "max"] {
-                let input = self.fields[&name].clone();
-                let chosen = current == effort;
-                let caption = if chosen {
-                    format!("✓ {effort}")
-                } else {
-                    effort.into()
-                };
-                choices = choices.child(
-                    button(
-                        cx,
-                        format!("pr-effort-{k}-{effort}"),
-                        caption,
-                        move |_, w, cx| {
-                            input.update(cx, |s, cx| s.set_value(effort, w, cx));
-                        },
-                    )
-                    .selected(chosen),
-                );
-            }
-            let mut fields = v_flex().min_w_0().gap_2().px_3().py_2().child(
-                h_flex()
-                    .flex_wrap()
-                    .items_start()
-                    .gap_2()
-                    .child(
-                        self.entry(&format!("{k}-model"), text(cx, "workflows.prModel"))
-                            .flex_1()
-                            .min_w(rems(13.)),
-                    )
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w(rems(13.))
-                            .gap_1()
-                            .child(text(cx, "workflows.effort"))
-                            .child(choices),
-                    ),
-            );
-            if k == "custom" {
-                fields = fields.child(self.entry("custom-brief", text(cx, "workflows.brief")));
-            }
-            card = card.bg(ui::surface_hover()).child(fields);
+            card = card
+                .bg(ui::surface_hover())
+                .child(self.configured(k, cx).px_3().py_2());
         }
         card
+    }
+
+    /// The model, effort and focus of a ticked reviewer.
+    fn configured(&self, k: &str, cx: &Cx) -> Div {
+        let name = format!("{k}-effort");
+        let current = self.value(&name, cx);
+        let mut choices = h_flex().flex_wrap().gap_1();
+        for effort in ["off", "minimal", "low", "medium", "high", "xhigh", "max"] {
+            let input = self.fields[&name].clone();
+            let chosen = current == effort;
+            let caption = if chosen {
+                format!("✓ {effort}")
+            } else {
+                effort.into()
+            };
+            choices = choices.child(
+                button(
+                    cx,
+                    format!("pr-effort-{k}-{effort}"),
+                    caption,
+                    move |_, w, cx| {
+                        input.update(cx, |s, cx| s.set_value(effort, w, cx));
+                    },
+                )
+                .selected(chosen),
+            );
+        }
+        let mut fields = v_flex().min_w_0().gap_2().child(
+            h_flex()
+                .flex_wrap()
+                .items_start()
+                .gap_2()
+                .child(
+                    self.entry(&format!("{k}-model"), text(cx, "workflows.prModel"))
+                        .flex_1()
+                        .min_w(rems(13.)),
+                )
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w(rems(13.))
+                        .gap_1()
+                        .child(text(cx, "workflows.effort"))
+                        .child(choices),
+                ),
+        );
+        if k == "custom" {
+            fields = fields.child(self.entry("custom-brief", text(cx, "workflows.brief")));
+        }
+        fields
     }
 
     pub(super) fn choose(&self, cx: &Cx) -> Div {
@@ -209,65 +201,9 @@ impl Review {
                     .text_color(ui::muted())
                     .child(text(cx, "workflows.splitHint")),
             );
-        let withheld = list(&self.catalog["withheld"]);
-        // Many files scroll here, so that they do not push the next step away.
-        let mut files = v_flex()
-            .id("pr-withheld-files")
-            .debug_selector(|| "pr-withheld-files".into())
-            .gap_1()
-            .min_w_0()
-            .max_h(rems(12.))
-            .overflow_y_scroll();
-        for f in withheld {
-            files = files.child(
-                div()
-                    .debug_selector(|| "pr-withheld".into())
-                    .text_color(ui::warning())
-                    .child(format!(
-                        "{} · {} · {}",
-                        line(f, "path"),
-                        text(cx, self.withheld_label()),
-                        line(f, "reason")
-                    )),
-            );
-        }
-        if !withheld.is_empty() {
-            d = d.child(files);
-        }
-        let hidden: BTreeSet<_> = withheld.iter().map(|f| field(f, "path")).collect();
-        let suggested: BTreeSet<_> = list(&self.catalog["exclude"])
-            .iter()
-            .filter_map(Value::as_str)
-            .collect();
-        for proposed in [true, false] {
-            let mut files = self
-                .paths
-                .iter()
-                .enumerate()
-                .filter(|(_, p)| {
-                    !hidden.contains(p.as_str()) && suggested.contains(p.as_str()) == proposed
-                })
-                .peekable();
-            if files.peek().is_none() {
-                continue;
-            }
-            d = d.child(
-                ui::section_label(text(
-                    cx,
-                    if proposed {
-                        "workflows.proposed"
-                    } else {
-                        "workflows.included"
-                    },
-                ))
-                .debug_selector(move || {
-                    if proposed {
-                        "pr-proposed".into()
-                    } else {
-                        "pr-included".into()
-                    }
-                }),
-            );
+        d = d.children(self.withheld_files(cx));
+        for (proposed, files) in self.file_groups() {
+            d = d.child(self.group_heading(proposed, cx));
             for (i, path) in files {
                 if let Some(name) = covering(&self.exclude, path) {
                     let with = text(cx, "workflows.excludedWith").replace("{name}", &literal(name));
@@ -296,20 +232,99 @@ impl Review {
                                     "workflows.exclude"
                                 },
                             ),
-                            move |v, _, cx| {
-                                if v.pr.exclude.remove(&key) {
-                                    v.pr.named.remove(&key);
-                                } else {
-                                    v.pr.exclude.insert(key.clone());
-                                    v.pr.named.insert(key.clone());
-                                }
-                                v.pr.plan(cx);
-                            },
+                            move |v, _, cx| v.pr.turn_file(&key, cx),
                         ))
                         .child(div().min_w_0().flex_1().child(literal(path))),
                 );
             }
         }
+        self.sections_list(d, cx)
+    }
+
+    /// Leaves a file out, or takes it back.
+    fn turn_file(&mut self, path: &str, cx: &mut Cx) {
+        if self.exclude.remove(path) {
+            self.named.remove(path);
+        } else {
+            self.exclude.insert(path.to_owned());
+            self.named.insert(path.to_owned());
+        }
+        self.plan(cx);
+    }
+
+    /// Files the reviewers never get, whatever is ticked.
+    fn withheld_files(&self, cx: &Cx) -> Option<impl IntoElement + use<>> {
+        let withheld = list(&self.catalog["withheld"]);
+        // Many files scroll here, so that they do not push the next step away.
+        let mut files = v_flex()
+            .id("pr-withheld-files")
+            .debug_selector(|| "pr-withheld-files".into())
+            .gap_1()
+            .min_w_0()
+            .max_h(rems(12.))
+            .overflow_y_scroll();
+        for f in withheld {
+            files = files.child(
+                div()
+                    .debug_selector(|| "pr-withheld".into())
+                    .text_color(ui::warning())
+                    .child(format!(
+                        "{} · {} · {}",
+                        line(f, "path"),
+                        text(cx, self.withheld_label()),
+                        line(f, "reason")
+                    )),
+            );
+        }
+        (!withheld.is_empty()).then_some(files)
+    }
+
+    /// The changed files the reviewers may get: those proposed for leaving
+    /// out, then the others, each with its place in the list.
+    fn file_groups(&self) -> Vec<(bool, Vec<(usize, &String)>)> {
+        let hidden: BTreeSet<_> = list(&self.catalog["withheld"])
+            .iter()
+            .map(|f| field(f, "path"))
+            .collect();
+        let suggested: BTreeSet<_> = list(&self.catalog["exclude"])
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        [true, false]
+            .into_iter()
+            .filter_map(|proposed| {
+                let files: Vec<_> = self
+                    .paths
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, p)| {
+                        !hidden.contains(p.as_str()) && suggested.contains(p.as_str()) == proposed
+                    })
+                    .collect();
+                (!files.is_empty()).then_some((proposed, files))
+            })
+            .collect()
+    }
+
+    fn group_heading(&self, proposed: bool, cx: &Cx) -> Div {
+        ui::section_label(text(
+            cx,
+            if proposed {
+                "workflows.proposed"
+            } else {
+                "workflows.included"
+            },
+        ))
+        .debug_selector(move || {
+            if proposed {
+                "pr-proposed".into()
+            } else {
+                "pr-included".into()
+            }
+        })
+    }
+
+    fn sections_list(&self, mut d: Div, cx: &Cx) -> Div {
         let sections = list(&self.preview["sections"]);
         if !sections.is_empty() {
             d = d.child(ui::section_label(text(cx, "workflows.sectionList")));
@@ -329,34 +344,227 @@ impl Review {
         }
         d
     }
-    pub(super) fn launch(&self, s: &Snapshot, cx: &Cx) -> Div {
+
+    /// Why the ticked reviewers cannot start, as a session says it.
+    pub fn blocked(&self, cx: &App) -> Option<&'static str> {
+        if self.selected.is_empty() {
+            Some("workflows.session.pickReviewer")
+        } else {
+            self.options(cx).is_none().then_some("workflows.brief")
+        }
+    }
+
+    pub(super) fn launch(&self, s: &Snapshot, session: bool, cx: &Cx) -> Div {
         let mut row = h_flex().flex_wrap().gap_2();
         let (cost, start) = turn_keys(&self.preview);
+        // A session's button names how many reviewers it starts.
+        let counted = session.then(|| {
+            let key = match self.selected.len() {
+                0 => "workflows.session.startNone",
+                1 => "workflows.session.startOne",
+                _ => "workflows.session.startMany",
+            };
+            text(cx, key).replace("{n}", &self.selected.len().to_string())
+        });
         if let Some(label) = turns(&text(cx, cost), &self.preview)
             && let Some(mut args) = self.options(cx)
         {
             args["seq"] = json!(s.seq);
             let n = self.preview["turns"].clone();
+            let start = counted
+                .clone()
+                .unwrap_or_else(|| text(cx, start).replace("{n}", &n.to_string()));
             row = row
                 .child(div().font_weight(FontWeight::SEMIBOLD).child(label))
                 .child(
-                    button(
-                        cx,
-                        "review.launch",
-                        text(cx, start).replace("{n}", &n.to_string()),
-                        move |v, w, cx| {
-                            if v.pr.preview["turns"] == n
-                                && args["seq"] == v.pr.key.1
-                                && args["id"] == v.pr.key.0
-                            {
-                                let request = v.pr.launch_request(args.clone());
-                                v.send(Some(request), w, cx);
-                            }
-                        },
-                    )
+                    button(cx, "review.launch", start, move |v, w, cx| {
+                        if v.pr.preview["turns"] == n
+                            && args["seq"] == v.pr.key.1
+                            && args["id"] == v.pr.key.0
+                        {
+                            let request = v.pr.launch_request(args.clone());
+                            v.send(Some(request), w, cx);
+                        }
+                    })
                     .primary(),
                 );
+        } else if let Some(label) = counted {
+            // Nothing to start yet: the button shows what it waits for.
+            row = row.child(
+                ActionButton::new("review.launch")
+                    .small()
+                    .primary()
+                    .debug_selector(|| "review.launch-disabled".into())
+                    .label(label)
+                    .disabled(true),
+            );
         }
         row
+    }
+}
+
+impl WorkflowsView {
+    /// A session's reviewers and files to leave out, each one a card. What a
+    /// tick does is what the screen's row and button do.
+    pub(super) fn reviewer_cards(&self, cx: &Context<Self>) -> Div {
+        let review = &self.pr;
+        let reviewers = list(&review.catalog["reviewers"]);
+        let keys: Vec<String> = reviewers
+            .iter()
+            .map(|r| field(r, "key").to_owned())
+            .collect();
+        let all = keys.iter().all(|k| review.selected.contains(k));
+        // A launch takes at most 16.
+        let every = (!keys.is_empty() && keys.len() <= 16).then(|| {
+            let keys = keys.clone();
+            choose_all(
+                all,
+                move |view, _, cx| {
+                    if view.may_choose() {
+                        view.pr.selected = if all {
+                            Default::default()
+                        } else {
+                            keys.iter().cloned().collect()
+                        };
+                        view.pr.plan(cx);
+                    }
+                },
+                cx,
+            )
+        });
+        // The step's heading already says what to choose.
+        let count = match review.selected.len() {
+            1 => "workflows.session.oneSelected",
+            _ => "workflows.session.manySelected",
+        };
+        let mut d = v_flex().gap_3().min_w_0().child(
+            h_flex()
+                .debug_selector(|| "pr-head".into())
+                .gap_3()
+                .child(
+                    div().flex_1().min_w_0().child(
+                        div()
+                            .debug_selector(|| "pr-selected-count".into())
+                            .text_color(ui::muted())
+                            .child(
+                                text(cx, count).replace("{n}", &review.selected.len().to_string()),
+                            ),
+                    ),
+                )
+                .children(every),
+        );
+        for reviewer in reviewers {
+            d = d.child(self.reviewer_card(reviewer, cx));
+        }
+        d = d
+            .child(
+                h_flex().child(
+                    button(
+                        cx,
+                        "pr-sections",
+                        format!(
+                            "{} · {}",
+                            text(cx, "workflows.sections"),
+                            text(
+                                cx,
+                                if review.joined {
+                                    "settings.toggle.off"
+                                } else {
+                                    "settings.toggle.on"
+                                }
+                            )
+                        ),
+                        |v, _, cx| {
+                            v.pr.joined = !v.pr.joined;
+                            v.pr.plan(cx);
+                        },
+                    )
+                    .selected(!review.joined),
+                ),
+            )
+            .child(
+                div()
+                    .text_color(ui::muted())
+                    .child(text(cx, "workflows.splitHint")),
+            );
+        d = d.children(review.withheld_files(cx));
+        d = self.file_cards(d, cx);
+        review.sections_list(d, cx)
+    }
+
+    fn may_choose(&self) -> bool {
+        !self.sending && self.selected.as_ref() == Some(&self.pr.key.0)
+    }
+
+    fn reviewer_card(&self, r: &Value, cx: &Context<Self>) -> Div {
+        let review = &self.pr;
+        let k = field(r, "key");
+        let key = k.to_owned();
+        let selected = review.selected.contains(k);
+        let name = literal(field(r, "label").trim_start_matches("Reviewer: "));
+        let mut choice = Choice::new(
+            format!("pr-role-{k}"),
+            format!("pr-picked-{k}"),
+            name,
+            selected,
+        );
+        let focus = field(r, "focus");
+        choice.what = (!focus.is_empty()).then(|| literal(focus).into_any_element());
+        if selected {
+            choice
+                .extra
+                .push(review.configured(k, cx).into_any_element());
+        } else {
+            // Once ticked, its fields show these.
+            choice.fact(text(cx, "workflows.session.model"), field(r, "model"));
+            choice.fact(text(cx, "workflows.effort"), field(r, "effort"));
+        }
+        choice_card(
+            choice,
+            move |view, _, cx| {
+                if view.may_choose() {
+                    if !view.pr.selected.remove(&key) {
+                        view.pr.selected.insert(key.clone());
+                    }
+                    view.pr.plan(cx);
+                }
+            },
+            cx,
+        )
+    }
+
+    /// The changed files, ticked while the reviewers get them.
+    fn file_cards(&self, mut d: Div, cx: &Context<Self>) -> Div {
+        let review = &self.pr;
+        for (proposed, files) in review.file_groups() {
+            d = d.child(review.group_heading(proposed, cx));
+            let mut cards = v_flex().gap_1().min_w_0();
+            for (i, path) in files {
+                let off = review.exclude.contains(path);
+                let covered = covering(&review.exclude, path);
+                let mut choice = Choice::new(
+                    format!("pr-file-{i}"),
+                    format!("pr-kept-{i}"),
+                    literal(path),
+                    !off && covered.is_none(),
+                );
+                choice.code = true;
+                choice.blocked = covered.map(|name| {
+                    text(cx, "workflows.excludedWith").replace("{name}", &literal(name))
+                });
+                let key = path.clone();
+                cards = cards.child(choice_card(
+                    choice,
+                    move |view, _, cx| {
+                        if view.may_choose() {
+                            view.pr.turn_file(&key, cx);
+                        }
+                    },
+                    cx,
+                ));
+            }
+            d = d.child(cards);
+        }
+        d
     }
 }

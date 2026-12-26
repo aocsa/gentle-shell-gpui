@@ -7,7 +7,6 @@ use gpui_kit::prelude::FluentBuilder as _;
 use std::collections::{BTreeMap, BTreeSet};
 
 mod choose;
-pub(super) use choose::pick_box;
 mod comments;
 mod fix;
 mod local;
@@ -409,7 +408,11 @@ impl WorkflowsView {
             );
         }
         if s.gate("choose") && !self.pr.catalog.is_null() {
-            d = d.child(self.pr.choose(cx));
+            d = d.child(if self.session.is_some() {
+                self.reviewer_cards(cx)
+            } else {
+                self.pr.choose(cx)
+            });
         }
         if drafts_shown(s) {
             if local {
@@ -417,7 +420,7 @@ impl WorkflowsView {
                     .child(self.local_result(cx))
                     .children(self.fix_panel(s, cx));
             }
-            d = d.child(self.pr.comments(s, cx));
+            d = d.child(self.pr.comments(s, self.reader(), cx));
         }
         // A review that stopped early has a report too, which says so.
         if local && !drafts_shown(s) && matches!(s.run.status.as_str(), "cancelled" | "paused") {
@@ -449,7 +452,7 @@ impl WorkflowsView {
             }
         }
         if s.gate("choose") {
-            bar = bar.child(self.pr.launch(s, cx));
+            bar = bar.child(self.pr.launch(s, self.session.is_some(), cx));
         }
         if s.gate("review") {
             bar = bar.child(self.post_bar(s, cx));

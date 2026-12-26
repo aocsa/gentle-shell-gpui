@@ -39,31 +39,25 @@ fn keys(steps: &[&'static str]) -> Vec<Label> {
 }
 
 #[test]
-fn the_expected_input_is_what_each_state_asks() {
+fn each_state_awaits_at_most_one_thing() {
     type Edit = fn(&mut Value);
-    let cases: [(Edit, &[&str]); 16] = [
-        (
-            |_| {},
-            &["workflows.waitDecision", "workflows.session.doDecide"],
-        ),
+    const NOTHING: Option<&str> = Some("workflows.session.nothing");
+    let cases: [(Edit, Option<&str>); 11] = [
+        (|_| {}, Some("workflows.waitDecision")),
         (
             |v| v["questions"] = json!(["Why?"]),
-            &["workflows.waitAnswers", "workflows.session.doQuestions"],
+            Some("workflows.waitAnswers"),
         ),
         (
             |v| v["run"]["template"]["nodes"][1]["type"] = json!("items"),
-            &["workflows.waitTopics", "workflows.session.doTopics"],
-        ),
-        (
-            |v| v["run"]["template"]["nodes"][1]["type"] = json!("loop"),
-            &["workflows.waitDecision", "workflows.session.doRounds"],
+            Some("workflows.waitTopics"),
         ),
         (
             |v| {
                 v["run"]["status"] = json!("running");
                 v["run"]["node"] = json!("draft");
             },
-            &["workflows.session.doStep"],
+            Some("workflows.session.awaitStep"),
         ),
         (
             |v| {
@@ -71,93 +65,41 @@ fn the_expected_input_is_what_each_state_asks() {
                 v["run"]["node"] = json!("draft");
                 v["attempt"] = json!("x");
             },
-            &["workflows.session.nothing"],
+            NOTHING,
         ),
         (
             |v| {
                 v["run"]["status"] = json!("paused");
                 v["reason"] = json!("operator pause");
             },
-            &["workflows.paused", "workflows.session.doResume"],
+            Some("workflows.paused"),
         ),
-        (
-            |v| {
-                v["run"]["status"] = json!("paused");
-                v["reason"] = json!("held");
-                v["run"]["node"] = json!("ship");
-                v["run"]["template"]["nodes"][2]["type"] = json!("publish");
-            },
-            &["workflows.paused", "workflows.session.doReconcile"],
-        ),
-        (
-            |v| v["run"]["status"] = json!("paused"),
-            &["workflows.paused", "workflows.session.doSee"],
-        ),
-        (
-            |v| v["run"]["status"] = json!("completed"),
-            &["workflows.session.nothing"],
-        ),
-        (
-            |v| v["run"]["status"] = json!("cancelled"),
-            &["workflows.session.nothing"],
-        ),
-        (
-            |v| v["run"]["status"] = json!("failed"),
-            &["workflows.session.nothing"],
-        ),
-        (
-            |v| v["run"]["status"] = json!("warming"),
-            &["workflows.session.unreported"],
-        ),
+        (|v| v["run"]["status"] = json!("completed"), NOTHING),
+        (|v| v["run"]["status"] = json!("failed"), NOTHING),
         (
             |v| v["implementation"] = json!({"parent":{"runId":"o"}}),
-            &["workflows.optChild"],
+            NOTHING,
         ),
         (
             |v| {
                 v["implementation"] =
                     json!({"status":"awaiting_approval","offer":{"commit":COMMIT,"checks":"d"}})
             },
-            &["workflows.implWaitApproval", "workflows.session.doOffer"],
+            Some("workflows.implWaitApproval"),
         ),
-        (
-            |v| v["implementation"] = json!({"question":{"id":"q","reason":"r"}}),
-            &["workflows.implAsking", "workflows.session.doRetry"],
-        ),
+        // A state this app does not know claims nothing.
+        (|v| v["run"]["status"] = json!("warming"), None),
     ];
     for (i, (edit, expected)) in cases.into_iter().enumerate() {
-        assert_eq!(run(edit).expected(), expected, "case {i}");
+        assert_eq!(run(edit).awaited(), expected, "case {i}");
     }
 }
 
 #[test]
-fn a_benchmark_run_and_a_review_ask_for_their_own_input() {
-    let asking = |optimization: Value| run(|v| v["optimization"] = optimization).expected();
-    assert_eq!(
-        asking(json!({"status":"picking","list":"l"})),
-        ["workflows.optWaitPick", "workflows.session.doPick"]
-    );
-    assert_eq!(
-        asking(json!({"status":"awaiting_approval","offer":{"commit":COMMIT,"checks":"d"}})),
-        ["workflows.implWaitApproval", "workflows.session.doOptOffer"]
-    );
-    assert_eq!(
-        asking(json!({"status":"asking","question":{"id":"q","reason":"r"}})),
-        ["workflows.implAsking", "workflows.session.doRetry"]
-    );
-    let gate = |node: &str, local: bool| {
-        run(|v| {
-            v["run"]["node"] = json!(node);
-            v["run"]["template"]["review"] = json!(true);
-            v["run"]["template"]["repository"] = json!(if local { "read" } else { "pull-request" });
-            v["run"]["template"]["nodes"][1] =
-                json!({"id":node,"type":"review-gate","next":{"finish":"end"}});
-        })
-        .expected()
-    };
-    assert_eq!(gate("choose", false)[1], "workflows.session.doChoose");
-    assert_eq!(gate("review", false)[1], "workflows.session.doComments");
-    assert_eq!(gate("review", true)[1], "workflows.session.doDrafts");
+fn a_benchmark_run_awaits_its_own_choice() {
+    let picking =
+        run(|v| v["optimization"] = json!({"status":"picking","stage":"pick","list":"l"}));
+    assert_eq!(picking.awaited(), Some("workflows.optWaitPick"));
 }
 
 #[test]
@@ -185,7 +127,7 @@ fn a_node_workflow_lists_its_template_path_and_its_other_routes() {
     assert_eq!(last.lead, "workflows.session.nextEnd");
     assert!(last.steps.is_empty() && last.routes.is_empty());
     let lost = run(|v| v["run"]["node"] = json!("gone")).upcoming();
-    assert_eq!(lost.lead, "workflows.session.nextUnreported");
+    assert_eq!(lost, Upcoming::default());
 }
 
 #[test]
@@ -218,8 +160,7 @@ fn an_implementation_lists_the_usual_stages_and_the_next_phase() {
     );
     for stage in ["", "warp", "measure"] {
         let unknown = implementation(stage).upcoming();
-        assert_eq!(unknown.lead, "workflows.session.nextUnreported", "{stage}");
-        assert!(unknown.steps.is_empty());
+        assert_eq!(unknown, Upcoming::default(), "{stage}");
     }
 }
 
@@ -260,10 +201,7 @@ fn a_benchmark_run_lists_its_stages_as_possibilities() {
     let mut reviewing = optimization("build");
     reviewing.optimization["current"] = json!({"measured":{"decision":"won"}});
     assert_eq!(reviewing.upcoming().steps, keys(&[approval, deliver]));
-    assert_eq!(
-        optimization("later").upcoming().lead,
-        "workflows.session.nextUnreported"
-    );
+    assert_eq!(optimization("later").upcoming(), Upcoming::default());
 }
 
 #[test]
@@ -280,7 +218,7 @@ fn a_run_that_ended_or_is_driven_elsewhere_claims_no_step() {
     assert_eq!(child.upcoming().lead, "workflows.session.nextOwner");
     assert!(child.upcoming().steps.is_empty());
     let unknown = run(|v| v["run"]["status"] = json!("warming"));
-    assert_eq!(unknown.upcoming().lead, "workflows.session.nextUnreported");
+    assert_eq!(unknown.upcoming(), Upcoming::default());
 }
 
 #[test]
@@ -418,4 +356,278 @@ fn only_what_the_snapshot_holds_is_listed_as_produced() {
         v["optimization"] = json!({"outcome":"nothing_won","branch":"gw/o"});
     });
     assert_eq!(nothing.produced(), [Made::NothingWon]);
+}
+
+fn marks(s: &Snapshot, events: &[Event]) -> Vec<(Label, Mark)> {
+    s.steps(events)
+        .into_iter()
+        .map(|step| (step.label, step.mark))
+        .collect()
+}
+
+fn named(name: &str) -> Label {
+    Label::Name(name.into())
+}
+
+#[test]
+fn a_template_lists_every_step_once_with_its_mark() {
+    use Mark::*;
+    let at_gate = run(|v| v["attempts"] = json!({"draft":1}));
+    assert_eq!(
+        marks(&at_gate, &[]),
+        [
+            (named("Draft"), Done),
+            (named("Check"), Current),
+            (named("Ship"), Upcoming)
+        ]
+    );
+    // Nothing is to come after the end, and a step never run is not done.
+    for status in ["completed", "cancelled", "failed"] {
+        let ended = run(|v| {
+            v["run"]["status"] = json!(status);
+            v["run"]["node"] = json!("end");
+            v["attempts"] = json!({"draft":1});
+        });
+        assert_eq!(
+            marks(&ended, &[]),
+            [
+                (named("Draft"), Done),
+                (named("Check"), Skipped),
+                (named("Ship"), Skipped)
+            ],
+            "{status}"
+        );
+    }
+    let skipped = run(|v| v["review"] = json!({"skipped":["ship: nothing to do"]}));
+    assert_eq!(marks(&skipped, &[])[2], (named("Ship"), Skipped));
+}
+
+#[test]
+fn an_implementation_lists_done_phases_this_phases_stages_and_what_comes_later() {
+    use Mark::*;
+    let key = Label::Key;
+    assert_eq!(
+        marks(&implementation("check"), &[]),
+        [
+            (key("workflows.session.stageBreakdown"), Done),
+            (key("workflows.session.stageWork"), Done),
+            (key("workflows.session.stageMerge"), Done),
+            (key("workflows.implStageCheck"), Current),
+            (key("workflows.session.stageReview"), Upcoming),
+            (key("workflows.session.stageApproval"), Upcoming),
+            (key("workflows.session.stageAdvance"), Upcoming),
+            (named("Second"), Upcoming),
+        ]
+    );
+    let mut last = implementation("advance");
+    last.implementation["phase"] = json!(1);
+    let steps = marks(&last, &[]);
+    assert_eq!(steps[0], (named("First"), Done));
+    assert_eq!(
+        steps.last().unwrap(),
+        &(key("workflows.session.nextBranch"), Upcoming)
+    );
+    // A stage this app does not know is all that is claimed.
+    assert_eq!(
+        marks(&implementation("warp"), &[]),
+        [(named("warp"), Current)]
+    );
+    assert_eq!(
+        marks(&implementation(""), &[]),
+        [(key("workflows.implUnknown"), Current)]
+    );
+    let mut ended = implementation("advance");
+    ended.run.status = "cancelled".into();
+    ended.implementation["phase"] = json!(1);
+    assert_eq!(
+        marks(&ended, &[]),
+        [(named("First"), Done), (named("Second"), Skipped)]
+    );
+    ended.run.status = "completed".into();
+    assert_eq!(
+        marks(&ended, &[]),
+        [(named("First"), Done), (named("Second"), Done)]
+    );
+}
+
+#[test]
+fn a_benchmark_run_words_its_later_stages_as_to_come() {
+    use Mark::*;
+    let key = Label::Key;
+    assert_eq!(
+        marks(&optimization("pick"), &[]),
+        [
+            (key("workflows.session.optBaseline"), Done),
+            (key("workflows.session.optAnalysis"), Done),
+            (key("workflows.optStagePick"), Current),
+            (key("workflows.session.optBuild"), Upcoming),
+            (key("workflows.session.optMeasure"), Upcoming),
+            (key("workflows.session.stageApproval"), Upcoming),
+            (key("workflows.session.optDeliver"), Upcoming),
+        ]
+    );
+    // A change under review was measured already.
+    let mut reviewing = optimization("build");
+    reviewing.optimization["current"] = json!({"measured":{"decision":"won"}});
+    assert_eq!(
+        marks(&reviewing, &[])[4],
+        (key("workflows.session.optMeasure"), Done)
+    );
+    assert_eq!(
+        marks(&optimization("later"), &[]),
+        [(named("later"), Current)]
+    );
+    let mut ended = optimization("deliver");
+    ended.run.status = "completed".into();
+    assert!(marks(&ended, &[]).is_empty());
+}
+
+#[test]
+fn an_output_belongs_to_a_step_only_where_the_run_names_it() {
+    let s = run(|_| {});
+    for (output, step) in [
+        ("draft", Some("draft")),
+        ("draft · notes.md", Some("draft")),
+        ("plan", None),
+        ("drafts", None),
+        ("research/api.md", None),
+    ] {
+        assert_eq!(s.output_step(output), step, "{output}");
+    }
+    let planning = run(|v| {
+        v["run"]["template"]["planning"] = json!(true);
+        v["run"]["template"]["nodes"] = json!([
+            {"id":"architecture","next":{"success":"research"}},
+            {"id":"research","type":"fanout","next":{"success":"design"}},
+            {"id":"design","type":"fanout","next":{"success":"end"}}]);
+    });
+    for (output, step) in [
+        ("research/api.md", Some("research")),
+        ("api.md", Some("design")),
+        ("architecture.md", Some("architecture")),
+        ("request.md", None),
+    ] {
+        assert_eq!(planning.output_step(output), step, "{output}");
+    }
+}
+
+#[test]
+fn live_work_is_the_latest_calls_as_reported() {
+    let calls = json!([
+        [{"name":"repo_read","path":"a.rs"},{"name":"repo_search","pattern":"reset","path":"src"}],
+        [{"name":"repo_list"},{"name":"repo_search","query":"retry"},{"name":"repo_read","path":"b.rs"}]
+    ]);
+    assert_eq!(
+        recent_calls(&calls, 4),
+        [
+            ("repo_read", "b.rs"),
+            ("repo_search", "retry"),
+            ("repo_list", ""),
+            ("repo_search", "reset")
+        ]
+    );
+    assert!(recent_calls(&Value::Null, 4).is_empty());
+    assert!(recent_calls(&json!([[{}]]), 4).is_empty());
+}
+
+#[test]
+fn a_state_the_service_names_differently_claims_nothing() {
+    let unknown = run(|v| v["run"]["status"] = json!("warming"));
+    assert!(unknown.awaited().is_none());
+    assert_eq!(unknown.upcoming(), Upcoming::default());
+    for stage in ["", "warp"] {
+        assert_eq!(implementation(stage).upcoming(), Upcoming::default());
+    }
+}
+
+#[test]
+fn a_step_off_the_way_ahead_is_listed_only_once_the_run_takes_it() {
+    use Mark::*;
+    let branching = |node: &'static str| {
+        run(move |v| {
+            v["run"]["node"] = json!(node);
+            v["attempts"] = json!({"draft":1});
+            v["run"]["template"]["nodes"][1]["next"] = json!({"approved":"ship","rework":"fix"});
+            v["run"]["template"]["nodes"]
+                .as_array_mut()
+                .unwrap()
+                .insert(
+                    2,
+                    json!({"id":"fix","label":"Fix","next":{"success":"gate"}}),
+                );
+        })
+    };
+    assert_eq!(
+        marks(&branching("gate"), &[]),
+        [
+            (named("Draft"), Done),
+            (named("Check"), Current),
+            (named("Ship"), Upcoming)
+        ]
+    );
+    assert_eq!(marks(&branching("fix"), &[])[2], (named("Fix"), Current));
+}
+
+#[test]
+fn history_names_the_step_of_each_event_it_can_match() {
+    let events: Vec<Event> = serde_json::from_value(json!([
+        {"seq":1,"kind":"success"},{"seq":2,"kind":"rework"},{"seq":3,"kind":"warped"},
+        {"seq":4,"kind":"success"},{"seq":9,"kind":"approved"}
+    ]))
+    .unwrap();
+    let mut s = run(|_| {});
+    s.seq = 4;
+    let lines: Vec<_> = s
+        .history_lines(&events)
+        .into_iter()
+        .map(|(step, kind)| (step, kind.to_owned()))
+        .collect();
+    let said = |step: Option<&str>, kind: &str| (step.map(str::to_owned), kind.to_owned());
+    assert_eq!(
+        lines,
+        [
+            said(Some("Draft"), "success"),
+            said(Some("Check"), "rework"),
+            said(None, "warped"),
+            said(Some("Draft"), "success"),
+        ]
+    );
+    for (kind, key) in [
+        ("success", Some("workflows.session.didFinish")),
+        ("approved", Some("workflows.session.didApprove")),
+        ("rework", Some("workflows.session.didRework")),
+        ("warped", None),
+    ] {
+        assert_eq!(result_key(kind), key, "{kind}");
+    }
+    // The template's version, only when it says one.
+    assert_eq!(s.run.template.version.as_u64(), None);
+}
+
+#[test]
+fn only_moved_approvals_and_merged_tasks_are_behind_an_implementation() {
+    let with = |edit: fn(&mut Value)| {
+        let mut s = implementation("approval");
+        s.implementation["tasks"] = json!([{"id":"a"},{"id":"b"}]);
+        s.implementation["units"] = json!([]);
+        s.implementation["pending"] = json!([]);
+        edit(&mut s.implementation);
+        s
+    };
+    assert_eq!(with(|_| {}).merged_tasks().len(), 2);
+    for edit in [
+        (|i| i["pending"] = json!(["b"])) as fn(&mut Value),
+        |i| i["units"] = json!([{"task":"a","step":"done"}]),
+        |i| i["tasks"] = json!([]),
+        |i| {
+            i.as_object_mut().unwrap().remove("pending");
+        },
+    ] {
+        assert!(with(edit).merged_tasks().is_empty());
+    }
+    let approved = with(|i| {
+        i["approvals"] = json!([{"commit":"a"},{"commit":"b"}]);
+        i["approved"] = json!("a");
+    });
+    assert_eq!(approved.moved_approvals().len(), 1);
 }

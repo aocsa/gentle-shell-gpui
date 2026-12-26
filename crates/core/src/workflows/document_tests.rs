@@ -1,0 +1,95 @@
+use super::document::*;
+
+#[test]
+fn markdown_is_a_markdown_file_or_unnamed_text_with_its_marks() {
+    for (name, body) in [
+        ("research/api.md", "plain words"),
+        ("design · NOTES.MARKDOWN", "plain words"),
+        (":section0", "## Changes"),
+        ("plan", "# Retry once\n\nText"),
+        ("plan", "Do it.\n\n- first\n- second"),
+        ("plan", "1. first"),
+        ("plan", "```rust\nlet a = 1;\n```"),
+        ("plan", "Change `client.cpp` only."),
+        ("plan", "This is **not** optional."),
+        ("plan", "See [the docs](https://example.com)."),
+        ("plan", "> quoted"),
+        ("plan", "| a | b |\n|---|---|"),
+    ] {
+        assert!(is_markdown(name, body), "{name}: {body}");
+    }
+    for (name, body) in [
+        // Another kind of file keeps its text, whatever it holds.
+        ("prepare · setup.py", "# a comment\n- not a list"),
+        ("diagrams/01-a.json", "{\"a\":\"`x`\"}"),
+        // Data, a diff and prose with no mark keep theirs too.
+        ("publish", "{\"url\":\"https://example.com/**a**\"}"),
+        ("plan", "[\"`a`\"]"),
+        ("plan", "diff --git a/x b/x\n- gone\n+ here"),
+        ("plan", "--- a/x\n+++ b/x\n- gone"),
+        ("plan", "Draft text"),
+        ("plan", "one line\nand another, 2 * 3 * 4"),
+    ] {
+        assert!(!is_markdown(name, body), "{name}: {body}");
+    }
+}
+
+#[test]
+fn a_document_keeps_no_control_or_bidi_character_however_it_is_written() {
+    assert_eq!(markdown_literal("a\u{202e}b\u{1b}c\nd\te"), "a�b�c\nd\te");
+    assert_eq!(
+        markdown_literal("&#x202E; &#8238; &#X2066; &#27; &#13;"),
+        "� � � � �"
+    );
+    // What stands for an ordinary character stays as written.
+    for kept in ["&#65; &amp; &#x41; &#10; &#; &#x; & #5", "&#99999999;"] {
+        assert_eq!(markdown_literal(kept), kept);
+    }
+    // HTML shows as written rather than hiding what it holds.
+    let shown = markdown_literal("a <!-- hidden --> <img src=x>");
+    assert!(!shown.contains('<') || shown.contains("\\<"), "{shown}");
+    assert!(shown.contains("hidden"));
+}
+
+#[test]
+fn a_long_output_folds_at_a_line_and_says_how_much_is_left() {
+    assert_eq!(head("short\ntext"), None);
+    assert_eq!(head(&"x\n".repeat(HEAD_LINES)), None);
+    let long = "x\n".repeat(HEAD_LINES + 3);
+    let (shown, left) = head(&long).unwrap();
+    assert_eq!(shown, "x\n".repeat(HEAD_LINES));
+    assert_eq!(left, 3);
+    // Long lines fold by size, and one huge line at a character.
+    let wide = format!("{}\n", "é".repeat(1000)).repeat(12);
+    let (shown, left) = head(&wide).unwrap();
+    assert!(
+        shown.len() <= HEAD_BYTES && shown.ends_with('\n'),
+        "{}",
+        shown.len()
+    );
+    assert_eq!(shown.lines().count() + left, 12);
+    let one = "é".repeat(HEAD_BYTES);
+    let (shown, left) = head(&one).unwrap();
+    assert!(shown.len() <= HEAD_BYTES && !shown.is_empty());
+    assert_eq!(left, 1);
+}
+
+#[test]
+fn a_label_repeats_its_step_only_as_a_whole_word() {
+    for (step, output) in [
+        ("Plan", "plan"),
+        ("Write the plan", "plan"),
+        ("plan-approval", "plan.md"),
+        ("Draft", "draft"),
+    ] {
+        assert!(repeats(step, output), "{step} {output}");
+    }
+    for (step, output) in [
+        ("Check", "plan"),
+        ("Planner", "plan"),
+        ("Write the plan", "plan · notes.md"),
+        ("", ""),
+    ] {
+        assert!(!repeats(step, output), "{step} {output}");
+    }
+}

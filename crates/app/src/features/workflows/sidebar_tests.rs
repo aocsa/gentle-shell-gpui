@@ -1,5 +1,7 @@
 use super::super::{Error, WorkflowsView};
+use super::{current_color, marked};
 use crate::platform::workflows::fake;
+use crate::shared::ui;
 use gpui_kit::{
     AppContext as _, Entity, Focusable as _, KeyUpEvent, Keystroke, TestAppContext,
     VisualTestContext, WindowOptions, px, size,
@@ -131,7 +133,7 @@ fn the_sidebar_collapses_from_the_keyboard_at_any_width_and_stays_so(cx: &mut Te
     let asked = serve(gate());
     let (view, mut cx) = open(cx, 1200.);
     assert!(shown(&mut cx));
-    press(&mut cx, "tab");
+    press(&mut cx, "tab tab");
     assert!(on_toggle(&view, &mut cx));
     press(&mut cx, "enter");
     assert!(!shown(&mut cx));
@@ -157,7 +159,7 @@ fn a_narrow_sidebar_opens_scrolls_and_closes_from_the_keyboard(cx: &mut TestAppC
     let asked = serve(building());
     let (view, mut cx) = open(cx, 500.);
     assert!(!shown(&mut cx));
-    press(&mut cx, "tab");
+    press(&mut cx, "tab tab");
     assert!(on_toggle(&view, &mut cx));
     press(&mut cx, "enter");
     press(&mut cx, "tab");
@@ -197,7 +199,7 @@ fn a_panel_that_yields_returns_focus_and_typing_is_left_alone(cx: &mut TestAppCo
     run["implementation"]["question"] = json!({"id":"q","kind":"checks","reason":"Checks failed"});
     let asked = serve(run);
     let (view, mut cx) = open(cx, 1200.);
-    press(&mut cx, "tab tab");
+    press(&mut cx, "tab tab tab");
     assert!(on_panel(&view, &mut cx));
     resize(&mut cx, 16., 500.);
     assert!(!shown(&mut cx));
@@ -214,59 +216,92 @@ fn a_panel_that_yields_returns_focus_and_typing_is_left_alone(cx: &mut TestAppCo
     only_reads(&asked);
 }
 
-/// The five answers and the cost, as the sidebar words them.
-fn facts(cx: &mut TestAppContext, run: Value) -> Vec<Vec<String>> {
-    let asked = serve(run.clone());
-    let (view, cx) = open(cx, 1200.);
-    let snapshot = serde_json::from_value(run).unwrap();
-    for id in [
-        "session-where",
-        "session-happening",
-        "session-pending",
-        "session-produced",
-        "session-next",
-        "session-cost",
-    ] {
-        let mut cx = cx.clone();
-        assert!(cx.debug_bounds(id).is_some(), "{id}");
-    }
-    only_reads(&asked);
-    view.read_with(&cx, |v, cx| {
-        v.sidebar_facts(&snapshot, cx)
+/// The sections of a sidebar as it words them, a step with its mark.
+fn sections(
+    view: &Entity<WorkflowsView>,
+    cx: &VisualTestContext,
+    run: &Value,
+) -> Vec<(&'static str, Vec<String>)> {
+    let snapshot = serde_json::from_value(run.clone()).unwrap();
+    view.read_with(cx, |v, cx| {
+        v.sidebar_sections(&snapshot, &[], cx)
             .into_iter()
-            .map(|(_, lines)| lines)
+            .map(|section| {
+                let rows = section.rows.into_iter().map(|row| {
+                    let glyph = row.mark.map(|mark| marked(mark).0);
+                    glyph.map_or_else(|| row.text.clone(), |g| format!("{g} {}", row.text))
+                });
+                (section.id, rows.collect())
+            })
             .collect()
     })
 }
 
-const UNREPORTED: &str = "Not reported by the workflow service";
+/// The same for a run on screen, whose sections are all drawn.
+fn facts(cx: &mut TestAppContext, run: Value) -> Vec<(&'static str, Vec<String>)> {
+    let asked = serve(run.clone());
+    let (view, cx) = open(cx, 1200.);
+    let facts = sections(&view, &cx, &run);
+    for id in [
+        "session-where",
+        "session-next",
+        "session-happening",
+        "session-pending",
+        "session-produced",
+    ] {
+        let mut cx = cx.clone();
+        let listed = facts.iter().any(|(section, _)| *section == id);
+        assert_eq!(cx.debug_bounds(id).is_some(), listed, "{id}");
+    }
+    let mut drawn = cx.clone();
+    assert!(drawn.debug_bounds("session-cost").is_none());
+    only_reads(&asked);
+    facts
+}
+
+/// The sections expected, in order.
+fn told(expected: &[(&'static str, &[&str])]) -> Vec<(&'static str, Vec<String>)> {
+    expected
+        .iter()
+        .map(|(id, rows)| (*id, rows.iter().map(|r| r.to_string()).collect()))
+        .collect()
+}
+
+const USUAL: &str = "Upcoming steps show the usual order.";
+const AHEAD: &str = "Upcoming steps apply if this one goes ahead.";
+const ENDED: &str = "Nothing more: the run has ended.";
 
 #[gpui_kit::test]
-fn an_implementation_is_told_in_five_answers(cx: &mut TestAppContext) {
+fn an_implementation_lists_its_stages_once_and_the_later_ones_as_to_come(cx: &mut TestAppContext) {
     assert_eq!(
         facts(cx, building()),
-        [
-            vec![
-                "Implementation",
-                "Phase 1 of 2: First",
-                "Stage: Agents are working on tasks"
-            ],
-            vec!["Running", "Active agents: 2 running"],
-            vec!["Nothing"],
-            vec!["None yet"],
-            vec![
-                "Usual order from here:",
-                "1. Merging the task copies",
-                "2. Running your commands",
-                "3. Reviewers are reading the change",
-                "4. Waiting for your approval",
-                "5. Moving the run branch",
-                "6. Second",
-                "Failed checks or reviewer findings can send work back, \
-                 and the run may stop to ask you.",
-            ],
-            vec![UNREPORTED],
-        ]
+        told(&[
+            (
+                "session-where",
+                &[
+                    "Phase 1 of 2: First",
+                    "✓ Split the phase into tasks",
+                    "● Agents are working on tasks",
+                    "○ Merge the task copies",
+                    "○ Run your commands",
+                    "○ Reviewers read the change",
+                    "○ You approve",
+                    "○ Move the run branch",
+                    "○ Second",
+                ]
+            ),
+            (
+                "session-next",
+                &[
+                    USUAL,
+                    "Failed checks or reviewer findings can send work back, \
+                     and the run may stop to ask you.",
+                ]
+            ),
+            ("session-happening", &["2 running"]),
+            ("session-pending", &["Nothing"]),
+            ("session-produced", &["None yet"]),
+        ])
     );
 }
 
@@ -280,103 +315,97 @@ fn a_benchmark_run_is_told_without_predicted_numbers(cx: &mut TestAppContext) {
     );
     assert_eq!(
         facts(cx, run),
-        [
-            vec![
-                "Benchmark optimization",
-                "Stage: Choose the changes to try",
-                "Round 1 of 3"
-            ],
-            vec!["Waiting", "Active agents: None running"],
-            vec![
-                "Waiting for your choice",
-                "Choose which changes to try in the conversation."
-            ],
-            vec!["None yet"],
-            vec![
-                "Usual order from here:",
-                "1. Building a change",
-                "2. Measuring the change against the kept commit",
-                "3. Waiting for your approval",
-                "4. Delivering the branch",
-                "Only the changes you pick are built, and only measured wins are kept; \
-                 if none wins, nothing is delivered.",
-            ],
-            vec![UNREPORTED],
-        ]
+        told(&[
+            (
+                "session-where",
+                &[
+                    "Round 1 of 3",
+                    "✓ Measure the baseline",
+                    "✓ Agents analyse",
+                    "● Choose the changes to try",
+                    "○ Build a change",
+                    "○ Measure the change against the kept commit",
+                    "○ You approve",
+                    "○ Deliver the branch",
+                ]
+            ),
+            (
+                "session-next",
+                &[
+                    USUAL,
+                    "Only the changes you pick are built, and only measured wins are kept; \
+                     if none wins, nothing is delivered.",
+                ]
+            ),
+            ("session-pending", &["Waiting for your choice"]),
+            ("session-produced", &["None yet"]),
+        ])
     );
+}
+
+/// The text workflow after its draft.
+fn drafted() -> Value {
+    let mut run = gate();
+    run["attempts"] = json!({"draft":1});
+    run
 }
 
 #[gpui_kit::test]
 fn a_gate_names_its_choices_and_where_each_leads(cx: &mut TestAppContext) {
-    let answers = facts(cx, gate());
-    assert_eq!(answers[0], ["Text draft", "Step: Check"]);
-    assert_eq!(answers[1], ["Waiting", "Active agents: None running"]);
     assert_eq!(
-        answers[2],
-        [
-            "Waiting for your decision",
-            "Read the output, then decide in the conversation.",
-            "Choices: Approve, Reject, Request changes"
-        ]
-    );
-    assert_eq!(answers[3], ["plan"]);
-    assert_eq!(
-        answers[4],
-        [
-            "If this step goes ahead:",
-            "1. Ship",
-            "Reject → End of run",
-            "Request changes → Draft"
-        ]
+        facts(cx, drafted()),
+        told(&[
+            ("session-where", &["✓ Draft", "● Check", "○ Ship"]),
+            (
+                "session-next",
+                &[AHEAD, "Reject → End of run", "Request changes → Draft"]
+            ),
+            ("session-pending", &["Waiting for your decision"]),
+            ("session-produced", &["plan"]),
+        ])
     );
 }
 
 #[gpui_kit::test]
 fn a_completed_run_claims_nothing_more(cx: &mut TestAppContext) {
-    let mut run = gate();
+    let mut run = drafted();
     run["run"]["status"] = json!("completed");
     run["run"]["node"] = json!("end");
-    let answers = facts(cx, run);
-    assert_eq!(answers[0], ["Text draft"]);
-    assert_eq!(answers[1], ["Completed", "Active agents: None running"]);
-    assert_eq!(answers[2], ["Nothing"]);
-    assert_eq!(answers[4], ["Nothing more: the run has ended."]);
+    assert_eq!(
+        facts(cx, run),
+        told(&[
+            ("session-where", &["✓ Draft", "– Check", "– Ship"]),
+            ("session-next", &[ENDED]),
+            ("session-pending", &["Nothing"]),
+            ("session-produced", &["plan"]),
+        ])
+    );
 }
 
 #[gpui_kit::test]
 fn a_paused_run_says_how_to_go_on_and_an_unknown_state_claims_nothing(cx: &mut TestAppContext) {
-    let mut paused = gate();
+    let mut paused = drafted();
     paused["run"]["status"] = json!("paused");
     paused["reason"] = json!("operator pause");
     paused["run"]["template"]["name"] = Value::Null;
     let asked = serve(paused.clone());
     let (view, cx) = open(cx, 1200.);
-    let says = |value: &Value, cx: &VisualTestContext| {
-        let snapshot = serde_json::from_value(value.clone()).unwrap();
-        view.read_with(cx, |v, cx| {
-            v.sidebar_facts(&snapshot, cx).map(|(_, lines)| lines)
-        })
-    };
-    let answers = says(&paused, &cx);
     // With no name and no known kind, nothing is made up.
-    assert_eq!(answers[0], ["Workflow", "Step: Check"]);
-    assert_eq!(answers[1][0], "Paused");
-    assert_eq!(
-        answers[2],
-        [
-            "Paused",
-            "Resume the run from the conversation.",
-            "Stopped: operator pause"
-        ]
-    );
+    let snapshot = serde_json::from_value(paused.clone()).unwrap();
+    view.read_with(&cx, |v, cx| {
+        assert_eq!(v.workflow_name(&snapshot, cx), "Workflow")
+    });
+    let answers = sections(&view, &cx, &paused);
+    assert_eq!(answers[0].1, ["✓ Draft", "● Check", "○ Ship"]);
+    assert_eq!(answers[2].1, ["Paused"]);
     let mut unknown = paused.clone();
     unknown["run"]["status"] = json!("warming");
-    let answers = says(&unknown, &cx);
-    assert_eq!(answers[1][0], "warming");
-    assert_eq!(answers[2], [UNREPORTED]);
     assert_eq!(
-        answers[4],
-        ["The service does not report enough to say what follows."]
+        sections(&view, &cx, &unknown),
+        told(&[
+            ("session-where", &["✓ Draft", "● Check", "○ Ship"]),
+            ("session-produced", &["plan"]),
+        ])
     );
     only_reads(&asked);
 }
@@ -412,37 +441,108 @@ fn planning_reviews_and_publishing_are_told_from_their_own_state(cx: &mut TestAp
     let (view, cx) = open(cx, 1200.);
     let says = |value: &Value| {
         let snapshot = serde_json::from_value(value.clone()).unwrap();
-        view.read_with(&cx, |v, cx| {
-            v.sidebar_facts(&snapshot, cx).map(|(_, lines)| lines)
-        })
+        let name = view.read_with(&cx, |v, cx| v.workflow_name(&snapshot, cx));
+        (name, sections(&view, &cx, value))
     };
-    let answers = says(&planning);
-    assert_eq!(answers[0], ["Planning", "Step: topics"]);
+    let of = |answers: &[(&'static str, Vec<String>)], id: &str| {
+        let found = answers.iter().find(|(section, _)| *section == id);
+        found.map(|(_, rows)| rows.clone()).unwrap_or_default()
+    };
+    let (name, answers) = says(&planning);
+    assert_eq!(name, "Planning");
+    assert_eq!(of(&answers, "session-where"), ["● topics", "○ research"]);
     assert_eq!(
-        answers[2],
-        [
-            "Waiting for you to confirm topics",
-            "Check the topics in the conversation, then confirm or reject them.",
-            "Choices: Confirm, Reject"
-        ]
+        of(&answers, "session-pending"),
+        ["Waiting for you to confirm topics"]
+    );
+    assert_eq!(of(&answers, "session-next"), [AHEAD, "Reject → End of run"]);
+    let (name, _) = says(&local);
+    assert_eq!(name, "Local review");
+    let (name, answers) = says(&pull);
+    assert_eq!(name, "PR review");
+    assert_eq!(of(&answers, "session-where"), ["● read"]);
+    assert_eq!(
+        of(&answers, "session-pending"),
+        ["Your go-ahead for the next step"]
     );
     assert_eq!(
-        answers[4],
-        [
-            "If this step goes ahead:",
-            "1. research",
-            "Reject → End of run"
-        ]
+        of(&answers, "session-next"),
+        ["If this step goes ahead, the run ends."]
     );
-    let answers = says(&local);
-    assert_eq!(answers[0][0], "Local review");
-    let answers = says(&pull);
-    assert_eq!(answers[0], ["PR review", "Step: read"]);
-    assert_eq!(answers[2], ["Run the next step from the conversation."]);
-    assert_eq!(answers[4], ["If this step goes ahead, the run ends."]);
-    let answers = says(&push);
-    assert_eq!(answers[0], ["Push & open PR"]);
-    assert_eq!(answers[2], ["Nothing"]);
-    assert_eq!(answers[3], ["Push confirmed"]);
-    assert_eq!(answers[4], ["Nothing more: the run has ended."]);
+    let (name, answers) = says(&push);
+    assert_eq!(name, "Push & open PR");
+    assert_eq!(of(&answers, "session-pending"), ["Nothing"]);
+    assert_eq!(of(&answers, "session-produced"), ["Push confirmed"]);
+    assert_eq!(of(&answers, "session-next"), [ENDED]);
+}
+
+#[gpui_kit::test]
+fn a_fold_and_a_result_open_from_the_keyboard(cx: &mut TestAppContext) {
+    let asked = serve(drafted());
+    let (_, mut cx) = open(cx, 1200.);
+    assert!(cx.debug_bounds("output-plan").is_some());
+    assert!(cx.debug_bounds("session-input").is_none());
+    // Menu, Progress, the sidebar, its one result, its details, then the
+    // thread's grouped line and, once open, the goal inside it.
+    press(&mut cx, "tab tab tab tab tab enter");
+    assert!(cx.debug_bounds("about-workflow").is_some());
+    press(&mut cx, "space");
+    assert!(cx.debug_bounds("about-workflow").is_none());
+    press(&mut cx, "tab enter");
+    assert!(cx.debug_bounds("fold-goal").is_some());
+    press(&mut cx, "tab enter");
+    assert!(cx.debug_bounds("session-input").is_some());
+    press(&mut cx, "space");
+    assert!(cx.debug_bounds("session-input").is_none());
+    only_reads(&asked);
+}
+
+/// A result is named by its step when that step made it and nothing else.
+#[gpui_kit::test]
+fn a_result_is_named_by_its_step_only_when_that_names_it(cx: &mut TestAppContext) {
+    let mut run = drafted();
+    run["artifacts"] = json!({"draft":"Words","plan":"Plan"});
+    let answers = facts(cx, run);
+    let produced = &answers.iter().find(|(id, _)| *id == "session-produced");
+    assert_eq!(produced.unwrap().1, ["Draft", "plan"]);
+}
+
+#[gpui_kit::test]
+fn the_current_mark_takes_the_colour_of_the_state_chip(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let waiting: Value = gate();
+    let mut working = gate();
+    working["run"]["status"] = json!("running");
+    let mut paused = gate();
+    paused["run"]["status"] = json!("paused");
+    cx.update(|_| {
+        for (run, color) in [
+            (waiting, ui::warning()),
+            (working, ui::accent()),
+            (paused, ui::warning()),
+        ] {
+            let snapshot = serde_json::from_value(run).unwrap();
+            assert_eq!(current_color(&snapshot), color);
+        }
+    });
+}
+
+#[gpui_kit::test]
+fn the_sidebar_scrolls_from_its_scrollbar(cx: &mut TestAppContext) {
+    let asked = serve(building());
+    let (view, mut cx) = open(cx, 1200.);
+    let cx = &mut cx;
+    cx.simulate_resize(size(px(1200.), px(300.)));
+    settle(cx);
+    let offset =
+        |cx: &mut VisualTestContext| view.read_with(cx, |v, _| v.sidebar.scroll.offset().y);
+    assert_eq!(offset(cx), px(0.));
+    let rail = cx.debug_bounds("session-rail").expect("the sidebar");
+    let at = gpui_kit::point(rail.right() - px(6.), rail.bottom() - px(8.));
+    cx.simulate_mouse_move(at, None, Default::default());
+    settle(cx);
+    cx.simulate_mouse_down(at, gpui_kit::MouseButton::Left, Default::default());
+    settle(cx);
+    assert!(offset(cx) < px(0.), "{:?}", offset(cx));
+    only_reads(&asked);
 }

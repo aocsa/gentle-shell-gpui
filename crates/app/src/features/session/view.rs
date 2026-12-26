@@ -21,7 +21,7 @@ use super::state::BackendStatus;
 use super::{CONTEXT, SessionView};
 use crate::shared::language;
 use crate::shared::overlay::LiveSlots;
-use crate::shared::ui;
+use crate::shared::ui::{self, native_code_header, notice_card};
 use gentle_core::input_style::InputStyle;
 use gentle_core::todo_view::{RAIL_GUTTER, TodoStyle};
 use gentle_core::tools;
@@ -4149,75 +4149,6 @@ fn folder_missing_action(
         .child(style(ActionButton::new(id).small()))
 }
 
-fn notice_card(level: NoticeLevel, text: &str) -> Div {
-    let (icon, color) = match level {
-        NoticeLevel::Info => (IconName::Info, ui::muted()),
-        NoticeLevel::Warning => (IconName::TriangleAlert, ui::warning()),
-        NoticeLevel::Error => (IconName::CircleX, ui::danger()),
-    };
-    ui::card()
-        .flex_row()
-        .w_full()
-        .items_start()
-        .gap_2()
-        .px_3()
-        .py_2()
-        .when(level != NoticeLevel::Info, |this| {
-            this.border_color(color.opacity(0.35))
-        })
-        .child(
-            div()
-                .pt(px(2.))
-                .child(Icon::new(icon).xsmall().text_color(color)),
-        )
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .text_size(rems(12. / 16.))
-                .text_color(if level == NoticeLevel::Info {
-                    ui::muted()
-                } else {
-                    color
-                })
-                .whitespace_normal()
-                .child(text.to_string()),
-        )
-}
-
-/// The original native header remains in nested blocks and fallback views.
-fn native_code_header(block: &gpui_kit::base::text::CodeBlock, cx: &App) -> Div {
-    use gpui_kit::component::WindowExt as _;
-    let code = block.code();
-    h_flex()
-        .gap_3()
-        .px_1()
-        .font_family(cx.theme().font_family.clone())
-        .text_size(rems(12. / 16.))
-        .text_color(ui::muted())
-        .children(block.lang().filter(|lang| !lang.is_empty()))
-        .child(
-            div()
-                .id("copy")
-                .role(Role::Button)
-                .aria_label(language::text(cx, "session.view.copy"))
-                .cursor_pointer()
-                .hover(|s| s.text_color(ui::fg()))
-                .child(language::text(cx, "session.view.copy"))
-                .on_click(move |_, window, cx| {
-                    cx.write_to_clipboard(ClipboardItem::new_string(code.to_string()));
-                    window.push_notification(
-                        gpui_kit::component::notification::Notification::success(language::text(
-                            cx,
-                            "session.view.copied",
-                        )),
-                        cx,
-                    );
-                })
-                .test_support(),
-        )
-}
-
 /// A display-only Markdown block with the first twelve logical code lines and
 /// the total line count. The original parsed block remains the copy source.
 fn code_preview(code: &str, language: Option<&str>) -> Option<(String, usize)> {
@@ -5240,5 +5171,84 @@ mod tests {
             .expect("widget card open");
         assert_eq!(card.size.width, gpui_kit::px(360.));
         assert_eq!(card.right(), chip.right());
+    }
+}
+
+/// The pieces conversations share with other screens: how they look and act
+/// here.
+#[cfg(test)]
+mod shared_piece_tests {
+    use super::{SessionView, notice_card};
+    use crate::shared::ui;
+    use gentle_core::transcript::{Block, Item, NoticeLevel};
+    use gpui_kit::{AppContext as _, Modifiers, Styled as _, TestAppContext, VisualTestContext};
+
+    fn conversation(cx: &mut TestAppContext, items: Vec<Item>) -> &mut VisualTestContext {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_reduce_motion(true);
+        });
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| {
+                let mut view = SessionView::new(std::env::temp_dir(), None, window, cx, false);
+                view.backend.started = true;
+                view.transcript.items = items;
+                view.sync_view(cx);
+                view
+            });
+            gpui_kit::base::Root::new(view, window, cx)
+        });
+        cx.run_until_parked();
+        cx
+    }
+
+    #[test]
+    fn a_notice_is_edged_by_its_severity() {
+        let mut plain = ui::card();
+        let plain = plain.style().border_color;
+        for (level, border) in [
+            (NoticeLevel::Info, plain),
+            (NoticeLevel::Warning, Some(ui::warning().opacity(0.35))),
+            (NoticeLevel::Error, Some(ui::danger().opacity(0.35))),
+        ] {
+            let mut card = notice_card(level, "Words");
+            assert_eq!(card.style().border_color, border, "{level:?}");
+        }
+    }
+
+    #[gpui::test]
+    fn a_conversation_notice_shows_the_icon_of_its_severity(cx: &mut TestAppContext) {
+        let notices = [NoticeLevel::Info, NoticeLevel::Warning, NoticeLevel::Error]
+            .map(|level| Item::Notice {
+                level,
+                text: "Words".into(),
+            })
+            .into();
+        let cx = conversation(cx, notices);
+        for icon in [
+            "notice-icon-info",
+            "notice-icon-warning",
+            "notice-icon-error",
+        ] {
+            assert!(cx.debug_bounds(icon).is_some(), "missing {icon}");
+        }
+    }
+
+    #[gpui::test]
+    fn a_nested_code_block_keeps_the_header_that_copies_it(cx: &mut TestAppContext) {
+        let text = "1. Step\n\n   ```rust\n   let a = 1;\n   ```\n";
+        let cx = conversation(
+            cx,
+            vec![Item::Assistant {
+                blocks: vec![Block::Text(text.into())],
+                streaming: false,
+                error: None,
+            }],
+        );
+        let copy = cx.debug_bounds("code-copy").expect("the header");
+        cx.simulate_click(copy.center(), Modifiers::none());
+        cx.run_until_parked();
+        let copied = cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()));
+        assert_eq!(copied.as_deref(), Some("let a = 1;"));
     }
 }

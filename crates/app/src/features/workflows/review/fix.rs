@@ -1,6 +1,6 @@
 //! Fix rounds in a Local review: the form that starts one, and what the
 //! service says about each. Nothing here claims more than that.
-use super::choose::pick_box;
+use super::super::session::{Choice, Look, Reader, choice_card, choose_all, code};
 use super::*;
 use crate::features::workflows::implementation::{
     CheckPlace, check_place_field, commands_field, commands_missing, textarea,
@@ -109,7 +109,12 @@ pub(super) fn rounds(s: &Snapshot, cx: &Cx) -> Option<Div> {
 }
 
 /// What the latest round that took a comment says about it.
-pub(super) fn comment_line(s: &Snapshot, c: &Value, cx: &Cx) -> Option<Div> {
+pub(super) fn comment_line(
+    s: &Snapshot,
+    c: &Value,
+    reader: Option<&Reader>,
+    cx: &Cx,
+) -> Option<Div> {
     let (round, fix) = s.comment_fix(&c["id"])?;
     let id = c["id"].clone();
     let state = field(fix, "state");
@@ -131,7 +136,12 @@ pub(super) fn comment_line(s: &Snapshot, c: &Value, cx: &Cx) -> Option<Div> {
     }
     let reason = field(fix, "text");
     if matches!(state, "not_addressed" | "not_delivered") && !reason.is_empty() {
-        lines = lines.child(row("reason", literal(reason)).text_color(ui::muted()));
+        let place = ("fix-reason", id.to_string());
+        let document = reader.and_then(|r| r.show(place, "", reason, Look::Prose, cx));
+        lines = lines.child(match document {
+            Some(document) => div().min_w_0().child(document),
+            None => row("reason", literal(reason)).text_color(ui::muted()),
+        });
     }
     if let (Some(now), Some(then)) = (c["revision"].as_u64(), fix["revision"].as_u64())
         && now != then
@@ -223,65 +233,99 @@ impl WorkflowsView {
                 },
             )));
         };
+        let session = self.session.is_some();
+        let fixable: Vec<u64> = rows
+            .iter()
+            .filter(|c| s.withheld(c).is_none())
+            .filter_map(|c| c["id"].as_u64())
+            .collect();
+        let chosen = fixable
+            .iter()
+            .filter(|id| !form.excluded.contains(id))
+            .count();
+        // A fix round takes at most 512 comments.
+        let every = (session && (1..=512).contains(&fixable.len())).then(|| {
+            let ids = fixable.clone();
+            let all = chosen == ids.len();
+            choose_all(
+                all,
+                move |view, _, _| {
+                    if let Some(form) = view.pr.fix.as_mut().filter(|_| !view.sending) {
+                        form.excluded = if all {
+                            ids.iter().copied().collect()
+                        } else {
+                            Default::default()
+                        };
+                    }
+                },
+                cx,
+            )
+        });
+        let heading = ui::section_label(text(cx, "workflows.fixesChoose"));
         let mut card = ui::card()
             .gap_2()
             .p_3()
             .min_w_0()
             .debug_selector(|| "fix-form".into())
-            .child(ui::section_label(text(cx, "workflows.fixesChoose")));
-        let mut fixable = false;
-        for comment in rows {
-            let Some(id) = comment["id"].as_u64() else {
-                continue;
-            };
-            let title = format!(
-                "#{id} · {} · {}",
-                line(comment, "severity"),
-                line(comment, "title")
-            );
-            if let Some(why) = s.withheld(comment) {
-                let reason = text(cx, "workflows.fixesBlocked").replace("{reason}", &literal(why));
-                card = card.child(
-                    v_flex()
-                        .min_w_0()
-                        .px_3()
-                        .text_color(ui::muted())
-                        .debug_selector(move || format!("fix-blocked-{id}"))
-                        .child(title)
-                        .child(reason),
-                );
-                continue;
+            .child(match every {
+                Some(all) => h_flex()
+                    .gap_3()
+                    .child(div().flex_1().min_w_0().child(heading))
+                    .child(all),
+                None => heading,
+            });
+        if session {
+            for comment in rows {
+                card = card.children(self.fix_choice(s, comment, &form.excluded, cx));
             }
-            fixable = true;
-            let selected = !form.excluded.contains(&id);
-            let row = ui::option_row(("fix-comment", id as usize), selected)
-                .debug_selector(move || format!("fix-comment-{id}"))
-                .aria_label(title.clone())
-                .child(
-                    div()
-                        .flex_none()
-                        .when(selected, |mark| {
-                            mark.debug_selector(move || format!("fix-selected-{id}"))
-                        })
-                        .child(pick_box(selected)),
-                )
-                .child(div().flex_1().min_w_0().child(title))
-                .on_click(cx.listener(move |v, event: &ClickEvent, _, cx| {
-                    if event.click_count() <= 1
-                        && !v.sending
-                        && v.selected.as_ref() == Some(&v.pr.key.0)
-                        && let Some(form) = &mut v.pr.fix
-                    {
-                        if !form.excluded.remove(&id) {
-                            form.excluded.insert(id);
+        } else {
+            for comment in rows {
+                let Some(id) = comment["id"].as_u64() else {
+                    continue;
+                };
+                let title = format!(
+                    "#{id} · {} · {}",
+                    line(comment, "severity"),
+                    line(comment, "title")
+                );
+                if let Some(why) = s.withheld(comment) {
+                    let reason =
+                        text(cx, "workflows.fixesBlocked").replace("{reason}", &literal(why));
+                    card = card.child(
+                        v_flex()
+                            .min_w_0()
+                            .px_3()
+                            .text_color(ui::muted())
+                            .debug_selector(move || format!("fix-blocked-{id}"))
+                            .child(title)
+                            .child(reason),
+                    );
+                    continue;
+                }
+                let selected = !form.excluded.contains(&id);
+                let row = ui::option_row(("fix-comment", id as usize), selected)
+                    .debug_selector(move || format!("fix-comment-{id}"))
+                    .aria_label(title.clone())
+                    .child(
+                        div()
+                            .flex_none()
+                            .when(selected, |mark| {
+                                mark.debug_selector(move || format!("fix-selected-{id}"))
+                            })
+                            .child(ui::checkbox_box(selected)),
+                    )
+                    .child(div().flex_1().min_w_0().child(title))
+                    .on_click(cx.listener(move |v, event: &ClickEvent, _, cx| {
+                        if event.click_count() <= 1 {
+                            v.tick_comment(id);
+                            cx.notify();
                         }
-                        cx.notify();
-                    }
-                }))
-                .test_support();
-            card = card.child(row);
+                    }))
+                    .test_support();
+                card = card.child(row);
+            }
         }
-        if !fixable {
+        if fixable.is_empty() {
             card = card.child(
                 div()
                     .text_color(ui::warning())
@@ -353,19 +397,35 @@ impl WorkflowsView {
                     .child(view::message(error, cx)),
             );
         }
-        let ready = !self.sending && self.failure.is_none() && self.fix_request(cx).is_some();
-        let start = button(
-            cx,
-            "fix-start",
-            text(cx, "workflows.fixesStart"),
-            |v, w, cx| {
-                if v.failure.is_none()
-                    && let Some(params) = v.fix_request(cx)
-                {
-                    v.send(Some(Request::new("implementation.create", params)), w, cx);
-                }
-            },
-        )
+        // A session disables deciding while its service does not answer.
+        let ready = !self.sending
+            && self.failure.is_none()
+            && !(self.session.is_some() && self.poll_error.is_some())
+            && self.fix_request(cx).is_some();
+        // A session's button names how many comments it fixes.
+        let label = if session {
+            let key = match chosen {
+                0 => "workflows.session.fixNone",
+                1 => "workflows.session.fixOne",
+                _ => "workflows.session.fixMany",
+            };
+            text(cx, key).replace("{n}", &chosen.to_string())
+        } else {
+            text(cx, "workflows.fixesStart")
+        };
+        let none = (session && chosen == 0 && !fixable.is_empty()).then(|| {
+            div()
+                .debug_selector(|| "session-fix-reason".into())
+                .text_color(ui::muted())
+                .child(text(cx, "workflows.session.pickComment"))
+        });
+        let start = button(cx, "fix-start", label, |v, w, cx| {
+            if v.failure.is_none()
+                && let Some(params) = v.fix_request(cx)
+            {
+                v.send(Some(Request::new("implementation.create", params)), w, cx);
+            }
+        })
         .primary()
         .disabled(!ready)
         .debug_selector(move || {
@@ -377,12 +437,89 @@ impl WorkflowsView {
             .into()
         });
         Some(
-            card.child(h_flex().flex_wrap().gap_2().child(start).child(button(
-                cx,
-                "fix-close",
-                text(cx, "workflows.back"),
-                |v, _, _| v.pr.fix = None,
-            ))),
+            card.children(none)
+                .child(h_flex().flex_wrap().gap_2().child(start).child(button(
+                    cx,
+                    "fix-close",
+                    text(cx, "workflows.back"),
+                    |v, _, _| v.pr.fix = None,
+                ))),
         )
+    }
+
+    fn tick_comment(&mut self, id: u64) {
+        if !self.sending
+            && self.selected.as_ref() == Some(&self.pr.key.0)
+            && let Some(form) = &mut self.pr.fix
+            && !form.excluded.remove(&id)
+        {
+            form.excluded.insert(id);
+        }
+    }
+
+    /// One draft comment as a session's card.
+    fn fix_choice(
+        &self,
+        s: &Snapshot,
+        comment: &Value,
+        excluded: &BTreeSet<u64>,
+        cx: &Cx,
+    ) -> Option<Div> {
+        let id = comment["id"].as_u64()?;
+        let blocked = s.withheld(comment);
+        let mut choice = Choice::new(
+            format!("fix-comment-{id}"),
+            format!("fix-selected-{id}"),
+            format!("#{id} {}", line(comment, "title")),
+            blocked.is_none() && !excluded.contains(&id),
+        );
+        choice.blocked = blocked
+            .map(|why| text(cx, "workflows.fixesBlocked").replace("{reason}", &literal(why)));
+        let severity = field(comment, "severity");
+        choice.value = (!severity.is_empty()).then(|| {
+            let color = match severity {
+                "blocking" => ui::danger(),
+                "major" => ui::warning(),
+                _ => ui::muted(),
+            };
+            let said = text(cx, "workflows.session.severity");
+            (literal(severity), said, color)
+        });
+        let place = &comment["placement"];
+        let file = field(place, "file");
+        if !file.is_empty() {
+            let at = place["line"]
+                .as_u64()
+                .map_or_else(|| file.to_owned(), |line| format!("{file}:{line}"));
+            let label = text(cx, "workflows.session.where");
+            choice
+                .facts
+                .push((label, code([at.as_str()]).into_any_element()));
+        }
+        let reviewers = list(&comment["roles"])
+            .iter()
+            .filter_map(Value::as_str)
+            .map(|k| role_label(&s.run.template.roles, k))
+            .collect::<Vec<_>>()
+            .join(", ");
+        choice.fact(text(cx, "workflows.session.reviewers"), &reviewers);
+        let body = field(comment, "body");
+        if !body.is_empty() {
+            let fold = self.detail_fold(
+                format!("comment:{id}"),
+                text(cx, "workflows.session.comment"),
+                || {
+                    let said = self.prose_or("fix-comment", id, body, cx);
+                    v_flex().min_w_0().child(said)
+                },
+                cx,
+            );
+            choice.extra.push(fold.into_any_element());
+        }
+        Some(choice_card(
+            choice,
+            move |view, _, _| view.tick_comment(id),
+            cx,
+        ))
     }
 }

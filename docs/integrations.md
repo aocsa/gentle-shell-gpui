@@ -800,39 +800,108 @@ workflows run on this computer.
   unreadable run stays bound and shows the error with Retry: there is no
   fallback to another run. The run ID is saved with the pane (`run` in
   `workspaces.json`), so a restored or reopened tab shows the same run.
-- **Conversation.** The goal, answered questions and notes, step outputs, and
-  the current questions and decisions are inline; the action bar is the same as
-  the Workflows screen's, with the same confirmations and publication preview.
+- **Header.** The run's title; under it the workflow and the repository folder
+  it runs in; its state in words; **Progress**; and a **•••** menu with Pause,
+  Resume and **Cancel run…**, as far as the run offers them. A cancel chosen
+  there is only asked: the dock shows **Confirm cancellation** and **Keep
+  run**, the same two presses as on the Workflows screen.
+- **Thread** (`session/thread.rs`). Above the current step, one closed line says
+  what came before, from the run alone: the goal, the answers, notes, research
+  notes and outputs, or with nothing to count the finished steps. **Show** opens
+  the goal's row (with the answers and notes) and one row for each finished step,
+  which opens on its own; rows count the parallel tasks of that step and the
+  outputs the run ties to it (named after it or, in Planning, files of the
+  `research` and `design` groups and `architecture.md`). At the first step there
+  is only the goal, shown as itself. Outputs tied to no finished step are under
+  **Results**, outside that line, open when the run has ended or a waiting gate
+  names no output. The current step stays open: its name, the output the gate
+  reads (`input`; a loop's, its body's), a Planning proposal, and its forms and
+  cards; warnings and anything to act on are here. An ended run with no other
+  result leads with its last step's outputs. Lines are at most 48 rem. Opening
+  and folding sends nothing, and polls and resizes leave them as set. A
+  one-line goal is the pane's title: with no answers, notes or finished steps it
+  is not repeated in the thread, and **Run details** holds it. A benchmark run
+  groups its measurement facts, its baseline and the findings its proposals cite
+  once the baseline is measured; an Implementation groups the approved phases
+  and, once all are merged, this phase's tasks.
+- **Choosing** (`session/option.rs`). Proposals, Planning topics, reviewers,
+  files for reviewers and comments to fix are one card each (a topic is one row:
+  its checkbox, its name to edit, and Simple or Complex): a checkbox and
+  title that toggle it (Tab, then Space or Enter), what it does, the value to
+  compare by, and labelled facts that stack in a narrow pane. Folds, fields and
+  links never toggle it; a ticked card has a heavier border as well as its tick.
+  What an option does not say is left out. A proposal's bar reads "Must be at
+  least n% faster" for a duration where lower is better, else "Must improve by at
+  least n%". **Select all** stays at the right of its row and shows where every
+  option can be picked together (topics up to the step's limit, reviewers up to
+  16, comments up to 512; not files). Unticking a topic leaves it out of the
+  confirmation. The requests are the Workflows screen's. The main button names
+  the count and waits, with its reason, while nothing is ticked. A benchmark
+  run's notice that commands run with your access is in the dock until it ends.
+- **Agent prose** (`session/document.rs`). Outputs, Planning files, proposal
+  sections and phases, questions, Implementation's split problem, question and
+  findings, Benchmark optimization's proposals, reasons, findings and question,
+  review comments and why one was not fixed render as Markdown where they have
+  its marks (`gentle_core::workflows::document`), with the conversations'
+  renderer, at their natural height, headings under the step's. Control and bidi
+  characters are replaced, also those written as numeric references; HTML shows
+  as written; no image is loaded; a link opens only on a click. Selected text
+  copies. Past 200 lines or 16,000 bytes, **Show all** says how many lines are
+  left. Data, diffs, command output and short facts keep their form, and so does
+  what is approved for publication or posting: the pull request's title and
+  body and the review preview stay as their source.
+- **Decision dock** (`session/dock.rs`), fixed under the thread: the question,
+  what the main answer does where the template or the step says so, one main
+  button and the others. **Request changes**, **Send back** and **Another
+  round** first open the note field in the dock; the question then asks about
+  the note and sending it is the main action. Picking changes with none ticked
+  keeps the main button off and says so. Its buttons are the Workflows screen's
+  own, so requests, `seq` and offer checks, confirmations and the two-step
+  publication are the same; large forms (answers, topics, proposals, reviewers,
+  the review preview) stay in the thread. With nothing to decide it says so and,
+  where reported, what comes next. No keyboard shortcut runs the main button.
   There is no free chat: nothing typed outside a step's own field reaches the
   run.
-- **Sidebar.** Read-only: the run is answered in the conversation. It answers
-  five questions from the service's state, then lists cost
-  (`gentle_core::workflows::sidebar`, `workflows/sidebar.rs`):
-  - *Where am I?* The workflow's name (the template's, else the one `runs.list`
-    gives, else its kind) and its step; Implementation and Benchmark
-    optimization runs show their phase or round and stage.
-  - *What is happening?* The run's state in words and the running agents. A
-    running optimization's agents are shown as not reported: they work in its
-    change runs.
-  - *What is expected from me?* The pending input or decision, the offered
-    choices or the service's reason.
-  - *What has been produced?* Artifacts, approved phases, changes, branch,
-    offered commit, review comments, fix rounds and publication, only as
-    reported.
-  - *What happens next?* The template's steps and other routes, or the usual
-    stage order of Implementation and optimization runs, worded as conditional.
-    A run that ended says nothing more follows; an unknown state or stage says
-    the service does not report enough. No metric is predicted.
+- **Live work.** While an agent works the thread shows the latest reads,
+  listings and searches it reported (path or pattern), and the service's
+  `progress` text. No times or percentages.
+- **Unreachable service.** The last state received stays on screen, the header
+  says **Offline**, and the dock says so and offers only **Retry**, which reads
+  again. No decision or menu control can be sent until it answers.
+- **Sidebar.** Read-only: the run is answered in the dock. From the service's
+  state (`gentle_core::workflows::sidebar`, `workflows/sidebar.rs`):
+  - *Steps.* Every step once, marked done ✓, current ●, upcoming ○ or skipped –.
+    The current mark has the state's colour: waiting for you, or at work.
+    Implementation lists earlier phases, this phase's stages and later phases;
+    Benchmark optimization lists its stages under the round. Stages that are not
+    happening are worded as to come. Under the list: how to read the steps to
+    come, and the other routes out of this one. A run that ended says nothing
+    more follows; an unknown state or stage claims nothing.
+  - *Working now.* The running agents, only when the service names them.
+  - *From you.* One line: what is awaited, or nothing.
+  - *Results.* Artifacts (named by their step when that names one), approved
+    phases, changes, branch, offered commit, review comments, fix rounds,
+    publication and your answers, only as reported. **Open** shows it in the
+    thread, opening what holds it.
+  - *Run details* (`session/about.rs`), closed until asked for: folder, the
+    branch and commit it started from, Git directory, workflow and version,
+    attempts and rounds, parallel tasks, and the history as step and result (an
+    event no step matches shows its kind). **Copy details** copies exactly what
+    is listed.
 
-  Cost is shown as not reported, with agent turns where the service counts
-  them. **Progress** in the header opens and closes the sidebar at every width.
-  Until pressed, it is open beside the conversation from 46 rem of pane width
-  and closed below that; the choice then holds through polls, resizes and zoom
-  while the pane lives. Narrower, it opens above the conversation, taking at
-  most half the height. Keys: Tab reaches **Progress** (Enter or Space presses
+  A session leaves out an optimization line whose facts the run does not have.
+  No cost, metric or "not reported" row is shown; agent turns, where the service
+  counts them, are a line of the run's card. **Progress** in the header opens and
+  closes the sidebar at every width. Until pressed, it is open beside the
+  conversation from 46 rem of pane width and closed below that; the choice then
+  holds through polls, resizes and zoom while the pane lives. Narrower, it opens
+  above the conversation, taking at most half the height. Keys: Tab reaches the
+  **•••** menu (when there is one), then **Progress** (Enter or Space presses
   it), the next Tab reaches the sidebar, where ↑/↓, Page Up/Down, Home and End
-  scroll, Shift+Tab goes back and Esc closes it and returns to **Progress**.
-  When a resize hides a focused sidebar, focus moves to **Progress**.
+  scroll, the following ones its results, Run details and the thread's rows,
+  Shift+Tab goes
+  back and Esc closes it and returns to **Progress**. When a resize hides a
+  focused sidebar, focus moves to **Progress**.
 - **Closing** the tab or pane stops polling only, never the run, and asks
   nothing.
 

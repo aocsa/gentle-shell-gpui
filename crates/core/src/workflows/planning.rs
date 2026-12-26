@@ -38,6 +38,26 @@ pub fn activity(calls: &Value) -> Option<(&str, &str, usize, usize)> {
     ))
 }
 
+/// The latest reads, listings and searches agents reported, newest first: the
+/// call, and the pattern or path it names.
+pub fn recent_calls(calls: &Value, max: usize) -> Vec<(&str, &str)> {
+    list(calls)
+        .iter()
+        .flat_map(list)
+        .rev()
+        .filter(|call| !field(call, "name").is_empty())
+        .take(max)
+        .map(|call| {
+            let what = ["pattern", "query", "path"]
+                .into_iter()
+                .map(|key| field(call, key))
+                .find(|what| !what.is_empty())
+                .unwrap_or_default();
+            (field(call, "name"), what)
+        })
+        .collect()
+}
+
 pub fn list(v: &Value) -> &[Value] {
     v.as_array().map_or(&[], Vec::as_slice)
 }

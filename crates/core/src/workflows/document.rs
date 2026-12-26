@@ -1,0 +1,116 @@
+//! An agent's output shown as a document: which outputs are Markdown, their
+//! text made safe to render, and where a long one folds.
+use super::literal;
+use crate::markdown::literal_html;
+use serde_json::Value;
+
+/// A long output shows this much until the person asks for all of it.
+pub const HEAD_LINES: usize = 200;
+pub const HEAD_BYTES: usize = 16_000;
+
+/// Whether an output reads as a Markdown document: a Markdown file, or
+/// unnamed text with Markdown's blocks or marks. Other files, data and diffs
+/// keep their text.
+pub fn is_markdown(name: &str, body: &str) -> bool {
+    let file = name.rsplit(" · ").next().unwrap_or(name);
+    let file = file.rsplit('/').next().unwrap_or(file);
+    if let Some((_, extension)) = file.rsplit_once('.') {
+        return matches!(extension.to_ascii_lowercase().as_str(), "md" | "markdown");
+    }
+    // A Planning proposal's sections are Markdown files.
+    if file.starts_with(":section") {
+        return true;
+    }
+    let body = body.trim_start();
+    let data = body.starts_with(['{', '[']) && serde_json::from_str::<Value>(body).is_ok();
+    let diff = ["diff --git", "--- ", "@@ "]
+        .iter()
+        .any(|start| body.starts_with(start));
+    !data && !diff && body.lines().any(marked)
+}
+
+/// A line with a Markdown block or inline mark.
+fn marked(line: &str) -> bool {
+    let line = line.trim_start();
+    let heading = line.trim_start_matches('#');
+    let block =
+        heading.len() < line.len() && line.len() - heading.len() <= 6 && heading.starts_with(' ')
+            || ["- ", "* ", "+ ", "> ", "```", "~~~", "|"]
+                .iter()
+                .any(|start| line.starts_with(start));
+    let number = line.trim_start_matches(|c: char| c.is_ascii_digit());
+    let numbered = number.len() < line.len() && number.starts_with(". ");
+    // A pair around something: a code span or strong text; or a link.
+    let pair = |mark: &str| {
+        line.split_once(mark)
+            .and_then(|(_, rest)| rest.find(mark))
+            .is_some_and(|end| end > 0)
+    };
+    block || numbered || pair("`") || pair("**") || line.contains("](")
+}
+
+/// `source` as the renderer may get it: no control or bidi character, also
+/// none written as a numeric reference, and HTML shown as written.
+pub fn markdown_literal(source: &str) -> String {
+    let clean = literal(source);
+    let mut out = String::with_capacity(clean.len());
+    let mut rest = clean.as_str();
+    while let Some(at) = rest.find("&#") {
+        out.push_str(&rest[..at]);
+        rest = &rest[at..];
+        match hidden_reference(rest) {
+            Some(length) => {
+                out.push('�');
+                rest = &rest[length..];
+            }
+            None => {
+                out.push_str("&#");
+                rest = &rest[2..];
+            }
+        }
+    }
+    out.push_str(rest);
+    literal_html(&out).into_owned()
+}
+
+/// The length of a numeric reference at the start of `text`, when it stands
+/// for a character [`literal`] replaces.
+fn hidden_reference(text: &str) -> Option<usize> {
+    let digits = text.strip_prefix("&#")?;
+    let (digits, radix) = match digits.strip_prefix(['x', 'X']) {
+        Some(hex) => (hex, 16),
+        None => (digits, 10),
+    };
+    let end = digits.find(';').filter(|end| (1..=7).contains(end))?;
+    let number = u32::from_str_radix(&digits[..end], radix).ok()?;
+    let shown = char::from_u32(number)?.to_string();
+    (literal(&shown) != shown).then(|| text.len() - digits.len() + end + 1)
+}
+
+/// What a long output shows first, and how many lines that leaves out; `None`
+/// when all of it shows. It cuts after a line, or inside one too long alone.
+pub fn head(text: &str) -> Option<(&str, usize)> {
+    let mut end = 0;
+    for (lines, line) in text.split_inclusive('\n').enumerate() {
+        if lines == HEAD_LINES || end + line.len() > HEAD_BYTES {
+            if end == 0 {
+                end = (0..=HEAD_BYTES)
+                    .rev()
+                    .find(|at| text.is_char_boundary(*at))?;
+            }
+            let left = text[end..].lines().count();
+            return Some((&text[..end], left));
+        }
+        end += line.len();
+    }
+    None
+}
+
+/// Whether an output's name only says its step again: one of the step's words.
+pub fn repeats(step: &str, output: &str) -> bool {
+    let name = output.strip_suffix(".md").unwrap_or(output);
+    !name.is_empty()
+        && step
+            .split(|c: char| !c.is_alphanumeric())
+            .any(|word| word.eq_ignore_ascii_case(name))
+}

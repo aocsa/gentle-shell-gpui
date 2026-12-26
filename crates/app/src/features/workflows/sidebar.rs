@@ -1,24 +1,48 @@
-//! The sidebar of a workflow session: five questions about its run, and its
-//! cost, answered from what the service reports. It only reads; the run is
-//! answered in the conversation.
-use super::view::{drives_itself, fill};
+//! The sidebar of a workflow session: its steps, who works, what is asked of
+//! the person and what has been produced, from what the service reports. It
+//! only reads; the run is answered in the conversation's dock.
+use super::session::Target;
+use super::view::fill;
 use super::*;
 use crate::shared::{button::ActionButton, language::text, ui};
 use gentle_core::workflows::{field, list, literal, review::comments, sidebar::*};
 use gpui_kit::assets::IconName;
-use gpui_kit::component::scroll::ScrollableElement as _;
-use gpui_kit::component::{Icon, Selectable as _, v_flex};
+use gpui_kit::component::{Icon, Selectable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 
-/// The sections, and the question each one answers.
-const HEADINGS: [&str; 6] = [
-    "workflows.session.where",
-    "workflows.session.happening",
-    "workflows.session.expected",
-    "workflows.session.produced",
-    "workflows.session.next",
-    "workflows.session.cost",
-];
+/// One line of a section: a step carries its mark, a result where it is.
+pub(super) struct Row {
+    pub text: String,
+    pub mark: Option<Mark>,
+    target: Option<Target>,
+}
+
+impl From<String> for Row {
+    fn from(text: String) -> Self {
+        Self {
+            text,
+            mark: None,
+            target: None,
+        }
+    }
+}
+
+pub(super) struct Section {
+    /// Its test name.
+    pub id: &'static str,
+    heading: Option<&'static str>,
+    pub rows: Vec<Row>,
+}
+
+/// A step's shape and word, so that neither relies on colour.
+fn marked(mark: Mark) -> (&'static str, &'static str, &'static str) {
+    match mark {
+        Mark::Done => ("✓", "done", "workflows.done"),
+        Mark::Current => ("●", "current", "workflows.current"),
+        Mark::Upcoming => ("○", "upcoming", "workflows.pending"),
+        Mark::Skipped => ("–", "skipped", "workflows.stepSkipped"),
+    }
+}
 
 /// What polls, resizes and zoom leave as the person set it.
 pub(super) struct Sidebar {
@@ -61,50 +85,21 @@ fn short(said: &str) -> String {
     }
 }
 
-/// What the person is asked, and how to answer it in the conversation.
-fn expected(s: &Snapshot, cx: &App) -> Vec<String> {
-    let mut lines: Vec<String> = s.expected().into_iter().map(|k| text(cx, k)).collect();
-    if s.ended() || s.builds_change() {
-        return lines;
-    }
-    if s.run.status == "waiting_approval" {
-        if !s.questions.is_empty() {
-            let n = [("{n}", s.questions.len().to_string())];
-            lines.push(fill(cx, "workflows.session.questions", &n));
-        }
-        if let Some(question) = s.question().or_else(|| s.opt_question()) {
-            lines.push(short(&question.reason));
-        }
-        let choices: Vec<String> = s
-            .actions()
-            .into_iter()
-            .filter_map(route_key)
-            .map(|key| text(cx, key))
-            .collect();
-        if !choices.is_empty() {
-            let choices = [("{list}", choices.join(", "))];
-            lines.push(fill(cx, "workflows.session.choices", &choices));
-        }
-    } else if s.run.status == "paused"
-        && let Some(reason) = &s.reason
-    {
-        let stopped = text(cx, "workflows.stopped");
-        lines.push(format!("{stopped}: {}", short(reason)));
-    }
-    lines
+/// The current step's mark takes the colour of the header's state: waiting
+/// for the person, or at work.
+pub(super) fn current_color(s: &Snapshot) -> Hsla {
+    let waits =
+        s.run.status == "paused" || s.run.status == "waiting_approval" && !s.builds_change();
+    if waits { ui::warning() } else { ui::accent() }
 }
 
-/// The steps that may follow, never as a promise.
+/// How to read the steps to come, and the other ways out of this one.
 fn upcoming(s: &Snapshot, cx: &App) -> Vec<String> {
     let next = s.upcoming();
+    if next == Upcoming::default() {
+        return vec![];
+    }
     let mut lines = vec![text(cx, next.lead)];
-    lines.extend(next.steps.into_iter().enumerate().map(|(i, step)| {
-        let step = match step {
-            Label::Key(key) => text(cx, key),
-            Label::Name(name) => name,
-        };
-        format!("{}. {step}", i + 1)
-    }));
     lines.extend(next.routes.into_iter().map(|(on, to)| {
         let answer = route_key(&on).map_or_else(|| literal(&on), |key| text(cx, key));
         let to = to.unwrap_or_else(|| text(cx, "workflows.session.endOfRun"));
@@ -139,37 +134,31 @@ fn made(made: Made, cx: &App) -> String {
 }
 
 impl WorkflowsView {
-    /// The workflow's name and where the run is in it.
-    fn whereabouts(&self, s: &Snapshot, cx: &App) -> Vec<String> {
+    /// The workflow's own name, else the listed one, else its kind.
+    pub(super) fn workflow_name(&self, s: &Snapshot, cx: &App) -> String {
         let template = &s.run.template;
         let listed = self.page.as_ref().and_then(|page| {
             let run = page.runs.iter().find(|run| run.id == s.id)?;
             run.template.as_deref()
         });
-        let name = template
+        template
             .name
             .as_deref()
             .or(listed)
             .map(short)
             .or_else(|| template.kind().name_key().map(|key| text(cx, key)))
-            .unwrap_or_else(|| text(cx, "workflows.session.title"));
-        let mut lines = vec![name];
-        if s.ended() {
-            return lines;
-        }
-        let stage = |sent: &str, key: Option<&'static str>| {
-            let stage = key.map_or_else(|| literal(sent), |key| text(cx, key));
-            format!("{}: {stage}", text(cx, "workflows.implStage"))
-        };
+            .unwrap_or_else(|| text(cx, "workflows.session.title"))
+    }
+
+    /// The phase or round, then every step once with its mark.
+    fn steps(&self, s: &Snapshot, events: &[Event], cx: &App) -> Vec<Row> {
+        let mut rows: Vec<Row> = vec![];
         let count = |value: &Value| value.as_u64().map(|n| n.to_string());
-        if !s.optimization.is_null() {
+        if !s.ended() {
             let o = &s.optimization;
-            let sent = field(o, "stage");
-            lines.push(stage(sent, optimization_stage(sent)));
             if let Some((x, y)) = count(&o["round"]).zip(count(&o["maxRounds"])) {
-                lines.push(fill(cx, "workflows.optRound", &[("{x}", x), ("{y}", y)]));
+                rows.push(fill(cx, "workflows.optRound", &[("{x}", x), ("{y}", y)]).into());
             }
-        } else if !s.implementation.is_null() {
             let i = &s.implementation;
             let phases = list(&i["phases"]);
             if let Some(at) = i["phase"].as_u64()
@@ -180,41 +169,32 @@ impl WorkflowsView {
                     ("{y}", phases.len().to_string()),
                 ];
                 let position = fill(cx, "workflows.implPhase", &position);
-                lines.push(format!("{position}: {}", literal(field(phase, "title"))));
+                rows.push(format!("{position}: {}", literal(field(phase, "title"))).into());
             }
-            let sent = field(i, "stage");
-            lines.push(stage(sent, implementation_stage(sent)));
-        } else {
-            let step = s.current().map_or(s.run.node.as_str(), |n| n.name());
-            let step = [("{step}", literal(step))];
-            lines.push(fill(cx, "workflows.session.step", &step));
         }
-        lines
+        rows.extend(s.steps(events).into_iter().map(|step| Row {
+            text: match step.label {
+                Label::Key(key) => text(cx, key),
+                Label::Name(name) => name,
+            },
+            mark: Some(step.mark),
+            target: None,
+        }));
+        rows
     }
 
-    /// The run's state in words, and who works on it.
-    fn happening(&self, s: &Snapshot, cx: &App) -> Vec<String> {
-        let key = match s.run.status.as_str() {
-            "cancelled" if self.optimization.dropped(&s.id) => Some("workflows.dropped"),
-            // Its optimization answers it.
-            "waiting_approval" if s.builds_change() => Some("workflows.running"),
-            "waiting_approval" => Some("workflows.session.waiting"),
-            "running" => Some("workflows.running"),
-            "paused" => Some("workflows.paused"),
-            "completed" => Some("workflows.completed"),
-            "cancelled" => Some("workflows.cancelled"),
-            "failed" => Some("workflows.failed"),
-            _ => None,
-        };
-        let mut lines = vec![key.map_or_else(|| literal(&s.run.status), |k| text(cx, k))];
+    /// Who works on the run, and how it goes on by itself.
+    fn happening(&self, s: &Snapshot, cx: &App) -> Vec<Row> {
+        let mut lines = self.agents(s, cx);
         if s.pausing {
             lines.push(text(cx, "workflows.pausing"));
         } else if s.automatic && !s.ended() {
             lines.push(text(cx, "workflows.automatic"));
         }
-        let agents = text(cx, "workflows.session.agents");
-        lines.push(format!("{agents}: {}", self.agents(s, cx).join(", ")));
-        lines
+        if self.poll_error.is_some() && !lines.is_empty() {
+            lines.insert(0, text(cx, "workflows.session.received"));
+        }
+        lines.into_iter().map(Row::from).collect()
     }
 
     /// Who works on the run now, as far as the service says.
@@ -235,24 +215,49 @@ impl WorkflowsView {
             let node = literal(s.current().map_or(s.run.node.as_str(), |n| n.name()));
             agents.push(format!("{} · {node}", text(cx, "workflows.working")));
         }
-        if agents.is_empty() {
-            // An optimization's agents work in its change runs, which its
-            // own state does not name.
-            let unseen = !s.optimization.is_null() && s.run.status == "running";
-            agents.push(text(
-                cx,
-                if unseen {
-                    "workflows.session.unreported"
-                } else {
-                    "workflows.session.noAgents"
-                },
-            ));
-        }
         agents
     }
 
-    fn produced(&self, s: &Snapshot, cx: &App) -> Vec<String> {
-        let mut lines: Vec<String> = s.produced().into_iter().map(|m| made(m, cx)).collect();
+    /// Results, each opening its place in the thread, then what was said.
+    fn produced(&self, s: &Snapshot, events: &[Event], cx: &App) -> Vec<Row> {
+        let now = || Self::anchor_target("now");
+        // A step's name stands for its result while it is its only one.
+        let artifacts: Vec<_> = s
+            .artifacts
+            .keys()
+            .filter_map(|name| {
+                let target = self.output_target(s, events, &literal(name))?;
+                let step = s.output_step(target.output()?).map(str::to_owned);
+                Some((literal(name), target, step))
+            })
+            .collect();
+        let named = |step: &Option<String>| {
+            let step = step.as_ref()?;
+            let made = artifacts.iter().filter(|a| a.2.as_ref() == Some(step));
+            let node = s.run.template.phases().find(|n| n.id == *step)?;
+            (made.count() == 1).then(|| literal(node.name()))
+        };
+        let mut rows: Vec<Row> = s
+            .produced()
+            .into_iter()
+            .map(|produced| {
+                let (name, target) = match &produced {
+                    Made::Artifact(name) => {
+                        let found = artifacts.iter().find(|a| a.0 == *name);
+                        (found.and_then(|a| named(&a.2)), found.map(|a| a.1.clone()))
+                    }
+                    Made::Sections(_) => (None, Some(Self::anchor_target("proposal"))),
+                    // Approved phases are with what came before.
+                    Made::Approved(..) if !s.builds_change() => (None, Some(Self::before_target())),
+                    _ => (None, Some(now())),
+                };
+                Row {
+                    text: name.unwrap_or_else(|| made(produced, cx)),
+                    mark: None,
+                    target,
+                }
+            })
+            .collect();
         let drafts = if self.pr.key.0 == s.id {
             comments(&self.pr.rows, false).len()
         } else {
@@ -260,53 +265,142 @@ impl WorkflowsView {
         };
         if drafts > 0 {
             let n = [("{n}", drafts.to_string())];
-            lines.push(fill(cx, "workflows.session.drafts", &n));
+            rows.push(Row {
+                text: fill(cx, "workflows.session.drafts", &n),
+                mark: None,
+                target: Some(now()),
+            });
         }
-        if lines.is_empty() {
-            lines.push(text(
-                cx,
-                if s.ended() {
-                    "workflows.session.nothing"
-                } else {
-                    "workflows.session.noArtifacts"
-                },
-            ));
+        if !s.history.is_empty() {
+            let n = [("{n}", s.history.len().to_string())];
+            rows.push(Row {
+                text: fill(cx, "workflows.session.yourAnswers", &n),
+                mark: None,
+                target: Some(self.answers_target(s, events)),
+            });
         }
-        lines
-    }
-
-    /// The service reports no cost; agent turns only where it counts them.
-    fn cost(&self, s: &Snapshot, cx: &App) -> Vec<String> {
-        let service = self.page.as_ref().map(|p| &p.service);
-        let turns = service.and_then(|service| {
-            if !s.optimization.is_null() {
-                service.agent_turns
+        if rows.is_empty() {
+            let key = if s.ended() {
+                "workflows.session.nothing"
             } else {
-                service
-                    .turns
-                    .as_ref()
-                    .filter(|turns| turns.id == s.id)
-                    .map(|turns| turns.count)
-            }
-        });
-        let mut cost = vec![text(cx, "workflows.session.unreported")];
-        if let Some(turns) = turns {
-            let n = [("{n}", turns.to_string())];
-            cost.push(fill(cx, "workflows.session.turns", &n));
+                "workflows.session.noArtifacts"
+            };
+            rows.push(text(cx, key).into());
         }
-        cost
+        rows
     }
 
-    /// Each section's test name and lines, in the order of `HEADINGS`.
-    pub(super) fn sidebar_facts(&self, s: &Snapshot, cx: &App) -> [(&'static str, Vec<String>); 6] {
-        [
-            ("session-where", self.whereabouts(s, cx)),
-            ("session-happening", self.happening(s, cx)),
-            ("session-pending", expected(s, cx)),
-            ("session-produced", self.produced(s, cx)),
-            ("session-next", upcoming(s, cx)),
-            ("session-cost", self.cost(s, cx)),
-        ]
+    /// The sections that have something to say, in order.
+    pub(super) fn sidebar_sections(
+        &self,
+        s: &Snapshot,
+        events: &[Event],
+        cx: &App,
+    ) -> Vec<Section> {
+        let lines = |lines: Vec<String>| lines.into_iter().map(Row::from).collect();
+        let section = |id, heading, rows| Section { id, heading, rows };
+        let sections = [
+            section(
+                "session-where",
+                Some("workflows.session.steps"),
+                self.steps(s, events, cx),
+            ),
+            section("session-next", None, lines(upcoming(s, cx))),
+            section(
+                "session-happening",
+                Some("workflows.session.now"),
+                self.happening(s, cx),
+            ),
+            section(
+                "session-pending",
+                Some("workflows.session.fromYou"),
+                // One line: the dock beside it says how to answer.
+                lines(s.awaited().into_iter().map(|key| text(cx, key)).collect()),
+            ),
+            section(
+                "session-produced",
+                Some("workflows.session.results"),
+                self.produced(s, events, cx),
+            ),
+        ];
+        sections
+            .into_iter()
+            .filter(|section| !section.rows.is_empty())
+            .collect()
+    }
+
+    /// A step with its mark, a result to open, or a plain line.
+    fn sidebar_row(
+        &self,
+        (n, open): (usize, usize),
+        current: Hsla,
+        row: Row,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        if let Some(mark) = row.mark {
+            let (glyph, word, key) = marked(mark);
+            let (color, bold) = match mark {
+                Mark::Done => (ui::success(), false),
+                Mark::Current => (current, true),
+                _ => (ui::muted(), false),
+            };
+            let said = format!("{} · {}", row.text, text(cx, key));
+            return h_flex()
+                .id(("session-step", n))
+                .debug_selector(move || format!("session-step-{n}-{word}"))
+                .aria_label(said)
+                .items_start()
+                .gap_2()
+                .min_w_0()
+                .child(div().flex_none().w(rems(1.)).text_color(color).child(glyph))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .when(bold, |d| d.font_weight(FontWeight::SEMIBOLD))
+                        .when(!bold && mark != Mark::Done, |d| d.text_color(ui::muted()))
+                        .child(row.text),
+                )
+                .into_any_element();
+        }
+        let Some(target) = row.target else {
+            return div().min_w_0().child(row.text).into_any_element();
+        };
+        let part = move |part: &'static str| move || format!("session-open-{open}-{part}");
+        ui::tab_stop(h_flex().id(("session-open", open)))
+            .debug_selector(move || format!("session-open-{open}"))
+            .role(Role::Button)
+            .aria_label(row.text.clone())
+            // The hover reaches past the text, which lines up with the rest.
+            .mx(rems(-9. / 16.))
+            .px_2()
+            .gap_2()
+            .items_start()
+            .rounded_md()
+            .border_1()
+            .border_color(transparent_black())
+            .cursor_pointer()
+            .hover(|s| s.bg(ui::surface_hover()))
+            .child(
+                div()
+                    .debug_selector(part("text"))
+                    .flex_1()
+                    .min_w_0()
+                    .child(row.text),
+            )
+            .child(
+                div()
+                    .debug_selector(part("affordance"))
+                    .flex_none()
+                    .text_color(ui::muted())
+                    .child(text(cx, "workflows.session.open")),
+            )
+            .on_click(cx.listener(move |view, _, _, cx| {
+                view.show_result(&target);
+                cx.notify();
+            }))
+            .test_support()
+            .into_any_element()
     }
 
     /// Opens and closes the sidebar, at any width.
@@ -331,22 +425,31 @@ impl WorkflowsView {
 
     /// The panel: a Tab stop that the arrows scroll and Escape closes.
     pub(super) fn sidebar(&self, s: &Snapshot, events: &[Event], cx: &Context<Self>) -> Div {
-        let sections =
-            self.sidebar_facts(s, cx)
-                .into_iter()
-                .zip(HEADINGS)
-                .map(|((id, lines), heading)| {
-                    v_flex()
-                        .flex_none()
-                        .min_w_0()
-                        .gap_1()
-                        .debug_selector(move || id.into())
-                        .child(ui::section_label(text(cx, heading)))
-                        .children(lines.into_iter().map(|line| div().min_w_0().child(line)))
-                        .when(id == "session-where" && !drives_itself(s), |section| {
-                            section.child(self.progress(s, events, cx))
-                        })
-                });
+        let (mut steps, mut results) = (0, 0);
+        let current = current_color(s);
+        let sections: Vec<_> = self
+            .sidebar_sections(s, events, cx)
+            .into_iter()
+            .map(|section| {
+                let Section { id, heading, rows } = section;
+                let rows: Vec<_> = rows
+                    .into_iter()
+                    .map(|row| {
+                        let (n, open) = (steps, results);
+                        steps += usize::from(row.mark.is_some());
+                        results += usize::from(row.target.is_some());
+                        self.sidebar_row((n, open), current, row, cx)
+                    })
+                    .collect();
+                v_flex()
+                    .flex_none()
+                    .min_w_0()
+                    .gap_1()
+                    .debug_selector(move || id.into())
+                    .children(heading.map(|key| ui::section_label(text(cx, key))))
+                    .children(rows)
+            })
+            .collect();
         let panel = ui::tab_stop(v_flex().id("session-rail-scroll"))
             .track_focus(&self.sidebar.panel)
             .role(Role::Group)
@@ -362,13 +465,19 @@ impl WorkflowsView {
             .text_xs()
             .text_color(ui::fg())
             .on_key_down(cx.listener(Self::sidebar_key))
-            .children(sections);
+            .children(sections)
+            .child(self.about_section(s, events, cx));
         v_flex()
             .min_w_0()
             .relative()
             .debug_selector(|| "session-rail".into())
             .child(panel)
-            .vertical_scrollbar(&self.sidebar.scroll)
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .child(ui::scrollbar(&self.sidebar.scroll)),
+            )
     }
 
     fn sidebar_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {

@@ -289,6 +289,12 @@ impl WorkflowsView {
                     v.send(Some(Request::new(id, args.clone())), w, cx);
                 }
             });
+            // Finishing is the main action of a session's Local review.
+            let gate = if id == "review.finish" && s.local() && self.session.is_some() {
+                gate.primary()
+            } else {
+                gate
+            };
             // A click is ignored while the service does not answer: say so.
             row = row.child(if self.poll_error.is_some() {
                 gate.debug_selector(move || format!("{id}-disabled"))
