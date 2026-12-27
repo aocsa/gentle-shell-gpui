@@ -1,5 +1,6 @@
 //! Benchmark optimization: the launcher, what is read beside the snapshot, and
 //! the requests a person's decisions become.
+use super::checks::Filled;
 use super::diff::{Merged, Source};
 use super::implementation::{commands_field, commands_missing, textarea};
 use super::*;
@@ -44,6 +45,8 @@ pub(super) struct BenchForm {
     checks_here: bool,
     pub higher: bool,
     remote: bool,
+    /// What the fields were given, and for which folder.
+    filled: Filled,
 }
 
 impl BenchForm {
@@ -214,41 +217,66 @@ impl WorkflowsView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.optimization.form.is_some()
-            || !self.page.as_ref().is_some_and(|page| self.optimizing(page))
-        {
+        if !self.page.as_ref().is_some_and(|page| self.optimizing(page)) {
             return;
         }
-        let (checks, setup) = (textarea(2, window, cx), textarea(1, window, cx));
+        let mut form = match self.optimization.form.take() {
+            Some(form) => form,
+            None => BenchForm {
+                repository: self.folder.clone(),
+                checks: textarea(2, window, cx),
+                setup: textarea(1, window, cx),
+                benchmark: input("", window, cx),
+                unit: input("", window, cx),
+                runs: input("", window, cx),
+                noise: input("", window, cx),
+                host: input("", window, cx),
+                protect: textarea(1, window, cx),
+                same_output: input("", window, cx),
+                checks_here: false,
+                higher: false,
+                remote: false,
+                filled: Filled::default(),
+            },
+        };
+        self.fill_bench(&mut form, window, cx);
+        self.optimization.form = Some(form);
+    }
+
+    /// Give the form what its folder was last measured with, and else what
+    /// most benchmarks take; what the person changed stays.
+    fn fill_bench(&self, form: &mut BenchForm, window: &mut Window, cx: &mut Context<Self>) {
         let at = self.folder.read(cx).value().to_string();
-        self.write_checks(&at, &checks, &setup, window, cx);
-        // As this folder was last measured; else what most benchmarks take.
-        let last = |what: &str, cx: &mut Context<Self>| self.last_started(&at, what, cx);
-        let benchmark = last("benchmark", cx).unwrap_or_default();
-        let same_output = last("sameOutput", cx).unwrap_or_default();
-        let unit = last("unit", cx).unwrap_or_else(|| "ms".into());
-        let runs = last("runs", cx).unwrap_or_else(|| "3".into());
-        let noise = last("noise", cx).unwrap_or_else(|| "20".into());
-        let higher = last("better", cx).is_some_and(|better| better == "higher");
-        let protect = textarea(1, window, cx);
-        if let Some(files) = last("protect", cx) {
-            protect.update(cx, |field, cx| field.set_value(files, window, cx));
+        if !form.filled.moved(&at) {
+            return;
         }
-        self.optimization.form = Some(BenchForm {
-            repository: self.folder.clone(),
-            checks,
-            setup,
-            benchmark: input(&benchmark, window, cx),
-            unit: input(&unit, window, cx),
-            runs: input(&runs, window, cx),
-            noise: input(&noise, window, cx),
-            host: input("", window, cx),
-            protect,
-            same_output: input(&same_output, window, cx),
-            checks_here: false,
-            higher,
-            remote: false,
-        });
+        self.fill_checks(&at, &mut form.filled, &form.checks, &form.setup, window, cx);
+        for (what, field, usual) in [
+            ("benchmark", &form.benchmark, ""),
+            ("sameOutput", &form.same_output, ""),
+            ("unit", &form.unit, "ms"),
+            ("runs", &form.runs, "3"),
+            ("noise", &form.noise, "20"),
+        ] {
+            let last = self.last_started(&at, what, cx);
+            let value = literal(last.as_deref().unwrap_or(usual));
+            if form.filled.replaces(what, &field.read(cx).value(), &value) {
+                field.update(cx, |field, cx| field.set_value(value, window, cx));
+            }
+        }
+        let files = self.last_started(&at, "protect", cx).unwrap_or_default();
+        let held = form.protect.read(cx).value();
+        if form.filled.replaces("protect", &held, &files) {
+            form.protect
+                .update(cx, |field, cx| field.set_value(files, window, cx));
+        }
+        // Lower is the usual, and counts as nothing put.
+        let higher = |higher: bool| if higher { "higher" } else { "" };
+        let last = self.last_started(&at, "better", cx);
+        let better = higher(last.is_some_and(|better| better == "higher"));
+        if form.filled.replaces("better", higher(form.higher), better) {
+            form.higher = !form.higher;
+        }
     }
 
     /// `optimization.create` as filled in, while it can be accepted.

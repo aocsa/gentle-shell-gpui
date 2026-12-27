@@ -439,6 +439,140 @@ fn a_benchmarks_fields_are_remembered_for_its_folder_once_accepted(cx: &mut Test
     assert_eq!(fields[..3], ["make bench", "", ""].map(String::from));
 }
 
+/// The check and setup commands the form holds.
+fn commands_held(view: &Entity<WorkflowsView>, cx: &mut VisualTestContext) -> [String; 2] {
+    view.read_with(cx, |v, cx| {
+        let form = v.optimization.form.as_ref().unwrap();
+        [&form.checks, &form.setup].map(|field| field.read(cx).value().to_string())
+    })
+}
+
+/// Erases the folder field and types `path` in it, one letter at a time.
+fn type_path(view: &Entity<WorkflowsView>, cx: &mut VisualTestContext, path: &str) {
+    if cx.debug_bounds("workflow-repository").is_none() {
+        click(view, cx, "workflow-folder-change");
+    }
+    click(view, cx, "workflow-repository");
+    let typed = view.read_with(cx, |v, cx| v.folder.read(cx).value().chars().count());
+    for key in std::iter::once("end").chain(std::iter::repeat_n("backspace", typed)) {
+        cx.simulate_keystrokes(key);
+        settle(cx);
+    }
+    for letter in path.chars() {
+        cx.simulate_input(&letter.to_string());
+        settle(cx);
+    }
+    view.read_with(cx, |v, cx| {
+        assert_eq!(v.folder.read(cx).value().as_ref(), path);
+    });
+}
+
+/// The Workflows screen of `host` starting at `folder`, at the benchmark:
+/// unlike a tab, it starts in whichever folder is typed.
+#[cfg(unix)]
+fn benchmark_screen<'a>(
+    cx: &'a mut TestAppContext,
+    host: &str,
+    folder: &str,
+) -> (Entity<WorkflowsView>, &'a mut VisualTestContext) {
+    let host = match host {
+        "" => crate::features::workflows::Host::local(),
+        machine => crate::features::workflows::Host::machine(machine),
+    };
+    let folder = folder.to_owned();
+    let (view, cx) = cx.add_window_view(|w, cx| {
+        let mut v = WorkflowsView::on(host, folder, w, cx);
+        v._poll = Task::ready(());
+        v
+    });
+    cx.simulate_resize(size(px(900.), px(4000.)));
+    // A run already started is not what is looked at here.
+    poll(&view, cx);
+    poll(&view, cx);
+    if cx.debug_bounds("workflow-optimization").is_none() {
+        click(&view, cx, "workflow-new");
+    }
+    click(&view, cx, "workflow-optimization");
+    (view, cx)
+}
+
+#[cfg(unix)]
+#[gpui_kit::test]
+fn what_a_benchmark_form_filled_in_by_itself_follows_the_folder(cx: &mut TestAppContext) {
+    let service = serve(vec![]);
+    service.borrow_mut().extras = true;
+    fake::set_at("me@zeno", answers(&service));
+    cx.update(gpui_kit::init);
+    let fresh = (["", "", "", "ms", "3", "20"].map(String::from), false);
+    let kept = (["make bench", "make dump", "data", "req/s", "7", "12.5"].map(String::from), true);
+    let known = ["make test", "make deps"].map(String::from);
+    let none = ["", ""].map(String::from);
+    let mine = (["make quick", "", "", "ops", "3", "20"].map(String::from), false);
+    {
+        let (view, cx) = benchmark_screen(cx, "", "/work");
+        for (field, value) in [("goal", "g"), ("checks", "make test"), ("setup", "make deps")] {
+            type_into(&view, cx, field, value);
+        }
+        let names = ["bench", "same", "protect", "unit", "runs", "noise"];
+        for (field, value) in names.into_iter().zip(&kept.0) {
+            type_into(&view, cx, field, value);
+        }
+        click(&view, cx, "opt-higher");
+        click(&view, cx, "start-ready");
+        assert_eq!(sent(&service).len(), 1);
+    }
+    {
+        let (view, cx) = benchmark_screen(cx, "", "/work");
+        assert_eq!(measured(&view, cx), kept);
+        assert_eq!(commands_held(&view, cx), known);
+        // The button, to a folder nothing is remembered of.
+        click(&view, cx, "workflow-folder-change");
+        cx.update(|w, cx| {
+            view.update(cx, |v, cx| {
+                v.folder.update(cx, |s, cx| s.set_value("/other", w, cx));
+            })
+        });
+        settle(cx);
+        assert_eq!(measured(&view, cx), fresh);
+        assert_eq!(commands_held(&view, cx), none);
+        // A path typed letter by letter through the remembered one.
+        type_path(&view, cx, "/work");
+        assert_eq!(measured(&view, cx), kept);
+        assert_eq!(commands_held(&view, cx), known);
+        cx.simulate_input("s");
+        settle(cx);
+        assert_eq!(measured(&view, cx), fresh);
+        assert_eq!(commands_held(&view, cx), none);
+        // What the person changed stays; what they did not goes with its folder.
+        type_path(&view, cx, "/work");
+        type_into(&view, cx, "bench", "make quick");
+        type_into(&view, cx, "unit", "ops");
+        type_path(&view, cx, "/other");
+        assert_eq!(measured(&view, cx), mine);
+        assert_eq!(commands_held(&view, cx), none);
+        type_into(&view, cx, "goal", "g");
+        type_into(&view, cx, "checks", "make check");
+        click(&view, cx, "start-ready");
+        assert_eq!(
+            sent(&service),
+            [("optimization.create".to_string(), json!({"goal":"g","repository":"/other",
+                "checks":[{"command":"make check"}],"benchmark":{"command":"make quick"},
+                "metric":{"unit":"ops","better":"lower"},"runs":3,"maxNoisePct":20.0}))]
+        );
+    }
+    // Remembered for the folder and machine it was started in.
+    for (host, folder, expected, commands) in [
+        ("", "/other", &mine, ["make check", ""].map(String::from)),
+        ("", "/work", &kept, known.clone()),
+        ("ssh://me@zeno", "/work", &fresh, none.clone()),
+        ("ssh://me@zeno", "/other", &fresh, none.clone()),
+    ] {
+        let (view, cx) = benchmark_screen(cx, host, folder);
+        assert_eq!(&measured(&view, cx), expected, "{host} {folder}");
+        assert_eq!(commands_held(&view, cx), commands, "{host} {folder}");
+    }
+}
+
 #[cfg(unix)]
 #[gpui_kit::test]
 fn an_imported_template_replaces_the_built_in_entry(cx: &mut TestAppContext) {

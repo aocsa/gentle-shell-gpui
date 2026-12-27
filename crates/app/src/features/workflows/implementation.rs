@@ -1,5 +1,6 @@
 //! Implementation runs: the launcher, what is read beside the snapshot, and
 //! the requests a person's decisions become.
+use super::checks::Filled;
 use super::diff::{Merged, Source};
 use super::*;
 use crate::platform::workflows::{Offers, Target, call_all, call_on, decode};
@@ -421,11 +422,14 @@ pub(super) struct Implementation {
     pub chosen: bool,
     pub form: Option<LaunchForm>,
     planning: Option<String>,
-    /// The folder whose known commands the form was given.
-    checks_of: String,
-    /// The plan "Build this plan" chose and the goal it wrote, which names it
-    /// while the list of runs has not.
-    planned: Option<(String, String)>,
+    /// The commands the form was given, and for which folder.
+    filled: Filled,
+    /// The folder the plan is chosen in.
+    at: Option<String>,
+    /// The plan "Build this plan" chose, the goal it wrote, which names it
+    /// while the list of runs has not, and, once shown, the folder it opened
+    /// the form for.
+    planned: Option<(String, String, Option<String>)>,
     /// The runs were asked for, to list the finished plans.
     listed: bool,
     /// The runs of the form's folder.
@@ -465,7 +469,7 @@ impl Implementation {
     /// The finished Planning run a new one builds.
     pub(super) fn plan_with(&mut self, run: &str, goal: &str) {
         self.planning = Some(run.to_owned());
-        self.planned = Some((run.to_owned(), goal.to_owned()));
+        self.planned = Some((run.to_owned(), goal.to_owned(), None));
     }
 
     fn prepare_launcher(
@@ -626,6 +630,13 @@ impl WorkflowsView {
         let folder = self.folder.clone();
         // The plans of the folder it builds in, and of no other project.
         let at = folder.read(cx).value().to_string();
+        let from = self.implementation.at.replace(at.clone());
+        if from.is_some_and(|from| !self.host.same_folder(&from, &at)) {
+            self.implementation.planning = None;
+        }
+        if let Some((.., of @ None)) = &mut self.implementation.planned {
+            *of = Some(at.clone());
+        }
         let here = |run: &&Summary| {
             let root = run.root.as_deref();
             root.is_none_or(|root| self.host.same_folder(root, &at))
@@ -634,13 +645,13 @@ impl WorkflowsView {
         self.implementation.asked = runs.iter().map(|run| run.id.clone()).collect();
         self.implementation
             .prepare_launcher(&runs, folder, window, cx);
-        let at = self.folder.read(cx).value().to_string();
-        if self.implementation.checks_of != at
-            && let Some(form) = &self.implementation.form
-        {
+        if let Some(form) = &self.implementation.form {
             let (checks, setup) = (form.checks.clone(), form.setup.clone());
-            self.write_checks(&at, &checks, &setup, window, cx);
-            self.implementation.checks_of = at;
+            let mut filled = std::mem::take(&mut self.implementation.filled);
+            if filled.moved(&at) {
+                self.fill_checks(&at, &mut filled, &checks, &setup, window, cx);
+            }
+            self.implementation.filled = filled;
         }
         // However it was chosen, the runs are asked for now: the update that
         // brought this form may not have, and nothing else would.
@@ -692,7 +703,9 @@ impl WorkflowsView {
                 (r.id.clone(), short(&goal))
             })
             .collect();
-        if let Some((id, goal)) = &self.implementation.planned
+        let at = self.folder.read(cx).value();
+        if let Some((id, goal, of)) = &self.implementation.planned
+            && of.as_ref().is_none_or(|of| self.host.same_folder(of, &at))
             && !plans.iter().any(|(listed, _)| listed == id)
         {
             let said = text(cx, "workflows.next.buildGoal");

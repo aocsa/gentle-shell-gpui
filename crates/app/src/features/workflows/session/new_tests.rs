@@ -832,3 +832,267 @@ fn start_stays_in_sight_and_only_this_projects_plans_are_listed(cx: &mut TestApp
     assert_eq!(name(cx, "impl-plan-0"), "Plan p2");
     hidden(cx, &["impl-plan-1"]);
 }
+
+/// A service that offers Build and accepts what it is asked to create, on
+/// this computer and on the machine `me@zeno`.
+fn accepting() -> Sent {
+    let sent = Sent::default();
+    let answers = |seen: Sent| {
+        move |method: &str, params: &Value| {
+            if params["key"].is_string() {
+                let mut params = params.clone();
+                params.as_object_mut().unwrap().remove("key");
+                seen.borrow_mut().push((method.into(), params));
+                return Ok(implementation());
+            }
+            Ok(match method {
+                "templates.catalog" => json!([{"slug":"standard","version":1,"builtin":true}]),
+                "templates.get" => workflow("standard"),
+                "runs.list" => json!([]),
+                "runs.get" => implementation(),
+                "runs.events" => json!([]),
+                "implementation.diff" if params["id"].is_null() => json!({}),
+                _ => return Err(Error::Invalid),
+            })
+        }
+    };
+    service::set(answers(sent.clone()));
+    service::set_at("me@zeno", answers(sent.clone()));
+    sent
+}
+
+/// The Workflows screen of `machine` (empty: this computer), starting at
+/// `folder`: unlike a tab, it starts in whichever folder is typed.
+fn screen<'a>(
+    cx: &'a mut TestAppContext,
+    machine: &str,
+    folder: &str,
+) -> (Entity<WorkflowsView>, &'a mut VisualTestContext) {
+    let host = match machine {
+        "" => crate::features::workflows::Host::local(),
+        machine => crate::features::workflows::Host::machine(machine),
+    };
+    let folder = folder.to_owned();
+    let (view, cx) = cx.add_window_view(|window, cx| WorkflowsView::on(host, folder, window, cx));
+    cx.simulate_resize(size(px(900.), px(3200.)));
+    settle(cx);
+    settle(cx);
+    (view, cx)
+}
+
+/// A new form of `folder` on `machine`, at Build.
+fn build_form<'a>(
+    cx: &'a mut TestAppContext,
+    machine: &str,
+    folder: &str,
+) -> (Entity<WorkflowsView>, &'a mut VisualTestContext) {
+    let (view, cx) = screen(cx, machine, folder);
+    choose(cx, "workflow-implementation");
+    (view, cx)
+}
+
+/// What the form holds: its check and setup commands.
+fn held(view: &Entity<WorkflowsView>, cx: &mut VisualTestContext) -> (String, String) {
+    view.read_with(cx, |v, cx| {
+        let form = v.implementation.form.as_ref().unwrap();
+        let value = |field: &Entity<gpui_kit::component::input::TextareaState>| {
+            field.read(cx).value().to_string()
+        };
+        (value(&form.checks), value(&form.setup))
+    })
+}
+
+fn pair(checks: &str, setup: &str) -> (String, String) {
+    (checks.into(), setup.into())
+}
+
+/// The goal and the commands, as the person writes them.
+fn written(
+    view: &Entity<WorkflowsView>,
+    cx: &mut VisualTestContext,
+    checks: &'static str,
+    setup: Option<&'static str>,
+) {
+    write(view, cx, "Build it");
+    cx.update(|window, cx| {
+        view.update(cx, |v, cx| {
+            let form = v.implementation.form.as_ref().unwrap();
+            let (check, set_up) = (form.checks.clone(), form.setup.clone());
+            check.update(cx, |s, cx| s.set_value(checks, window, cx));
+            if let Some(setup) = setup {
+                set_up.update(cx, |s, cx| s.set_value(setup, window, cx));
+            }
+        })
+    });
+    settle(cx);
+}
+
+/// Erases the folder field and types `path` in it, one letter at a time.
+fn type_path(view: &Entity<WorkflowsView>, cx: &mut VisualTestContext, path: &str) {
+    if cx.debug_bounds("workflow-repository").is_none() {
+        click(cx, "workflow-folder-change");
+    }
+    click(cx, "workflow-repository");
+    press(cx, "end");
+    let typed = view.read_with(cx, |v, cx| v.folder.read(cx).value().chars().count());
+    for _ in 0..typed {
+        press(cx, "backspace");
+    }
+    for letter in path.chars() {
+        cx.simulate_input(&letter.to_string());
+        settle(cx);
+    }
+    view.read_with(cx, |v, cx| {
+        assert_eq!(v.folder.read(cx).value().as_ref(), path);
+    });
+}
+
+/// A plan belongs to its folder: in another it is neither shown nor built.
+#[gpui_kit::test]
+fn a_chosen_plan_is_not_built_in_another_folder(cx: &mut TestAppContext) {
+    let sent = Sent::default();
+    let serve = || {
+        let seen = sent.clone();
+        service::set(move |method, params| {
+            if params["key"].is_string() {
+                seen.borrow_mut().push((method.into(), params.clone()));
+                return Err(Error::Invalid);
+            }
+            Ok(match method {
+                "templates.catalog" => json!([{"slug":"standard","version":1,"builtin":true}]),
+                "templates.get" => workflow("standard"),
+                "runs.list" => json!([{"id":"p1","goal":"# Retries","status":"completed",
+                    "root":"/code/sirius"}]),
+                "runs.get" => json!({"id":"p1","seq":9,"attempts":{},"artifacts":{},
+                    "structured":{"proposal":{}},
+                    "run":{"goal":"# Retries","node":"done","status":"completed",
+                        "template":workflow("planning")}}),
+                "runs.events" => json!([]),
+                "implementation.diff" if params["id"].is_null() => json!({}),
+                _ => return Err(Error::Invalid),
+            })
+        });
+    };
+    serve();
+    cx.update(gpui_kit::init);
+    // Picked from the list.
+    {
+        let (view, cx) = build_form(cx, "", "/code/sirius");
+        written(&view, cx, "make test", None);
+        click(cx, "impl-plan-0");
+        shown(cx, &["impl-plan-chosen-0"]);
+        folder(&view, cx, "/code/other");
+        hidden(cx, &["impl-planning"]);
+        click(cx, "start-ready");
+        settle(cx);
+        assert_eq!(sent.borrow()[0].0, "implementation.create");
+        let params = &sent.borrow()[0].1;
+        assert_eq!(params["repository"], "/code/other");
+        assert_eq!(params.get("planning"), None, "{params}");
+        // Back in its folder it is offered again, and is not chosen by itself.
+        folder(&view, cx, "/code/sirius");
+        shown(cx, &["impl-plan-chosen-none", "impl-plan-0"]);
+        hidden(cx, &["impl-plan-chosen-0"]);
+    }
+    // The one "Build this plan" opened a tab's form for.
+    serve();
+    let (view, cx) = pane(cx, 700., 1800.);
+    view.update(cx, |v, cx| {
+        let prefill = Prefill::Build {
+            folder: "/code/sirius".into(),
+            plan: "p1".into(),
+            goal: "Build the plan: Retries".into(),
+        };
+        v.prefill(prefill, cx)
+    });
+    settle(cx);
+    settle(cx);
+    shown(cx, &["impl-plan-chosen-0"]);
+    folder(&view, cx, "/code/other");
+    hidden(cx, &["impl-planning"]);
+    folder(&view, cx, "/code/sirius");
+    shown(cx, &["impl-plan-chosen-none", "impl-plan-0"]);
+    hidden(cx, &["impl-plan-chosen-0"]);
+}
+
+#[gpui_kit::test]
+fn commands_filled_in_by_themselves_follow_the_folder(cx: &mut TestAppContext) {
+    let sent = accepting();
+    cx.update(gpui_kit::init);
+    {
+        let (view, cx) = build_form(cx, "", "/code/sirius");
+        written(&view, cx, "make test", Some("make deps"));
+        click(cx, "start-ready");
+        settle(cx);
+        assert_eq!(sent.borrow().len(), 1);
+    }
+    {
+        let (view, cx) = build_form(cx, "", "/code/sirius");
+        assert_eq!(held(&view, cx), pair("make test", "make deps"));
+        // The button, to a folder nothing is remembered of.
+        folder(&view, cx, "/code/other");
+        assert_eq!(held(&view, cx), pair("", ""));
+        shown(cx, &["start-disabled", "impl-need-check"]);
+        // A path typed letter by letter through the remembered one.
+        type_path(&view, cx, "/code/sirius");
+        assert_eq!(held(&view, cx), pair("make test", "make deps"));
+        cx.simulate_input("2");
+        settle(cx);
+        assert_eq!(held(&view, cx), pair("", ""));
+        // What the person changed stays; what they did not goes with its folder.
+        folder(&view, cx, "/code/sirius");
+        written(&view, cx, "make lint", None);
+        folder(&view, cx, "/code/other");
+        assert_eq!(held(&view, cx), pair("make lint", ""));
+        click(cx, "start-ready");
+        settle(cx);
+        assert_eq!(sent.borrow().len(), 2);
+        let params = &sent.borrow()[1].1;
+        assert_eq!(params["repository"], "/code/other");
+        assert_eq!(params["checks"], json!([{"command":"make lint"}]));
+        assert!(!params.to_string().contains("make deps"), "{params}");
+    }
+    // Remembered for the folder and machine it was started in.
+    for (machine, folder, expected) in [
+        ("", "/code/other", pair("make lint", "")),
+        ("", "/code/sirius", pair("make test", "make deps")),
+        ("ssh://me@zeno", "/code/sirius", pair("", "")),
+        ("ssh://me@zeno", "/code/other", pair("", "")),
+    ] {
+        let (view, cx) = build_form(cx, machine, folder);
+        assert_eq!(held(&view, cx), expected, "{machine} {folder}");
+    }
+}
+
+/// Only a command that cannot fail is said to always pass, and only such a
+/// check is not worth remembering.
+#[gpui_kit::test]
+fn a_check_that_can_fail_is_not_said_to_always_pass_and_is_remembered(cx: &mut TestAppContext) {
+    let sent = accepting();
+    cx.update(gpui_kit::init);
+    let can_fail = "ls dist/app\ncat VERSION";
+    {
+        let (view, cx) = build_form(cx, "", "/code/sirius");
+        written(&view, cx, can_fail, None);
+        hidden(cx, &["impl-checks-passes"]);
+        click(cx, "start-ready");
+        settle(cx);
+    }
+    {
+        let (view, cx) = build_form(cx, "", "/code/sirius");
+        assert_eq!(held(&view, cx), pair(can_fail, ""));
+        written(
+            &view,
+            cx,
+            "ls -la\ngit status --short\n:\necho ok\npwd",
+            None,
+        );
+        shown(cx, &["impl-checks-passes"]);
+        click(cx, "start-ready");
+        settle(cx);
+        assert_eq!(sent.borrow().len(), 2);
+    }
+    let (view, cx) = build_form(cx, "", "/code/sirius");
+    assert_eq!(held(&view, cx), pair(can_fail, ""));
+    hidden(cx, &["impl-checks-passes"]);
+}
