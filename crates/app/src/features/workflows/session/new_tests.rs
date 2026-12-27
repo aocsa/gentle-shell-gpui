@@ -223,9 +223,11 @@ fn write(view: &Entity<WorkflowsView>, cx: &mut VisualTestContext, words: &'stat
     settle(cx);
 }
 
-/// Types `path` in the folder field, opening it first when it is folded.
+/// Puts `path` in the folder field, opening it first where that is offered.
 fn folder(view: &Entity<WorkflowsView>, cx: &mut VisualTestContext, path: &'static str) {
-    if cx.debug_bounds("workflow-repository").is_none() {
+    if cx.debug_bounds("workflow-folder-change").is_some()
+        && cx.debug_bounds("workflow-repository").is_none()
+    {
         click(cx, "workflow-folder-change");
     }
     cx.update(|window, cx| {
@@ -513,8 +515,8 @@ fn the_goal_comes_first_then_the_folder_then_what_the_workflow_needs(cx: &mut Te
         assert_eq!(goal(&view, cx).1, example, "{card}");
     }
     choose(cx, "template-implementation");
-    // One quiet row: the field and its picker come with "Change".
-    hidden(cx, &["workflow-repository"]);
+    // One quiet row: a session of this folder offers no other one.
+    hidden(cx, &["workflow-repository", "workflow-folder-change"]);
     let order = [
         "workflow-goal",
         "workflow-folder",
@@ -524,6 +526,9 @@ fn the_goal_comes_first_then_the_folder_then_what_the_workflow_needs(cx: &mut Te
     let tops: Vec<_> = order.iter().map(|id| at(cx, id).top()).collect();
     assert!(tops.is_sorted(), "{tops:?}");
     shown(cx, &["workflow-folder-name", "workflow-folder-path"]);
+    folder(&view, cx, "/code/other");
+    hidden(cx, &["workflow-repository"]);
+    // The field and its picker come with "Change".
     click(cx, "workflow-folder-change");
     shown(cx, &["workflow-repository", "workflow-pick"]);
     // A folder that cannot be used is shown in its field.

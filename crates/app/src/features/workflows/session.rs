@@ -168,6 +168,11 @@ impl Session {
         selected.is_none().then(|| self.places.clone())
     }
 
+    /// Whether `folder` is the one folder this session starts workflows in.
+    pub(super) fn only_in(&self, folder: &str) -> bool {
+        !self.places.root.is_empty() && self.places.same(folder, &self.places.root)
+    }
+
     /// An unbound session starts workflows only in its workspace. One of
     /// another machine opened with no folder picked takes the one typed.
     pub(super) fn may_send(&mut self, request: &Request, unbound: bool) -> bool {

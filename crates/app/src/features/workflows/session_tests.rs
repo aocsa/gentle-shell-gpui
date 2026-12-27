@@ -286,7 +286,12 @@ fn a_new_workflow_session_starts_only_in_its_own_workspace(cx: &mut TestAppConte
         });
         settle(cx);
     };
+    // Nothing offers what Start would refuse.
+    assert!(cx.debug_bounds("workflow-folder-path").is_some());
+    assert!(cx.debug_bounds("workflow-folder-change").is_none());
     type_in(cx, other.0.to_str().unwrap().into());
+    // Another folder all the same can be put right.
+    assert!(cx.debug_bounds("workflow-folder-change").is_some());
     click(cx, "start-ready");
     assert!(service.borrow().created.is_empty());
     let refused = cx.debug_bounds("session-elsewhere").expect("the refusal");

@@ -414,7 +414,8 @@ impl WorkflowsView {
     }
 
     /// The folder as one quiet row; "Change" brings its field and picker. A
-    /// folder that cannot be used shows them by itself.
+    /// folder that cannot be used shows them by itself. A session that starts
+    /// workflows only in this folder offers no other one.
     pub(super) fn folder_row(&self, cx: &Context<Self>) -> Div {
         let remote = self.host.remote();
         let path = self.folder.read(cx).value().to_string();
@@ -422,7 +423,8 @@ impl WorkflowsView {
             true => path.starts_with('/'),
             false => std::path::Path::new(&path).is_absolute(),
         };
-        let open = self.folder_open || !usable;
+        let only = self.session.as_ref().is_some_and(|s| s.only_in(&path));
+        let open = (self.folder_open && !only) || !usable;
         let change = ActionButton::new("workflow-folder-change")
             .copyable()
             .ghost()
@@ -460,7 +462,7 @@ impl WorkflowsView {
                     .text_color(ui::muted())
                     .child(copy::text("folder-path", shown).copies(copy::of(path))),
             )
-            .child(change);
+            .when(!only, |row| row.child(change));
         v_flex().gap_2().min_w_0().child(row).when(open, |folder| {
             folder.child(form::repository_field(&self.folder, remote, cx))
         })
