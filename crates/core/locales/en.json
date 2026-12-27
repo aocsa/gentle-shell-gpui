@@ -5074,6 +5074,7 @@
   "workflows.ask.add": "New comment {place}",
   "workflows.ask.open": "Still open",
   "workflows.ask.sent": "Sent to the workflow.",
+  "workflows.ask.changed": "The comments have changed since this was proposed.",
   "workflows.ask.over": "This step is over.",
   "workflows.ask.replaced": "There is a newer proposal below.",
   "workflows.ask.unfit": "This does not fit the step. Ask the chat to try again.",

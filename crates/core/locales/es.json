@@ -5074,6 +5074,7 @@
   "workflows.ask.add": "Comentario nuevo {place}",
   "workflows.ask.open": "Sin responder",
   "workflows.ask.sent": "Enviado al flujo.",
+  "workflows.ask.changed": "Los comentarios cambiaron desde esta propuesta.",
   "workflows.ask.over": "Este paso ya terminó.",
   "workflows.ask.replaced": "Hay una propuesta más nueva abajo.",
   "workflows.ask.unfit": "Esto no encaja con el paso. Pide al chat que lo intente otra vez.",

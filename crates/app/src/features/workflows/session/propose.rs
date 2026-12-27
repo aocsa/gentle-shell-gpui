@@ -99,6 +99,16 @@ impl WorkflowsView {
             .collect()
     }
 
+    /// Whether the step `found` was made for still waits, with its comments no
+    /// longer those it was made for.
+    fn comments_moved_on(&self, found: &Proposal) -> bool {
+        let node = |id: &str| id.rsplit_once('-').map(|(node, _)| node.to_owned());
+        let now = self.on_screen().and_then(|(s, _)| self.waiting_step(s));
+        now.is_some_and(|now| {
+            matches!(now.takes, Takes::Comments { .. }) && node(&now.id) == node(&found.step)
+        })
+    }
+
     /// Whether the comments are what stands between a card and its step.
     fn reading_comments(&self) -> bool {
         self.on_screen().is_some_and(|(s, _)| {
@@ -145,7 +155,10 @@ impl WorkflowsView {
         let state = if sent {
             Some("workflows.ask.sent")
         } else if waiting.is_none() && !reading {
-            Some("workflows.ask.over")
+            Some(match self.comments_moved_on(found) {
+                true => "workflows.ask.changed",
+                false => "workflows.ask.over",
+            })
         } else if !newest {
             Some("workflows.ask.replaced")
         } else {

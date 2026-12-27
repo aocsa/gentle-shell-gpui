@@ -1453,7 +1453,8 @@ fn a_card_of_a_review_works_only_on_the_comments_it_was_made_for(cx: &mut TestAp
     settle(&mut cx);
     assert!(cx.debug_bounds("proposal-send").is_none());
     assert!(cx.debug_bounds("proposal-edit").is_none());
-    assert_eq!(worded(&mut cx, "proposal-state"), ["This step is over."]);
+    let changed = "The comments have changed since this was proposed.".to_owned();
+    assert_eq!(worded(&mut cx, "proposal-state"), [changed.clone()]);
 
     // The chat is told of the step again, and a card of it is used once.
     let next = step_of(&said(&chat, "again", &mut cx));
@@ -1470,14 +1471,16 @@ fn a_card_of_a_review_works_only_on_the_comments_it_was_made_for(cx: &mut TestAp
     let workflow = reopened(&workspace, workflow, pane, &mut cx);
     assert!(cx.debug_bounds("proposal").is_some());
     let over = "This step is over.".to_owned();
-    assert!(!everything(&mut cx).contains(&over));
+    let seen = everything(&mut cx);
+    assert!(!seen.contains(&over) && !seen.contains(&changed));
     assert!(cx.debug_bounds("proposal-send").is_none());
     let told = said(&chat, "still there?", &mut cx);
     assert!(!told.contains("run-answer"), "{told}");
     // Read again, it cannot add the comment a second time.
     world.borrow_mut().unread = false;
     reopened(&workspace, workflow, pane, &mut cx);
-    assert!(everything(&mut cx).contains(&over));
+    let seen = everything(&mut cx);
+    assert!(seen.contains(&changed) && !seen.contains(&over));
     assert!(cx.debug_bounds("proposal-send").is_none());
     assert_eq!(world.borrow().sent.len(), 1);
 }
