@@ -396,7 +396,7 @@ impl WorkflowsView {
             },
         ));
         let details = start::details_card()
-            .child(self.goal_field("workflows.goal", 5., cx))
+            .child(self.goal_field("workflows.goal", cx))
             .child(self.folder_row(cx))
             .child(access)
             .child(commands_field(

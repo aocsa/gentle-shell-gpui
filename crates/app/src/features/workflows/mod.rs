@@ -617,7 +617,7 @@ impl WorkflowsView {
     }
 
     fn on(host: Host, workspace: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let goal = cx.new(|cx| TextareaState::new(window, cx).auto_grow(3, 6));
+        let goal = cx.new(|cx| TextareaState::new(window, cx).auto_grow(3, start::GOAL_ROWS));
         cx.subscribe(&goal, |view, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 view.keep_goal(cx);

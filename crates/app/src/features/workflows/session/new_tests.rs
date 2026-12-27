@@ -423,6 +423,58 @@ fn six_workflows_take_two_rows_and_the_goal_needs_no_scrolling(cx: &mut TestAppC
     assert!(at(cx, "workflow-goal").bottom() <= px(780.));
 }
 
+/// The goal's box holds its text, as the chat's input does: it grows with it,
+/// scrolls once it is tall, and is small again when the text is gone.
+#[gpui_kit::test]
+fn the_goals_box_grows_with_its_text(cx: &mut TestAppContext) {
+    offering(all());
+    let (view, cx) = pane(cx, 690., 2400.);
+    let write = |cx: &mut VisualTestContext, words: &str| {
+        cx.update(|window, cx| {
+            let goal = view.read(cx).goal.clone();
+            goal.update(cx, |goal, cx| goal.set_value(words.to_owned(), window, cx));
+        });
+        settle(cx);
+        settle(cx);
+        at(cx, "workflow-goal")
+    };
+    let lines = |n: usize| vec!["one line"; n].join("\n");
+    for card in [
+        "template-planning",
+        "template-implementation",
+        "template-optimization",
+        "template-benchmark-optimization",
+    ] {
+        choose(cx, card);
+        let empty = write(cx, "").size.height;
+        let row = write(cx, &lines(6)).size.height - write(cx, &lines(5)).size.height;
+        assert!(row > px(10.), "{card}: {row:?}");
+        // Words that wrap count as the lines they take.
+        let long = write(cx, &"Say what should be different, and why. ".repeat(12));
+        assert!(long.size.height >= empty + row * 2., "{card}: {long:?}");
+        let ten = write(cx, &lines(10));
+        assert!(ten.size.height >= row * 10., "{card}: {ten:?}");
+        assert_eq!(write(cx, &lines(40)).size.height, ten.size.height, "{card}");
+        // What follows moves down with it, and Start stays in sight.
+        assert!(at(cx, "workflow-start-row").top() >= ten.bottom(), "{card}");
+        assert_eq!(write(cx, "").size.height, empty, "{card}");
+    }
+    // A link needs a small box, which holds a long one all the same.
+    let words = at(cx, "workflow-goal").size.height;
+    choose(cx, "template-pr-review");
+    let link = write(cx, "").size.height;
+    assert!(link < words, "{link:?}");
+    assert!(
+        write(cx, &"https://github.com/a/b/pull/1 ".repeat(12))
+            .size
+            .height
+            > link
+    );
+    // Back on a card that takes words, what was written still shows whole.
+    choose(cx, "template-planning");
+    assert!(at(cx, "workflow-goal").size.height > words);
+}
+
 /// D7.4
 #[gpui_kit::test]
 fn the_goal_comes_first_then_the_folder_then_what_the_workflow_needs(cx: &mut TestAppContext) {

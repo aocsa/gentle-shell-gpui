@@ -36,6 +36,9 @@ struct Card {
     pick: Pick,
 }
 
+/// The most lines the goal shows before it scrolls, as in the chat's input.
+pub(super) const GOAL_ROWS: usize = 10;
+
 fn icon(name: &str) -> IconName {
     match name {
         "ListTodo" => IconName::ListTodo,
@@ -63,7 +66,9 @@ impl WorkflowsView {
         }
     }
 
-    /// The empty goal shows an example of what the chosen workflow takes.
+    /// The empty goal shows an example of what the chosen workflow takes, in a
+    /// box of its size: a link needs one line, words some. Longer text makes
+    /// it grow to what the chat's input takes, and then scrolls.
     pub(super) fn show_example(&self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(page) = &self.page else {
             return;
@@ -73,8 +78,13 @@ impl WorkflowsView {
             .map_or(kinds::ANY_EXAMPLE, |kind| kind.example);
         let said = text(cx, key);
         if self.goal.read(cx).presentation().placeholder().as_ref() != said {
-            self.goal
-                .update(cx, |field, cx| field.set_placeholder(said, window, cx));
+            let built_in = self.builtin_chosen(page) || self.bench_chosen(page);
+            let link = !built_in && page.template.repository == "pull-request";
+            let rows = if link { 1 } else { 3 };
+            self.goal.update(cx, |field, cx| {
+                field.set_placeholder(said, window, cx);
+                field.set_auto_grow(rows, GOAL_ROWS, cx);
+            });
         }
     }
 
@@ -390,7 +400,7 @@ impl WorkflowsView {
     }
 
     /// The goal and what it is called.
-    pub(super) fn goal_field(&self, key: &'static str, height: f32, cx: &App) -> Div {
+    pub(super) fn goal_field(&self, key: &'static str, cx: &App) -> Div {
         let label = text(cx, key);
         v_flex()
             .gap_1()
@@ -399,7 +409,7 @@ impl WorkflowsView {
             .child(
                 div()
                     .debug_selector(|| "workflow-goal".into())
-                    .child(Textarea::new(&self.goal).aria_label(label).h(rems(height))),
+                    .child(Textarea::new(&self.goal).aria_label(label).w_full()),
             )
     }
 
@@ -613,7 +623,6 @@ impl WorkflowsView {
                 } else {
                     "workflows.goal"
                 },
-                if pull { 3. } else { 5. },
                 cx,
             ))
             .when(pull && !valid, |c| {
