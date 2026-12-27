@@ -105,3 +105,26 @@ fn a_text_run_says_it_goes_on_and_does_after_a_note_or_without(cx: &mut TestAppC
         assert_eq!(sent, ["approvals.respond", "runs.continue"], "{note:?}");
     }
 }
+
+#[gpui_kit::test]
+fn a_step_out_of_tries_is_not_asked_for_changes(cx: &mut TestAppContext) {
+    // Its note would go back to a step that cannot run again.
+    let spent = |mut run: Value| {
+        run["attempts"]["implement"] = json!(3);
+        run["attempts"]["draft"] = json!(3);
+        run
+    };
+    let service = serve(spent(reviewed()));
+    let (_, cx) = open(cx);
+    hidden(cx, &["rework", "session-changes"]);
+    shown(cx, &["session-consequence"]);
+    service.borrow_mut().run = edit(spent(gate()), |run| run["seq"] = json!(4));
+    settle(cx);
+    hidden(cx, &["rework", "session-changes"]);
+    shown(cx, &["approved", "rejected", "session-consequence"]);
+    // With tries left both are back.
+    service.borrow_mut().run = edit(gate(), |run| run["seq"] = json!(5));
+    settle(cx);
+    shown(cx, &["session-changes"]);
+    assert!(sent(&service).is_empty());
+}

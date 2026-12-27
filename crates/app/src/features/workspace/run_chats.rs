@@ -7,6 +7,11 @@ use crate::features::workflows::{Next, Open, Prefill, RunChats, WorkflowsView, d
 use crate::shared::language;
 use panes::WorkflowAt;
 
+/// Whether the pane of `view` still shows the run `run`.
+fn shows(view: &Entity<WorkflowsView>, run: &str, cx: &App) -> bool {
+    view.read(cx).bound_run() == Some(run)
+}
+
 impl Workspace {
     /// The workflow in pane `beside` asks for something.
     pub(super) fn workflow_next(
@@ -154,6 +159,7 @@ impl Workspace {
             }
         };
         let view = view.downgrade();
+        let run_id = open.run.1.clone();
         cx.spawn_in(window, async move |this, cx| {
             let answer = started.recv().await;
             _ = this.update_in(cx, |this, window, cx| {
@@ -164,7 +170,11 @@ impl Workspace {
                             Ok(Err(why)) => gentle_core::workflows::literal(&why),
                             _ => language::text(cx, "workflows.next.notConnected"),
                         };
-                        _ = view.update(cx, |view, cx| view.chat_failed(why, cx));
+                        _ = view.update(cx, |view, cx| {
+                            if view.bound_run() == Some(run_id.as_str()) {
+                                view.chat_failed(why, cx);
+                            }
+                        });
                         return;
                     }
                 };
@@ -218,10 +228,12 @@ impl Workspace {
             let link = [run.0.clone(), run.1.clone(), "chat".into()];
             drafts::set(link, &at.session, cx);
         }
+        let run_id = run.1.clone();
         let chats = cx.default_global::<RunChats>();
         chats.0.insert(run, chat.downgrade());
-        // Its tab may have been closed while the chat opened.
-        if let Some(view) = view {
+        // Its tab may have been closed while the chat opened, or gone to
+        // another run.
+        if let Some(view) = view.filter(|view| shows(view, &run_id, cx)) {
             view.update(cx, |view, cx| view.chat_opened(chat, window, cx));
         }
     }

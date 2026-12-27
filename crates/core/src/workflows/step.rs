@@ -3,6 +3,7 @@
 //! here is sent: a proposal is what the person would otherwise have typed.
 use super::*;
 use crate::markdown::fenced_blocks;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The fence a chat proposes an answer in.
 pub const FENCE: &str = "run-answer";
@@ -169,6 +170,19 @@ impl Snapshot {
 }
 
 impl Step {
+    /// The step of a review is named by its `comments` too: what was proposed
+    /// for other revisions of them is of an earlier step.
+    pub fn about(mut self, comments: &Value) -> Self {
+        if matches!(self.takes, Takes::Comments { .. })
+            && let Some((node, hash)) = self.id.rsplit_once('-')
+        {
+            let each = revisions(comments).into_iter();
+            let each: Vec<_> = each.map(|(id, at)| format!("{id}:{at}")).collect();
+            self.id = format!("{node}-{}", short(&[hash, &each.join(" ")]));
+        }
+        self
+    }
+
     /// What the chat is told of the step, in the app's own words.
     pub fn guide(&self) -> String {
         let id = &self.id;
@@ -245,6 +259,92 @@ impl Step {
              way, and never say that it was sent."
         )
     }
+}
+
+/// Each comment's revision.
+pub fn revisions(comments: &Value) -> BTreeMap<u64, u64> {
+    let each = list(comments).iter();
+    each.filter_map(|row| Some((row["id"].as_u64()?, row["revision"].as_u64().unwrap_or(0))))
+        .collect()
+}
+
+/// Whether a comment is still part of the review.
+fn active(row: &Value) -> bool {
+    matches!(
+        field(row, "state"),
+        "draft" | "defended" | "challenged" | "posted"
+    )
+}
+
+impl Edit {
+    /// The comment it changes; a new one has none yet.
+    pub fn comment(&self) -> Option<u64> {
+        match self {
+            Edit::Delete(comment) | Edit::Change { comment, .. } => Some(*comment),
+            Edit::Add { .. } => None,
+        }
+    }
+
+    /// Whether `row` reads as this change leaves a comment.
+    fn shows(&self, row: &Value) -> bool {
+        let is = |key: &str, said: &Option<String>| {
+            said.as_ref().is_none_or(|said| field(row, key) == said)
+        };
+        match self {
+            Edit::Delete(_) => !active(row),
+            Edit::Change {
+                title,
+                body,
+                severity,
+                ..
+            } => is("title", title) && is("body", body) && is("severity", severity),
+            Edit::Add { title, body, .. } => {
+                active(row) && field(row, "title") == title && field(row, "body") == body
+            }
+        }
+    }
+}
+
+/// The places of the `edits` that `comments` still lack, after those the
+/// service took (`made`) from comments at the revisions `then`. One whose
+/// answer was lost counts as made where the comments show it. `None` where the
+/// comments changed by more than these edits.
+pub fn unmade(
+    edits: &[Edit],
+    made: &BTreeSet<usize>,
+    then: &BTreeMap<u64, u64>,
+    comments: &Value,
+) -> Option<Vec<usize>> {
+    let mut done = made.clone();
+    let mut seen = BTreeSet::new();
+    for row in list(comments) {
+        let id = row["id"].as_u64()?;
+        seen.insert(id);
+        if then.get(&id) == Some(&row["revision"].as_u64().unwrap_or(0)) {
+            continue;
+        }
+        let mut ours = edits.iter().enumerate().filter(|(at, edit)| {
+            let its = match then.contains_key(&id) {
+                true => edit.comment() == Some(id),
+                // A new comment is one edit's alone.
+                false => edit.comment().is_none() && !done.contains(at),
+            };
+            its && edit.shows(row)
+        });
+        let found: Vec<usize> = match then.contains_key(&id) {
+            true => ours.map(|(at, _)| at).collect(),
+            false => ours.next().map(|(at, _)| at).into_iter().collect(),
+        };
+        if found.is_empty() {
+            return None;
+        }
+        done.extend(found);
+    }
+    for id in then.keys().filter(|id| !seen.contains(id)) {
+        let gone = edits.iter().position(|edit| *edit == Edit::Delete(*id))?;
+        done.insert(gone);
+    }
+    Some((0..edits.len()).filter(|at| !done.contains(at)).collect())
 }
 
 /// `reply` without its proposals, and the last of them; `None` where there is

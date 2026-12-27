@@ -57,6 +57,15 @@ pub(super) fn gate(s: &Snapshot) -> String {
     .join("\u{1f}")
 }
 
+/// A step that has no tries left.
+pub(super) fn spent_tries(n: u64, cx: &App) -> String {
+    fill(
+        cx,
+        "workflows.session.spentTries",
+        &[("{n}", n.to_string())],
+    )
+}
+
 /// Another machine is named.
 fn unreachable(machine: Option<&str>, cx: &App) -> String {
     match machine {
@@ -215,8 +224,30 @@ impl WorkflowsView {
         })
     }
 
-    /// What is asked, and what the main answer does where that is certain.
+    /// What is asked, and what the main answer does where that is certain,
+    /// after why no changes can be asked for, where they cannot.
     pub(super) fn question(
+        &self,
+        s: &Snapshot,
+        events: &[Event],
+        offered: &[&str],
+        cx: &App,
+    ) -> (String, Option<String>) {
+        let (ask, does) = self.asked_of(s, events, offered, cx);
+        let spent = s
+            .spent_rework()
+            .filter(|_| s.run.status == "waiting_approval");
+        let Some(n) = spent else {
+            return (ask, does);
+        };
+        let why: Vec<_> = [Some(spent_tries(n, cx)), does]
+            .into_iter()
+            .flatten()
+            .collect();
+        (ask, Some(why.join(" ")))
+    }
+
+    fn asked_of(
         &self,
         s: &Snapshot,
         events: &[Event],
@@ -335,7 +366,7 @@ impl WorkflowsView {
                 ask("workflows.session.askPublish"),
                 say("workflows.session.publishDoes"),
             )
-        } else if has("rejected") || has("rework") {
+        } else if has("rejected") || has("rework") || s.spent_rework().is_some() {
             (ask("workflows.session.askDecide"), None)
         } else if has("runs.publish") || has("review.reconcile") {
             (ask("workflows.session.askReconcile"), stopped(s, cx))
@@ -355,11 +386,7 @@ impl WorkflowsView {
             (ask("workflows.session.askStep"), None)
         } else if s.run.status == "paused" {
             let asks = match s.spent_tries() {
-                Some(n) => fill(
-                    cx,
-                    "workflows.session.spentTries",
-                    &[("{n}", n.to_string())],
-                ),
+                Some(n) => spent_tries(n, cx),
                 None => ask("workflows.session.askPaused"),
             };
             (asks, stopped(s, cx))

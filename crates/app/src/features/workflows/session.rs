@@ -275,6 +275,7 @@ impl WorkflowsView {
                 session.reader = Default::default();
                 session.noting = None;
                 session.side = Default::default();
+                session.next.leave();
             }
             // The saved title named the run it was bound to before.
             self.set_saved_title(None);
@@ -361,8 +362,9 @@ impl WorkflowsView {
     pub(super) fn render_session(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         self.prepare_launchers(window, cx);
         self.prepare_side(window, cx);
-        self.prepare_next(window, cx);
         let reveal_now = self.prepare_detail(window, cx);
+        // After it: the run's chat is told of what that read.
+        self.prepare_next(window, cx);
         // A run that goes on, waits, stops or ends shows its current step.
         if reveal_now == Some(true)
             && let Some(session) = &mut self.session

@@ -572,18 +572,32 @@ impl Snapshot {
     }
 
     pub fn requires_note(&self) -> bool {
-        self.current().is_some_and(|n| {
-            n.r#type == "approval"
-                && (n.next.contains_key("approved") || n.next.contains_key("publish"))
-                && n.next.contains_key("rework")
-        })
+        self.takes_note()
+            && self
+                .current()
+                .is_some_and(|n| n.next.contains_key("approved") || n.next.contains_key("publish"))
     }
 
     /// An approval that can be sent back with a note. Where nothing else can
     /// be approved there, the note is the person's choice.
     pub fn takes_note(&self) -> bool {
-        self.current()
-            .is_some_and(|n| n.r#type == "approval" && n.next.contains_key("rework"))
+        self.spent_rework().is_none()
+            && self
+                .current()
+                .is_some_and(|n| n.r#type == "approval" && n.next.contains_key("rework"))
+    }
+
+    /// How many tries the step that changes asked for here go back to had,
+    /// once it has none left: no changes can be asked for then.
+    pub fn spent_rework(&self) -> Option<u64> {
+        let node = self.current()?;
+        if !matches!(node.r#type.as_str(), "approval" | "") {
+            return None;
+        }
+        let back = self.node(node.next.get("rework")?)?;
+        let tried = self.attempts.get(&back.id).copied()?;
+        let spent = tried >= self.run.template.limits.attempts;
+        (matches!(back.r#type.as_str(), "agent" | "") && spent).then_some(tried)
     }
 
     /// Whether a reviewer that asks for changes leads to the current step.
@@ -629,7 +643,9 @@ impl Snapshot {
                                 if self.ticket().is_some() {
                                     actions.push("publish");
                                     // Newer services take the text back.
-                                    if node.next.contains_key("rework") {
+                                    if node.next.contains_key("rework")
+                                        && self.spent_rework().is_none()
+                                    {
                                         actions.push("rework");
                                     }
                                 }
@@ -638,8 +654,10 @@ impl Snapshot {
                                 }
                             }
                             "approval" | "" => {
+                                let spent = self.spent_rework().is_some();
                                 actions.extend(node.next.keys().map(String::as_str).filter(|k| {
                                     matches!(*k, "approved" | "rejected" | "rework" | "cancel")
+                                        && !(spent && *k == "rework")
                                 }))
                             }
                             _ => {}

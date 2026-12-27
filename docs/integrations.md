@@ -790,7 +790,8 @@ Known limit: a restored tab nobody has shown yet stays silent and its sidebar
 row claims no state, so that no connection is opened to a machine nobody asked
 for.
 
-What is written and not sent (answers, notes, a new form's goal) is kept in
+What is written and not sent (answers, notes, a new form's goal, what is typed
+under a run or after it for its chat) is kept in
 `workflow-drafts.json` in the app's folder, readable by its user only, at most
 200 entries and 256 KiB.
 
@@ -1018,7 +1019,10 @@ computer.
   offers **Fix these points** (one press, no note) and **Add a note**. A held
   agent step offers **Try again** while the step has tries left, else it says that
   it has none; once the step passes, the run goes on by itself, with one
-  `runs.continue` that is never sent for a lost, resent or restored retry. An
+  `runs.continue` that is never sent for a lost, resent or restored retry, nor
+  after a read that failed or once the run moved past that step. No changes are
+  asked for where the step they go back to has used its tries; the dock says so.
+  An
   answer the service could not read is said in those words, its reason after.
   Where the service offers it (`review.back`), **Back to the comments** undoes
   **More reviewers**. With nothing to decide it says so and,
@@ -1034,20 +1038,29 @@ computer.
   (Enter or **Open a chat**; **Quick answer** is the side question instead) or
   by one of the step's suggestions, such as **Suggest answers**. The next message
   also carries the run's facts and the step, only when the step changed: a tile
-  above the composer that can be removed, folded in the transcript as **With the
+  above the composer that can be removed (it then stays off for that step), kept
+  current until it is sent, with a step's offered patch or review comments only
+  once those were read, folded in the transcript as **With the
   workflow's state** (`core/workflows/next.rs`; up to 12 KB of facts and 48 KB of
   the step). While a step waits (`Snapshot::waiting_step`), the chat is told how
   to end its reply with a fenced `run-answer` block that names the step
-  (`Step::guide`). The app hides that block and shows a card, **Proposed for this
-  step**, whose button sends it through the step's own request, once and only
-  while that step still waits, or **Edit first** puts it in the step's fields. The
+  (`Step::guide`). While the run's pane is open the app hides that block and
+  shows a card, **Proposed for this step**, whose button sends it through the
+  step's own request, once and only while that step still waits, or **Edit
+  first** puts it in the step's fields; with no run pane the block reads as
+  Markdown. A review's step is named by its comments' revisions too, so a card
+  made for other ones is over. A card says it was sent only once the service took
+  it; after a refusal or a lost answer it keeps the changes that were not made,
+  and nothing is sent again by itself. The
   card can answer questions, set topics, approve or send back a plan or a text,
   send a note, pick ideas, tick reviewers and edit draft comments. It can not
   approve code, start reviewers, publish or post: those stay beside it, where the
   person reads what they are about. A card of a step that is over says so. At the
-  end of a run **What next?** offers the same chat, with what fits the result
+  end of a run **What next?** offers the same chat (words typed under the working
+  run go on in its input), with what fits the result
   (**Build this plan**, **Review it**, **Open a pull request**, **Merge into my
-  branch**).
+  branch**). A branch or commit name goes into those messages only when it is
+  letters, digits and `. _ / - + @ = , #`, not starting with `-` or `#`.
 - **Live work.** While an agent works the thread shows the latest reads,
   listings and searches it reported (path or pattern), and the service's
   `progress` text. No times or percentages.

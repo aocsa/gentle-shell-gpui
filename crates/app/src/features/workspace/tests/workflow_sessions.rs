@@ -1152,3 +1152,557 @@ fn another_machines_chat_opens_there_or_says_why_not(cx: &mut TestAppContext) {
     assert_eq!(chat.read_with(&cx, |c, _| id(c)), "s1");
     assert!(taken(&chat, &mut cx).contains("run-context"));
 }
+
+/// A run the test moves on, with what a review of it holds.
+#[derive(Default)]
+struct World {
+    run: Value,
+    /// The review's comments.
+    rows: Value,
+    /// Every change asked for, without its request key.
+    sent: Vec<(String, Value)>,
+    /// What the review was previewed with.
+    previewed: Vec<Value>,
+    /// The changes refused, by their place among those asked.
+    refused: Vec<usize>,
+    /// The changes made whose answer is lost, by their place.
+    lost: Vec<usize>,
+    /// The comments do not answer.
+    unread: bool,
+}
+
+type Shared = Rc<RefCell<World>>;
+
+impl World {
+    /// The run moves on: the next read shows it.
+    fn step(&mut self) {
+        self.run["seq"] = json!(self.run["seq"].as_u64().unwrap() + 1);
+    }
+
+    fn comment(&mut self, id: u64) -> Option<&mut Value> {
+        let mut rows = self.rows.as_array_mut()?.iter_mut();
+        rows.find(|row| row["id"] == id)
+    }
+
+    /// Change the comments as the service does: only at their revision.
+    fn change(&mut self, method: &str, params: &Value) -> bool {
+        if method == "comments.add" {
+            let mut row = comment(100 + self.sent.len() as u64, "Added");
+            for key in ["title", "body", "severity"] {
+                row[key] = params[key].clone();
+            }
+            self.rows.as_array_mut().unwrap().push(row);
+            return true;
+        }
+        let Some(row) = params["comment"].as_u64().and_then(|id| self.comment(id)) else {
+            return false;
+        };
+        if row["revision"] != params["revision"] {
+            return false;
+        }
+        for key in ["title", "body", "severity"] {
+            if !params[key].is_null() {
+                row[key] = params[key].clone();
+            }
+        }
+        if method == "comments.delete" {
+            row["state"] = json!("deleted");
+        }
+        row["revision"] = json!(row["revision"].as_u64().unwrap() + 1);
+        true
+    }
+}
+
+fn comment(id: u64, title: &str) -> Value {
+    json!({"id":id,"revision":1,"state":"draft","severity":"major","title":title,
+        "body":"Body","roles":[],"history":[],"placement":{}})
+}
+
+fn serve_world(run: Value, rows: Value) -> Shared {
+    let world = Rc::new(RefCell::new(World {
+        run,
+        rows,
+        ..Default::default()
+    }));
+    let shared = world.clone();
+    fake::set(move |method: &str, params: &Value| {
+        let mut world = shared.borrow_mut();
+        if params["key"].is_string() {
+            let mut said = params.clone();
+            said.as_object_mut().unwrap().remove("key");
+            let at = world.sent.len();
+            world.sent.push((method.to_owned(), said));
+            if world.refused.contains(&at) {
+                return Err(Error::Invalid);
+            }
+            if method.starts_with("comments.") {
+                if !world.change(method, params) {
+                    return Err(Error::Invalid);
+                }
+                world.step();
+            }
+            if world.lost.contains(&at) {
+                return Err(Error::Invalid);
+            }
+            return Ok(world.run.clone());
+        }
+        Ok(match method {
+            "templates.catalog" => json!([]),
+            "templates.get" => world.run["run"]["template"].clone(),
+            "runs.list" => json!([{"id":world.run["id"],"goal":"Goal a",
+                "status":world.run["run"]["status"]}]),
+            "runs.get" => world.run.clone(),
+            "runs.events" => json!([]),
+            "comments.list" if !world.unread => world.rows.clone(),
+            "review.coverage" => json!({"items":[],"unaccounted":[],"withheld":[]}),
+            "review.payload" => {
+                world.previewed.push(params.clone());
+                json!({"target":{"repo":"a/b","number":1},"viewer":"me","event":params["event"],
+                    "marker":"m","body":"m","hash":"h","comments":[]})
+            }
+            "implementation.diff" if !params["id"].is_null() => {
+                let commit = params["commit"].as_str().unwrap_or_default();
+                json!({"commit":commit,"base":"b","text":format!("+work of {}\n", &commit[..4]),
+                    "next":null,"truncated":false})
+            }
+            _ => return Err(Error::Invalid),
+        })
+    });
+    world
+}
+
+/// A review of the branch of `root` at its comments.
+fn review_run(root: &std::path::Path) -> Value {
+    json!({"id":"a","seq":3,"attempts":{},"artifacts":{},
+        "localReview":{"branch":"feature","baseRef":"refs/heads/main"},
+        "run":{"goal":"Goal a","node":"review","status":"waiting_approval",
+            "repository":{"root":root,"head":"base1","branch":"main"},
+            "template":{"review":true,"repository":"read","entry":"choose",
+                "limits":{"maxAttemptsPerNode":3},"nodes":[
+                {"id":"choose","type":"review-gate","next":{"launch":"review"}},
+                {"id":"review","type":"review-gate","next":{"finish":"end"}},
+                {"id":"end","type":"terminal"}]}}})
+}
+
+/// The chat beside the run, opened from its pane, and what it got with the
+/// person's first words there.
+fn chat_of(
+    workspace: &Entity<Workspace>,
+    workflow: PaneId,
+    cx: &mut VisualTestContext,
+) -> (Entity<SessionView>, String) {
+    press(cx, "next-open");
+    let [(_, chat)] = chats(workspace, workflow, cx).try_into().ok().unwrap();
+    let first = said(&chat, "hello", cx);
+    (chat, first)
+}
+
+/// What the agent of `chat` gets when the person sends `words` there.
+fn said(chat: &Entity<SessionView>, words: &str, cx: &mut VisualTestContext) -> String {
+    let words = words.to_owned();
+    chat.update_in(cx, |chat, window, cx| {
+        assert!(chat.take_request(words, window, cx));
+    });
+    settle(cx);
+    taken(chat, cx)
+}
+
+/// The id of the step a message names.
+fn step_of(said: &str) -> String {
+    let step = said.split("\"step\":\"").nth(1);
+    let step = step.unwrap_or_else(|| panic!("no step: {said}"));
+    step.split('"').next().unwrap().to_owned()
+}
+
+fn offered(root: &std::path::Path, commit: &str) -> Value {
+    let template = json!({"implementation":true,"entry":"implement",
+        "limits":{"maxAttemptsPerNode":1},"nodes":[
+        {"id":"implement","type":"implementation","next":{"success":"done"}},
+        {"id":"done","type":"terminal"}]});
+    let offer = json!({"phase":"core","commit":commit.repeat(40),"checks":"c1",
+        "omits":[],"results":[]});
+    json!({"id":"a","seq":3,"attempts":{},"artifacts":{},
+        "run":{"goal":"Goal a","status":"waiting_approval","node":"implement",
+            "template":template,"repository":{"root":root,"head":"base1","branch":"main"}},
+        "implementation":{"status":"awaiting_approval","stage":"approval","phase":0,
+            "phases":[{"title":"Core"}],"branch":"gw/a","commands":[],"agents":[],
+            "offer":offer}})
+}
+
+/// The same run while its agents work.
+fn working(mut run: Value) -> Value {
+    run["run"]["status"] = json!("running");
+    if run["implementation"].is_object() {
+        run["implementation"]["status"] = json!("building");
+        run["implementation"]["offer"] = Value::Null;
+    }
+    run
+}
+
+/// The run is `next` from the next read on.
+fn moves_on(world: &Shared, mut next: Value, cx: &mut VisualTestContext) {
+    let seq = world.borrow().run["seq"].as_u64().unwrap() + 1;
+    next["seq"] = json!(seq);
+    world.borrow_mut().run = next;
+    settle(cx);
+}
+
+#[gpui_kit::test]
+fn the_chat_is_told_a_new_step_with_what_belongs_to_it(cx: &mut TestAppContext) {
+    let (workspace, mut cx, root) = open(cx);
+    cx.simulate_resize(size(px(1800.), px(1400.)));
+    let world = serve_world(working(offered(&root, "a")), json!([]));
+    let workflow = workflow_tab(&workspace, &root, None, &mut cx);
+    let (chat, _) = chat_of(&workspace, workflow, &mut cx);
+
+    // The change is read after the run says it offers it.
+    moves_on(&world, offered(&root, "a"), &mut cx);
+    let told = said(&chat, "what now", &mut cx);
+    assert!(told.contains("+work of aaaa"), "{told}");
+    // The next offer goes with its own patch, not the one read before.
+    moves_on(&world, offered(&root, "b"), &mut cx);
+    let told = said(&chat, "and now", &mut cx);
+    assert!(told.contains("+work of bbbb"), "{told}");
+    assert!(!told.contains("+work of aaaa"), "{told}");
+    // Taken off the composer, it stays off for that step.
+    moves_on(&world, offered(&root, "c"), &mut cx);
+    press(&mut cx, "added-remove");
+    settle(&mut cx);
+    assert!(cx.debug_bounds("composer-added").is_none());
+    let told = said(&chat, "never mind", &mut cx);
+    assert_eq!(told, "never mind");
+    assert!(world.borrow().sent.is_empty());
+}
+
+#[gpui_kit::test]
+fn the_chat_is_told_the_topics_and_comments_of_the_step_it_names(cx: &mut TestAppContext) {
+    let (workspace, mut cx, root) = open(cx);
+    cx.simulate_resize(size(px(1800.), px(1400.)));
+    let template = json!({"planning":true,"repository":"read","entry":"split",
+        "limits":{"maxAttemptsPerNode":3},"nodes":[
+        {"id":"split","type":"items","max":4,"input":"list","next":{"confirmed":"end"}},
+        {"id":"end","type":"terminal"}]});
+    let run = json!({"id":"a","seq":3,"attempts":{},"artifacts":{},"nextTurns":0,
+        "structured":{"list":{"items":[{"name":"Storage","complexity":"simple"}]}},
+        "run":{"goal":"Goal a","status":"waiting_approval","node":"split","template":template,
+            "repository":{"root":root,"head":"base1","branch":"main"}}});
+    let mut before = working(run.clone());
+    before["structured"] = json!({});
+    let world = serve_world(before, json!([comment(7, "Subtracts")]));
+    let workflow = workflow_tab(&workspace, &root, None, &mut cx);
+    let (chat, _) = chat_of(&workspace, workflow, &mut cx);
+
+    moves_on(&world, run, &mut cx);
+    let told = said(&chat, "what now", &mut cx);
+    assert!(told.contains("[x] Storage"), "{told}");
+    // A review: its comments come with a second request.
+    moves_on(&world, review_run(&root), &mut cx);
+    let told = said(&chat, "and now", &mut cx);
+    assert!(told.contains("Comment 7 (major) Subtracts"), "{told}");
+    assert!(world.borrow().sent.is_empty());
+}
+
+/// Every word drawn in the window.
+fn everything(cx: &mut VisualTestContext) -> Vec<String> {
+    crate::shared::copy::drawn::take();
+    cx.update(|window, _| window.refresh());
+    settle(cx);
+    let words = crate::shared::copy::drawn::take().into_iter();
+    words.map(|text| text.shown.to_string()).collect()
+}
+
+/// Close the run's pane and open it again beside its chat, as after a
+/// restart: what it sent before is not remembered.
+fn reopened(
+    workspace: &Entity<Workspace>,
+    workflow: PaneId,
+    chat: PaneId,
+    cx: &mut VisualTestContext,
+) -> PaneId {
+    let kept = saved(workspace, workflow, cx);
+    let id = workspace.update_in(cx, |ws, window, cx| {
+        ws.close_pane(workflow, window, cx);
+        let id = ws.restore_pane_in_space(0, &kept, window, cx).unwrap();
+        ws.put_beside(chat, id, window, cx);
+        id
+    });
+    settle(cx);
+    id
+}
+
+#[gpui_kit::test]
+fn a_card_of_a_review_works_only_on_the_comments_it_was_made_for(cx: &mut TestAppContext) {
+    let (workspace, mut cx, root) = open(cx);
+    cx.simulate_resize(size(px(1800.), px(1400.)));
+    let world = serve_world(review_run(&root), json!([comment(7, "Subtracts")]));
+    let workflow = workflow_tab(&workspace, &root, None, &mut cx);
+    let (chat, told) = chat_of(&workspace, workflow, &mut cx);
+    let [(pane, _)] = chats(&workspace, workflow, &cx).try_into().ok().unwrap();
+    let step = step_of(&told);
+    let shorter = json!({"step":step,"comments":[{"id":7,"body":"Shorter"}]});
+    replies(&chat, &format!("```run-answer\n{shorter}\n```"), &mut cx);
+
+    // The same comments read again are the same step.
+    world.borrow_mut().step();
+    settle(&mut cx);
+    assert!(cx.debug_bounds("proposal-send").is_some());
+    assert!(cx.debug_bounds("proposal-state").is_none());
+    // The person changed the comment since: the card is of an earlier step.
+    world.borrow_mut().comment(7).unwrap()["revision"] = json!(2);
+    world.borrow_mut().step();
+    settle(&mut cx);
+    assert!(cx.debug_bounds("proposal-send").is_none());
+    assert!(cx.debug_bounds("proposal-edit").is_none());
+    assert_eq!(worded(&mut cx, "proposal-state"), ["This step is over."]);
+
+    // The chat is told of the step again, and a card of it is used once.
+    let next = step_of(&said(&chat, "again", &mut cx));
+    assert_ne!(next, step);
+    let added = json!({"step":next,
+        "comments":[{"title":"No test","body":"Add one"}]});
+    replies(&chat, &format!("```run-answer\n{added}\n```"), &mut cx);
+    press(&mut cx, "proposal-send");
+    assert_eq!(world.borrow().sent.len(), 1);
+    // The chat hears of the comments as they are now.
+    assert!(said(&chat, "done", &mut cx).contains("(minor) No test"));
+    // After a restart, while the comments do not answer, it is not called old.
+    world.borrow_mut().unread = true;
+    let workflow = reopened(&workspace, workflow, pane, &mut cx);
+    assert!(cx.debug_bounds("proposal").is_some());
+    let over = "This step is over.".to_owned();
+    assert!(!everything(&mut cx).contains(&over));
+    assert!(cx.debug_bounds("proposal-send").is_none());
+    let told = said(&chat, "still there?", &mut cx);
+    assert!(!told.contains("run-answer"), "{told}");
+    // Read again, it cannot add the comment a second time.
+    world.borrow_mut().unread = false;
+    reopened(&workspace, workflow, pane, &mut cx);
+    assert!(everything(&mut cx).contains(&over));
+    assert!(cx.debug_bounds("proposal-send").is_none());
+    assert_eq!(world.borrow().sent.len(), 1);
+}
+
+#[gpui_kit::test]
+fn a_refused_card_does_not_say_it_was_sent(cx: &mut TestAppContext) {
+    let (workspace, mut cx, root) = open(cx);
+    cx.simulate_resize(size(px(1800.), px(1400.)));
+    let template = json!({"planning":true,"repository":"read","entry":"clarify",
+        "limits":{"maxAttemptsPerNode":3},"nodes":[
+        {"id":"clarify","type":"agent","next":{"success":"end"}},
+        {"id":"end","type":"terminal"}]});
+    let run = json!({"id":"a","seq":3,"attempts":{},"artifacts":{},"nextTurns":0,
+        "questions":["Which store?"],
+        "run":{"goal":"Goal a","status":"waiting_approval","node":"clarify","template":template,
+            "repository":{"root":root,"head":"base1","branch":"main"}}});
+    let world = serve_world(run, json!([]));
+    world.borrow_mut().refused = vec![0];
+    let workflow = workflow_tab(&workspace, &root, None, &mut cx);
+    let (chat, told) = chat_of(&workspace, workflow, &mut cx);
+    let step = step_of(&told);
+    replies(&chat, &proposing(&step, r#"["SQLite"]"#), &mut cx);
+    press(&mut cx, "proposal-send");
+
+    assert!(cx.debug_bounds("proposal-state").is_none());
+    assert!(cx.debug_bounds("workflow-trouble").is_some());
+    assert_eq!(world.borrow().sent.len(), 1, "nothing is sent again");
+    // The person puts the notice away and presses again.
+    press(&mut cx, "dismiss");
+    press(&mut cx, "proposal-send");
+    let methods: Vec<_> = world.borrow().sent.iter().map(|s| s.0.clone()).collect();
+    assert_eq!(methods, ["answers.submit", "answers.submit"]);
+    assert_eq!(worded(&mut cx, "proposal-state"), ["Sent to the workflow."]);
+}
+
+/// What was asked of the service: the method, the comment and its revision.
+fn changes(world: &Shared) -> Vec<(String, Value, Value)> {
+    let sent = world.borrow().sent.clone();
+    let each = sent.into_iter();
+    each.map(|(method, p)| (method, p["comment"].clone(), p["revision"].clone()))
+        .collect()
+}
+
+#[gpui_kit::test]
+fn a_card_of_comment_changes_stays_usable_for_what_was_not_applied(cx: &mut TestAppContext) {
+    let (workspace, mut cx, root) = open(cx);
+    cx.simulate_resize(size(px(1800.), px(1400.)));
+    let rows = json!([comment(7, "Subtracts"), comment(8, "Slow")]);
+    let world = serve_world(review_run(&root), rows);
+    // The third change is refused.
+    world.borrow_mut().refused = vec![2];
+    let workflow = workflow_tab(&workspace, &root, None, &mut cx);
+    let (chat, told) = chat_of(&workspace, workflow, &mut cx);
+    let step = step_of(&told);
+    let card = json!({"step":step,"comments":[{"id":7,"body":"Shorter"},
+        {"id":7,"severity":"nit"},{"id":8,"delete":true}]});
+    replies(&chat, &format!("```run-answer\n{card}\n```"), &mut cx);
+    press(&mut cx, "proposal-send");
+
+    let edit = "comments.edit".to_owned();
+    let delete = "comments.delete".to_owned();
+    // The second change to a comment goes with its new revision.
+    assert_eq!(
+        changes(&world),
+        [
+            (edit.clone(), json!(7), json!(1)),
+            (edit.clone(), json!(7), json!(2)),
+            (delete.clone(), json!(8), json!(1)),
+        ]
+    );
+    assert!(cx.debug_bounds("proposal-state").is_none());
+    assert!(cx.debug_bounds("proposal-failed").is_some());
+    assert_eq!(
+        worded(&mut cx, "proposal-send"),
+        ["Apply these changes (1)"]
+    );
+    press(&mut cx, "proposal-send");
+    assert_eq!(changes(&world)[3..], [(delete, json!(8), json!(1))]);
+    assert_eq!(worded(&mut cx, "proposal-state"), ["Sent to the workflow."]);
+    assert!(cx.debug_bounds("proposal-failed").is_none());
+}
+
+#[gpui_kit::test]
+fn a_change_whose_answer_was_lost_is_not_made_twice(cx: &mut TestAppContext) {
+    let (workspace, mut cx, root) = open(cx);
+    cx.simulate_resize(size(px(1800.), px(1400.)));
+    let world = serve_world(review_run(&root), json!([comment(7, "Subtracts")]));
+    // The new comment is added, and no answer comes back.
+    world.borrow_mut().lost = vec![0];
+    let workflow = workflow_tab(&workspace, &root, None, &mut cx);
+    let (chat, told) = chat_of(&workspace, workflow, &mut cx);
+    let step = step_of(&told);
+    let card = json!({"step":step,"comments":[{"title":"No test","body":"Add one"},
+        {"id":7,"body":"Shorter"}]});
+    replies(&chat, &format!("```run-answer\n{card}\n```"), &mut cx);
+    press(&mut cx, "proposal-send");
+
+    assert_eq!(world.borrow().sent.len(), 1, "nothing goes on by itself");
+    assert!(cx.debug_bounds("proposal-state").is_none());
+    assert!(cx.debug_bounds("proposal-failed").is_some());
+    assert_eq!(
+        worded(&mut cx, "proposal-send"),
+        ["Apply these changes (1)"]
+    );
+    press(&mut cx, "proposal-send");
+    let methods: Vec<_> = changes(&world).into_iter().map(|c| c.0).collect();
+    assert_eq!(methods, ["comments.add", "comments.edit"]);
+    assert_eq!(worded(&mut cx, "proposal-state"), ["Sent to the workflow."]);
+}
+
+#[gpui_kit::test]
+fn a_proposal_is_cut_out_of_a_reply_only_where_its_card_is_drawn(cx: &mut TestAppContext) {
+    let (chat, step, asked, mut cx) = asking(cx);
+    // `asking` is told of the workspace only through its chat.
+    let workspace = cx.update(|window, cx| {
+        let root = window
+            .root::<gpui_kit::component::Root>()
+            .flatten()
+            .unwrap();
+        let view = root.read(cx).view().clone();
+        view.downcast::<Workspace>().unwrap()
+    });
+    replies(&chat, &proposing(&step, r#"["SQLite","30 days"]"#), &mut cx);
+    assert!(cx.debug_bounds("proposal").is_some());
+    assert!(cx.debug_bounds("code-language").is_none());
+    let (workflow, pane) = workspace.read_with(&cx, |ws, _| {
+        let tab = &ws.spaces[0].tabs[ws.spaces[0].active];
+        let leaves = tab.leaves();
+        let workflow = leaves.iter().find(|id| ws.panes[id].session.is_none());
+        let chat = leaves.iter().find(|id| ws.panes[id].session.is_some());
+        (*workflow.unwrap(), *chat.unwrap())
+    });
+    let kept = saved(&workspace, workflow, &cx);
+    let close = |id: PaneId, cx: &mut VisualTestContext| {
+        cx.update(|window, cx| workspace.update(cx, |ws, cx| ws.close_pane(id, window, cx)));
+        settle(cx);
+    };
+    let open_again = |cx: &mut VisualTestContext| {
+        let id = workspace.update_in(cx, |ws, window, cx| {
+            let id = ws.restore_pane_in_space(0, &kept, window, cx).unwrap();
+            ws.put_beside(pane, id, window, cx);
+            id
+        });
+        settle(cx);
+        id
+    };
+    // With no run beside it, the block reads as it was written.
+    close(workflow, &mut cx);
+    assert!(cx.debug_bounds("proposal").is_none());
+    assert!(cx.debug_bounds("code-language").is_some());
+    // Two tabs on one run: closing one leaves the card.
+    open_again(&mut cx);
+    assert!(cx.debug_bounds("proposal").is_some());
+    assert!(cx.debug_bounds("code-language").is_none());
+    let second = open_again(&mut cx);
+    close(second, &mut cx);
+    assert!(cx.debug_bounds("proposal").is_some());
+    assert!(cx.debug_bounds("proposal-send").is_some());
+    assert!(cx.debug_bounds("code-language").is_none());
+    assert!(asked.borrow().is_empty());
+}
+
+#[gpui_kit::test]
+fn applying_comment_changes_leaves_the_persons_review_summary(cx: &mut TestAppContext) {
+    let (workspace, mut cx, root) = open(cx);
+    cx.simulate_resize(size(px(1800.), px(1400.)));
+    let mut run = review_run(&root);
+    run.as_object_mut().unwrap().remove("localReview");
+    run["run"]["template"]["repository"] = json!("pull-request");
+    run["pullRequest"] = json!({"repo":"a/b","number":1,"viewer":"me","ownPullRequest":true});
+    let world = serve_world(run, json!([comment(7, "Subtracts")]));
+    let workflow = workflow_tab(&workspace, &root, None, &mut cx);
+    let (chat, told) = chat_of(&workspace, workflow, &mut cx);
+    let preview = |summary: &str, cx: &mut VisualTestContext| {
+        press(cx, "COMMENT");
+        press(cx, "review.payload");
+        let previewed = world.borrow().previewed.clone();
+        assert_eq!(previewed.last().unwrap()["summary"], summary);
+    };
+    press(&mut cx, "pr-summary-field");
+    cx.simulate_input("Mine.");
+    settle(&mut cx);
+    let card = json!({"step":step_of(&told),"summary":"The chat's.",
+        "comments":[{"id":7,"body":"Shorter"}]});
+    replies(&chat, &format!("```run-answer\n{card}\n```"), &mut cx);
+    press(&mut cx, "proposal-send");
+    assert_eq!(world.borrow().sent[0].0, "comments.edit");
+    preview("Mine.", &mut cx);
+
+    // Its own button puts the chat's text there.
+    let next = step_of(&said(&chat, "again", &mut cx));
+    let card = json!({"step":next,"summary":"The chat's."});
+    replies(&chat, &format!("```run-answer\n{card}\n```"), &mut cx);
+    press(&mut cx, "proposal-edit");
+    preview("The chat's.", &mut cx);
+    assert_eq!(world.borrow().sent.len(), 1);
+}
+
+#[gpui_kit::test]
+fn a_step_out_of_tries_takes_no_more_changes_from_the_chat_either(cx: &mut TestAppContext) {
+    let (workspace, mut cx, root) = open(cx);
+    cx.simulate_resize(size(px(1800.), px(1400.)));
+    let template = json!({"repository":"read","entry":"draft",
+        "limits":{"maxAttemptsPerNode":3},"nodes":[
+        {"id":"draft","type":"agent","next":{"success":"gate"}},
+        {"id":"gate","type":"approval","input":"plan",
+            "next":{"approved":"end","rework":"draft","rejected":"end"}},
+        {"id":"end","type":"terminal"}]});
+    let run = json!({"id":"a","seq":3,"attempts":{"draft":3},"artifacts":{"plan":"Draft"},
+        "run":{"goal":"Goal a","status":"waiting_approval","node":"gate",
+            "template":template,"repository":{"root":root,"head":"base1","branch":"main"}}});
+    let world = serve_world(run, json!([]));
+    let workflow = workflow_tab(&workspace, &root, None, &mut cx);
+    let spent = "This step has used its 3 tries.";
+    let why = format!("{spent} Approving ends the run.");
+    assert_eq!(worded(&mut cx, "session-consequence"), [why]);
+    assert!(cx.debug_bounds("session-changes").is_none());
+    let (chat, told) = chat_of(&workspace, workflow, &mut cx);
+    assert!(told.contains(spent), "{told}");
+    assert!(!told.contains("\"note\""), "{told}");
+    // A note proposed all the same has no button, and says why.
+    let card = json!({"step":step_of(&told),"note":"Shorter"});
+    replies(&chat, &format!("```run-answer\n{card}\n```"), &mut cx);
+    assert!(cx.debug_bounds("proposal-send").is_none());
+    assert!(cx.debug_bounds("proposal-edit").is_none());
+    assert_eq!(worded(&mut cx, "proposal-why"), [spent]);
+    assert!(world.borrow().sent.is_empty());
+}

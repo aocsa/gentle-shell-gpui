@@ -17,6 +17,8 @@ pub struct Added {
     pub text: String,
     /// What it tells of, to know what the chat was already told.
     pub of: String,
+    /// The step it is of, whatever changes about it: taken off, it stays off.
+    pub step: String,
 }
 
 /// Draws the card of a proposal; the newest one of the chat can be used.
@@ -29,7 +31,16 @@ pub(super) struct Beside {
     told: Option<String>,
     /// Taken off the composer by the person: not offered again.
     declined: Option<String>,
-    draw: Option<DrawProposal>,
+    /// Who draws the cards, the newest last: each for as long as it lives.
+    draw: Vec<(AnyWeakEntity, DrawProposal)>,
+}
+
+impl Beside {
+    fn drawer(&self) -> Option<&DrawProposal> {
+        let mut drawers = self.draw.iter().rev();
+        let found = drawers.find(|(owner, _)| owner.is_upgradable());
+        found.map(|(_, draw)| draw)
+    }
 }
 
 impl SessionView {
@@ -37,8 +48,8 @@ impl SessionView {
     /// already or the person took it off.
     pub fn add_to_next(&mut self, added: Added, cx: &mut Context<Self>) {
         let beside = &mut self.beside;
-        let of = Some(&added.of);
-        let known = beside.told.as_ref() == of || beside.declined.as_ref() == of;
+        let known = beside.told.as_ref() == Some(&added.of)
+            || beside.declined.as_ref() == Some(&added.step);
         if known || beside.added.as_ref() == Some(&added) {
             return;
         }
@@ -46,17 +57,15 @@ impl SessionView {
         cx.notify();
     }
 
-    /// Whether the chat knows, or will be told with its next message, of `of`.
-    pub fn knows(&self, of: &str) -> bool {
-        let added = self.beside.added.as_ref().map(|added| &added.of);
-        [
-            added,
-            self.beside.told.as_ref(),
-            self.beside.declined.as_ref(),
-        ]
-        .into_iter()
-        .flatten()
-        .any(|known| known == of)
+    /// Whether the chat was told of `of`, or the person took `step` off: else
+    /// what goes with its next message is still to be kept current.
+    pub fn settled(&self, of: &str, step: &str) -> bool {
+        self.beside.told.as_deref() == Some(of) || self.beside.declined.as_deref() == Some(step)
+    }
+
+    /// Whether something goes with its next message.
+    pub fn holds_added(&self) -> bool {
+        self.beside.added.is_some()
     }
 
     /// Whether the chat was told anything since the app started.
@@ -69,7 +78,7 @@ impl SessionView {
     }
 
     pub(super) fn decline_added(&mut self, cx: &mut Context<Self>) {
-        self.beside.declined = self.beside.added.take().map(|added| added.of);
+        self.beside.declined = self.beside.added.take().map(|added| added.step);
         cx.notify();
     }
 
@@ -93,13 +102,29 @@ impl SessionView {
         }
     }
 
-    /// Who draws, and answers for, the proposals in this chat's replies.
-    pub fn draw_proposals(&mut self, draw: DrawProposal, cx: &mut Context<Self>) {
-        let first = self.beside.draw.replace(draw).is_none();
-        if first {
-            // Replies already on screen were drawn with theirs as text.
-            self.sync_markdown(0, cx);
+    /// `owner` draws, and answers for, the proposals in this chat's replies.
+    pub fn draw_proposals<T: 'static>(
+        &mut self,
+        owner: &Entity<T>,
+        draw: DrawProposal,
+        cx: &mut Context<Self>,
+    ) {
+        let owner_id = owner.entity_id();
+        let drawers = &mut self.beside.draw;
+        let known = drawers.iter().any(|(at, _)| at.entity_id() == owner_id);
+        drawers.retain(|(at, _)| at.entity_id() != owner_id && at.is_upgradable());
+        drawers.push((owner.downgrade().into(), draw));
+        if !known {
+            cx.observe_release(owner, |chat, _, cx| chat.drawers_changed(cx))
+                .detach();
         }
+        self.drawers_changed(cx);
+    }
+
+    /// A reply is cut of its proposal only where a card is drawn: what is on
+    /// screen may have changed.
+    fn drawers_changed(&mut self, cx: &mut Context<Self>) {
+        self.sync_markdown(0, cx);
         self.proposals_changed(cx);
     }
 
@@ -115,7 +140,7 @@ impl SessionView {
 
     /// A reply's text without its proposal, which has a card of its own.
     pub(super) fn reply_text<'a>(&self, text: &'a str) -> Cow<'a, str> {
-        match self.beside.draw.as_ref().and_then(|_| proposed(text)) {
+        match self.beside.drawer().and_then(|_| proposed(text)) {
             Some((rest, _)) => rest.into(),
             None => text.into(),
         }
@@ -123,7 +148,7 @@ impl SessionView {
 
     /// The card under reply `ix`, where it proposes something.
     pub(super) fn proposal_card(&self, ix: usize, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let draw = self.beside.draw.clone()?;
+        let draw = self.beside.drawer()?.clone();
         let Some(Item::Assistant { blocks, .. }) = self.transcript.items.get(ix) else {
             return None;
         };

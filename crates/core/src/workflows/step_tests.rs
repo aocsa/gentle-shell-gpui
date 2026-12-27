@@ -334,3 +334,89 @@ fn a_retried_step_is_followed_only_once_it_has_passed() {
         assert_eq!(after(change), AfterRetry::Forget);
     }
 }
+
+fn reviewing() -> Snapshot {
+    at(json!({"id":"review","type":"review-gate"}), |v| {
+        v["run"]["template"]["review"] = json!(true);
+        v["run"]["template"]["planning"] = json!(false);
+        v["localReview"] = json!({"branch":"f","baseRef":"refs/heads/main"});
+    })
+}
+
+fn row(id: u64, revision: u64, body: &str) -> Value {
+    json!({"id":id,"revision":revision,"state":"draft","title":"T","body":body})
+}
+
+#[test]
+fn a_review_step_is_named_by_the_revisions_of_its_comments() {
+    let step = reviewing().waiting_step().unwrap();
+    let about = |rows: Value| step.clone().about(&rows).id;
+    let first = about(json!([row(1, 1, "a"), row(2, 1, "b")]));
+    assert!(first.starts_with("review-"), "{first}");
+    assert_eq!(first, about(json!([row(2, 1, "b"), row(1, 1, "a")])));
+    assert_ne!(first, about(json!([row(1, 2, "a"), row(2, 1, "b")])));
+    assert_ne!(first, about(json!([row(1, 1, "a")])));
+    // Another step is not named by any comment.
+    let gate = plan(|_| {}).waiting_step().unwrap();
+    assert_eq!(gate.clone().about(&json!([row(1, 1, "a")])), gate);
+}
+
+#[test]
+fn what_is_left_of_the_changes_to_comments_is_told_from_the_comments() {
+    let edits = [
+        Edit::Change {
+            comment: 1,
+            title: None,
+            body: Some("new".into()),
+            severity: None,
+        },
+        Edit::Delete(2),
+        Edit::Add {
+            file: String::new(),
+            line: None,
+            title: "T".into(),
+            body: "added".into(),
+            severity: "minor".into(),
+        },
+    ];
+    let then = revisions(&json!([row(1, 1, "a"), row(2, 1, "b")]));
+    let left = |made: &[usize], rows: Value| {
+        let made = made.iter().copied().collect();
+        unmade(&edits, &made, &then, &rows)
+    };
+    let same = || json!([row(1, 1, "a"), row(2, 1, "b")]);
+    assert_eq!(left(&[], same()), Some(vec![0, 1, 2]));
+    assert_eq!(left(&[1], same()), Some(vec![0, 2]));
+    // One whose answer was lost shows in the comments.
+    let mut gone = row(2, 2, "b");
+    gone["state"] = json!("deleted");
+    let rows = json!([row(1, 2, "new"), gone, row(3, 1, "added")]);
+    assert_eq!(left(&[], rows), Some(vec![]));
+    // Anything else changed is someone else's.
+    assert_eq!(left(&[], json!([row(1, 2, "mine"), row(2, 1, "b")])), None);
+    let other = json!([row(1, 1, "a"), row(2, 1, "b"), row(3, 1, "other")]);
+    assert_eq!(left(&[], other), None);
+}
+
+#[test]
+fn changes_are_not_offered_back_to_a_step_out_of_tries() {
+    let gate = |tries: u64| {
+        let mut s = publishing(true, "a");
+        s.run.template.nodes.push(
+            serde_json::from_value(json!({"id":"prepare","type":"agent",
+                "next":{"success":"open-pr"}}))
+            .unwrap(),
+        );
+        s.attempts.insert("prepare".into(), tries);
+        s
+    };
+    assert!(gate(2).actions().contains(&"rework"));
+    let spent = gate(3);
+    assert_eq!(spent.spent_rework(), Some(3));
+    assert_eq!(
+        spent.actions(),
+        ["publish", "rejected", "runs.pause", "runs.cancel"]
+    );
+    assert!(!spent.takes_note() && !spent.requires_note());
+    assert_eq!(takes(&spent), Some(Takes::Nothing));
+}

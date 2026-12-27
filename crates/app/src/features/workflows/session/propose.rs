@@ -1,16 +1,18 @@
 //! What the run's chat proposes for the step that waits: a card in the chat,
 //! drawn here because the run knows its step and its fields. Only a press of
 //! the person acts, and by the same paths as the run's own buttons.
-use super::dock::gate;
+use super::super::view::message;
+use super::dock::{gate, spent_tries};
 use super::document::no_image;
 use super::*;
 use gentle_core::workflows::implementation::valid_feedback;
 use gentle_core::workflows::nesting::nests_too_deep;
 use gentle_core::workflows::options::asked;
 use gentle_core::workflows::review::comments;
-use gentle_core::workflows::step::{Edit, Proposal, Step, Takes};
+use gentle_core::workflows::step::{Edit, Proposal, Step, Takes, revisions, unmade};
 use gentle_core::workflows::{complete, field, list, valid_topics};
 use gpui_kit::component::text::TextView;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 /// The most of a question shown over its answer, in characters.
 const ASKED_CHARS: usize = 140;
@@ -29,11 +31,82 @@ struct Offer {
 /// A line of the card: what it is about, and what is proposed.
 type Row = (Option<String>, String);
 
+/// A card the person sent something of.
+struct Used {
+    card: Proposal,
+    /// The step it was sent at, without what its comments add to its name.
+    base: String,
+    /// All it sends was taken.
+    sent: bool,
+    /// The changes to comments it was asked to make, by their place, those
+    /// the service took, and the revisions they are good for.
+    asked: BTreeSet<usize>,
+    made: BTreeSet<usize>,
+    then: BTreeMap<u64, u64>,
+    /// Why its last change to a comment was not taken.
+    failed: Option<String>,
+}
+
+#[derive(Default)]
+pub(super) struct Cards {
+    used: Vec<Used>,
+    /// Which card the request on its way is of, and which change of it.
+    sending: Option<(usize, Option<usize>)>,
+    /// Changes to comments still to be made, one after another.
+    queue: VecDeque<usize>,
+    /// Counted up as a card changes, for the chat to draw it again.
+    pub(super) changed: u64,
+}
+
+impl Cards {
+    /// The pane shows another run: what was left to change is not made.
+    pub(super) fn leave(&mut self) {
+        self.queue.clear();
+    }
+}
+
 impl WorkflowsView {
-    fn proposed_step(&self, step: &str) -> Option<(&Snapshot, Step)> {
+    fn used(&self, found: &Proposal) -> Option<&Used> {
+        let used = self.session.as_ref()?.next.cards.used.iter();
+        used.into_iter().find(|used| used.card == *found)
+    }
+
+    /// The step `found` is for, while it waits: the one it names, or the one
+    /// its own changes to the comments left.
+    fn proposed_step(&self, found: &Proposal) -> Option<(&Snapshot, Step)> {
         let (s, _) = self.on_screen()?;
-        let now = s.waiting_step().filter(|now| now.id == step)?;
-        Some((s, now))
+        let now = self.waiting_step(s)?;
+        let left = || {
+            let used = self.used(found)?;
+            let same = s.waiting_step()?.id == used.base;
+            let rows = self.pr.comments_of(s)?;
+            (same && unmade(&found.comments, &used.made, &used.then, rows).is_some()).then_some(())
+        };
+        (now.id == found.step || left().is_some()).then_some((s, now))
+    }
+
+    /// The places of the changes of `found` that can still be made.
+    fn unmade_edits(&self, found: &Proposal) -> Vec<usize> {
+        let written = comments(&self.pr.rows, false);
+        let there = |id: u64| written.iter().any(|row| row["id"] == id);
+        let unmade = self
+            .used(found)
+            .and_then(|used| unmade(&found.comments, &used.made, &used.then, &self.pr.rows));
+        let places = unmade.unwrap_or_else(|| (0..found.comments.len()).collect());
+        places
+            .into_iter()
+            .filter(|at| found.comments[*at].comment().is_none_or(there))
+            .collect()
+    }
+
+    /// Whether the comments are what stands between a card and its step.
+    fn reading_comments(&self) -> bool {
+        self.on_screen().is_some_and(|(s, _)| {
+            let comments = s
+                .waiting_step()
+                .is_some_and(|step| matches!(step.takes, Takes::Comments { .. }));
+            comments && self.pr.comments_of(s).is_none()
+        })
     }
 
     fn proposal_idle(&self) -> bool {
@@ -48,11 +121,16 @@ impl WorkflowsView {
         newest: bool,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let sent = self
-            .session
-            .as_ref()
-            .is_some_and(|session| session.next.sent.contains(found));
-        let waiting = self.proposed_step(&found.step);
+        let used = self.used(found);
+        let waiting = self.proposed_step(found);
+        // What was asked and lost may be there all the same.
+        let sent = used.is_some_and(|used| {
+            used.sent
+                || used.failed.is_some() && waiting.is_some() && self.unmade_edits(found).is_empty()
+        });
+        let failed = used.and_then(|used| used.failed.as_ref());
+        let failed = failed.filter(|_| !sent);
+        let reading = waiting.is_none() && self.reading_comments();
         let (rows, offer) = match &waiting {
             Some((s, step)) => (
                 self.proposal_rows(s, found, cx),
@@ -66,7 +144,7 @@ impl WorkflowsView {
         };
         let state = if sent {
             Some("workflows.ask.sent")
-        } else if waiting.is_none() {
+        } else if waiting.is_none() && !reading {
             Some("workflows.ask.over")
         } else if !newest {
             Some("workflows.ask.replaced")
@@ -121,7 +199,11 @@ impl WorkflowsView {
                 "proposal-title",
                 text(cx, "workflows.ask.proposed"),
             ))
-            .children(rows);
+            .children(rows)
+            .children(
+                failed
+                    .map(|error| quiet("proposal-failed", error.clone()).text_color(ui::warning())),
+            );
         if let Some(state) = state {
             return card
                 .child(quiet("proposal-state", text(cx, state)))
@@ -293,20 +375,6 @@ impl WorkflowsView {
         rows
     }
 
-    /// The edits that name a comment the review still has.
-    fn proposal_edits<'a>(&self, found: &'a Proposal) -> Vec<(&'a Edit, Value)> {
-        let written = comments(&self.pr.rows, false);
-        let revision = |id: u64| {
-            let row = written.iter().find(|row| row["id"] == id)?;
-            Some(row["revision"].clone())
-        };
-        let edits = found.comments.iter().filter_map(|edit| match edit {
-            Edit::Delete(id) | Edit::Change { comment: id, .. } => Some((edit, revision(*id)?)),
-            Edit::Add { .. } => Some((edit, json!(0))),
-        });
-        edits.collect()
-    }
-
     fn proposal_offer(&self, s: &Snapshot, step: &Step, found: &Proposal, cx: &App) -> Offer {
         let say = |key: &'static str| text(cx, key);
         let count = |key: &'static str, n: usize| text(cx, key).replace("{n}", &n.to_string());
@@ -315,6 +383,16 @@ impl WorkflowsView {
             ..Default::default()
         };
         let noted = || valid_feedback(&found.note);
+        // A note would go back to a step that cannot run again.
+        if let Some(n) = s
+            .spent_rework()
+            .filter(|_| !found.note.is_empty() && !found.approve)
+        {
+            return Offer {
+                why: Some(spent_tries(n, cx)),
+                ..Default::default()
+            };
+        }
         match step.takes {
             Takes::Answers(n) => {
                 if found.answers.len() != n || found.answers.iter().all(String::is_empty) {
@@ -382,13 +460,15 @@ impl WorkflowsView {
                 send: None,
             },
             Takes::Comments { posts } => {
-                let n = self.proposal_edits(found).len();
+                let n = self.unmade_edits(found).len();
                 let summary = posts && !found.summary.is_empty();
                 if n == 0 && !summary {
                     return unfit();
                 }
+                // Never on revisions that are being read again.
+                let read = self.pr.comments_read(s);
                 Offer {
-                    send: (n > 0).then(|| (count("workflows.ask.apply", n), true)),
+                    send: (n > 0).then(|| (count("workflows.ask.apply", n), read)),
                     edit: summary.then_some("workflows.ask.useText"),
                     why: summary.then(|| say("workflows.ask.summaryStays")),
                 }
@@ -409,7 +489,7 @@ impl WorkflowsView {
         if !self.proposal_idle() {
             return;
         }
-        let Some((s, step)) = self.proposed_step(&found.step) else {
+        let Some((s, step)) = self.proposed_step(found) else {
             return cx.notify();
         };
         let offer = self.proposal_offer(s, &step, found, cx);
@@ -421,13 +501,13 @@ impl WorkflowsView {
             return;
         }
         let noting = (!found.note.is_empty() && self.note_opens(s)).then(|| gate(s));
-        self.write_proposal(&step, found, window, cx);
+        // Changes to comments have their own button; the summary, which the
+        // person may have written, is replaced only by its own.
+        if !(send && matches!(step.takes, Takes::Comments { .. })) {
+            self.write_proposal(&step, found, window, cx);
+        }
         if send {
-            if self.send_proposal(&step, found, window, cx)
-                && let Some(session) = &mut self.session
-            {
-                session.next.sent.push(found.clone());
-            }
+            self.send_card(&step, found, window, cx);
             return cx.notify();
         }
         // The person goes on in the run's own pane, once it is in front.
@@ -436,6 +516,114 @@ impl WorkflowsView {
         }
         cx.emit(Next::Here);
         cx.notify();
+    }
+
+    /// Send `found`, and keep which request on its way is of its card: it
+    /// says it was sent once that was taken.
+    fn send_card(
+        &mut self,
+        step: &Step,
+        found: &Proposal,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let unmade = self.unmade_edits(found);
+        let then = revisions(&self.pr.rows);
+        let base = self.on_screen().and_then(|(s, _)| s.waiting_step());
+        let base = base.map(|step| step.id).unwrap_or_default();
+        let comments = matches!(step.takes, Takes::Comments { .. });
+        let Some(session) = &mut self.session else {
+            return;
+        };
+        let cards = &mut session.next.cards;
+        let at = cards.used.iter().position(|used| used.card == *found);
+        let at = at.unwrap_or_else(|| {
+            cards.used.push(Used {
+                card: found.clone(),
+                base: base.clone(),
+                sent: false,
+                asked: BTreeSet::new(),
+                made: BTreeSet::new(),
+                then: BTreeMap::new(),
+                failed: None,
+            });
+            cards.used.len() - 1
+        });
+        let used = &mut cards.used[at];
+        used.failed = None;
+        cards.changed += 1;
+        let first = comments.then(|| {
+            // What is there already is made.
+            let every = 0..found.comments.len();
+            used.made = every.filter(|place| !unmade.contains(place)).collect();
+            used.asked = unmade.iter().copied().collect();
+            (used.base, used.then) = (base, then);
+            cards.queue = unmade.into_iter().collect();
+            cards.queue.front().copied()
+        });
+        cards.sending = Some((at, first.flatten()));
+        match first {
+            Some(first) => {
+                let request = first.and_then(|place| self.edit_request(at, place));
+                if request.is_some() {
+                    self.send(request, window, cx);
+                }
+            }
+            None => self.send_proposal(step, found, window, cx),
+        }
+        if !self.sending
+            && let Some(session) = &mut self.session
+        {
+            session.next.cards.sending = None;
+        }
+    }
+
+    /// Whether the request about to leave is a change a card makes.
+    pub(in crate::features::workflows) fn card_changes_comments(&self) -> bool {
+        let sending = self.session.as_ref().and_then(|s| s.next.cards.sending);
+        sending.is_some_and(|(_, place)| place.is_some())
+    }
+
+    /// The answer to the request on its way, where it is a card's, with the
+    /// comments read after a change to them. Gives the next change to make.
+    pub(in crate::features::workflows) fn card_answered(
+        &mut self,
+        answer: &Result<Snapshot, Error>,
+        comments: Option<Value>,
+        cx: &App,
+    ) -> Option<Request> {
+        let cards = &mut self.session.as_mut()?.next.cards;
+        let (at, place) = cards.sending.take()?;
+        cards.changed += 1;
+        let used = cards.used.get_mut(at)?;
+        let Some(place) = place else {
+            used.sent = answer.is_ok();
+            return None;
+        };
+        if let Err(error) = answer {
+            used.failed = Some(message(error, cx));
+            cards.queue.clear();
+            // It may have been made all the same.
+            self.pr.read_again();
+            return None;
+        }
+        used.made.insert(place);
+        if let Some(comments) = comments {
+            used.then = revisions(&comments);
+        }
+        used.sent = used.asked.is_subset(&used.made);
+        cards.queue.pop_front();
+        let next = *cards.queue.front()?;
+        cards.sending = Some((at, Some(next)));
+        self.edit_request(at, next)
+    }
+
+    /// The next change could not leave: no answer is waited for.
+    pub(in crate::features::workflows) fn card_stopped(&mut self) {
+        if let Some(session) = &mut self.session {
+            session.next.cards.sending = None;
+            session.next.cards.queue.clear();
+        }
     }
 
     /// This pane came to the front for a proposal to be edited: its field
@@ -522,14 +710,14 @@ impl WorkflowsView {
         }
     }
 
-    /// Whether it was sent, by the request its own button makes.
+    /// Send it by the request its own button makes.
     fn send_proposal(
         &mut self,
         step: &Step,
         found: &Proposal,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> bool {
+    ) {
         let sends_back = self.on_screen().is_some_and(|(s, _)| s.takes_note());
         let action = match step.takes {
             // A text to publish, or one a reviewer read, goes back like any other.
@@ -552,26 +740,13 @@ impl WorkflowsView {
                     shown
                 })
             });
-            let Some(shown) = shown.flatten().filter(|shown| shown.ready()) else {
-                return false;
-            };
-            self.act(&shown, window, cx);
-            return true;
-        }
-        if let Takes::Comments { .. } = step.takes {
-            let mut requests = self.edit_requests(found);
-            let first = requests.pop_front();
-            if let Some(session) = &mut self.session {
-                session.next.queue = requests;
+            if let Some(shown) = shown.flatten().filter(|shown| shown.ready()) {
+                self.act(&shown, window, cx);
             }
-            let any = first.is_some();
-            if any {
-                self.send(first, window, cx);
-            }
-            return any;
+            return;
         }
         let Some((s, _)) = self.on_screen() else {
-            return false;
+            return;
         };
         let request = if s.offer().is_some() {
             self.decision("implementation.send_back", cx)
@@ -588,71 +763,59 @@ impl WorkflowsView {
         } else {
             self.optimization_decision("optimization.retry", cx)
         };
-        let any = request.is_some();
-        if any {
+        if request.is_some() {
             self.send(request, window, cx);
         }
-        any
     }
 
-    /// The requests that change the review's comments, one for each.
-    fn edit_requests(&self, found: &Proposal) -> std::collections::VecDeque<Request> {
-        let Some((s, _)) = self.on_screen() else {
-            return Default::default();
+    /// The request of one change of a card to the review's comments.
+    fn edit_request(&self, card: usize, place: usize) -> Option<Request> {
+        let (s, _) = self.on_screen()?;
+        let used = self.session.as_ref()?.next.cards.used.get(card)?;
+        let edit = used.card.comments.get(place)?;
+        let revision = edit
+            .comment()
+            .map_or(Some(0), |id| used.then.get(&id).copied())?;
+        let mut params = json!({"id":s.id,"revision":revision});
+        let method = match edit {
+            Edit::Delete(id) => {
+                params["comment"] = json!(id);
+                "comments.delete"
+            }
+            Edit::Change {
+                comment,
+                title,
+                body,
+                severity,
+            } => {
+                params["comment"] = json!(comment);
+                for (name, said) in [("title", title), ("body", body), ("severity", severity)] {
+                    if let Some(said) = said {
+                        params[name] = json!(said);
+                    }
+                }
+                "comments.edit"
+            }
+            Edit::Add {
+                file,
+                line,
+                title,
+                body,
+                severity,
+            } => {
+                params["comment"] = Value::Null;
+                params["title"] = json!(title);
+                params["body"] = json!(body);
+                params["severity"] = json!(severity);
+                params["file"] = json!((!file.is_empty()).then_some(file));
+                let line = line.filter(|_| !file.is_empty());
+                params["line"] = json!(line);
+                if line.is_some() {
+                    params["side"] = json!("RIGHT");
+                }
+                "comments.add"
+            }
         };
-        let edits = self.proposal_edits(found).into_iter();
-        let requests = edits.map(|(edit, revision)| {
-            let mut params = json!({"id":s.id,"revision":revision});
-            let method = match edit {
-                Edit::Delete(id) => {
-                    params["comment"] = json!(id);
-                    "comments.delete"
-                }
-                Edit::Change {
-                    comment,
-                    title,
-                    body,
-                    severity,
-                } => {
-                    params["comment"] = json!(comment);
-                    for (name, said) in [("title", title), ("body", body), ("severity", severity)] {
-                        if let Some(said) = said {
-                            params[name] = json!(said);
-                        }
-                    }
-                    "comments.edit"
-                }
-                Edit::Add {
-                    file,
-                    line,
-                    title,
-                    body,
-                    severity,
-                } => {
-                    params["comment"] = Value::Null;
-                    params["title"] = json!(title);
-                    params["body"] = json!(body);
-                    params["severity"] = json!(severity);
-                    params["file"] = json!((!file.is_empty()).then_some(file));
-                    let line = line.filter(|_| !file.is_empty());
-                    params["line"] = json!(line);
-                    if line.is_some() {
-                        params["side"] = json!("RIGHT");
-                    }
-                    "comments.add"
-                }
-            };
-            Request::new(method, params)
-        });
-        requests.collect()
-    }
-
-    /// The next change to the review's comments, once the one before was made.
-    pub(in crate::features::workflows) fn next_edit(&mut self, made: bool) -> Option<Request> {
-        let queue = &mut self.session.as_mut()?.next.queue;
-        if !made {
-            queue.clear();
-        }
-        queue.pop_front()
+        Some(Request::new(method, params))
     }
 }

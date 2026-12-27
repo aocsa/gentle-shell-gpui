@@ -2,6 +2,7 @@
 //! the run. This asks for it and gives it what the person typed; the run is
 //! never told of it.
 use super::super::view::fill;
+use super::propose::Cards;
 use super::*;
 use crate::features::session::{Added, SessionView};
 use gentle_core::workflows::next::{as_words, run_context};
@@ -10,7 +11,7 @@ use gentle_core::workflows::step::{Proposal, Step, Takes};
 use gentle_core::workflows::{field, list, literal, review::comments};
 use gpui_kit::component::input::{InputState, Textarea, TextareaState};
 use gpui_kit::component::{h_flex, v_flex};
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::rc::Rc;
 
 /// The most of a side answer a draft carries, in characters.
@@ -38,7 +39,9 @@ struct Drawn {
     idle: bool,
     /// The change offered was read.
     read: bool,
-    sent: usize,
+    /// The review's comments are those of the run as it is.
+    loaded: bool,
+    cards: u64,
 }
 
 #[derive(Default)]
@@ -47,6 +50,8 @@ pub(super) struct Handoff {
     input: Option<Entity<TextareaState>>,
     /// The run its draft was brought back for.
     restored: Option<String>,
+    /// The run was finished when last drawn.
+    was_finished: bool,
     /// Words the chat does not have yet.
     waiting: Option<String>,
     /// A chat was asked of another machine and has not opened.
@@ -61,13 +66,26 @@ pub(super) struct Handoff {
     drawn: Option<(EntityId, Drawn)>,
     /// The workspace was asked for a chat from before the app started.
     looked: Option<String>,
-    /// The proposals the person sent from their cards.
-    pub(super) sent: Vec<Proposal>,
+    /// What the person sent from the cards of proposals.
+    pub(super) cards: Cards,
     /// What a proposal goes on in, once this pane is in front, and the note
     /// of its gate to open.
     pub(super) goes_on: Option<(Takes, Option<String>)>,
-    /// Changes to the review's comments still to be made, one after another.
-    pub(super) queue: VecDeque<Request>,
+}
+
+impl Handoff {
+    /// The pane shows another run: nothing typed or awaited for the one
+    /// before goes with it. Its drafts are kept under its own name.
+    pub(super) fn leave(&mut self) {
+        let mut cards = std::mem::take(&mut self.cards);
+        cards.leave();
+        let prefill = self.prefill.take();
+        *self = Handoff {
+            cards,
+            prefill,
+            ..Default::default()
+        };
+    }
 }
 
 /// The run's chat, to open or go to.
@@ -122,10 +140,20 @@ pub(super) fn finished(s: &Snapshot) -> bool {
     s.ended() && !s.builds_change()
 }
 
-/// A ref that can be named inside an instruction: nothing that could read as
-/// more words.
+/// A ref that can be named inside an instruction: letters, digits and the
+/// signs refs have, so nothing reads as more words, a command or an option.
 fn plain(name: &str) -> bool {
-    !name.is_empty() && !name.contains(|c: char| c.is_whitespace() || c.is_control())
+    !name.is_empty()
+        && !name.starts_with(['-', '#'])
+        && name
+            .chars()
+            .all(|c| c.is_alphanumeric() || "._/-+@=,#".contains(c))
+}
+
+/// The step that waits, whatever changes about it; else the run.
+fn step_of(s: &Snapshot) -> String {
+    let step = s.waiting_step();
+    step.map_or_else(|| told_of(s, None), |step| step.id)
 }
 
 /// What a chat was told of: a step that waits, the end, or the run at work.
@@ -143,6 +171,9 @@ impl WorkflowsView {
         self.fill_form(window, cx);
         self.keep_chat(cx);
         let Some((s, _)) = self.on_screen().filter(|(s, _)| finished(s)) else {
+            if let Some(session) = &mut self.session {
+                session.next.was_finished = false;
+            }
             return;
         };
         let run = s.id.clone();
@@ -178,15 +209,25 @@ impl WorkflowsView {
         let Some(session) = &mut self.session else {
             return;
         };
-        if session.next.restored.as_ref() == Some(&run) {
+        let ended = !std::mem::replace(&mut session.next.was_finished, true);
+        let Some(input) = session.next.input.clone() else {
             return;
+        };
+        if session.next.restored.as_ref() != Some(&run) {
+            session.next.restored = Some(run);
+            if input.read(cx).value().is_empty()
+                && let Some(written) = drafts::get(&key, cx)
+            {
+                input.update(cx, |s, cx| s.set_value(written, window, cx));
+            }
         }
-        session.next.restored = Some(run);
-        if let Some(input) = session.next.input.clone()
-            && input.read(cx).value().is_empty()
-            && let Some(written) = drafts::get(&key, cx)
-        {
-            input.update(cx, |s, cx| s.set_value(written, window, cx));
+        // What was being written to the run at work goes on here, unless this
+        // has words of its own.
+        let aside = self.aside_words(cx);
+        if ended && !aside.is_empty() && input.read(cx).value().is_empty() {
+            drafts::set(key, &aside, cx);
+            input.update(cx, |s, cx| s.set_value(aside.clone(), window, cx));
+            self.clear_aside(&aside, window, cx);
         }
     }
 
@@ -295,11 +336,19 @@ impl WorkflowsView {
         let Some((s, events)) = self.on_screen() else {
             return;
         };
-        let step = s.waiting_step();
-        let of = told_of(s, step.as_ref());
-        let news = step.is_some() || s.ended() || !chat.read(cx).told_something();
-        let added = (news && !chat.read(cx).knows(&of)).then(|| self.added(s, events, cx));
+        let step = self.waiting_step(s);
+        // A step still being read is told once it was.
+        let reading = s.waiting_step().is_some()
+            && !step.as_ref().is_some_and(|step| self.step_read(s, step));
+        let added = {
+            let chat = chat.read(cx);
+            let news = step.is_some() || s.ended() || !chat.told_something() || chat.holds_added();
+            let of = told_of(s, step.as_ref());
+            let settled = chat.settled(&of, &step_of(s));
+            (!reading && news && !settled).then(|| self.added(s, events, cx))
+        };
         let idle = !self.sending && self.failure.is_none() && self.poll_error.is_none();
+        let loaded = self.pr.comments_read(s);
         let step = step.map(|step| step.id);
         let Some(session) = &mut self.session else {
             return;
@@ -308,7 +357,8 @@ impl WorkflowsView {
             step,
             idle,
             read: self.pending.is_some(),
-            sent: session.next.sent.len(),
+            loaded,
+            cards: session.next.cards.changed,
         };
         let drawn = session.next.drawn.take();
         let same_chat = drawn
@@ -316,16 +366,17 @@ impl WorkflowsView {
             .is_some_and(|(id, _)| *id == chat.entity_id());
         let changed = drawn.as_ref().is_none_or(|(_, was)| *was != state);
         session.next.drawn = Some((chat.entity_id(), state));
-        let view = cx.weak_entity();
+        let owner = cx.entity();
         // Not while this pane is drawn: the chat may be drawing its own cards.
         cx.defer(move |cx| {
             chat.update(cx, |chat, cx| {
                 if !same_chat {
+                    let view = owner.downgrade();
                     let draw = Rc::new(move |found: &Proposal, newest: bool, cx: &mut App| {
                         view.update(cx, |view, cx| view.proposal_card(found, newest, cx))
                             .ok()
                     });
-                    chat.draw_proposals(draw, cx);
+                    chat.draw_proposals(&owner, draw, cx);
                 } else if changed {
                     chat.proposals_changed(cx);
                 }
@@ -338,7 +389,7 @@ impl WorkflowsView {
 
     /// What the chat is told of the run as it is now.
     fn added(&self, s: &Snapshot, events: &[Event], cx: &App) -> Added {
-        let step = s.waiting_step();
+        let step = self.waiting_step(s).filter(|step| self.step_read(s, step));
         let guide = step.as_ref().map(Step::guide);
         let shown = step.as_ref().map(|_| self.step_shown(s, events, cx));
         let label = match &step {
@@ -352,6 +403,34 @@ impl WorkflowsView {
                 guide.as_deref().zip(shown.as_deref()),
             ),
             of: told_of(s, step.as_ref()),
+            step: match &step {
+                Some(_) => step_of(s),
+                None => told_of(s, None),
+            },
+        }
+    }
+
+    /// The step that waits, a review's named by its comments too; `None`
+    /// while those have not been read at all.
+    pub(super) fn waiting_step(&self, s: &Snapshot) -> Option<Step> {
+        let step = s.waiting_step()?;
+        match step.takes {
+            Takes::Comments { .. } => Some(step.about(self.pr.comments_of(s)?)),
+            _ => Some(step),
+        }
+    }
+
+    /// Whether what the chat is told of `step` has been read.
+    fn step_read(&self, s: &Snapshot, step: &Step) -> bool {
+        match step.takes {
+            Takes::Comments { .. } => self.pr.comments_read(s),
+            Takes::Reviewers => !self.pr.catalog.is_null() || self.pr.error.is_some(),
+            _ if s.offer().is_some() => {
+                let commit = field(&s.implementation["offer"], "commit");
+                let diff = &self.implementation.diff;
+                diff.key.0 == s.id && diff.key.1 == commit && diff.text.is_some()
+            }
+            _ => true,
         }
     }
 
@@ -391,7 +470,10 @@ impl WorkflowsView {
     }
 
     fn chat_facts(&self, s: &Snapshot, cx: &App) -> Vec<String> {
-        let rows = (self.pr.key.0 == s.id).then(|| comments(&self.pr.rows, false));
+        let rows = self
+            .pr
+            .comments_read(s)
+            .then(|| comments(&self.pr.rows, false));
         let findings = rows.into_iter().flatten().map(|comment| {
             let place = &comment["placement"];
             format!(
@@ -579,9 +661,11 @@ impl WorkflowsView {
             }))
         };
         let mut steps = vec![];
-        let delivered = s
-            .delivered_branch()
-            .filter(|d| plain(&d.branch) && plain(&d.commit));
+        let delivered = s.delivered_branch().filter(|d| {
+            [&d.branch, &d.commit, &d.base_commit]
+                .iter()
+                .all(|n| plain(n))
+        });
         if let Some(d) = delivered {
             let base = match plain(&d.base_branch) {
                 true => d.base_branch,
@@ -688,7 +772,10 @@ impl WorkflowsView {
         if quiet || self.chat_refusal(s, cx).is_some() {
             return None;
         }
-        let asks: &[(&str, &str)] = match s.waiting_step()?.takes {
+        let step = self
+            .waiting_step(s)
+            .filter(|step| self.step_read(s, step))?;
+        let asks: &[(&str, &str)] = match step.takes {
             Takes::Answers(_) => &[
                 ("workflows.suggest.answers", "workflows.suggest.answersSays"),
                 ("workflows.suggest.choices", "workflows.suggest.choicesSays"),

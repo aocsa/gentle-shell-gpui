@@ -518,6 +518,8 @@ impl Request {
 struct Retried {
     run: String,
     node: String,
+    /// The steps the run had taken by then.
+    transitions: u64,
     window: AnyWindowHandle,
 }
 
@@ -1025,8 +1027,10 @@ impl WorkflowsView {
     }
 
     fn missed_poll(&mut self, error: Error) {
-        // What is found on the way back was not seen to happen.
+        // What is found on the way back was not seen to happen, and nothing
+        // goes on by itself into it.
         self.moment = None;
+        self.retried = None;
         // Keep the layout and local drafts, but lose both levels of consent.
         // Only an identical fresh ticket may resume the reveal.
         self.queue_preview(self.pending.clone().or_else(|| self.review.clone()));
@@ -1251,15 +1255,12 @@ impl WorkflowsView {
     /// step: its questions, its topics, an approval or a change asked for.
     /// Once, for the run just made or still shown, and only where its new
     /// state offers it. A run another run drives, or one that builds, offers
-    /// none. After a change to a review's comments, the next one proposed.
+    /// none.
     fn continuation(
         &mut self,
         sent: &Request,
         answer: &Result<Snapshot, Error>,
     ) -> Option<Request> {
-        if sent.method.starts_with("comments.") {
-            return self.next_edit(answer.is_ok());
-        }
         let run = answer.as_ref().ok()?;
         let shown = || {
             self.selected.as_deref() == Some(run.id.as_str())
@@ -1290,12 +1291,12 @@ impl WorkflowsView {
         &self,
         sent: &Request,
         answer: &Result<Snapshot, Error>,
-    ) -> Option<(String, String)> {
+    ) -> Option<(String, String, u64)> {
         let run = answer.as_ref().ok()?;
         let shown = self.selected.as_deref() == Some(run.id.as_str())
             && sent.params["id"] == run.id.as_str();
         let followed = sent.method == "runs.retry" && shown;
-        followed.then(|| (run.id.clone(), run.run.node.clone()))
+        followed.then(|| (run.id.clone(), run.run.node.clone(), run.run.transitions))
     }
 
     /// The `runs.continue` a retried step is owed, once a read shows it passed:
@@ -1307,7 +1308,9 @@ impl WorkflowsView {
         }
         let (s, _) = self.page.as_ref()?.detail.as_ref()?;
         let shown = self.selected.as_ref() == Some(&retried.run) && s.id == retried.run;
-        let next = match shown {
+        // Passing the step is one more: any further and it was taken on.
+        let near = s.run.transitions <= retried.transitions + 1;
+        let next = match shown && near {
             true => s.after_retry(&retried.node),
             false => AfterRetry::Forget,
         };
@@ -1331,12 +1334,19 @@ impl WorkflowsView {
             return;
         };
         cx.notify();
+        // A card's next change goes on the revisions this one leaves.
+        let comments = self
+            .card_changes_comments()
+            .then(|| json!({"id":request.params["id"],"all":true}));
         cx.spawn_in(window, async move |this, cx| {
-            let (request, result) = cx
+            let (request, result, comments) = cx
                 .background_executor()
                 .spawn(async move {
                     let result = call_on::<Value>(&target, &request.method, request.params.clone());
-                    (request, result)
+                    let comments = comments
+                        .filter(|_| result.is_ok())
+                        .and_then(|all| call_on::<Value>(&target, "comments.list", all).ok());
+                    (request, result, comments)
                 })
                 .await;
             _ = this.update_in(cx, |view, window, cx| {
@@ -1351,17 +1361,23 @@ impl WorkflowsView {
                             false => Error::Invalid,
                         })
                     });
-                    let next = view.continuation(&request, &snapshot).filter(|_| pressed);
+                    let edit = view.card_answered(&snapshot, comments, cx);
+                    let next = view.continuation(&request, &snapshot).or(edit);
+                    let next = next.filter(|_| pressed);
                     let tried = view.tried_again(&request, &snapshot).filter(|_| pressed);
                     view.finish(request, snapshot, window, cx);
-                    view.retried = tried.map(|(run, node)| Retried {
+                    view.retried = tried.map(|(run, node, transitions)| Retried {
                         run,
                         node,
+                        transitions,
                         window: window.window_handle(),
                     });
                     // Sending starts again at once: nothing can be pressed between.
                     if next.is_some() {
                         view.send(next, window, cx);
+                        if !view.sending {
+                            view.card_stopped();
+                        }
                     }
                 }
                 view.refresh(cx);

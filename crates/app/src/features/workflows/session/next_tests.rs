@@ -377,3 +377,187 @@ fn a_build_form_opens_with_the_plan_and_goal_and_starts_nothing(cx: &mut TestApp
     shown(cx, &["impl-form"]);
     assert_eq!(sent(&service), []);
 }
+
+/// Runs "a" and "b", which the test moves on, and a session on "a".
+fn two(
+    cx: &mut TestAppContext,
+    a: Value,
+) -> (
+    Rc<RefCell<[Value; 2]>>,
+    Entity<WorkflowsView>,
+    Heard,
+    &mut VisualTestContext,
+) {
+    engine::reset(true);
+    let b = edit(a.clone(), |run| run["id"] = json!("b"));
+    let runs = Rc::new(RefCell::new([a, b]));
+    let shared = runs.clone();
+    fake::set(move |method, params| {
+        let runs = shared.borrow();
+        let row = |run: &Value| json!({"id":run["id"],"goal":run["run"]["goal"],"status":run["run"]["status"]});
+        Ok(match method {
+            "templates.catalog" => json!([]),
+            "templates.get" => runs[0]["run"]["template"].clone(),
+            "runs.list" => json!(runs.iter().map(row).collect::<Vec<_>>()),
+            "runs.get" => {
+                let run = runs.iter().find(|run| run["id"] == params["id"]);
+                run.cloned().ok_or(Error::Invalid)?
+            }
+            "runs.events" => json!([]),
+            _ => return Err(Error::Invalid),
+        })
+    });
+    let (view, cx) = open(cx);
+    let heard = Heard::default();
+    let seen = heard.clone();
+    cx.update(|_, cx| {
+        cx.subscribe(&view, move |_, next: &Next, _| {
+            seen.borrow_mut().push(next.clone())
+        })
+        .detach();
+    });
+    (runs, view, heard, cx)
+}
+
+/// The pane goes to another run, as by a link between runs.
+fn goes_to(view: &Entity<WorkflowsView>, run: &str, cx: &mut VisualTestContext) {
+    cx.update(|_, cx| view.update(cx, |v, cx| v.open_run(run.into(), cx)));
+    settle(cx);
+}
+
+fn type_in(id: &'static str, words: &str, cx: &mut VisualTestContext) {
+    click(cx, id);
+    cx.simulate_input(words);
+    settle(cx);
+}
+
+#[gpui_kit::test]
+fn what_is_typed_under_one_run_stays_with_that_run(cx: &mut TestAppContext) {
+    let (_, view, heard, cx) = two(cx, delivered());
+    // Enter leaves a newline behind.
+    let next = |cx: &mut VisualTestContext| {
+        let draft = view.read_with(cx, |v, cx| v.next_draft(cx));
+        draft.trim().to_owned()
+    };
+    goes_to(&view, "b", cx);
+    type_in("next-input", "for b", cx);
+    goes_to(&view, "a", cx);
+    assert_eq!(next(cx), "");
+    type_in("next-input", "for a", cx);
+    // Sent, and waiting for its chat.
+    keys(cx, "enter");
+    shown(cx, &["next-waiting"]);
+    cx.update(|_, cx| view.update(cx, |v, cx| v.chat_failed("No chat for a".into(), cx)));
+    settle(cx);
+    shown(cx, &["next-failed"]);
+    chats(&heard);
+
+    goes_to(&view, "b", cx);
+    assert_eq!(next(cx), "for b");
+    hidden(cx, &["next-waiting", "next-failed"]);
+    click(cx, "next-send");
+    let asked = chats(&heard).remove(0);
+    assert_eq!(asked.run.1, "b");
+    assert_eq!(asked.say.as_deref(), Some("for b"));
+    goes_to(&view, "a", cx);
+    assert_eq!(next(cx), "for a");
+    hidden(cx, &["next-waiting", "next-failed"]);
+}
+
+#[gpui_kit::test]
+fn words_written_to_a_working_run_stay_when_it_finishes(cx: &mut TestAppContext) {
+    let working = edit(delivered(), |run| run["run"]["status"] = json!("running"));
+    let (runs, view, heard, cx) = two(cx, working.clone());
+    let next = |cx: &mut VisualTestContext| view.read_with(cx, |v, cx| v.next_draft(cx));
+    let aside = |cx: &mut VisualTestContext| view.read_with(cx, |v, cx| v.aside_draft(cx));
+    let finish = |at: usize, cx: &mut VisualTestContext| {
+        let mut done = delivered();
+        done["id"] = runs.borrow()[at]["id"].clone();
+        done["seq"] = json!(runs.borrow()[at]["seq"].as_u64().unwrap() + 1);
+        runs.borrow_mut()[at] = done;
+        settle(cx);
+    };
+    type_in("side-field", "why so long", cx);
+    // Elsewhere and back.
+    goes_to(&view, "b", cx);
+    assert_eq!(aside(cx), "");
+    goes_to(&view, "a", cx);
+    assert_eq!(aside(cx), "why so long");
+    finish(0, cx);
+    assert_eq!(next(cx), "why so long");
+    click(cx, "next-send");
+    assert_eq!(chats(&heard)[0].say.as_deref(), Some("why so long"));
+    goes_to(&view, "b", cx);
+    goes_to(&view, "a", cx);
+    assert_eq!(next(cx), "why so long");
+
+    // A finished input with words of its own keeps them; the line's are kept.
+    goes_to(&view, "b", cx);
+    finish(1, cx);
+    type_in("next-input", "mine", cx);
+    let again = |cx: &mut VisualTestContext| {
+        let mut run = working.clone();
+        run["id"] = json!("b");
+        run["seq"] = json!(runs.borrow()[1]["seq"].as_u64().unwrap() + 1);
+        runs.borrow_mut()[1] = run;
+        settle(cx);
+    };
+    again(cx);
+    type_in("side-field", "and this", cx);
+    finish(1, cx);
+    assert_eq!(next(cx), "mine");
+    goes_to(&view, "a", cx);
+    goes_to(&view, "b", cx);
+    assert_eq!(next(cx), "mine");
+    again(cx);
+    assert_eq!(aside(cx), "and this");
+}
+
+#[gpui_kit::test]
+fn a_name_that_could_read_as_a_command_reaches_no_message(cx: &mut TestAppContext) {
+    let odd = [
+        "gw/a;reboot",
+        "gw/a$(id)",
+        "gw/a`id`",
+        "gw/a|sh",
+        "gw/a&",
+        "gw/a'",
+        "--force",
+        "#later",
+    ];
+    let branch = |name: &str| {
+        let mut run = delivered();
+        run["implementation"]["branch"] = json!(name);
+        run
+    };
+    let (service, _view, heard, cx) = on(cx, branch(odd[0]));
+    let mut seq = 7;
+    let mut shows = |mut run: Value, cx: &mut VisualTestContext| {
+        seq += 1;
+        run["seq"] = json!(seq);
+        service.borrow_mut().run = run;
+        settle(cx);
+    };
+    for name in odd {
+        shows(branch(name), cx);
+        shown(cx, &["next-input"]);
+        hidden(cx, &["next-pr", "next-merge", "next-review"]);
+    }
+    // The base is named by its commit instead.
+    let mut run = delivered();
+    run["run"]["repository"]["branch"] = json!("main;reboot");
+    shows(run, cx);
+    for button in ["next-pr", "next-merge"] {
+        click(cx, button);
+        let words = chats(&heard).remove(0).say.unwrap();
+        assert!(
+            words.contains("base1") && !words.contains("reboot"),
+            "{words}"
+        );
+    }
+    // Every sign a branch name usually has still goes through.
+    shows(branch("fix/a_b.c-d+e@f=g,h#1-año"), cx);
+    click(cx, "next-merge");
+    let words = chats(&heard).remove(0).say.unwrap();
+    assert!(words.contains("fix/a_b.c-d+e@f=g,h#1-año"), "{words}");
+}

@@ -43,6 +43,8 @@ pub(super) struct Review {
     pub preview: Value,
     fields: BTreeMap<String, Entity<TextareaState>>,
     pub rows: Value,
+    /// The run and sequence `rows` were read at; `None` while they are read.
+    read: Option<(String, u64)>,
     coverage: Value,
     filter: usize,
     page: usize,
@@ -151,6 +153,22 @@ fn names(v: &Value) -> String {
 }
 
 impl Review {
+    /// The comments of `s` as last read, which may be of an earlier sequence.
+    pub fn comments_of(&self, s: &Snapshot) -> Option<&Value> {
+        (self.key.0 == s.id && self.rows.is_array()).then_some(&self.rows)
+    }
+
+    /// Whether the comments on hand are those of `s` as it is now.
+    pub fn comments_read(&self, s: &Snapshot) -> bool {
+        let read = self.read.as_ref();
+        read.is_some_and(|(id, seq)| *id == s.id && *seq == s.seq)
+    }
+
+    /// Read the comments again at the next draw.
+    pub fn read_again(&mut self) {
+        self.reload = true;
+    }
+
     pub fn invalidate(&mut self) {
         self.payload = Value::Null;
         self.confirmed = None;
@@ -204,6 +222,7 @@ impl Review {
             self.export = None;
             self.reload = false;
             self.key = (s.id.clone(), s.seq);
+            self.read = None;
             self.invalidate();
             self.preview = Value::Null;
             if s.gate("choose") && self.catalog.is_null() {
@@ -283,6 +302,7 @@ impl Review {
                     },
                     |v, mut data, _| {
                         v.pr.rows = data[0].take();
+                        v.pr.read = Some(v.pr.key.clone());
                         v.pr.coverage = data[1].take();
                     },
                 );

@@ -7,6 +7,7 @@ use super::about::copy_button;
 use super::dock::gate;
 use super::*;
 use crate::features::side_question::{self, Error as AskError};
+use crate::features::workflows::drafts;
 use crate::shared::{button::ActionButton, copy, language::text, ui};
 use gentle_core::workflows::{field, list, literal, review::comments, sidebar::Mark};
 use gpui_kit::assets::IconName;
@@ -91,6 +92,15 @@ impl WorkflowsView {
         if session.side.field.is_none() {
             let placeholder = text(cx, "workflows.ask.placeholder");
             let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
+            // What was written for this run and not sent comes back.
+            let run = self.selected.clone();
+            let written = run.and_then(|run| {
+                let machine = self.host.machine_id().unwrap_or_default();
+                drafts::get(&[machine.to_owned(), run, "ask".into()], cx)
+            });
+            if let Some(written) = written {
+                input.update(cx, |s, cx| s.set_value(written, window, cx));
+            }
             cx.subscribe_in(
                 &input,
                 window,
@@ -101,7 +111,10 @@ impl WorkflowsView {
                         true => view.ask_line(cx),
                         false => view.ask_aside(window, cx),
                     },
-                    InputEvent::Change => cx.notify(),
+                    InputEvent::Change => {
+                        view.keep_aside(cx);
+                        cx.notify();
+                    }
                     _ => {}
                 },
             )
@@ -145,6 +158,17 @@ impl WorkflowsView {
             && input.read(cx).value().trim() == words
         {
             input.update(cx, |state, cx| state.set_value("", window, cx));
+            self.keep_aside(cx);
+        }
+    }
+
+    /// Keep what is written on the side line with its run.
+    fn keep_aside(&self, cx: &mut Context<Self>) {
+        let side = self.session.as_ref().map(|session| &session.side);
+        let input = side.and_then(|side| side.field.as_ref());
+        if let (Some(input), Some(run)) = (input, &self.selected) {
+            let written = input.read(cx).value();
+            drafts::set(self.at(run, "ask".into()), &written, cx);
         }
     }
 
@@ -213,13 +237,7 @@ impl WorkflowsView {
         let Some(asking) = side.asking.take() else {
             return;
         };
-        // The answered question leaves the field; anything else typed stays.
-        if answer.is_ok()
-            && let Some(input) = &side.field
-            && input.read(cx).value().trim() == asking.question
-        {
-            input.update(cx, |state, cx| state.set_value("", window, cx));
-        }
+        let answered = answer.is_ok().then(|| asking.question.clone());
         side.kept.push(Exchange {
             n,
             question: asking.question.clone(),
@@ -228,6 +246,10 @@ impl WorkflowsView {
         });
         if side.kept.len() > KEPT {
             side.kept.remove(0);
+        }
+        // The answered question leaves the field; anything else typed stays.
+        if let Some(question) = answered {
+            self.clear_aside(&question, window, cx);
         }
         self.show_exchange(Some(usize::MAX), cx);
     }
@@ -266,7 +288,9 @@ impl WorkflowsView {
         });
         // Before the outputs, which can be long.
         let at = parts.len().min(2);
+        let commit = field(&s.implementation["offer"], "commit");
         if s.offer().is_some()
+            && self.implementation.diff.has(&s.id, commit)
             && let Some(patch) = self.implementation.patch()
         {
             let said = "The offered commit is not in the folder yet: this is its patch.";

@@ -13,6 +13,8 @@ struct Script {
     next: Value,
     /// The method that fails, and how.
     fails: Option<(&'static str, Failure)>,
+    /// Reads get no answer.
+    offline: bool,
     /// Every action asked for, with its key.
     asked: Vec<(String, Value)>,
 }
@@ -37,6 +39,9 @@ fn scripted(run: Value, next: Value) -> Rc<RefCell<Script>> {
                 s.run = s.next.clone();
             }
             return Ok(s.run.clone());
+        }
+        if s.offline {
+            return Err(Error::Invalid);
         }
         Ok(match method {
             "templates.catalog" => json!([{"slug":"draft","version":1,"builtin":false}]),
@@ -563,4 +568,40 @@ fn a_step_out_of_tries_says_so_and_offers_no_retry(cx: &mut TestAppContext) {
     );
     assert!(cx.debug_bounds("runs.retry").is_none());
     assert!(cx.debug_bounds("session-reason").is_none());
+}
+
+#[gpui_kit::test]
+fn a_retry_owes_nothing_after_a_read_that_failed(cx: &mut TestAppContext) {
+    let script = scripted(
+        held(3, "unverified turn", 1),
+        at_work(4, "draft", Some("x")),
+    );
+    let (_, cx) = open(cx);
+    decide(cx, "runs.retry");
+    script.borrow_mut().offline = true;
+    settle(cx);
+    shown(cx, &["workflow-connection"]);
+    script.borrow_mut().offline = false;
+    shows(&script, cx, at_work(6, "ship", None));
+    hidden(cx, &["workflow-connection"]);
+    // The run waits for the person's own press.
+    assert_eq!(methods(&script), ["runs.retry"]);
+    shown(cx, &["runs.continue"]);
+}
+
+#[gpui_kit::test]
+fn a_retry_owes_nothing_once_the_run_moved_past_its_step(cx: &mut TestAppContext) {
+    let script = scripted(
+        held(3, "unverified turn", 1),
+        at_work(4, "draft", Some("x")),
+    );
+    let (_, cx) = open(cx);
+    decide(cx, "runs.retry");
+    // Someone else approved the gate meanwhile.
+    let further = edit(at_work(8, "ship", None), |run| {
+        run["run"]["transitions"] = json!(2);
+    });
+    shows(&script, cx, further);
+    assert_eq!(methods(&script), ["runs.retry"]);
+    shown(cx, &["runs.continue"]);
 }
