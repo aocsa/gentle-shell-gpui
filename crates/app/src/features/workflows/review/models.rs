@@ -273,7 +273,9 @@ impl Review {
             .dropdown_caret(true)
             .debug_selector(move || selector)
             .label(shown);
-        let trigger = if value.is_empty() {
+        let open = self.models.open == Some(Some(key.to_owned()));
+        let trigger = if value.is_empty() || open {
+            // Over its open list it would cover the search.
             trigger
         } else {
             // The provider too: two may serve the same model.

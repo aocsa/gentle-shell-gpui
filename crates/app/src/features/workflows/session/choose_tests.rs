@@ -435,7 +435,12 @@ fn sections_and_files_name_their_kinds(cx: &mut TestAppContext) {
 fn coverage_names_the_files_given_to_no_reviewer(cx: &mut TestAppContext) {
     serve_review(|s| {
         s.run = local_review("review");
-        s.coverage = json!({"batches":[{"batch":1,"items":[]}],"excluded":[],"unaccounted":[],
+        // As the service answers: what was given to nobody is accounted for by nobody either.
+        let item = json!({"role":"reviewer_correctness","section":1,"files":["src/a.rs"],
+            "missing":[],"problems":[]});
+        s.coverage = json!({"batches":[{"batch":1,"items":[item]}],
+            "excluded":[{"path":"a.lock","reason":"excluded by you"}],
+            "unaccounted":["a.lock","bench/b.rs","src/left.rs","tests/a.rs"],
             "withheld":[],"unread":[{"path":"tests/a.rs","kind":"tests"},
                 {"path":"bench/b.rs","kind":"benchmark"}]});
     });
@@ -444,15 +449,27 @@ fn coverage_names_the_files_given_to_no_reviewer(cx: &mut TestAppContext) {
     says(cx, "Not given to any reviewer: 2");
     says(cx, "tests/a.rs · Tests");
     says(cx, "bench/b.rs · Benchmarks");
+    // Each file is named once: this one was given to a reviewer that left it out.
+    says(cx, "Files no reviewer accounted for: 1");
     click(cx, "pr-filter-2");
-    shown(cx, &["tab-unread"]);
-    // An empty "covered by nobody" line would say the opposite.
-    let all = words(cx);
-    assert!(
-        !all.iter()
-            .any(|text| text.starts_with("Not covered by anyone")),
-        "{all:#?}"
+    // The page that has it all says it, and the overview above no longer.
+    shown(cx, &["tab-unread", "tab-excluded"]);
+    hidden(
+        cx,
+        &[
+            "coverage-unread",
+            "coverage-excluded",
+            "coverage-unaccounted",
+        ],
     );
+    says(cx, "Not covered by anyone: src/left.rs");
+    // Every frame draws them again.
+    let all: std::collections::BTreeSet<_> = words(cx).into_iter().collect();
+    let count = |named: &str| all.iter().filter(|text| text.contains(named)).count();
+    assert_eq!((count("tests/a.rs"), count("a.lock")), (1, 1), "{all:#?}");
+    // Nothing is announced and then left empty.
+    let open = |text: &&String| text.is_empty() || text.ends_with(": ") || text.ends_with("· ");
+    assert!(!all.iter().any(|text| open(&text)), "{all:#?}");
 }
 
 #[gpui_kit::test]

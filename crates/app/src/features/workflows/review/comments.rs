@@ -325,7 +325,8 @@ impl Review {
     }
     fn problems(&self, s: &Snapshot, cx: &Cx) -> Div {
         let problems = note(s, &names(&s.review["problems"]));
-        let mut d = v_flex().gap_2().child(copy::text("pr-problems", problems));
+        let problems = (!problems.is_empty()).then(|| copy::text("pr-problems", problems));
+        let mut d = v_flex().gap_2().children(problems);
         // Older services report the latest batch alone, and no excluded files.
         let batches = self.coverage["batches"].as_array();
         for (n, f) in list(&self.coverage["withheld"]).iter().enumerate() {
@@ -351,13 +352,10 @@ impl Review {
             let all = given_to_nobody.len();
             d = d.child(unread("tab-unread", given_to_nobody, all, cx));
         }
-        // With files nobody was given, an empty line would say the opposite.
-        if given_to_nobody.is_empty() || !list(&self.coverage["unaccounted"]).is_empty() {
-            let said = format!(
-                "{}: {}",
-                text(cx, "workflows.unaccounted"),
-                names(&self.coverage["unaccounted"])
-            );
+        let left = self.unaccounted();
+        if !left.is_empty() {
+            let left: Vec<_> = left.into_iter().map(literal).collect();
+            let said = format!("{}: {}", text(cx, "workflows.unaccounted"), left.join(", "));
             d = d.child(copy::text("tab-unaccounted", said));
         }
         let Some(batches) = batches else {
@@ -383,17 +381,22 @@ impl Review {
 
     fn items(&self, mut d: Div, id: &str, s: &Snapshot, items: &[Value], cx: &Cx) -> Div {
         for (n, item) in items.iter().enumerate() {
-            let said = format!(
-                "{} #{} · {}",
+            let mut said = format!(
+                "{} #{}",
                 role_label(&s.run.template.roles, field(item, "role")),
                 item["section"],
-                note(s, &names(&item["problems"]))
             );
+            if !list(&item["problems"]).is_empty() {
+                said.push_str(&format!(" · {}", note(s, &names(&item["problems"]))));
+            }
             d = d.child(copy::text(format!("{id}-item-{n}"), said));
             for (key, label) in [
                 ("files", "workflows.assigned"),
                 ("missing", "workflows.missing"),
             ] {
+                if list(&item[key]).is_empty() {
+                    continue;
+                }
                 let said = format!("{}: {}", text(cx, label), names(&item[key]));
                 d = d.child(copy::text(format!("{id}-item-{n}-{key}"), said));
             }
@@ -401,14 +404,31 @@ impl Review {
         d
     }
 
+    /// The files a reviewer was given and none accounted for. The service
+    /// counts what was excluded or given to nobody too, which have their own
+    /// lists.
+    fn unaccounted(&self) -> Vec<&str> {
+        let told = ["excluded", "unread"].map(|key| list(&self.coverage[key]));
+        let told: BTreeSet<_> = told
+            .into_iter()
+            .flatten()
+            .map(|file| field(file, "path"))
+            .collect();
+        let all = list(&self.coverage["unaccounted"]).iter();
+        all.filter_map(Value::as_str)
+            .filter(|path| !told.contains(path))
+            .collect()
+    }
+
     /// Under the overview: what no reviewer was given or accounted for, over
-    /// every batch.
+    /// every batch. The page of problems and coverage says it itself.
     pub(super) fn gaps(&self, s: &Snapshot, cx: &Cx) -> Option<Div> {
-        if self.key.0 != s.id || !drafts_shown(s) || !self.coverage["batches"].is_array() {
+        let page = self.filter == 2;
+        if page || self.key.0 != s.id || !drafts_shown(s) || !self.coverage["batches"].is_array() {
             return None;
         }
         let excluded = list(&self.coverage["excluded"]);
-        let unaccounted = list(&self.coverage["unaccounted"]);
+        let unaccounted = self.unaccounted();
         let given_to_nobody = list(&self.coverage["unread"]);
         if excluded.is_empty() && unaccounted.is_empty() && given_to_nobody.is_empty() {
             return None;
@@ -428,7 +448,7 @@ impl Review {
                 .min_w_0()
                 .debug_selector(|| "coverage-unaccounted".into())
                 .child(div().text_color(ui::warning()).child(title));
-            let each = unaccounted.iter().take(SHOWN).filter_map(Value::as_str);
+            let each = unaccounted.iter().take(SHOWN);
             for (n, file) in each.enumerate() {
                 let id = format!("coverage-unaccounted-{n}");
                 files = files.child(copy::text(id, literal(file)));

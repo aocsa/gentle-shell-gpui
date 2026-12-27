@@ -509,15 +509,19 @@ fn excluded_and_unaccounted_files_are_shown_over_all_batches(cx: &mut TestAppCon
     let service = serve(vec![local("review", "waiting_approval")]);
     service.borrow_mut().batches = true;
     let (_, cx) = open(cx);
-    shown(cx, &["coverage-excluded", "coverage-unaccounted"]);
-    click(cx, "pr-filter-2");
-    shown(cx, &["tab-excluded", "tab-batch-1", "tab-batch-2"]);
     cx.simulate_resize(size(px(420.), px(6000.)));
     settle(cx);
-    for id in ["coverage-excluded", "coverage-unaccounted", "tab-excluded", "tab-batch-2"] {
-        let at = bounds(cx, id);
-        assert!(at.left() >= px(0.) && at.right() <= px(420.), "{id}: {at:?}");
-    }
+    let fits = |cx: &mut VisualTestContext, ids: &[&'static str]| {
+        for id in ids {
+            let at = bounds(cx, id);
+            assert!(at.left() >= px(0.) && at.right() <= px(420.), "{id}: {at:?}");
+        }
+    };
+    fits(cx, &["coverage-excluded", "coverage-unaccounted"]);
+    // Its own page says it with every batch, once.
+    click(cx, "pr-filter-2");
+    fits(cx, &["tab-excluded", "tab-batch-1", "tab-batch-2"]);
+    hidden(cx, &["coverage-excluded", "coverage-unaccounted"]);
 }
 
 #[gpui_kit::test]
