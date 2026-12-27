@@ -729,12 +729,17 @@ mod unix {
 
     /// Creating an Implementation run reads the whole commit before it answers,
     /// and a Local review (named by its base branch or commit) its whole branch.
+    /// The models are listed by the agents' program, which the service gives 20 s.
     pub(super) fn patience(method: &str, params: &Value) -> Duration {
         let reads = method == "implementation.create"
             || method == "optimization.create"
             || method == "runs.create"
                 && (params["base"].is_string() || params["baseCommit"].is_string());
-        Duration::from_secs(if reads { 190 } else { 15 })
+        Duration::from_secs(match method {
+            _ if reads => 190,
+            "models.list" => 30,
+            _ => 15,
+        })
     }
 
     /// Several requests of this machine's service, each on its own connection:
@@ -824,6 +829,8 @@ mod unix {
             assert_eq!(patience("runs.create", &local).as_secs(), 190);
             let commit = json!({"baseCommit":"abc"});
             assert_eq!(patience("runs.create", &commit).as_secs(), 190);
+            // The service itself gives the agents' program 20 s to list them.
+            assert_eq!(patience("models.list", &none).as_secs(), 30);
             for (method, params) in [
                 ("runs.create", &none),
                 ("runs.get", &local),

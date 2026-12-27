@@ -126,7 +126,8 @@ fn an_empty_review_still_reports_and_an_unreadable_one_does_not() {
 #[test]
 fn a_report_names_the_files_no_reviewer_was_given() {
     let s = run(|v| v["localReview"]["withheld"] = json!([]));
-    let mut coverage = json!({"batches":[],"excluded":[],"unaccounted":[]});
+    let mut coverage = json!({"batches":[],"excluded":[{"path":"a.lock","reason":"excluded by you"}],
+        "unaccounted":["a.lock"]});
     let before = s.local_report(&json!([]), &coverage).unwrap();
     assert!(!before.contains("Not given to any reviewer"), "{before}");
     // An empty list changes nothing.
@@ -137,10 +138,18 @@ fn a_report_names_the_files_no_reviewer_was_given() {
         {"path":"benches/b\u{202e}.rs","kind":"benchmark"},
         {"path":"src/c.rs","kind":"production"}
     ]);
-    // One that says "none" of what they were given, not of every file.
+    // As the service answers: what was excluded or given to nobody is accounted for by nobody.
+    coverage["unaccounted"] = json!([
+        "a.lock",
+        "benches/b\u{202e}.rs",
+        "src/c.rs",
+        "src/left.rs",
+        "tests/a.rs"
+    ]);
+    // Only what a reviewer was given can be left out by one.
     let before = before.replace(
-        "Accounted for by no reviewer: ",
-        "Of what they were given, accounted for by no reviewer: ",
+        "Accounted for by no reviewer: `a.lock`.",
+        "Of what they were given, accounted for by no reviewer: `src/left.rs`.",
     );
     let after = s.local_report(&json!([]), &coverage).unwrap();
     let added = "\n\nNot given to any reviewer:\n\n- `tests/a.rs` (tests)\n\

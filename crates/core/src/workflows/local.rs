@@ -248,12 +248,17 @@ impl Snapshot {
         }
         // An older service counts nothing when nobody ran.
         if over_batches || !items.is_empty() {
-            let unaccounted = names(&coverage["unaccounted"]).join(", ");
-            // What was given to nobody is listed below.
-            let of = match list(&coverage["unread"]).is_empty() {
-                true => "Accounted",
-                false => "Of what they were given, accounted",
+            // What was given to nobody is listed below, and what was excluded above.
+            let unread = list(&coverage["unread"]);
+            let (of, unaccounted) = if unread.is_empty() {
+                ("Accounted", names(&coverage["unaccounted"]))
+            } else {
+                let told: Vec<_> = unread.iter().chain(excluded).map(|f| &f["path"]).collect();
+                let left = list(&coverage["unaccounted"]).iter();
+                let left: Vec<_> = left.filter(|path| !told.contains(path)).cloned().collect();
+                ("Of what they were given, accounted", names(&left.into()))
             };
+            let unaccounted = unaccounted.join(", ");
             let mut line = format!(
                 "{of} for by no reviewer: {}.",
                 if unaccounted.is_empty() {

@@ -76,14 +76,14 @@ fn kind_box(
 }
 
 impl Review {
-    /// What each kind in scope holds: the files the reviewers get.
-    fn shares(&self) -> Vec<Share> {
-        in_scope(&self.catalog["files"], &self.exclude)
+    /// Counts what each kind in scope holds: the files the reviewers get.
+    pub(super) fn count(&mut self) {
+        self.shares = in_scope(&self.catalog["files"], &self.exclude);
     }
 
     /// The kinds in scope; none for an older service, which lists no files.
     fn scope(&self) -> Vec<&'static str> {
-        self.shares().iter().map(|share| share.kind).collect()
+        self.shares.iter().map(|share| share.kind).collect()
     }
 
     /// The `kinds` the reviewer `key` is sent with, if any.
@@ -123,7 +123,7 @@ impl Review {
     /// The row over the reviewers: each kind in scope with its size, changed
     /// for every reviewer. Nothing with one kind only.
     pub(super) fn in_scope_row(&self, cx: &Cx) -> Option<Div> {
-        let shares = self.shares();
+        let shares = &self.shares;
         if shares.len() < 2 {
             return None;
         }

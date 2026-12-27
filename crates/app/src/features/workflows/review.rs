@@ -34,6 +34,9 @@ pub(super) struct Review {
     pub paths: Vec<String>,
     pub selected: BTreeSet<String>,
     exclude: BTreeSet<String>,
+    /// What each kind of code in scope holds: counted when the catalog or what
+    /// is excluded changes, for every drawing.
+    shares: Vec<Share>,
     /// The kinds of code taken from each reviewer, by its key.
     off: BTreeMap<String, BTreeSet<&'static str>>,
     models: models::Models,
@@ -280,6 +283,7 @@ impl Review {
                             .map(str::to_owned)
                             .collect();
                         r.catalog = data;
+                        r.count();
                         r.named.clear();
                         r.selected.clear();
                         r.off.clear();

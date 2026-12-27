@@ -309,6 +309,7 @@ impl Review {
             self.exclude.insert(path.to_owned());
             self.named.insert(path.to_owned());
         }
+        self.count();
         self.plan(cx);
     }
 

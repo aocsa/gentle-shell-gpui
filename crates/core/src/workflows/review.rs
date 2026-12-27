@@ -28,23 +28,20 @@ fn left_out(exclude: &BTreeSet<String>, file: &Value) -> bool {
 /// The kinds of the catalog's `files` that `exclude` leaves in, each with its
 /// lines and files. The percentages add up to 100.
 pub fn in_scope(files: &Value, exclude: &BTreeSet<String>) -> Vec<Share> {
-    let mut shares: Vec<Share> = KINDS
-        .into_iter()
-        .filter_map(|kind| {
-            let its = list(files)
-                .iter()
-                .filter(|file| file["kind"] == kind && !left_out(exclude, file));
-            let (files, lines) = its.fold((0, 0), |(files, lines), file| {
-                (files + 1, lines + file["lines"].as_u64().unwrap_or(0))
-            });
-            (files > 0).then_some(Share {
-                kind,
-                lines,
-                files,
-                percent: None,
-            })
-        })
-        .collect();
+    let mut shares = KINDS.map(|kind| Share {
+        kind,
+        lines: 0,
+        files: 0,
+        percent: None,
+    });
+    for file in list(files) {
+        let its = shares.iter_mut().find(|share| file["kind"] == share.kind);
+        if let Some(share) = its.filter(|_| !left_out(exclude, file)) {
+            share.files += 1;
+            share.lines += file["lines"].as_u64().unwrap_or(0);
+        }
+    }
+    let mut shares: Vec<Share> = shares.into_iter().filter(|s| s.files > 0).collect();
     let total: u64 = shares.iter().map(|share| share.lines).sum();
     if total == 0 {
         return shares;
@@ -212,9 +209,13 @@ pub fn with_user_exclude(mut params: Value, proposed: &Value, named: &BTreeSet<S
 /// The excluded name above `path` that takes it along: a name excludes the file
 /// and everything under it.
 pub fn covering<'a>(exclude: &'a BTreeSet<String>, path: &str) -> Option<&'a str> {
-    exclude.iter().map(String::as_str).find(|name| {
-        path.strip_prefix(name)
-            .is_some_and(|rest| !rest.is_empty() && (name.ends_with('/') || rest.starts_with('/')))
+    // Only the folders above it can, each written with or without its slash.
+    path.match_indices('/').find_map(|(at, _)| {
+        let slashed = &path[..=at];
+        exclude
+            .get(&path[..at])
+            .or_else(|| exclude.get(slashed).filter(|_| slashed != path))
+            .map(String::as_str)
     })
 }
 
