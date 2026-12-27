@@ -120,25 +120,40 @@ fn a_title_of_a_pasted_document_has_no_heading_mark() {
 }
 
 #[test]
-fn a_command_that_only_lists_or_prints_cannot_test_anything() {
+fn only_a_command_that_cannot_fail_is_said_to_always_pass() {
     for command in [
-        "find",
+        "true",
+        ":",
+        "echo",
+        "echo ok",
+        "pwd",
         "ls",
         "ls -la",
-        "echo ok",
-        "true",
-        "pwd",
-        "cat a.txt",
+        " git status ",
+        "git status --short",
+        "find",
         " find . -name x ",
+        "find -name x",
     ] {
         assert!(always_passes(command), "{command}");
     }
     for command in [
         "make test",
         "cargo test",
+        "ls dist/app",
+        "ls -l dist/app",
+        "ls -- -x",
+        "cat VERSION",
+        "cat",
+        "find src -name x",
+        "find . src",
+        "find . -name x -exec false {} +",
+        "find . -name x -delete",
+        "git status src",
+        "git status --short -- src",
+        "git diff --exit-code",
         "echo a && make test",
-        "cat x | sh",
-        "find . -name '*.sh' -exec {} \\;",
+        "echo $(make test)",
         "ls > /dev/null; false",
         "lsof -i",
         "",

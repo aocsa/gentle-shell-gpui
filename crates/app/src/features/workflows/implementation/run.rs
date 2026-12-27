@@ -593,7 +593,11 @@ impl WorkflowsView {
         card = self.implementation_results(card, s, list(&offer["results"]), cx);
         let (files, cut) = s.unmerged_files();
         // Only what a build left behind is no warning; a cut list may hide more.
-        let litter = !cut && !files.is_empty() && files.iter().all(|(path, ..)| is_litter(path));
+        let litter = !cut
+            && !files.is_empty()
+            && files
+                .iter()
+                .all(|(path, _, ignored)| is_litter(path, *ignored));
         if litter {
             card = card.child(self.implementation_litter(&files, cx));
         } else if !files.is_empty() || cut {

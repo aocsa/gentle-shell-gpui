@@ -174,19 +174,26 @@ fn only_checks_named_by_the_engine_go_unnamed() {
 
 #[test]
 fn build_litter_is_told_from_a_persons_files() {
-    for (path, litter) in [
-        ("src/__pycache__/a.cpython-312.pyc", true),
-        (".pytest_cache/v/cache", true),
-        ("web/node_modules/x/index.js", true),
-        ("target/debug/app", true),
-        ("dist/app.js", true),
-        ("build/", true),
-        ("lib/a.pyc", true),
-        ("src/builder.rs", false),
-        ("targets/a", false),
-        ("src/new.rs", false),
+    // (path, whether git ignores it, litter)
+    for (path, ignored, litter) in [
+        ("src/__pycache__/a.cpython-312.pyc", false, true),
+        (".pytest_cache/v/cache", false, true),
+        ("web/node_modules/x/index.js", false, true),
+        (".mypy_cache/x", false, true),
+        (".ruff_cache/x", false, true),
+        ("lib/a.pyc", false, true),
+        ("target/debug/app", true, true),
+        ("dist/app.js", true, true),
+        ("build/", true, true),
+        // Source folders are named so too.
+        ("src/build/plan.rs", false, false),
+        ("tools/dist/x.py", false, false),
+        ("target/a.o", false, false),
+        ("src/builder.rs", true, false),
+        ("targets/a", true, false),
+        ("src/new.rs", true, false),
     ] {
-        assert_eq!(is_litter(path), litter, "{path}");
+        assert_eq!(is_litter(path, ignored), litter, "{path} {ignored}");
     }
 }
 

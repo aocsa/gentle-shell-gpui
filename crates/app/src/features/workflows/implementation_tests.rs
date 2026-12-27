@@ -385,6 +385,36 @@ fn left_out_work_and_unmerged_files_are_shown_with_the_offer(cx: &mut TestAppCon
 }
 
 #[gpui_kit::test]
+fn a_source_file_in_a_folder_named_like_a_build_keeps_the_warning(cx: &mut TestAppContext) {
+    let file = |path: &str| json!({"task":"a","path":path,"type":"file"});
+    let mut s = implementation();
+    s["implementation"]["merges"] = json!([
+        {"outOfScope":[file("src/build/plan.rs"), file("tools/dist/x.py")],"ignored":[]}]);
+    let service = serve(vec![s]);
+    let (view, cx) = open(cx);
+    shown(cx, &["impl-unmerged"]);
+    hidden(cx, &["impl-litter"]);
+    crate::shared::copy::drawn::take();
+    cx.update(|window, _| window.refresh());
+    settle(cx);
+    let drawn = crate::shared::copy::drawn::take();
+    let drawn: Vec<_> = drawn.into_iter().map(|text| text.shown.to_string()).collect();
+    for path in ["src/build/plan.rs", "tools/dist/x.py"] {
+        assert!(drawn.iter().any(|text| text.starts_with(path)), "{path}: {drawn:?}");
+    }
+    // A cache, and a build folder git ignores, are one quiet line.
+    let mut left = implementation();
+    left["seq"] = json!(8);
+    left["implementation"]["merges"] = json!([
+        {"outOfScope":[file("src/__pycache__/x.pyc"), file("node_modules/a/i.js")],
+         "ignored":[file("target/debug/app"), file("dist/app.js")]}]);
+    service.borrow_mut().runs[0] = left;
+    poll(&view, cx);
+    shown(cx, &["impl-litter"]);
+    hidden(cx, &["impl-unmerged"]);
+}
+
+#[gpui_kit::test]
 fn a_long_diff_is_paged(cx: &mut TestAppContext) {
     let service = serve(vec![implementation()]);
     service.borrow_mut().diff = Ok("+line\n".repeat(301));
@@ -898,7 +928,7 @@ fn a_check_that_cannot_test_anything_is_warned_about_and_still_starts(cx: &mut T
     type_into(&view, cx, "goal", "Add values");
     type_into(&view, cx, "checks", "make test");
     hidden(cx, &["impl-checks-passes"]);
-    type_into(&view, cx, "checks", "make test\nfind . -name x");
+    type_into(&view, cx, "checks", "make test\necho ok");
     shown(cx, &["impl-checks-passes", "start-ready"]);
     type_into(&view, cx, "setup", "ls");
     type_into(&view, cx, "checks", "make test");

@@ -146,17 +146,20 @@ pub fn automatic_check(name: &str) -> bool {
     number.is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
 }
 
-/// A file that a build or a test run leaves behind.
-pub fn is_litter(path: &str) -> bool {
-    const FOLDERS: [&str; 6] = [
+/// A file that a build or a test run leaves behind. A cache is one wherever it
+/// is; source folders are also named `build`, `dist` or `target`, so a file in
+/// one is litter only where git ignores it.
+pub fn is_litter(path: &str, ignored: bool) -> bool {
+    const CACHES: [&str; 5] = [
         "__pycache__",
         ".pytest_cache",
+        ".mypy_cache",
+        ".ruff_cache",
         "node_modules",
-        "target",
-        "dist",
-        "build",
     ];
-    path.ends_with(".pyc") || path.split(['/', '\\']).any(|part| FOLDERS.contains(&part))
+    const BUILDS: [&str; 3] = ["target", "dist", "build"];
+    let inside = |folders: &[&str]| path.split(['/', '\\']).any(|part| folders.contains(&part));
+    path.ends_with(".pyc") || inside(&CACHES) || ignored && inside(&BUILDS)
 }
 
 /// The most of a failure's line that shows before its details are asked for.

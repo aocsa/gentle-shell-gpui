@@ -100,17 +100,35 @@ pub fn title_line(goal: &str) -> &str {
     found.map_or("", |line| &line[line.len() - plain(line)..])
 }
 
-/// Whether a check command cannot test anything: one that only lists or
-/// prints, with nothing after it that could fail.
+/// Whether a check command cannot fail, and so tests nothing: `true`, `:`,
+/// `echo` and `pwd`, `ls` or `git status` of no path, and `find` that looks in
+/// the folder itself, with nothing after it that could fail.
 pub fn always_passes(command: &str) -> bool {
     let command = command.trim();
+    if command.contains(['|', '&', ';', '>', '<', '`', '\n']) || command.contains("$(") {
+        return false;
+    }
     let mut words = command.split_whitespace();
-    matches!(
-        words.next(),
-        Some("find" | "ls" | "echo" | "true" | "pwd" | "cat")
-    ) && !command.contains(['|', '&', ';', '>', '<', '`', '\n'])
-        && !command.contains("$(")
-        && !words.any(|word| matches!(word, "-exec" | "-execdir" | "-delete"))
+    let first = words.next();
+    // After `--` even a word with a dash is a path.
+    let flag = |word: &str| word.starts_with('-') && word != "--";
+    match first {
+        Some("true" | ":" | "echo" | "pwd") => true,
+        Some("ls") => words.all(flag),
+        // It finds nothing, and still passes.
+        Some("find") => {
+            let mut words = words.peekable();
+            words.next_if(|word| matches!(*word, "." | "./"));
+            words.peek().is_none_or(|word| flag(word))
+                && !words.any(|word| {
+                    ["-exec", "-ok", "-delete"]
+                        .iter()
+                        .any(|does| word.starts_with(does))
+                })
+        }
+        Some("git") => words.next() == Some("status") && words.all(flag),
+        _ => false,
+    }
 }
 
 impl Snapshot {
