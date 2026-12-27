@@ -135,6 +135,22 @@ fn more(list: Div, total: usize, shown: usize, cx: &Cx) -> Div {
     list.child(div().text_color(ui::muted()).child(copy::text(id, rest)))
 }
 
+/// The files of kinds no chosen reviewer reads: nothing of them was read.
+fn unread(selector: &'static str, files: &[Value], shown: usize, cx: &Cx) -> Div {
+    let title = text(cx, "workflows.kinds.unread").replace("{n}", &files.len().to_string());
+    let title = copy::text(format!("{selector}-title"), title);
+    let mut column = v_flex()
+        .min_w_0()
+        .debug_selector(move || selector.into())
+        .child(div().text_color(ui::warning()).child(title));
+    for (n, file) in files.iter().take(shown).enumerate() {
+        let kind = kinds::kind_name(field(file, "kind"), cx);
+        let said = format!("{} · {kind}", line(file, "path"));
+        column = column.child(copy::text(format!("{selector}-{n}"), said));
+    }
+    more(column, files.len(), shown, cx)
+}
+
 /// The files given to no reviewer, each with why.
 fn left_out(selector: SharedString, files: &[Value], shown: usize, cx: &Cx) -> Div {
     let title = text(cx, "workflows.coverageExcluded").replace("{n}", &files.len().to_string());
@@ -330,12 +346,20 @@ impl Review {
                 cx,
             ));
         }
-        let said = format!(
-            "{}: {}",
-            text(cx, "workflows.unaccounted"),
-            names(&self.coverage["unaccounted"])
-        );
-        d = d.child(copy::text("tab-unaccounted", said));
+        let given_to_nobody = list(&self.coverage["unread"]);
+        if !given_to_nobody.is_empty() {
+            let all = given_to_nobody.len();
+            d = d.child(unread("tab-unread", given_to_nobody, all, cx));
+        }
+        // With files nobody was given, an empty line would say the opposite.
+        if given_to_nobody.is_empty() || !list(&self.coverage["unaccounted"]).is_empty() {
+            let said = format!(
+                "{}: {}",
+                text(cx, "workflows.unaccounted"),
+                names(&self.coverage["unaccounted"])
+            );
+            d = d.child(copy::text("tab-unaccounted", said));
+        }
         let Some(batches) = batches else {
             return self.items(d, "tab", s, list(&self.coverage["items"]), cx);
         };
@@ -385,10 +409,14 @@ impl Review {
         }
         let excluded = list(&self.coverage["excluded"]);
         let unaccounted = list(&self.coverage["unaccounted"]);
-        if excluded.is_empty() && unaccounted.is_empty() {
+        let given_to_nobody = list(&self.coverage["unread"]);
+        if excluded.is_empty() && unaccounted.is_empty() && given_to_nobody.is_empty() {
             return None;
         }
         let mut block = v_flex().gap_2().min_w_0();
+        if !given_to_nobody.is_empty() {
+            block = block.child(unread("coverage-unread", given_to_nobody, SHOWN, cx));
+        }
         if !excluded.is_empty() {
             block = block.child(left_out("coverage-excluded".into(), excluded, SHOWN, cx));
         }

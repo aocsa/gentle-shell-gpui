@@ -11,7 +11,9 @@ use std::collections::{BTreeMap, BTreeSet};
 mod choose;
 mod comments;
 mod fix;
+mod kinds;
 mod local;
+mod models;
 mod post;
 
 type Cx<'a> = Context<'a, WorkflowsView>;
@@ -32,6 +34,9 @@ pub(super) struct Review {
     pub paths: Vec<String>,
     pub selected: BTreeSet<String>,
     exclude: BTreeSet<String>,
+    /// The kinds of code taken from each reviewer, by its key.
+    off: BTreeMap<String, BTreeSet<&'static str>>,
+    models: models::Models,
     /// Paths the user excluded by hand, not by a proposal of the catalog.
     named: BTreeSet<String>,
     /// The launch that got no answer.
@@ -277,6 +282,7 @@ impl Review {
                         r.catalog = data;
                         r.named.clear();
                         r.selected.clear();
+                        r.off.clear();
                         cx.notify();
                     },
                 );
@@ -320,6 +326,10 @@ impl Review {
                     self.input(&format!("{k}-{name}"), field(r, name), w, cx);
                 }
             }
+            self.models_ready(w, cx);
+            self.ask_for_names(cx);
+        } else {
+            self.models.leave();
         }
     }
     fn input(&mut self, name: &str, value: &str, w: &mut Window, cx: &mut Cx) {
@@ -476,11 +486,13 @@ impl WorkflowsView {
             d = d.child(copy::text("pr-skipped", said));
         }
         if s.gate("choose") && !self.pr.catalog.is_null() {
-            d = d.child(if self.session.is_some() {
-                self.reviewer_cards(cx)
-            } else {
-                self.pr.choose(cx)
-            });
+            d = d
+                .children(self.models_failed(cx))
+                .child(if self.session.is_some() {
+                    self.reviewer_cards(cx)
+                } else {
+                    self.pr.choose(cx)
+                });
         }
         if drafts_shown(s) {
             if local {

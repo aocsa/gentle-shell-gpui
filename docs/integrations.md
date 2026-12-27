@@ -966,6 +966,29 @@ computer.
   confirmation. The requests are the Workflows screen's. The main button names
   the count and waits, with its reason, while nothing is ticked. A benchmark
   run's notice that commands run with your access is in the dock until it ends.
+- **Kinds of code** (`review/kinds.rs`, both review screens). `review.catalog`
+  also lists `files:[{path, oldPath?, kind, lines}]`, `kind` being `production`,
+  `tests` or `benchmark` as the engine tells it from the path. When the files in
+  scope (those listed without the excluded ones, where an old name or a folder
+  excludes too) are of two or more kinds, a row **In scope** over the reviewers
+  shows each kind with its lines, share and files, and a checkbox that changes it
+  for every reviewer, also those ticked later (a third state while they differ);
+  each ticked reviewer has its own boxes, and keeps at least one kind. Every
+  reviewer reads every kind by default, and only one that reads less than what is
+  in scope is sent with `kinds`, in `review.preview` and `review.launch`. A
+  reviewer the plan lists in `idle` says that it has nothing to read; sections and
+  files name their kinds. `review.coverage` answers `unread:[{path, kind}]`, shown
+  as **Not given to any reviewer** (also in a Local review's copied report).
+  Without `files` (an older engine) none of this shows.
+- **The reviewers' models** (`review/models.rs`, the menu shared with Profiles in
+  `shared/model_menu.rs`). A ticked reviewer's model is a button that opens a
+  searchable list grouped by provider, with **Type a model** last; **One model for
+  all** sets it for every ticked one. The list is `models.list`, asked from the
+  machine that runs the run, once for each opened page and only when a name or a
+  menu needs it. A listed model offers the efforts it takes, and choosing one that
+  does not take the chosen effort lowers it to the nearest it takes; a typed or
+  unknown model offers all. When the list cannot be read (an older engine answers
+  "unknown method") the model is typed as before, with one line saying why.
 - **Questions with options** (`gentle_core::workflows::options`). An agent's
   question that holds two or more options in order from a, as "(a) … (b) …" or
   "a) …" at the start of lines, shows the question, one card each (the choice

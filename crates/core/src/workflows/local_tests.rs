@@ -124,6 +124,40 @@ fn an_empty_review_still_reports_and_an_unreadable_one_does_not() {
 }
 
 #[test]
+fn a_report_names_the_files_no_reviewer_was_given() {
+    let s = run(|v| v["localReview"]["withheld"] = json!([]));
+    let mut coverage = json!({"batches":[],"excluded":[],"unaccounted":[]});
+    let before = s.local_report(&json!([]), &coverage).unwrap();
+    assert!(!before.contains("Not given to any reviewer"), "{before}");
+    // An empty list changes nothing.
+    coverage["unread"] = json!([]);
+    assert_eq!(s.local_report(&json!([]), &coverage).unwrap(), before);
+    coverage["unread"] = json!([
+        {"path":"tests/a.rs","kind":"tests"},
+        {"path":"benches/b\u{202e}.rs","kind":"benchmark"},
+        {"path":"src/c.rs","kind":"production"}
+    ]);
+    // One that says "none" of what they were given, not of every file.
+    let before = before.replace(
+        "Accounted for by no reviewer: ",
+        "Of what they were given, accounted for by no reviewer: ",
+    );
+    let after = s.local_report(&json!([]), &coverage).unwrap();
+    let added = "\n\nNot given to any reviewer:\n\n- `tests/a.rs` (tests)\n\
+                 - `benches/b\\u202e.rs` (benchmarks)\n- `src/c.rs` (production)";
+    assert_eq!(after.replace(added, ""), before, "{after}");
+    let coverage_part = after.split("## Coverage").nth(1).unwrap();
+    assert!(
+        coverage_part
+            .split("## Comments")
+            .next()
+            .unwrap()
+            .contains(added),
+        "{after}"
+    );
+}
+
+#[test]
 fn a_report_can_be_saved_under_its_name() {
     assert!(export_path("review.md"));
     for other in ["Review.md", "a/review.md", "notes.md"] {

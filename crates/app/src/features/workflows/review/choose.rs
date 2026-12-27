@@ -28,6 +28,9 @@ impl Review {
                         r[name] = value.into();
                     }
                 }
+                if let Some(kinds) = self.kinds_of(key) {
+                    r["kinds"] = json!(kinds);
+                }
                 r
             })
             .collect();
@@ -136,7 +139,7 @@ impl Review {
         let name = format!("{k}-effort");
         let current = self.value(&name, cx);
         let mut choices = h_flex().flex_wrap().gap_1();
-        for effort in ["off", "minimal", "low", "medium", "high", "xhigh", "max"] {
+        for effort in self.efforts(k, cx) {
             let input = self.fields[&name].clone();
             let chosen = current == effort;
             let caption = if chosen {
@@ -156,28 +159,29 @@ impl Review {
                 .selected(chosen),
             );
         }
-        let mut fields = v_flex().min_w_0().gap_2().child(
-            h_flex()
-                .flex_wrap()
-                .items_start()
-                .gap_2()
-                .child(
-                    self.entry(&format!("{k}-model"), text(cx, "workflows.prModel"))
-                        .flex_1()
-                        .min_w(rems(13.)),
-                )
-                .child(
-                    v_flex()
-                        .flex_1()
-                        .min_w(rems(13.))
-                        .gap_1()
-                        .child(copy::text(
-                            format!("pr-effort-label-{k}"),
-                            text(cx, "workflows.effort"),
-                        ))
-                        .child(choices),
-                ),
-        );
+        let mut fields = v_flex()
+            .min_w_0()
+            .gap_2()
+            .children(self.idle_line(k, cx))
+            .child(
+                h_flex()
+                    .flex_wrap()
+                    .items_start()
+                    .gap_2()
+                    .child(self.model_control(k, cx).flex_1().min_w(rems(13.)))
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w(rems(13.))
+                            .gap_1()
+                            .child(copy::text(
+                                format!("pr-effort-label-{k}"),
+                                text(cx, "workflows.effort"),
+                            ))
+                            .child(choices),
+                    ),
+            )
+            .children(self.kind_boxes(k, cx));
         if k == "custom" {
             fields = fields.child(self.entry("custom-brief", text(cx, "workflows.brief")));
         }
@@ -201,8 +205,11 @@ impl Review {
                                 text(cx, "workflows.selectedCount")
                                     .replace("{n}", &self.selected.len().to_string()),
                             )),
-                    ),
+                    )
+                    .children(self.model_for_all(cx)),
             )
+            .children(self.typed_for_all(cx))
+            .children(self.in_scope_row(cx))
             .children(
                 list(&self.catalog["reviewers"])
                     .iter()
@@ -242,9 +249,10 @@ impl Review {
         for (proposed, files) in self.file_groups() {
             d = d.child(self.group_heading(proposed, cx));
             for (i, path) in files {
+                let shown = self.named_path(path, cx);
                 if let Some(name) = covering(&self.exclude, path) {
                     let with = text(cx, "workflows.excludedWith").replace("{name}", &literal(name));
-                    let said = format!("{} · {with}", literal(path));
+                    let said = format!("{shown} · {with}");
                     let said = copy::text(format!("pr-covered-text-{i}"), said);
                     d = d.child(
                         div()
@@ -277,12 +285,20 @@ impl Review {
                             div()
                                 .min_w_0()
                                 .flex_1()
-                                .child(copy::text(format!("pr-path-{i}"), literal(path))),
+                                .child(copy::text(format!("pr-path-{i}"), shown)),
                         ),
                 );
             }
         }
         self.sections_list(d, cx)
+    }
+
+    /// A path, with its kind where it is not production.
+    fn named_path(&self, path: &str, cx: &App) -> String {
+        match self.file_kind(path, cx) {
+            Some(kind) => format!("{} · {kind}", literal(path)),
+            None => literal(path),
+        }
     }
 
     /// Leaves a file out, or takes it back.
@@ -385,6 +401,10 @@ impl Review {
             )
             .replace("{index}", &section["index"].to_string())
             .replace("{n}", &section["lines"].to_string());
+            let label = match Self::section_kinds(section, cx) {
+                Some(kinds) => format!("{label} · {kinds}"),
+                None => label,
+            };
             let id = format!("pr-section-{}", section["index"]);
             d = d.child(copy::text(
                 id,
@@ -398,9 +418,16 @@ impl Review {
     pub fn blocked(&self, cx: &App) -> Option<&'static str> {
         if self.selected.is_empty() {
             Some("workflows.session.pickReviewer")
+        } else if self.options(cx).is_none() {
+            Some("workflows.brief")
         } else {
-            self.options(cx).is_none().then_some("workflows.brief")
+            self.nobody_reads().then_some("workflows.kinds.nobody")
         }
+    }
+
+    /// None of the ticked reviewers has a file of the kinds it reads.
+    fn nobody_reads(&self) -> bool {
+        self.preview["turns"] == 0 && !list(&self.preview["idle"]).is_empty()
     }
 
     pub(super) fn launch(&self, s: &Snapshot, session: bool, cx: &Cx) -> Div {
@@ -416,6 +443,7 @@ impl Review {
             text(cx, key).replace("{n}", &self.selected.len().to_string())
         });
         if let Some(label) = turns(&text(cx, cost), &self.preview)
+            && !self.nobody_reads()
             && let Some(mut args) = self.options(cx)
         {
             args["seq"] = json!(s.seq);
@@ -535,9 +563,13 @@ impl WorkflowsView {
                             )),
                     ),
                 )
+                .children(review.model_for_all(cx))
                 .children(general)
                 .children(every),
         );
+        d = d
+            .children(review.typed_for_all(cx))
+            .children(review.in_scope_row(cx));
         for reviewer in reviewers {
             d = d.child(self.reviewer_card(reviewer, cx));
         }
@@ -577,7 +609,7 @@ impl WorkflowsView {
         review.sections_list(d, cx)
     }
 
-    fn may_choose(&self) -> bool {
+    pub(super) fn may_choose(&self) -> bool {
         !self.sending && self.selected.as_ref() == Some(&self.pr.key.0)
     }
 
@@ -667,6 +699,13 @@ impl WorkflowsView {
                     !off && covered.is_none(),
                 );
                 choice.code = true;
+                if let Some(kind) = review.file_kind(path, cx) {
+                    choice.label = Some(format!("{} · {kind}", literal(path)));
+                    choice.written.push(kind.clone());
+                    let said = copy::text(format!("pr-file-{i}-kind"), kind).pressed();
+                    let line = div().text_xs().text_color(ui::muted());
+                    choice.what = Some(line.child(said).into_any_element());
+                }
                 choice.blocked = covered.map(|name| {
                     text(cx, "workflows.excludedWith").replace("{name}", &literal(name))
                 });

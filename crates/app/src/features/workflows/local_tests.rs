@@ -76,6 +76,8 @@ fn serve(runs: Vec<Value>) -> Rc<RefCell<Service>> {
                 "status":r["run"]["status"]})).collect::<Vec<_>>()),
             "runs.get" => s.runs.iter().find(|r| r["id"] == params["id"]).cloned().ok_or(Error::Invalid)?,
             "runs.events" => json!([]),
+            // An engine without the model list: the model is typed.
+            "models.list" => return Err(Error::Invalid),
             "optimization.diff" => return Err(Error::Invalid),
             "implementation.diff" => return Err(Error::Invalid),
             "review.catalog" => {

@@ -1,70 +1,22 @@
-//! A row's model picker: a searchable list of the models Pi
-//! knows, grouped by provider, in an island like the composer's picker, with
-//! ↑/↓/Enter/Esc.
+//! A row's model picker, the app's model menu (`shared/model_menu.rs`) with
+//! the inherit choice: what it is opened on and what a pick sets.
+
+use std::rc::Rc;
 
 use crate::shared::button::ActionButton;
 use gentle_core::profiles::{Shared, normalize_model_id};
-use gpui_kit::assets::IconName;
 use gpui_kit::component::popover::Popover;
-use gpui_kit::component::scroll::ScrollableElement as _;
-use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::features::profiles::ProfilesView;
 use crate::shared::language;
-use crate::shared::ui;
-
-/// What a row of the picker sets.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Pick {
-    /// No model of its own (leave untouched / inherit).
-    Inherit,
-    /// `models[i]`.
-    Model(usize),
-    /// Type a model id.
-    Custom,
-}
-
-/// A line of the list: a provider heading or something to pick.
-#[derive(Clone, Copy)]
-enum Row {
-    Provider(usize),
-    Pick(Pick),
-}
+use crate::shared::model_menu::{self, Key, List, Pick, Row};
 
 impl ProfilesView {
-    /// The list for the current search: the inherit choice (only while not
-    /// searching), the matching models under their provider, then the
-    /// custom id.
+    /// The list for the current search, the inherit choice included.
     fn model_rows(&self, cx: &App) -> Vec<Row> {
         let query = self.model_search.read(cx).value().to_string();
-        let mut rows = Vec::new();
-        if query.trim().is_empty() {
-            rows.push(Row::Pick(Pick::Inherit));
-        }
-        let mut provider: Option<&str> = None;
-        for (i, model) in self.models.iter().enumerate() {
-            if !model.matches(&query) || normalize_model_id(&model.route_id()).is_none() {
-                continue;
-            }
-            if provider != Some(model.provider.as_str()) {
-                provider = Some(&model.provider);
-                rows.push(Row::Provider(i));
-            }
-            rows.push(Row::Pick(Pick::Model(i)));
-        }
-        rows.push(Row::Pick(Pick::Custom));
-        rows
-    }
-
-    fn picks(rows: &[Row]) -> Vec<Pick> {
-        rows.iter()
-            .filter_map(|row| match row {
-                Row::Pick(pick) => Some(*pick),
-                Row::Provider(_) => None,
-            })
-            .collect()
+        model_menu::rows(&self.models, &query, true)
     }
 
     /// Open the picker on route `key` (closing any other), or close it.
@@ -86,7 +38,7 @@ impl ProfilesView {
             // Start on the row's own model, so Enter keeps it.
             let current = self.row_model(&key);
             let rows = self.model_rows(cx);
-            let picks = Self::picks(&rows);
+            let picks = model_menu::picks(&rows);
             self.model_cursor = picks
                 .iter()
                 .position(|pick| match (pick, &current) {
@@ -101,16 +53,7 @@ impl ProfilesView {
     }
 
     fn scroll_to_cursor(&self, rows: &[Row]) {
-        let mut seen = 0;
-        for (index, row) in rows.iter().enumerate() {
-            if let Row::Pick(_) = row {
-                if seen == self.model_cursor {
-                    self.model_scroll.scroll_to_item(index);
-                    return;
-                }
-                seen += 1;
-            }
-        }
+        model_menu::scroll_to(rows, self.model_cursor, &self.model_scroll);
     }
 
     /// ↑/↓/Enter/Esc while the model picker is open; Esc for the effort menu.
@@ -128,30 +71,20 @@ impl ProfilesView {
         let Some(key) = self.model_menu.clone() else {
             return false;
         };
-        let m = &keystroke.modifiers;
-        if m.platform || m.control || m.alt {
-            return false;
-        }
         let rows = self.model_rows(cx);
-        let picks = Self::picks(&rows);
-        let n = picks.len();
-        let cursor = self.model_cursor.min(n.saturating_sub(1));
-        match keystroke.key.as_str() {
-            "up" | "down" => {
-                self.model_cursor = if keystroke.key == "up" {
-                    (cursor + n - 1) % n
-                } else {
-                    (cursor + 1) % n
-                };
+        let picks = model_menu::picks(&rows);
+        match model_menu::key(keystroke, self.model_cursor, picks.len()) {
+            Some(Key::Move(cursor)) => {
+                self.model_cursor = cursor;
                 self.scroll_to_cursor(&rows);
             }
-            "enter" => {
+            Some(Key::Choose(cursor)) => {
                 if let Some(pick) = picks.get(cursor) {
                     self.choose(&key, *pick, window, cx);
                 }
             }
-            "escape" => self.set_model_menu(None, window, cx),
-            _ => return false,
+            Some(Key::Close) => self.set_model_menu(None, window, cx),
+            None => return false,
         }
         cx.notify();
         true
@@ -197,13 +130,28 @@ impl ProfilesView {
         } else {
             Vec::new()
         };
-        let cursor = self.model_cursor;
-        let models = self.models.clone();
-        let search = self.model_search.clone();
-        let scroll = self.model_scroll.clone();
-        let key = key.to_string();
-        let toggle_key = key.clone();
-        let toggle = weak.clone();
+        let pick = {
+            let (weak, key) = (weak.clone(), key.to_string());
+            Rc::new(move |pick: Pick, window: &mut Window, cx: &mut App| {
+                let _ = weak.update(cx, |this, cx| this.choose(&key, pick, window, cx));
+            })
+        };
+        let list = List {
+            id: "model-menu",
+            models: self.models.clone(),
+            rows,
+            cursor: self.model_cursor,
+            search: self.model_search.clone(),
+            scroll: self.model_scroll.clone(),
+            current,
+            inherit: inherit.into(),
+            custom: language::text(cx, "profiles.menu.custom_id").into(),
+            no_match: language::text(cx, "profiles.menu.no_match_custom").into(),
+            note: None,
+            pick,
+        };
+        let toggle_key = key.to_string();
+        let toggle = weak;
 
         Popover::new(SharedString::from(format!("model-menu-{key}")))
             .anchor(Anchor::TopLeft)
@@ -216,122 +164,6 @@ impl ProfilesView {
             })
             .w(rems(420. / 16.))
             .appearance(false)
-            .content(move |_, _, cx| {
-                let mut list = v_flex()
-                    .id("model-menu-list")
-                    .max_h(rems(360. / 16.))
-                    .overflow_y_scroll()
-                    .track_scroll(&scroll)
-                    .px(rems(6. / 16.))
-                    .pb(rems(6. / 16.));
-                let mut index = 0;
-                let matched = rows.iter().any(|r| matches!(r, Row::Pick(Pick::Model(_))));
-                for row in &rows {
-                    let pick = match row {
-                        Row::Provider(i) => {
-                            let provider = models[*i].provider.clone();
-                            list = list.child(
-                                h_flex()
-                                    .gap_1p5()
-                                    .px_2()
-                                    .pt_2()
-                                    .pb_1()
-                                    .child(
-                                        div()
-                                            .size(rems(6. / 16.))
-                                            .rounded_full()
-                                            .bg(ui::provider_color(&provider)),
-                                    )
-                                    .child(ui::section_label(provider)),
-                            );
-                            continue;
-                        }
-                        Row::Pick(pick) => *pick,
-                    };
-                    let highlighted = index == cursor;
-                    index += 1;
-                    let (title, detail, icon, chosen): (SharedString, Option<SharedString>, _, _) =
-                        match pick {
-                            Pick::Inherit => {
-                                (inherit.clone().into(), None, None, current == Some(None))
-                            }
-                            Pick::Model(i) => {
-                                let model = &models[i];
-                                (
-                                    model.name.clone().into(),
-                                    Some(model.id.clone().into()),
-                                    None,
-                                    current.as_ref().and_then(Option::as_deref)
-                                        == Some(model.route_id().as_str()),
-                                )
-                            }
-                            Pick::Custom => (
-                                if matched {
-                                    language::text(cx, "profiles.menu.custom_id")
-                                } else {
-                                    language::text(cx, "profiles.menu.no_match_custom")
-                                }
-                                .into(),
-                                None,
-                                Some(IconName::Plus),
-                                false,
-                            ),
-                        };
-                    let weak = weak.clone();
-                    let key = key.clone();
-                    let name = title.clone();
-                    list = list.child(
-                        ui::picker_row(
-                            ("model-menu-row", index),
-                            highlighted,
-                            chosen,
-                            icon,
-                            v_flex()
-                                .flex_1()
-                                .min_w_0()
-                                .child(
-                                    div()
-                                        .truncate()
-                                        .text_size(rems(13. / 16.))
-                                        .text_color(match pick {
-                                            _ if chosen => ui::accent(),
-                                            Pick::Model(_) => ui::fg(),
-                                            _ => ui::muted(),
-                                        })
-                                        .child(title),
-                                )
-                                .children(detail.map(|id| {
-                                    div()
-                                        .truncate()
-                                        .font_family(ui::mono())
-                                        .text_size(ui::code_rems(11.))
-                                        .text_color(ui::faint())
-                                        .child(id)
-                                })),
-                        )
-                        .role(Role::ListBoxOption)
-                        .aria_label(name)
-                        .aria_selected(chosen)
-                        .when(pick == Pick::Custom, |d| d.mt_1())
-                        .on_click(move |_, window, cx| {
-                            let _ = weak.update(cx, |this, cx| this.choose(&key, pick, window, cx));
-                        })
-                        .test_support(),
-                    );
-                }
-                let content = v_flex()
-                    .w_full()
-                    .font_family(cx.theme().font_family.clone())
-                    .text_color(ui::fg())
-                    .child(ui::search_well(&search))
-                    .child(div().relative().child(list).vertical_scrollbar(&scroll));
-                ui::island(cx)
-                    .w_full()
-                    .child(ui::popover_in(
-                        ElementId::Name("model-menu-in".into()),
-                        content,
-                    ))
-                    .into_any_element()
-            })
+            .content(move |_, _, cx| list.island(cx).w_full().into_any_element())
     }
 }

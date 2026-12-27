@@ -691,6 +691,22 @@ pub fn checkbox_box(checked: bool) -> Div {
         })
 }
 
+/// [`checkbox_box`] for a choice made for some of the things it stands for.
+pub fn checkbox_mixed() -> Div {
+    div()
+        .size(rems(1.))
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_md()
+        .border_1()
+        .debug_selector(|| "checkbox-mixed".into())
+        .bg(accent())
+        .border_color(accent())
+        .child(Icon::new(IconName::Minus).xsmall().text_color(well()))
+}
+
 /// A notice in the flow: its severity's icon beside the words, edged in the
 /// severity's color when it is a warning or an error.
 pub fn notice_card(level: NoticeLevel, text: &str) -> Div {

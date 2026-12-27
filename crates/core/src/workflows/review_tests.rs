@@ -273,3 +273,93 @@ fn a_pull_link_is_found_in_a_sentence() {
         assert_eq!(super::review::pull_link(text), None, "{text}");
     }
 }
+
+#[test]
+fn kinds_count_the_files_in_scope_and_percentages_add_to_a_hundred() {
+    let files = json!([
+        {"path":"a.rs","kind":"production","lines":1},
+        {"path":"tests/b.rs","kind":"tests","lines":1},
+        {"path":"benches/c.rs","kind":"benchmark","lines":1},
+        {"path":"vendor/d.rs","kind":"production","lines":90},
+        {"path":"new.rs","oldPath":"old.rs","kind":"production","lines":7},
+        {"path":"gen.lock","kind":"production","lines":500},
+        {"path":"e","kind":"unheard-of","lines":9}
+    ]);
+    // A folder, an old name and the file itself leave their files out.
+    let exclude = ["vendor", "old.rs", "gen.lock"].map(String::from).into();
+    let shares = in_scope(&files, &exclude);
+    assert_eq!(
+        shares,
+        [
+            Share {
+                kind: "production",
+                lines: 1,
+                files: 1,
+                percent: Some(34)
+            },
+            Share {
+                kind: "tests",
+                lines: 1,
+                files: 1,
+                percent: Some(33)
+            },
+            Share {
+                kind: "benchmark",
+                lines: 1,
+                files: 1,
+                percent: Some(33)
+            },
+        ]
+    );
+    // Without a changed line there is no share to say.
+    let renamed = json!([{"path":"a","kind":"tests","lines":0}]);
+    assert_eq!(in_scope(&renamed, &Default::default())[0].percent, None);
+    assert_eq!(in_scope(&Value::Null, &Default::default()), []);
+}
+
+#[test]
+fn only_a_reviewer_that_reads_less_than_the_scope_names_its_kinds() {
+    let off = |kinds: &[&'static str]| kinds.iter().copied().collect::<BTreeSet<_>>();
+    let scope = ["production", "tests"];
+    assert_eq!(narrowed(&scope, &off(&[])), None);
+    // A kind that is not in scope takes nothing away.
+    assert_eq!(narrowed(&scope, &off(&["benchmark"])), None);
+    assert_eq!(narrowed(&scope, &off(&["tests"])), Some(vec!["production"]));
+    // Nothing of its kinds is in scope: it still says which it reads.
+    assert_eq!(
+        narrowed(&["production"], &off(&["production"])),
+        Some(vec!["tests", "benchmark"])
+    );
+    // An older engine lists no files.
+    assert_eq!(narrowed(&[], &off(&["tests"])), None);
+}
+
+#[test]
+fn an_effort_a_model_does_not_take_goes_down_to_the_nearest_one() {
+    let codex = ["minimal", "low", "medium"];
+    assert_eq!(effort_taken("high", &codex), "medium");
+    assert_eq!(effort_taken("max", &codex), "medium");
+    assert_eq!(effort_taken("low", &codex), "low");
+    // Down, not up.
+    assert_eq!(effort_taken("medium", &["low", "high"]), "low");
+    // With nothing lower, the lowest it takes.
+    assert_eq!(effort_taken("off", &["high", "max"]), "high");
+    // No choice stays none, and a model that lists no effort changes nothing.
+    assert_eq!(effort_taken("", &codex), "");
+    assert_eq!(effort_taken("high", &[]), "high");
+}
+
+#[test]
+fn the_engines_models_are_read_as_a_menu_lists_them() {
+    let answer = json!({"models":[
+        {"model":"openrouter/anthropic/claude","provider":"openrouter","name":"Claude",
+            "efforts":["low","bogus","max"]},
+        {"model":"other/x","provider":"openrouter","name":"Wrong provider","efforts":[]}
+    ]});
+    let models = listed_models(&answer).unwrap();
+    assert_eq!(models.len(), 1);
+    assert_eq!(models[0].id, "anthropic/claude");
+    assert_eq!(models[0].route_id(), "openrouter/anthropic/claude");
+    assert_eq!(models[0].thinking_levels, ["low", "max"]);
+    assert!(listed_models(&json!({})).is_none());
+}

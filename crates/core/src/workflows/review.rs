@@ -1,5 +1,123 @@
 use super::*;
+use crate::profiles::{ModelChoice, THINKING_LEVELS};
 use serde_json::json;
+
+/// The kinds of code a reviewer reads, as the service names them and in the
+/// order they are shown and sent.
+pub const KINDS: [&str; 3] = ["production", "tests", "benchmark"];
+
+/// What one kind holds of the files the reviewers get.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Share {
+    pub kind: &'static str,
+    pub lines: u64,
+    pub files: usize,
+    /// Of all the changed lines; `None` when no line changed.
+    pub percent: Option<u64>,
+}
+
+/// Whether `exclude` leaves a catalog file out: by its name or its old one,
+/// or by a folder above either.
+fn left_out(exclude: &BTreeSet<String>, file: &Value) -> bool {
+    [field(file, "path"), field(file, "oldPath")]
+        .into_iter()
+        .filter(|name| !name.is_empty())
+        .any(|name| exclude.contains(name) || covering(exclude, name).is_some())
+}
+
+/// The kinds of the catalog's `files` that `exclude` leaves in, each with its
+/// lines and files. The percentages add up to 100.
+pub fn in_scope(files: &Value, exclude: &BTreeSet<String>) -> Vec<Share> {
+    let mut shares: Vec<Share> = KINDS
+        .into_iter()
+        .filter_map(|kind| {
+            let its = list(files)
+                .iter()
+                .filter(|file| file["kind"] == kind && !left_out(exclude, file));
+            let (files, lines) = its.fold((0, 0), |(files, lines), file| {
+                (files + 1, lines + file["lines"].as_u64().unwrap_or(0))
+            });
+            (files > 0).then_some(Share {
+                kind,
+                lines,
+                files,
+                percent: None,
+            })
+        })
+        .collect();
+    let total: u64 = shares.iter().map(|share| share.lines).sum();
+    if total == 0 {
+        return shares;
+    }
+    // Largest remainder: what rounding down leaves over goes to the shares
+    // that lost the most, the first of equals.
+    for share in &mut shares {
+        share.percent = Some(share.lines * 100 / total);
+    }
+    let given: u64 = shares.iter().filter_map(|share| share.percent).sum();
+    let mut order: Vec<usize> = (0..shares.len()).collect();
+    order.sort_by_key(|&i| std::cmp::Reverse(shares[i].lines * 100 % total));
+    for i in order.into_iter().take((100 - given) as usize) {
+        shares[i].percent = shares[i].percent.map(|percent| percent + 1);
+    }
+    shares
+}
+
+/// The `kinds` a reviewer is sent with, from the kinds in scope and those
+/// taken from it; `None` while it reads every kind in scope. With none of its
+/// own in scope it still says which it reads.
+pub fn narrowed(scope: &[&str], off: &BTreeSet<&str>) -> Option<Vec<&'static str>> {
+    if !scope.iter().any(|kind| off.contains(kind)) {
+        return None;
+    }
+    let reads = |kind: &&str| !off.contains(*kind);
+    let mut kinds: Vec<_> = KINDS
+        .into_iter()
+        .filter(|kind| scope.contains(kind) && reads(kind))
+        .collect();
+    if kinds.is_empty() {
+        kinds = KINDS.into_iter().filter(reads).collect();
+    }
+    Some(kinds)
+}
+
+/// `effort` on a model that takes `supported`: itself, else the nearest lower
+/// one it takes, else the lowest.
+pub fn effort_taken<'a>(effort: &'a str, supported: &[&'static str]) -> &'a str {
+    let Some(at) = THINKING_LEVELS.iter().position(|level| *level == effort) else {
+        return effort;
+    };
+    if supported.contains(&effort) {
+        return effort;
+    }
+    let lower = THINKING_LEVELS[..at]
+        .iter()
+        .rev()
+        .find(|level| supported.contains(level));
+    lower.or(supported.first()).copied().unwrap_or(effort)
+}
+
+/// What `models.list` answered, as the model menu lists models; `None` when
+/// it is not a list. One whose name is not its provider's is left out.
+pub fn listed_models(answer: &Value) -> Option<Vec<ModelChoice>> {
+    let models = answer["models"].as_array()?.iter().filter_map(|model| {
+        let provider = field(model, "provider");
+        let id = field(model, "model")
+            .strip_prefix(provider)?
+            .strip_prefix('/')?;
+        let efforts = list(&model["efforts"]);
+        Some(ModelChoice {
+            provider: provider.to_owned(),
+            id: id.to_owned(),
+            name: literal(field(model, "name")),
+            thinking_levels: THINKING_LEVELS
+                .into_iter()
+                .filter(|level| efforts.iter().any(|effort| effort == level))
+                .collect(),
+        })
+    });
+    Some(models.collect())
+}
 
 /// The first link to a GitHub pull request in a text, without what follows its number.
 pub fn pull_link(text: &str) -> Option<String> {

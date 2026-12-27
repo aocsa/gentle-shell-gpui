@@ -249,8 +249,13 @@ impl Snapshot {
         // An older service counts nothing when nobody ran.
         if over_batches || !items.is_empty() {
             let unaccounted = names(&coverage["unaccounted"]).join(", ");
+            // What was given to nobody is listed below.
+            let of = match list(&coverage["unread"]).is_empty() {
+                true => "Accounted",
+                false => "Of what they were given, accounted",
+            };
             let mut line = format!(
-                "Accounted for by no reviewer: {}.",
+                "{of} for by no reviewer: {}.",
                 if unaccounted.is_empty() {
                     "none"
                 } else {
@@ -261,6 +266,19 @@ impl Snapshot {
                 line.push_str(" Withheld files are not counted here; they are listed above.");
             }
             out.push(line);
+        }
+        // Files of kinds no chosen reviewer reads; left out when there is none.
+        let unread = list(&coverage["unread"]);
+        if !unread.is_empty() {
+            out.push("Not given to any reviewer:".into());
+            let each = unread.iter().map(|file| {
+                let kind = match field(file, "kind") {
+                    "benchmark" => "benchmarks",
+                    kind => kind,
+                };
+                format!("{} ({kind})", name(field(file, "path")))
+            });
+            out.push(bullets(each.collect()));
         }
         out.extend(fix_rounds(&self.fixes)?);
         out.push(format!("## Comments ({})", comments.len()));
