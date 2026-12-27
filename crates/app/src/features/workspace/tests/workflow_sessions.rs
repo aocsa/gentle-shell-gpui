@@ -1454,7 +1454,10 @@ fn a_card_of_a_review_works_only_on_the_comments_it_was_made_for(cx: &mut TestAp
     assert!(cx.debug_bounds("proposal-send").is_none());
     assert!(cx.debug_bounds("proposal-edit").is_none());
     let changed = "The comments have changed since this was proposed.".to_owned();
-    assert_eq!(worded(&mut cx, "proposal-state"), [changed.clone()]);
+    assert_eq!(
+        worded(&mut cx, "proposal-state"),
+        std::slice::from_ref(&changed)
+    );
 
     // The chat is told of the step again, and a card of it is used once.
     let next = step_of(&said(&chat, "again", &mut cx));
