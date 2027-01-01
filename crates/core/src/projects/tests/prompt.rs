@@ -442,16 +442,17 @@ fn line_of<'a>(prompt: &'a str, start: &str) -> &'a str {
 /// themselves, and a real orchestrator did it in the person's own copy; a
 /// thread for every small task cost it about a minute more each (S10).
 #[test]
-fn tells_the_orchestrator_alone_to_do_one_short_task_itself_only_when_nothing_else_goes_on() {
+fn tells_the_orchestrator_alone_to_do_short_work_itself_only_when_nothing_else_goes_on() {
     let orchestrator = prompt_of(Role::Orchestrator, &nothing(), &tools());
     let rule = "These rules come before what Gentle Shell says elsewhere about when to work inline";
     let (before, _) = orchestrator.split_once(rule).expect("the rule");
     assert!(before.contains("threads do the work"), "stands at the top");
     let line = line_of(&orchestrator, rule);
     for words in [
-        "Do a task yourself only when it is one short task you understand (a few files, no long build or test, no wide research), no thread is working and nothing else waits",
-        "pieces that don't depend on each other always go to threads, all in the same turn",
-        "keep to short tasks: when one turns out longer than you thought, hand the rest to a thread",
+        "Do work yourself only when it is one short task, or two or three tiny ones asked together, that you understand (a few files in all, no long build or test, no wide research, about half a minute of work), no thread is working and nothing else waits",
+        "Say in one sentence what you are about to do before you start",
+        "bigger pieces that don't depend on each other always go to threads, all in the same turn",
+        "keep it short: when it turns out longer than you thought, hand the rest to a thread",
     ] {
         assert!(line.contains(words), "{words}: {line}");
     }
@@ -471,7 +472,7 @@ fn tells_the_orchestrator_to_change_a_repository_only_in_a_worktree_of_its_own()
     );
     for words in [
         "first call make with a branch of your own, work in the folder it answers, commit there and say where the result is",
-        "each task gets a branch and a worktree of its own",
+        "each task gets a branch and a worktree of its own (tiny ones you do together may share one, with a commit each)",
         "Projects refuses your `edit` and `write` in a repository outside such a worktree, and a worktree of yours while a thread works",
         "Documents and pages you make for the person outside any repository need none.",
     ] {

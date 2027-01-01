@@ -15,8 +15,9 @@ use crate::features::projects::chat;
 
 impl SessionView {
     /// Item `i` as a project draws it, when it does: a delivery anywhere, a
-    /// call that hands work to a thread in an orchestrator's conversation.
-    /// Calls in a row share one line, drawn at the first.
+    /// question as its card anywhere, a call that hands work to a thread in
+    /// an orchestrator's conversation. Calls in a row share one line, drawn
+    /// at the first.
     pub(super) fn project_item(
         &self,
         i: usize,
@@ -30,6 +31,10 @@ impl SessionView {
         // What the engine notes for the agent alone draws nothing, also
         // inside a run of steps.
         if chat::hides(item) {
+            return Some(div().into_any_element());
+        }
+        // An answer its question's card shows draws nothing of its own.
+        if chat::answered_in_card(items, i) {
             return Some(div().into_any_element());
         }
         if let Item::Custom {
@@ -48,29 +53,39 @@ impl SessionView {
                 cx,
             ));
         }
-        if !chat::is_orchestrator(session.as_deref(), cx) {
-            return None;
-        }
+        let orchestrator = chat::is_orchestrator(session.as_deref(), cx);
         if group == Some(GroupRow::Summary) {
             // A folded run: its line, and under it the threads it handed
-            // work to.
+            // work to and the questions it asked, in their order.
             let end = (i + 1..items.len())
                 .find(|j| self.list.group(*j) != Some(GroupRow::Hidden))
                 .unwrap_or(items.len());
-            // A line for each script (assistant message) of the run.
-            let scripts = chat::scripts(&items[i..end]);
-            if scripts.is_empty() {
+            let mut drawn: Vec<(usize, AnyElement)> = Vec::new();
+            if orchestrator {
+                // A line for each script (assistant message) of the run.
+                for (at, names) in chat::scripts(&items[i..end]) {
+                    let named = chat::resolve(session.as_deref(), &names, cx);
+                    let line = chat::line(("calls", i + at), named, None, window, cx);
+                    drawn.push((i + at, line));
+                }
+            }
+            for at in i..end {
+                if let Some(card) = chat::asked_card(at, items, session.as_deref(), window, cx) {
+                    drawn.push((at, card));
+                }
+            }
+            if drawn.is_empty() {
                 return None;
             }
-            let mut lines = v_flex().w_full().gap_1();
-            for (at, names) in scripts {
-                let named = chat::resolve(session.as_deref(), &names, cx);
-                lines = lines.child(chat::line(("calls", i + at), named, None, window, cx));
-            }
-            let line = lines.into_any_element();
-            // Only thread calls: their line stands for the whole run.
-            if chat::only_handed(&items[i..end]) {
-                return Some(line);
+            drawn.sort_by_key(|(at, _)| *at);
+            let drawn = v_flex()
+                .w_full()
+                .gap_1()
+                .children(drawn.into_iter().map(|(_, element)| element))
+                .into_any_element();
+            // Only calls drawn this way: they stand for the whole run.
+            if chat::only_drawn(&items[i..end], orchestrator) {
+                return Some(drawn);
             }
             let run = self.run_line(i, false, cx).test_support();
             return Some(
@@ -78,9 +93,24 @@ impl SessionView {
                     .w_full()
                     .gap_1()
                     .child(run)
-                    .child(line)
+                    .child(drawn)
                     .into_any_element(),
             );
+        }
+        // A question, where it was asked, in a thread as in an orchestrator.
+        if let Some(card) = chat::asked_card(i, items, session.as_deref(), window, cx) {
+            return Some(match group {
+                Some(GroupRow::Open) => v_flex()
+                    .w_full()
+                    .gap_1()
+                    .child(self.run_line(i, true, cx).test_support())
+                    .child(card)
+                    .into_any_element(),
+                _ => card,
+            });
+        }
+        if !orchestrator {
+            return None;
         }
         chat::handed(item)?;
         if i > 0 && chat::handed(&items[i - 1]).is_some() && group != Some(GroupRow::Open) {

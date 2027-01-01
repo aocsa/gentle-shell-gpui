@@ -703,21 +703,33 @@ pub(crate) fn scripts(items: &[Item]) -> Vec<(usize, Vec<String>)> {
     scripts
 }
 
-/// Whether every one of `items` that is a tool call hands work to a thread:
-/// a run of such calls shows only their line.
-pub(crate) fn only_handed<'a>(items: impl IntoIterator<Item = &'a Item>) -> bool {
+/// Whether `item` is a call a project draws itself: a question, and in an
+/// `orchestrator`'s conversation one that hands work to a thread.
+pub(crate) fn drawn_call(item: &Item, orchestrator: bool) -> bool {
+    (orchestrator && handed(item).is_some()) || asked(item).is_some()
+}
+
+/// Whether every one of `items` that is a tool call is drawn by the project
+/// ([`drawn_call`]): a run of such calls shows only their lines and cards.
+pub(crate) fn only_drawn<'a>(
+    items: impl IntoIterator<Item = &'a Item>,
+    orchestrator: bool,
+) -> bool {
     items
         .into_iter()
         .filter(|item| matches!(item, Item::Tool { .. }))
-        .all(|item| handed(item).is_some())
+        .all(|item| drawn_call(item, orchestrator))
 }
 
-/// `items` without the calls that hand work to a thread, which their line
-/// stands for: what a run's summary counts.
-pub(crate) fn without_handed<'a>(items: impl IntoIterator<Item = &'a Item>) -> Vec<Item> {
+/// `items` without the calls the project draws itself, which their lines
+/// and cards stand for: what a run's summary counts.
+pub(crate) fn without_drawn<'a>(
+    items: impl IntoIterator<Item = &'a Item>,
+    orchestrator: bool,
+) -> Vec<Item> {
     items
         .into_iter()
-        .filter(|item| handed(item).is_none())
+        .filter(|item| !drawn_call(item, orchestrator))
         .cloned()
         .collect()
 }
@@ -757,6 +769,313 @@ fn answered(text: &str) -> Option<String> {
     }
 }
 
+/// The tool an agent asks the person with.
+pub(crate) const ASK: &str = "project_ask";
+
+/// A question an agent asked with [`ASK`], as its call says it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Asked {
+    pub question: String,
+    pub why: Option<String>,
+    /// The question's id, once the engine gave one.
+    pub request: Option<String>,
+}
+
+/// The question `item` asks: a call of [`ASK`] the engine didn't refuse.
+pub(crate) fn asked(item: &Item) -> Option<Asked> {
+    let Item::Tool {
+        name,
+        args,
+        status,
+        output,
+        ..
+    } = item
+    else {
+        return None;
+    };
+    if name != ASK || *status == gentle_core::transcript::ToolStatus::Failed {
+        return None;
+    }
+    let question = args["question"].as_str()?.trim();
+    if question.is_empty() {
+        return None;
+    }
+    let why = (args["why"].as_str())
+        .map(str::trim)
+        .filter(|why| !why.is_empty())
+        .map(str::to_string);
+    Some(Asked {
+        question: question.to_string(),
+        why,
+        request: request_in(output),
+    })
+}
+
+/// The question's id in `text`: the call's answer (`{"request":…}`), or an
+/// answer's (`Your question is settled: {"request":…}`). News the engine puts
+/// ahead of a call's answer is passed over.
+fn request_in(text: &str) -> Option<String> {
+    let at = text.rfind("{\"request\"")?;
+    let data = serde_json::Deserializer::from_str(&text[at..])
+        .into_iter::<serde_json::Value>()
+        .next()?
+        .ok()?;
+    data["request"]
+        .as_str()
+        .filter(|id| !id.is_empty())
+        .map(str::to_string)
+}
+
+/// Where a question asked in a conversation stands.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Stand {
+    /// The call runs: the engine hasn't kept it yet.
+    Asking,
+    /// Open: answered in the card above the composer, or in the panel.
+    Waiting,
+    /// Answered with these words.
+    Answered(String),
+    Declined,
+    /// No longer open, and its answer isn't in this conversation.
+    Settled,
+    /// Nothing is known of it now: its project isn't in view.
+    Unknown,
+}
+
+/// The answer `item` is to question `request`: its words, or none when the
+/// person declined.
+fn answer_to(item: &Item, request: &str) -> Option<Option<String>> {
+    let Item::Custom {
+        kind,
+        text,
+        details,
+    } = item
+    else {
+        return None;
+    };
+    (kind == DELIVERY
+        && shape(details) == Shape::Answer
+        && request_in(text).as_deref() == Some(request))
+    .then(|| answered(text))
+}
+
+/// Where the question asked at `ix` of `items` stands: its answer later in
+/// the conversation; without one, whether it is among the `open` questions
+/// of its agent (none while its project isn't in view).
+pub(crate) fn stand(items: &[Item], ix: usize, open: Option<&[String]>) -> Stand {
+    let Some(item) = items.get(ix) else {
+        return Stand::Unknown;
+    };
+    if matches!(
+        item,
+        Item::Tool {
+            status: gentle_core::transcript::ToolStatus::Running,
+            ..
+        }
+    ) {
+        return Stand::Asking;
+    }
+    let Some(request) = asked(item).and_then(|asked| asked.request) else {
+        return Stand::Unknown;
+    };
+    let answer = items[ix + 1..]
+        .iter()
+        .find_map(|later| answer_to(later, &request));
+    match (answer, open) {
+        (Some(Some(words)), _) => Stand::Answered(words),
+        (Some(None), _) => Stand::Declined,
+        (None, Some(open)) if open.contains(&request) => Stand::Waiting,
+        (None, Some(_)) => Stand::Settled,
+        (None, None) => Stand::Unknown,
+    }
+}
+
+/// Whether the answer delivered at `ix` of `items` shows in its question's
+/// card, asked earlier in the same conversation: then it draws nothing of
+/// its own, so the answer isn't said twice. An answer whose question isn't
+/// there (an older conversation, one cut short) keeps its own card.
+pub(crate) fn answered_in_card(items: &[Item], ix: usize) -> bool {
+    let Some(Item::Custom {
+        kind,
+        text,
+        details,
+    }) = items.get(ix)
+    else {
+        return false;
+    };
+    if kind != DELIVERY || shape(details) != Shape::Answer {
+        return false;
+    }
+    let Some(request) = request_in(text) else {
+        return false;
+    };
+    items[..ix]
+        .iter()
+        .filter_map(asked)
+        .any(|asked| asked.request.as_deref() == Some(request.as_str()))
+}
+
+/// The open questions of `session` now, by id; none while its project
+/// isn't in view.
+fn open_of(session: Option<&str>, cx: &App) -> Option<Vec<String>> {
+    let session = session?;
+    let projects = super::get(cx)?;
+    let (project, _) = projects.of_session(session)?;
+    let view = projects.view(project)?;
+    Some(
+        super::asks::questions_of(view, session)
+            .into_iter()
+            .map(|question| question.dialog.clone())
+            .collect(),
+    )
+}
+
+/// The card of the question asked at `ix` of `items`, where it was asked:
+/// the question, where it stands and, once settled, what the person said.
+/// While it is open the card above the composer is where it is answered:
+/// this one only says that it waits. None when `ix` asks nothing.
+pub(crate) fn asked_card(
+    ix: usize,
+    items: &[Item],
+    session: Option<&str>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<AnyElement> {
+    let asked = asked(items.get(ix)?)?;
+    let open = open_of(session, cx);
+    let stand = stand(items, ix, open.as_deref());
+    let (badge, color) = match &stand {
+        Stand::Waiting => (Some("projects.stand.needs"), ui::warning()),
+        Stand::Answered(_) => (Some("projects.asked.answered_badge"), ui::success()),
+        Stand::Declined => (Some("projects.asked.declined_badge"), ui::muted()),
+        Stand::Settled => (Some("projects.asked.settled"), ui::muted()),
+        Stand::Asking | Stand::Unknown => (None, ui::muted()),
+    };
+    let badge = badge.map(|key| language::text(cx, key));
+    let said = match &stand {
+        Stand::Answered(words) => {
+            Some(language::text(cx, "projects.asked.answered").replace("{}", words))
+        }
+        Stand::Declined => Some(language::text(cx, "projects.you_declined")),
+        _ => None,
+    };
+    let title = language::text(cx, "projects.asked.title");
+    let label = [
+        Some(title.clone()),
+        badge.clone(),
+        Some(asked.question.clone()),
+        said.clone(),
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>()
+    .join(". ");
+    // A long question folds as in the card where it is answered.
+    let whole = window.use_keyed_state(
+        SharedString::from(format!("project-asked-whole-{ix}")),
+        cx,
+        |_, _| false,
+    );
+    let shown_whole = *whole.read(cx);
+    let cut = asked.question.chars().count() > super::asks::CUT_LETTERS;
+    let question: String = if cut && !shown_whole {
+        let mut cut: String = (asked.question.chars())
+            .take(super::asks::CUT_LETTERS)
+            .collect();
+        cut.push('…');
+        cut
+    } else {
+        asked.question.clone()
+    };
+    let more = cut.then(|| {
+        let label = language::text(
+            cx,
+            if shown_whole {
+                "projects.less"
+            } else {
+                "projects.more"
+            },
+        );
+        let selector = format!("project-asked-{ix}-more");
+        h_flex().child(ui::tab_stop(
+            crate::shared::button::ActionButton::new(SharedString::from(selector.clone()))
+                .ghost()
+                .xsmall()
+                .label(label)
+                .debug_selector(move || selector)
+                .on_click(move |_, window, cx| {
+                    whole.update(cx, |whole, _| *whole = !*whole);
+                    window.refresh();
+                }),
+        ))
+    });
+    let head = h_flex()
+        .w_full()
+        .gap_1p5()
+        .child(
+            Icon::new(IconName::MessageSquare)
+                .xsmall()
+                .text_color(ui::faint()),
+        )
+        .child(
+            div()
+                .flex_1()
+                .text_xs()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(ui::muted())
+                .child(title),
+        )
+        .children(badge.map(|badge| {
+            let selector = format!("project-asked-{ix}-stand");
+            ui::chip(badge, color)
+                .flex_none()
+                .debug_selector(move || selector)
+        }));
+    Some(
+        v_flex()
+            .id(SharedString::from(format!("project-asked-{ix}")))
+            .debug_selector(move || format!("project-asked-{ix}"))
+            .role(Role::Group)
+            .aria_label(label)
+            .w_full()
+            .mt_2()
+            .gap_1p5()
+            .px_3()
+            .py_2p5()
+            .rounded_xl()
+            .bg(ui::surface())
+            .border_1()
+            .border_color(ui::border())
+            .child(head)
+            .child(
+                div()
+                    .text_size(rems(14. / 16.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(ui::fg())
+                    .whitespace_normal()
+                    .child(question),
+            )
+            .children(more)
+            .children(asked.why.map(|why| {
+                div()
+                    .text_xs()
+                    .text_color(ui::muted())
+                    .whitespace_normal()
+                    .child(why)
+            }))
+            .children(said.map(|said| {
+                let selector = format!("project-asked-{ix}-said");
+                div()
+                    .debug_selector(move || selector)
+                    .text_size(rems(13. / 16.))
+                    .text_color(ui::muted())
+                    .whitespace_normal()
+                    .child(said)
+            }))
+            .into_any_element(),
+    )
+}
+
 /// A delivery in the conversation: a report or what a thread heard, as the
 /// line of its thread; anything else, as a quoted card under who it is from.
 pub(crate) fn delivery(
@@ -777,12 +1096,18 @@ pub(crate) fn delivery(
     if shape(details) == Shape::Answer {
         // The person's answer, as theirs, under what it answers: never a
         // thread's line, and labelled so it isn't taken for a new message.
+        let words = answered(text)
+            .unwrap_or_else(|| language::text(cx, "projects.you_declined").to_string());
+        let label = format!("{}: {words}", language::text(cx, "projects.your_answer"));
         return h_flex()
             .w_full()
             .justify_end()
             .child(
                 v_flex()
+                    .id(SharedString::from(format!("project-answer-{ix}")))
                     .debug_selector(move || format!("project-answer-{ix}"))
+                    .role(Role::Group)
+                    .aria_label(label)
                     .max_w(relative(0.8))
                     .gap_1()
                     .px_3()
@@ -804,9 +1129,7 @@ pub(crate) fn delivery(
                             .text_size(rems(13. / 16.))
                             .text_color(ui::fg())
                             .whitespace_normal()
-                            .child(answered(text).unwrap_or_else(|| {
-                                language::text(cx, "projects.you_declined").to_string()
-                            })),
+                            .child(words),
                     ),
             )
             .into_any_element();
@@ -825,8 +1148,12 @@ pub(crate) fn delivery(
         ("pull", _) => language::text(cx, "projects.from_pulls"),
         _ => language::text(cx, "projects.from_projects"),
     };
+    let label = format!("{who}: {text}");
     v_flex()
+        .id(SharedString::from(format!("project-delivery-{ix}")))
         .debug_selector(move || format!("project-delivery-{ix}"))
+        .role(Role::Group)
+        .aria_label(label)
         .w_full()
         .gap_1()
         .pl_2()
@@ -1149,8 +1476,9 @@ fn capitalized(name: &str) -> String {
 mod tests {
     // Not a glob: GPUI exports a `test` attribute that would shadow `#[test]`.
     use super::{
-        DELIVER, DELIVERY, Item, MESSAGE, NEWS, START, Shape, answered, capitalized, delivered_by,
-        handed, handed_in, heard_before_report, hides, only_handed, scripts, shape, without_handed,
+        ASK, DELIVER, DELIVERY, Item, MESSAGE, NEWS, START, Shape, Stand, answered,
+        answered_in_card, asked, capitalized, delivered_by, handed, handed_in, heard_before_report,
+        hides, only_drawn, scripts, shape, stand, without_drawn,
     };
     use serde_json::json;
 
@@ -1341,13 +1669,13 @@ mod tests {
             tool(START, json!({"name": "Docs", "task": "a"})),
             tool(MESSAGE, json!({"to": "Tests", "message": "b"})),
         ];
-        assert!(only_handed(&calls));
+        assert!(only_drawn(&calls, true));
         let mixed = [
             tool(START, json!({"name": "Docs", "task": "a"})),
             tool("bash", json!({"command": "ls"})),
         ];
-        assert!(!only_handed(&mixed));
-        let rest = without_handed(&mixed);
+        assert!(!only_drawn(&mixed, true));
+        let rest = without_drawn(&mixed, true);
         assert_eq!(rest.len(), 1);
         assert!(matches!(&rest[0], Item::Tool { name, .. } if name == "bash"));
     }
@@ -1393,5 +1721,114 @@ mod tests {
             shape(&json!({"kind": "task", "from": "main"})),
             Shape::Quote
         );
+    }
+
+    /// A call of `project_ask` as the engine answered it.
+    fn ask_call(question: &str, output: &str, status: gentle_core::transcript::ToolStatus) -> Item {
+        Item::Tool {
+            call_id: "a".into(),
+            name: ASK.into(),
+            args: json!({"question": question, "choices": ["Yes", "No"]}),
+            status,
+            output: output.into(),
+            images: vec![],
+            details: serde_json::Value::Null,
+            duration_ms: None,
+        }
+    }
+
+    fn answer_of(request: &str, words: Option<&str>) -> Item {
+        let text = match words {
+            Some(words) => format!(
+                "Your question is settled: {{\"request\":\"{request}\",\"status\":\"resolved\",\"answer\":{{\"text\":{}}}}}",
+                json!(words)
+            ),
+            None => format!(
+                "Your question is settled: {{\"request\":\"{request}\",\"status\":\"declined\"}}"
+            ),
+        };
+        Item::Custom {
+            kind: DELIVERY.into(),
+            text,
+            details: json!({"id": "d", "kind": "answer", "from": "person", "session": "t1"}),
+        }
+    }
+
+    /// B1, G15: a question stays where it was asked, and says where it
+    /// stands: open while its agent still has it open; answered with the
+    /// person's words or declined, by the answer later in the conversation;
+    /// settled with no answer known; nothing said while its project isn't in
+    /// view or the call still runs.
+    #[test]
+    fn a_question_says_where_it_stands() {
+        use gentle_core::transcript::ToolStatus;
+        let open = |id: &str| "{\"request\":\"ID\",\"status\":\"open\"}".replace("ID", id);
+        let said = Item::Assistant {
+            blocks: vec![],
+            streaming: false,
+            error: None,
+        };
+        let asking = [ask_call("Ship it?", "", ToolStatus::Running)];
+        assert_eq!(stand(&asking, 0, Some(&[])), Stand::Asking);
+        let waits = [ask_call("Ship it?", &open("q-1"), ToolStatus::Done)];
+        assert_eq!(stand(&waits, 0, Some(&["q-1".into()])), Stand::Waiting);
+        assert_eq!(stand(&waits, 0, Some(&[])), Stand::Settled);
+        assert_eq!(stand(&waits, 0, None), Stand::Unknown);
+        let yes = [
+            waits[0].clone(),
+            said.clone(),
+            answer_of("q-1", Some("Yes")),
+        ];
+        assert_eq!(stand(&yes, 0, Some(&[])), Stand::Answered("Yes".into()));
+        assert_eq!(stand(&yes, 0, None), Stand::Answered("Yes".into()));
+        let no = [waits[0].clone(), answer_of("q-1", None)];
+        assert_eq!(stand(&no, 0, None), Stand::Declined);
+        // Another question's answer isn't this one's.
+        let other = [waits[0].clone(), answer_of("q-2", Some("No"))];
+        assert_eq!(stand(&other, 0, Some(&[])), Stand::Settled);
+        // News the engine puts ahead of the call's answer is passed over.
+        let news = format!("[projects] Alpha reported.\n{}", open("q-3"));
+        let behind = [ask_call("Ship it?", &news, ToolStatus::Done)];
+        assert_eq!(asked(&behind[0]).unwrap().request.as_deref(), Some("q-3"));
+        // A call the engine refused asks nothing, and an older one whose
+        // answer names no question stands unknown.
+        assert_eq!(
+            asked(&ask_call("Ship it?", "projects: no", ToolStatus::Failed)),
+            None
+        );
+        let unnamed = [ask_call("Ship it?", "asked", ToolStatus::Done)];
+        assert_eq!(stand(&unnamed, 0, Some(&[])), Stand::Unknown);
+    }
+
+    /// The answer shows in its question's card, not twice: its own card
+    /// only where its question isn't in the conversation.
+    #[test]
+    fn an_answer_is_said_once() {
+        use gentle_core::transcript::ToolStatus;
+        let call = ask_call(
+            "Ship it?",
+            "{\"request\":\"q-1\",\"status\":\"open\"}",
+            ToolStatus::Done,
+        );
+        let both = [call.clone(), answer_of("q-1", Some("Yes"))];
+        assert!(answered_in_card(&both, 1));
+        assert!(!answered_in_card(&both, 0));
+        let alone = [answer_of("q-1", Some("Yes"))];
+        assert!(!answered_in_card(&alone, 0), "an older conversation's");
+        let other = [call, answer_of("q-9", None)];
+        assert!(!answered_in_card(&other, 1));
+    }
+
+    /// A question is drawn by the project, as a card: a run's summary
+    /// doesn't count it, in a thread's conversation as in an orchestrator's.
+    #[test]
+    fn a_question_is_no_step_of_a_run() {
+        use gentle_core::transcript::ToolStatus;
+        let call = ask_call("Ship it?", "", ToolStatus::Done);
+        assert!(only_drawn([&call], false));
+        let mixed = [call, tool("bash", json!({"command": "ls"}))];
+        assert_eq!(without_drawn(&mixed, false).len(), 1);
+        let started = tool(START, json!({"name": "Docs", "task": "a"}));
+        assert!(!only_drawn([&started], false), "a thread's calls are steps");
     }
 }

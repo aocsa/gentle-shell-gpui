@@ -2717,10 +2717,14 @@ impl SessionView {
             })
             .sum();
         let mut run_label = String::new();
-        // In a project's conversation, calls that hand work to threads are
-        // counted by their line instead.
-        let counted = crate::features::projects::chat::is_orchestrator(self.served(), cx)
-            .then(|| crate::features::projects::chat::without_handed(&items[run.clone()]));
+        // In a project's conversation, calls that hand work to threads and
+        // questions are counted by their lines and cards instead.
+        let orchestrator = crate::features::projects::chat::is_orchestrator(self.served(), cx);
+        let counted = (items[run.clone()].iter())
+            .any(|item| crate::features::projects::chat::drawn_call(item, orchestrator))
+            .then(|| {
+                crate::features::projects::chat::without_drawn(&items[run.clone()], orchestrator)
+            });
         let summary = match &counted {
             Some(rest) => steps::run_summary(rest, 0..rest.len()),
             None => steps::run_summary(items, run),
@@ -2817,6 +2821,10 @@ impl SessionView {
                 let visible = assistant_visible(item, self.list.thinking())
                     && !self.genui.hides(i, item)
                     && !crate::features::projects::chat::hides(item)
+                    && !crate::features::projects::chat::answered_in_card(
+                        &self.transcript.items,
+                        i,
+                    )
                     && !crate::features::projects::chat::heard_before_report(
                         &self.transcript.items,
                         i,

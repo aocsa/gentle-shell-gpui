@@ -14,11 +14,14 @@
 //! at any time. Of more than two open questions, the rest show on request.
 //! Where the original measures what its box cuts off, this cuts at fixed
 //! lengths ([`CUT_LETTERS`], [`CUT_CHOICES`]), the same at every width.
+//! Shown whole, the words and the choices scroll in bounds of their own, so
+//! that the buttons under them are always in reach.
 
 use std::collections::{HashMap, HashSet};
 
 use gentle_core::command_center::own_words;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -34,6 +37,12 @@ pub(super) const ASKS: usize = 2;
 /// Where a question's words and its choices are cut until shown whole.
 pub(super) const CUT_LETTERS: usize = 240;
 pub(super) const CUT_CHOICES: usize = 4;
+
+/// The most a question's words and its choices take, in rems, before they
+/// scroll in their own bounds: a long question (a provider's consent) shown
+/// whole leaves its choices, own words, Decline and Submit in reach.
+const TEXT_MAX_REMS: f32 = 10.;
+const CHOICES_MAX_REMS: f32 = 16.;
 
 /// How a question is answered.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -211,6 +220,8 @@ pub(crate) struct AskView {
     sending: HashSet<String>,
     /// What its server said of an answer that didn't count, by dialog.
     said: HashMap<String, String>,
+    /// Where each question's words are scrolled, by dialog.
+    scrolls: HashMap<String, ScrollHandle>,
 }
 
 impl AskView {
@@ -227,6 +238,7 @@ impl AskView {
             all: false,
             sending: HashSet::new(),
             said: HashMap::new(),
+            scrolls: HashMap::new(),
         }
     }
 
@@ -355,6 +367,7 @@ impl AskView {
 
     fn one(&self, at: usize, ask: &Ask, cx: &mut Context<Self>) -> Stateful<Div> {
         let id = |part: &str| self.id(at, ask, part);
+        let scroll = (self.scrolls.get(&ask.dialog).cloned()).unwrap_or_default();
         let (words_cut, choices_cut) = cut(ask);
         let whole = self.whole.contains(&ask.dialog);
         let text: String = if words_cut && !whole {
@@ -375,11 +388,31 @@ impl AskView {
             .w_full()
             .gap_1p5()
             .child(
+                // A long question, shown whole, scrolls in its own bounds,
+                // with a bar that says so: its choices and buttons stay in
+                // reach under it.
                 div()
-                    .text_size(rems(13. / 16.))
-                    .text_color(ui::fg())
-                    .whitespace_normal()
-                    .child(text),
+                    .relative()
+                    .flex_none()
+                    .child(
+                        div()
+                            .id(SharedString::from(id("text")))
+                            .debug_selector({
+                                let id = id("text");
+                                move || id
+                            })
+                            .max_h(rems(TEXT_MAX_REMS))
+                            .overflow_y_scroll()
+                            .track_scroll(&scroll)
+                            .child(
+                                div()
+                                    .text_size(rems(13. / 16.))
+                                    .text_color(ui::fg())
+                                    .whitespace_normal()
+                                    .child(text),
+                            ),
+                    )
+                    .vertical_scrollbar(&scroll),
             );
         // "Show more" stands where what is cut ends: under the text, or
         // under the choices when only they are cut.
@@ -425,8 +458,11 @@ impl AskView {
         } else {
             ask.options.len()
         };
+        // Many long choices, shown whole, scroll in theirs the same way.
         let mut choices = v_flex()
             .id(SharedString::from(id("choices")))
+            .max_h(rems(CHOICES_MAX_REMS))
+            .overflow_y_scroll()
             .gap_px()
             .role(Role::RadioGroup);
         for (n, option) in ask.options.iter().take(count).enumerate() {
@@ -585,6 +621,7 @@ impl Render for AskView {
         };
         for ask in &asks[..shown] {
             self.words_field(ask, window, cx);
+            self.scrolls.entry(ask.dialog.clone()).or_default();
         }
         let mut column = v_flex().w_full().gap_3();
         for (at, ask) in asks[..shown].iter().enumerate() {
