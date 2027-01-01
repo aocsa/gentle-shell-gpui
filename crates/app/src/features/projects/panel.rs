@@ -18,7 +18,7 @@ use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{Icon, Selectable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use pi_rpc::remote::relay::projects::{ProjectView, ThreadAct};
+use pi_rpc::remote::relay::projects::{ProjectView, ThreadAct, ThreadView};
 
 use super::asks::{self, AskView, Place};
 use super::own::Tab;
@@ -931,7 +931,7 @@ impl ProjectPanel {
                         RowOf {
                             project: &project,
                             thread,
-                            is_new: is_new(&seen, thread),
+                            is_new: is_new(&seen, thread, of.map_or(0, ThreadView::news)),
                             machine,
                             offline,
                             now,

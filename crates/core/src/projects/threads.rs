@@ -440,14 +440,15 @@ pub fn pull_groups(pulls: &[ThreadPull]) -> Vec<PullGroup> {
         .collect()
 }
 
-/// Whether a thread came to rest after the person last had it open; `seen`
-/// is its last activity as it was then, by conversation. A resolved one is
-/// dealt with.
-pub fn is_new(seen: &HashMap<String, i64>, thread: &Thread) -> bool {
+/// Whether a thread came to rest after the person last had it open; `news` is
+/// when something last came of it (what it did, or the end of its run), and
+/// `seen` the same as it was then, by conversation. A resolved one is dealt
+/// with.
+pub fn is_new(seen: &HashMap<String, i64>, thread: &Thread, news: i64) -> bool {
     thread.group != Group::Working
         && thread.group != Group::Resolved
         && thread.at > 0
-        && thread.at > seen.get(&thread.conversation).copied().unwrap_or(0)
+        && news.max(thread.at) > seen.get(&thread.conversation).copied().unwrap_or(0)
 }
 
 /// What to note as seen of a thread the person has open with activity at

@@ -337,6 +337,7 @@ pub fn view(
                     },
                 },
                 last_activity: thread.last_activity,
+                ended: thread.ended,
                 started: thread.started,
                 machine: thread.machine.clone(),
                 folder: thread

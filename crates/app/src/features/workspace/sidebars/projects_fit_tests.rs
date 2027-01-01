@@ -834,6 +834,36 @@ fn a_row_says_the_thread_s_line_and_leaves_steps_to_its_card(cx: &mut TestAppCon
     assert!(!drawn(&mut cx, "project-thread-t1-steps"));
 }
 
+/// G18: an answer that came after the person left the thread has the dot,
+/// though the thread did nothing else since; one seen as it came has none.
+#[gpui_kit::test]
+fn an_answer_that_came_after_leaving_a_thread_is_news(cx: &mut TestAppContext) {
+    let scratch = Scratch::new("fit-news");
+    let now = projects::now_ms();
+    let mut rests = thread("t1", RunView::Idle, now - 9000);
+    rests.ended = now - 5000;
+    let mut calm = thread("t2", RunView::Idle, now - 9500);
+    calm.ended = now - 5000;
+    let shown = view("p1", "o1", vec![rests, calm]);
+    let (_workspace, mut cx, _relay) = opened_at(cx, &scratch, shown, 1280.);
+    cx.update(|_, cx| {
+        projects::change_own(cx, |own| {
+            own.see("p1", "t1", now - 9000) | own.see("p1", "t2", now - 5000)
+        })
+    });
+    redraw_until(&mut cx, |cx| drawn(cx, "project-thread-t1"));
+    let mut row = |id: &str| -> String {
+        super::super::command_center::tests::nodes(id, &mut cx)
+            .into_iter()
+            .find(|n| n["aria"]["role"] == "ListItem")
+            .map(|n| n["aria"]["label"].as_str().unwrap_or_default().to_string())
+            .unwrap()
+    };
+    let (left, seen) = (row("project-thread-t1"), row("project-thread-t2"));
+    assert!(left.contains("New activity"), "{left}");
+    assert!(!seen.contains("New activity"), "{seen}");
+}
+
 /// B7: each step of a thread's card reads with its state.
 #[gpui_kit::test]
 fn a_card_s_steps_read_with_their_state(cx: &mut TestAppContext) {

@@ -308,12 +308,15 @@ fn shows_the_new_dot_for_a_resting_thread_with_news_since_it_was_open() {
         pulls: vec![],
     };
     let seen = HashMap::from([("2".to_string(), 50)]);
-    assert!(is_new(&seen, &thread(Group::Idle, 51)));
-    assert!(!is_new(&seen, &thread(Group::Idle, 50)));
-    assert!(!is_new(&seen, &thread(Group::Working, 99)));
-    assert!(!is_new(&seen, &thread(Group::Resolved, 99)));
-    assert!(!is_new(&HashMap::new(), &thread(Group::Idle, 0)));
-    assert!(is_new(&HashMap::new(), &thread(Group::Needs, 1)));
+    assert!(is_new(&seen, &thread(Group::Idle, 51), 0));
+    assert!(!is_new(&seen, &thread(Group::Idle, 50), 0));
+    assert!(!is_new(&seen, &thread(Group::Working, 99), 0));
+    assert!(!is_new(&seen, &thread(Group::Resolved, 99), 0));
+    assert!(!is_new(&HashMap::new(), &thread(Group::Idle, 0), 0));
+    assert!(is_new(&HashMap::new(), &thread(Group::Needs, 1), 0));
+    // Its run ended after it was last open, though it did nothing since.
+    assert!(is_new(&seen, &thread(Group::Idle, 50), 51));
+    assert!(!is_new(&seen, &thread(Group::Idle, 40), 50));
     assert_eq!(seen_up_to(&seen, "2", Some(51)), Some(51));
     assert_eq!(seen_up_to(&seen, "2", Some(50)), None);
     assert_eq!(seen_up_to(&seen, "2", None), None);

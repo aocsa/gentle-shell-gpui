@@ -133,6 +133,12 @@ pub fn end_run(inner: &mut Inner, at: usize, session: &str, end: End) {
     if thread.last_activity == 0 {
         thread.last_activity = now();
     }
+    // Its answer is news for a person who left the thread meanwhile (the
+    // original's dot, A/B case G18); a stop isn't.
+    thread.ended = match &end {
+        End::Stopped { .. } => 0,
+        _ => now(),
+    };
     thread.run = match &end {
         End::Failed { reason, .. } => Run::Failed(reason.clone()),
         _ => Run::Idle,
@@ -1318,6 +1324,30 @@ mod tests {
             .iter()
             .map(|one| (one.to.clone(), one.kind, one.text.clone()))
             .collect()
+    }
+
+    /// A/B, G18: an answer that came after the person left the thread is
+    /// news; a stop is none. Its place in the list stays either way.
+    #[test]
+    fn the_end_of_a_run_is_news_unless_it_was_stopped() {
+        let failed = End::Failed {
+            reason: MODEL_ERROR.into(),
+            detail: None,
+        };
+        let stopped = End::Stopped { by_person: true };
+        for (end, news) in [
+            (End::Answered(Some("Done".into())), true),
+            (failed, true),
+            (stopped, false),
+        ] {
+            let mut thread = busy("t1", "Docs", None);
+            thread.last_activity = 7;
+            let mut inner = inner_with(busy("m", "Shop", None), vec![thread]);
+            end_run(&mut inner, 0, "t1", end.clone());
+            let thread = &inner.projects[0].threads[0];
+            assert_eq!(thread.last_activity, 7, "{end:?}");
+            assert_eq!(thread.ended > 7, news, "{end:?}");
+        }
     }
 
     #[test]
