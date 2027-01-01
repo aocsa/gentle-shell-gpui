@@ -18,6 +18,8 @@ mod checks;
 mod diff;
 pub(crate) mod drafts;
 mod editor;
+#[cfg(unix)]
+mod engine;
 mod findings;
 mod form;
 mod implementation;
@@ -596,6 +598,9 @@ pub struct WorkflowsView {
     selected: Option<String>,
     confirm: Option<(u64, String)>,
     poll_error: Option<Error>,
+    /// The service of this machine, for who starts a run on it.
+    #[cfg(unix)]
+    engine: engine::Shown,
     failure: Option<(Request, Error)>,
     sending: bool,
     refreshing: bool,
@@ -694,6 +699,8 @@ impl WorkflowsView {
             selected: None,
             confirm: None,
             poll_error: None,
+            #[cfg(unix)]
+            engine: Default::default(),
             failure: None,
             retried: None,
             sending: false,
@@ -901,7 +908,15 @@ impl WorkflowsView {
         self.read(Noted::All, cx);
     }
 
+    /// There is no engine on this system to speak of.
+    #[cfg(not(unix))]
+    fn engine_line(&self, _: &Context<Self>) -> Option<Div> {
+        None
+    }
+
     fn read(&mut self, what: Noted, cx: &mut Context<Self>) {
+        #[cfg(unix)]
+        self.check_engine(cx);
         if self.refreshing || self.sending {
             return;
         }

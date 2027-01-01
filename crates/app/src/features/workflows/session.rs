@@ -557,6 +557,7 @@ impl WorkflowsView {
         let mut body = body
             .child(h_flex().flex_wrap().child(mode))
             .children(self.trouble(cx))
+            .children(self.engine_line(cx))
             .when(session.elsewhere, |b| {
                 let said = text(
                     cx,

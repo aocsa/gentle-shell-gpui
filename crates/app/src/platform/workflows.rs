@@ -13,6 +13,14 @@ const AT_ONCE: usize = 16;
 mod bridge;
 #[cfg(all(test, unix))]
 mod bridge_tests;
+#[cfg(unix)]
+mod engine;
+#[cfg(unix)]
+pub use engine::Engine;
+#[cfg(all(unix, not(test)))]
+pub use engine::{asleep, engine};
+#[cfg(all(unix, test))]
+pub use fake::{asleep, engine};
 
 pub use gentle_core::workflows::bridge::{Failure, NoTarget, Note, Target};
 
@@ -214,8 +222,12 @@ pub enum Error {
     Invalid,
     #[cfg(not(unix))]
     Unsupported,
+    /// Nothing answers on this machine, and nothing here can start it.
     #[cfg(unix)]
     Offline,
+    /// It could not be started: why.
+    #[cfg(unix)]
+    Start(String),
     #[cfg(unix)]
     Version,
     #[cfg(unix)]
@@ -234,7 +246,7 @@ impl Error {
     fn disconnected(&self) -> bool {
         match self {
             #[cfg(unix)]
-            Self::Offline | Self::Version => true,
+            Self::Offline | Self::Start(_) | Self::Version => true,
             Self::Remote(failure) => matches!(
                 failure,
                 Failure::Unreachable(_)
@@ -317,6 +329,28 @@ pub mod fake {
         OFFERS.take();
     }
 
+    #[cfg(unix)]
+    thread_local!(static ENGINE: RefCell<super::Engine> = const { RefCell::new(super::Engine::Away) });
+    /// What [`super::engine`] says from now on; until then, nothing.
+    #[cfg(unix)]
+    pub fn set_engine(engine: super::Engine) {
+        ENGINE.set(engine);
+    }
+    #[cfg(unix)]
+    thread_local!(static ASLEEP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
+    /// The next [`super::asleep`] says that it sleeps.
+    #[cfg(unix)]
+    pub fn sleep() {
+        ASLEEP.set(true);
+    }
+    #[cfg(unix)]
+    pub fn asleep() -> bool {
+        ASLEEP.take()
+    }
+    #[cfg(unix)]
+    pub fn engine() -> super::Engine {
+        ENGINE.with_borrow(Clone::clone)
+    }
     thread_local!(static OFFERS: RefCell<super::Offered> = Default::default());
     thread_local!(static REPLACED: std::cell::Cell<u64> = Default::default());
 
@@ -751,7 +785,7 @@ mod unix {
             .flat_map(|batch| {
                 let asked: Vec<_> = batch
                     .iter()
-                    .map(|(method, params)| ask(home, method, params.clone()))
+                    .map(|(method, params)| reach(home, method, params))
                     .collect();
                 asked.into_iter().map(|asked| asked.and_then(reply))
             })
@@ -759,7 +793,23 @@ mod unix {
     }
 
     pub(super) fn send(home: &Path, method: &str, params: Value) -> Result<Value, Error> {
-        ask(home, method, params).and_then(reply)
+        reach(home, method, &params).and_then(reply)
+    }
+
+    /// [`ask`], after starting the service if nobody was there to take the
+    /// request: then, and only then, it was not sent.
+    fn reach(home: &Path, method: &str, params: &Value) -> Result<(UnixStream, u64), Error> {
+        match ask(home, method, params.clone()) {
+            Err(Error::Offline) => {
+                engine::start(home)?;
+                ask(home, method, params.clone()).map_err(|error| match error {
+                    // Installed, or it would not have been started.
+                    Error::Offline => Error::Start("nothing answers".into()),
+                    error => error,
+                })
+            }
+            asked => asked,
+        }
     }
 
     /// Writes one request: its connection and id, to read the answer from.

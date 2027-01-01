@@ -208,3 +208,75 @@ fn what_an_answer_brings_at_once_is_not_news(cx: &mut TestAppContext) {
     settle(cx);
     assert_eq!(*told.borrow(), 0);
 }
+
+/// "New workflow" says how the engine of this computer is, and offers what
+/// helps.
+#[cfg(unix)]
+#[gpui_kit::test]
+fn a_new_workflow_says_how_the_engine_is(cx: &mut TestAppContext) {
+    use crate::platform::workflows::Engine;
+    let _asked = serve_new(template(), Ok(created()));
+    fake::set_engine(Engine::Ready("0.0.1-abc".into()));
+    let (view, cx) = filled(cx);
+    let shown = |cx: &mut VisualTestContext, engine: Engine, want: &[&'static str]| {
+        fake::set_engine(engine);
+        cx.update(|_, cx| {
+            view.update(cx, |v, cx| {
+                v.engine = Default::default();
+                v.check_engine(cx);
+            })
+        });
+        settle(cx);
+        for id in [
+            "engine-ready",
+            "engine-starting",
+            "engine-trouble",
+            "engine-sign-in",
+            "engine-again",
+        ] {
+            assert_eq!(cx.debug_bounds(id).is_some(), want.contains(&id), "{id}");
+        }
+    };
+    assert!(cx.debug_bounds("engine-ready").is_some(), "asked unasked");
+    shown(cx, Engine::Starting, &["engine-starting"]);
+    shown(cx, Engine::Older, &["engine-trouble", "engine-again"]);
+    let out = Engine::SignedOut(String::new());
+    shown(
+        cx,
+        out,
+        &["engine-trouble", "engine-sign-in", "engine-again"],
+    );
+    shown(cx, Engine::Away, &[]);
+    // Fixed: pressing "Check again" is enough to see it.
+    shown(cx, Engine::Older, &["engine-trouble", "engine-again"]);
+    fake::set_engine(Engine::Ready("0.0.1-def".into()));
+    click(cx, "engine-again");
+    settle(cx);
+    assert!(cx.debug_bounds("engine-ready").is_some());
+    // It has to be started first: said until it answers.
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let states = seen.clone();
+    cx.update(|_, cx| {
+        cx.observe(&view, move |view, cx| {
+            states.borrow_mut().push(view.read(cx).engine_state());
+        })
+        .detach();
+        fake::sleep();
+        view.update(cx, |v, cx| {
+            v.engine = Default::default();
+            v.check_engine(cx);
+        })
+    });
+    settle(cx);
+    let seen = seen.borrow().clone();
+    let first = seen.iter().position(|s| *s == Some(Engine::Starting));
+    assert!(first.is_some(), "{seen:?}");
+    assert!(
+        matches!(seen.last(), Some(Some(Engine::Ready(_)))),
+        "{seen:?}"
+    );
+    // A run has its own state to show.
+    click(cx, "start-ready");
+    settle(cx);
+    assert!(cx.debug_bounds("engine-ready").is_none());
+}
