@@ -40,7 +40,7 @@ Request: `{"v":1,"op":"…","args":{…}}`. Answer, as the dialog's `value`: `{"
 | `hello` | `session_start` | `{}` | `{role:"orchestrator"\|"thread", tools:[names], off:[patterns of tools to switch off]}` |
 | `begin` | `before_agent_start` | `{fresh}`: no section is in the conversation's head since a compaction or a new branch | `{section, news?}`: the frozen text to add to the system prompt |
 | `news` | before the person's message is added, and on each `tool_result` | `{at:"message"\|"tool"}` | `{text?}`: absent when nothing changed |
-| `check` | `tool_call` | `{tool, input}` | `{block?: reason}` |
+| `check` | `tool_call` | `{tool, input}` | `{block?: reason, input?}`: `input` has the arguments to change, such as a command put into the thread's worktree |
 | `ran` | `tool_result` of `bash`, threads only | `{command, output}` | `{}` |
 | `tool` | a project tool is called | `{tool, input, call}` | `{text}` |
 | `delivered` | a delivery is in the conversation | `{id}` | `{}` |
@@ -56,7 +56,7 @@ Request: `{"v":1,"op":"…","args":{…}}`. Answer, as the dialog's `value`: `{"
 | `report` | orchestrator | A thread's answer. `outcome`: `answered`, `failed` or `stopped` |
 | `pull` | thread | News of its pull request |
 
-**Once.** A delivery is saved before it is sent and dropped once `delivered` arrives. After a restart the engine looks for the id in the session file (`details.id`) before it sends again. Order within one target is kept.
+**Once.** A delivery is saved before it is sent and dropped once `delivered` arrives. After a restart the engine looks for the id in the session file (`details.id`) before it sends again. Order within one target is kept: one with `turn: false` waits for those before it, and those after it wait until it is in the conversation.
 
 ## Tools
 
@@ -94,7 +94,7 @@ At start the engine ends the runs a crash cut short, as failed, and tells of eac
 
 Under `~/.gentle-shell-projects/<repository folder>/<branch with / as ->`, numbered from `-2` when taken. Clones go to `~/.gentle-shell-projects/.clones/<owner>-<name>`. A marker file `gentle-shell-projects` in the worktree's git dir says that we made it. Removal follows the plan's rules, and the branch always stays.
 
-A session keeps its process folder when it gets a worktree. The tool's answer names the new folder, later `bash` calls of that thread start there, and the panel shows it.
+A session keeps its process folder when it gets a worktree, so `check` puts each later call of that thread there: `bash` starts in the worktree, and a relative path of `read`, `edit`, `write`, `grep`, `find` and `ls` means one in it. The tool's answer names the folder and the panel shows it. Once a call was moved this way, calls are refused rather than run elsewhere while the engine can't answer.
 
 ## Client messages
 
