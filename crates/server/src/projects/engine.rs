@@ -203,6 +203,7 @@ pub fn pulls_shown(
 /// asked with `project_ask`, then the dialogs its agent waits on.
 pub fn questions_of(inner: &Inner, project: &Saved, session: &str) -> Vec<QuestionView> {
     let mut all = super::questions::open_of(project, session);
+    all.retain(|one| !inner.unsaved.contains(&one.dialog));
     if let Some(live) = inner.live.get(session) {
         all.extend(live.questions.iter().cloned());
     }

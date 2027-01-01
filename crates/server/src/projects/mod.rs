@@ -127,6 +127,9 @@ pub(crate) struct Inner {
     /// The questions answered while the server runs: a later answer is told
     /// that it came too late.
     pub settled: HashSet<String>,
+    /// Questions not yet in their project's file: no one is shown one that a
+    /// stop of the server could still lose.
+    pub unsaved: HashSet<String>,
     /// Threads a stop of the server cut short: their conversation is looked
     /// at again once their agent starts, for what the engine missed then.
     pub rescan: HashSet<String>,
