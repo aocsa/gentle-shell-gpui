@@ -22,6 +22,8 @@ const NEWS = 'gentle-projects.news';
 const BEGUN = 'gentle-projects.begun';
 /** The section of the system prompt, as Pi writes it: `<project>…</project>`. */
 const SECTION = 'project';
+/** What news begins with; the section names the mark of the day. */
+const MARK = /\[Projects [0-9A-Za-z]+\]/;
 /** What parts news from a tool's own result. */
 const RESULT = "That was from Projects. The tool's own result:";
 /** The most a hook waits for the engine: a run, a message or a call waits for it. */
@@ -175,6 +177,9 @@ const matcher = (pattern) => new RegExp(`^${pattern.split('*').map((part) => par
 
 /** The text the model reads of a tool's result. */
 const textOf = (content) => (content ?? []).filter(({ type }) => type === 'text').map(({ text: one }) => one).join('\n');
+
+/** A message's text, given as a string or in parts. */
+const textIn = (content) => (typeof content === 'string' ? content : textOf(content));
 
 export default function projects(pi) {
   // A session that belongs to no project has none of this.
@@ -373,6 +378,26 @@ export default function projects(pi) {
     // Another extension replaced the whole prompt: it carries the section too.
     const wrapped = `<${SECTION}>\n${section}\n</${SECTION}>`;
     if (options.forceSystemPrompt !== undefined && !options.forceSystemPrompt.includes(wrapped)) options.forceSystemPrompt += `\n\n${wrapped}`;
+  });
+  // News from before the section was written anew is in that section, and its
+  // mark is of no use any more: the original takes it out as well. Until then
+  // nothing changes here, so that the provider's cache holds.
+  pi.on('context', ({ messages }) => {
+    const mark = MARK.exec(section ?? '')?.[0];
+    if (!mark) return;
+    const old = (said) => MARK.exec(said)?.index === 0 && !said.startsWith(mark);
+    let changed = false;
+    const left = messages.flatMap((message) => {
+      if (message.role === 'custom' && message.customType === NEWS && old(textIn(message.content))) {
+        changed = true;
+        return [];
+      }
+      const [news, parting, ...own] = message.role === 'toolResult' && Array.isArray(message.content) ? message.content : [];
+      if (parting?.text !== RESULT || !old(news?.text ?? '')) return [message];
+      changed = true;
+      return [{ ...message, content: own }];
+    });
+    if (changed) return { messages: left };
   });
   // Another extension may have switched a tool on again in the turn.
   pi.on('turn_end', () => { applyTools(); });
