@@ -427,13 +427,13 @@ Therefore: renaming an asset, changing the `SHA256SUMS` format or the binary nam
 
 ### Icons
 
-Source: the `ROSE` art in `crates/app/src/shared/banner.rs`. After editing it, on macOS:
+Source: `packaging/icons/generate.py`, which draws the app's icon and the phone client's (`crates/server/web/icon.svg`). After editing it, on macOS:
 
 ```bash
 packaging/icons/generate.sh
 ```
 
-It runs `generate.py` (SVG), `render.swift` (PNG in several sizes), `iconutil` (`AppIcon.icns`) and `ico.py` (`icon.ico`), and writes `icon-1024.png`, `icon-512.png`. CI never runs it: commit the results. `icon-512.png` is embedded in the binary with `include_bytes!`, so an icon change requires a rebuild.
+It runs `generate.py` (SVG), `render.swift` (PNG in several sizes), `iconutil` (`AppIcon.icns`) and `ico.py` (`icon.ico`), and writes `icon-1024.png`, `icon-512.png`, and the phone client's `icon-192.png` and `icon-512.png`. CI never runs it: commit the results. `icon-512.png` is embedded in the binary with `include_bytes!`, so an icon change requires a rebuild.
 
 ## A new gentle-ai
 
