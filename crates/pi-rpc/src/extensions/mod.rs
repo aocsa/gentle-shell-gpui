@@ -1,6 +1,8 @@
 //! What the server gives each Gentle Shell session it starts: `run_agent`, for
 //! agents of other providers (`run-agent.mjs`, whose engine is `agent-rpc
-//! gentle-shell`), and what the session then says of them.
+//! gentle-shell`), and what the session then says of them; and to a session
+//! of a project, what its agent needs of it (`projects.mjs`, whose engine is
+//! the server's `projects`; contract in `docs/projects.md`).
 
 use std::io;
 use std::path::Path;
@@ -12,6 +14,38 @@ use crate::desktop_rpc::{DesktopAgent, DesktopRecord, decode_payload};
 use crate::{LaunchSpec, UiMethod};
 
 const RUN_AGENT: &str = include_str!("run-agent.mjs");
+const PROJECTS: &str = include_str!("projects.mjs");
+
+/// The title of the dialog that carries a call of the Projects extension to
+/// the engine. It is the server's alone: no tap hears it ([`is_project_call`]).
+pub const PROJECT_CALL: &str = "gentle-projects:call";
+/// The prompt, with a delivery's JSON after it, that gives a project's agent a
+/// task or a report.
+pub const PROJECT_DELIVER: &str = "/gentle-projects:deliver";
+/// The custom type of a delivery in the conversation, with its id in `details`.
+pub const PROJECT_DELIVERY: &str = "gentle-projects";
+/// The custom type of news, which only the model reads.
+pub const PROJECT_NEWS: &str = "gentle-projects.news";
+/// The entry after which the project's section was written anew.
+pub const PROJECT_BEGUN: &str = "gentle-projects.begun";
+/// Set to `1` in the environment of a session of a project.
+pub const PROJECT_ENV: &str = "GENTLE_PROJECT";
+
+/// Whether `method` is a call of the Projects extension to the engine.
+pub fn is_project_call(method: &UiMethod) -> bool {
+    matches!(method, UiMethod::Input { title, .. } if title == PROJECT_CALL)
+}
+
+/// Makes `spec`, a Gentle Shell session of a project, load the Projects
+/// extension, kept in `state`, with [`PROJECT_ENV`] set.
+pub fn give_projects(spec: &mut LaunchSpec, state: &Path) -> io::Result<()> {
+    let file = state.join("extensions").join("projects.mjs");
+    write_if_changed(&file, PROJECTS)?;
+    spec.args.push("--extension".into());
+    spec.args.push(file.to_string_lossy().into_owned());
+    spec.env.push((PROJECT_ENV.into(), "1".into()));
+    Ok(())
+}
 
 /// The widget with the agents `run_agent` started. It isn't Gentle Shell's own,
 /// which has its whole list each time: whoever shows them joins both.
@@ -87,7 +121,7 @@ pub fn give_run_agent(
     harness: &Path,
 ) -> io::Result<()> {
     let file = state.join("extensions").join("run-agent.mjs");
-    write_if_changed(&file)?;
+    write_if_changed(&file, RUN_AGENT)?;
     spec.args.push("--extension".into());
     spec.args.push(file.to_string_lossy().into_owned());
     for (name, path) in [
@@ -101,14 +135,14 @@ pub fn give_run_agent(
 }
 
 /// Sessions can start at once: none reads it half written.
-fn write_if_changed(file: &Path) -> io::Result<()> {
+fn write_if_changed(file: &Path, content: &str) -> io::Result<()> {
     static WRITING: Mutex<()> = Mutex::new(());
     let _writing = WRITING.lock().unwrap_or_else(|error| error.into_inner());
-    if std::fs::read(file).is_ok_and(|text| text == RUN_AGENT.as_bytes()) {
+    if std::fs::read(file).is_ok_and(|text| text == content.as_bytes()) {
         return Ok(());
     }
     std::fs::create_dir_all(file.parent().unwrap_or(file))?;
-    std::fs::write(file, RUN_AGENT)
+    std::fs::write(file, content)
 }
 
 #[cfg(test)]
@@ -166,5 +200,54 @@ mod tests {
         ] {
             assert!(RUN_AGENT.contains(name), "{name}");
         }
+    }
+
+    /// The names the engine and the Projects extension know each other by.
+    #[test]
+    fn the_projects_extension_has_the_names_used_here() {
+        for name in [
+            PROJECT_CALL,
+            PROJECT_DELIVER.trim_start_matches('/'),
+            PROJECT_DELIVERY,
+            PROJECT_NEWS,
+            PROJECT_BEGUN,
+            PROJECT_ENV,
+        ] {
+            assert!(PROJECTS.contains(name), "{name}");
+        }
+        let call = UiMethod::Input {
+            title: PROJECT_CALL.into(),
+            placeholder: None,
+        };
+        assert!(is_project_call(&call));
+        let other = UiMethod::Input {
+            title: "Name?".into(),
+            placeholder: None,
+        };
+        assert!(!is_project_call(&other));
+    }
+
+    /// A project's session loads the extension, written once, with its
+    /// variable set.
+    #[test]
+    fn a_project_session_loads_the_extension() {
+        let state = std::env::temp_dir().join(format!("pi-rpc-projects-{}", std::process::id()));
+        let mut spec = LaunchSpec {
+            program: "gentle-shell".into(),
+            args: Vec::new(),
+            cwd: state.clone(),
+            env: Vec::new(),
+            launcher: "gentle-shell".into(),
+            bundled: None,
+        };
+        give_projects(&mut spec, &state).unwrap();
+        let file = state.join("extensions").join("projects.mjs");
+        assert_eq!(
+            spec.args,
+            ["--extension".to_string(), file.display().to_string()]
+        );
+        assert_eq!(spec.env, [(PROJECT_ENV.to_string(), "1".into())]);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), PROJECTS);
+        let _ = std::fs::remove_dir_all(&state);
     }
 }

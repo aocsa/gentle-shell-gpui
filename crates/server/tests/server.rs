@@ -16,10 +16,16 @@ use serde_json::{Value, json};
 mod engines;
 #[path = "server/library.rs"]
 mod library;
+#[path = "server/machines.rs"]
+mod machines;
 #[path = "server/models.rs"]
 mod models;
 #[path = "server/profiles.rs"]
 mod profiles;
+#[path = "server/projects.rs"]
+mod projects;
+#[path = "server/questions.rs"]
+mod questions;
 
 const SERVER: &str = env!("CARGO_BIN_EXE_gentle-shell-server");
 
@@ -48,10 +54,16 @@ const SERVER: &str = env!("CARGO_BIN_EXE_gentle-shell-server");
 /// that read in `slow-state-read`, both to test a conversation file that
 /// can't be read in time. `get_messages` gets no answer while its folder holds
 /// `stall-messages`. A `startup` file in its folder is sourced before it reads
-/// any command. Each start appends
+/// any command. In a session of a project (`GENTLE_PROJECT=1`) it runs
+/// `project-agent` beside it instead, when there is one
+/// ([`projects::PROJECT_AGENT`]). Each start appends
 /// its pid and its arguments to `agents.pids` and `agents.args` in the
 /// server's state folder.
 const STAND_IN: &str = r#"#!/bin/sh
+# A session of a project runs the Projects stand-in, when the test has one.
+if [ "$GENTLE_PROJECT" = 1 ] && [ -x "${0%/*}/project-agent" ]; then
+  exec "${0%/*}/project-agent" "$@"
+fi
 message=${GENTLE_UI_MODE:-hello}
 prev=
 for arg; do
@@ -320,6 +332,8 @@ impl Scratch {
         for key in relay::LAUNCH_ENV {
             command.env_remove(key);
         }
+        // Nor is it a project's because the test runs in one.
+        command.env_remove("GENTLE_PROJECT");
         command
     }
 
@@ -362,9 +376,14 @@ impl Drop for Scratch {
 
 /// The next message of `kind` (others skipped), within ten seconds.
 fn next(connection: &Connection, kind: &str) -> Value {
+    next_within(connection, kind, Duration::from_secs(10))
+}
+
+/// [`next`], with up to `limit` for each message.
+fn next_within(connection: &Connection, kind: &str, limit: Duration) -> Value {
     loop {
-        let message = plain::first_message(connection, Duration::from_secs(10))
-            .unwrap_or_else(|| panic!("no {kind} came"));
+        let message =
+            plain::first_message(connection, limit).unwrap_or_else(|| panic!("no {kind} came"));
         if message["type"] == kind {
             return message;
         }

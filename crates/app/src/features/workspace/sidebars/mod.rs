@@ -17,10 +17,24 @@ mod keys;
 mod machine_spaces;
 mod machines;
 pub(super) mod parts;
+mod projects;
+#[cfg(all(test, unix))]
+mod projects_apart_tests;
+#[cfg(all(test, unix))]
+mod projects_asked_tests;
+#[cfg(all(test, unix))]
+mod projects_fit_tests;
+#[cfg(all(test, unix))]
+mod projects_reviews_tests;
+#[cfg(all(test, unix))]
+mod projects_tabs_tests;
+#[cfg(all(test, unix))]
+mod projects_tests;
 
 pub use keys::bind_keys;
 pub(super) use keys::{TabList, TabListKind};
 pub(super) use machine_spaces::MachineSpaces;
+pub(super) use projects::ProjectChoice;
 
 /// One tab as the sidebar draws it.
 #[derive(Clone)]
@@ -337,8 +351,10 @@ impl Workspace {
         index == self.current && self.selected_machine.is_none() && self.home.is_none()
     }
 
-    /// The workspaces as the sidebar lists them.
+    /// The workspaces as the sidebar lists them. While a project's tab
+    /// shows, its project's row is the chosen one, not its workspace's.
     pub(super) fn sidebar_spaces(&self, cx: &App) -> Vec<SpaceEntry> {
+        let project_shown = self.shown_lists_apart(cx);
         self.spaces
             .iter()
             .enumerate()
@@ -346,12 +362,14 @@ impl Workspace {
                 index,
                 name: space.name.clone().into(),
                 mark: Mark::of(space),
-                current: self.workspace_selected(index),
+                current: self.workspace_selected(index) && !project_shown,
                 activity: self.space_activity(space, cx),
                 tabs: space
                     .tabs
                     .iter()
-                    .filter(|tab| self.tab_machine(&tab.state, cx).is_none())
+                    .filter(|tab| {
+                        self.tab_machine(&tab.state, cx).is_none() && self.tab_listed(tab, cx)
+                    })
                     .count(),
             })
             .collect()
@@ -565,8 +583,10 @@ impl Workspace {
     /// The tabs of workspace `index`: built ones with their panes' titles and
     /// state, unbuilt ones from what was saved (no live pane; idle, unless
     /// their server lists them waiting for the user, or failed). Tabs
-    /// following another machine's session list under that machine.
-    /// They come in the order they are drawn ([`tab_order`]).
+    /// following another machine's session list under that machine, and a
+    /// project's orchestrator or thread in Projects or its panel
+    /// ([`Self::tab_listed`]). They come in the order they are drawn
+    /// ([`tab_order`]).
     pub(super) fn sidebar_tabs(&self, index: usize, cx: &App) -> Vec<TabEntry> {
         let Some(space) = self.spaces.get(index) else {
             return Vec::new();
@@ -636,10 +656,11 @@ impl Workspace {
             })
             .map(Some)
             .collect();
-        // Another machine's tabs list under it, not here; `entries` stays
-        // indexed by tab, as the display order reads it.
+        // Another machine's tabs list under it, not here, and a project's in
+        // Projects or its panel; `entries` stays indexed by tab, as the
+        // display order reads it.
         for (entry, tab) in entries.iter_mut().zip(&space.tabs) {
-            if self.tab_machine(&tab.state, cx).is_some() {
+            if self.tab_machine(&tab.state, cx).is_some() || !self.tab_listed(tab, cx) {
                 *entry = None;
             }
         }
@@ -736,6 +757,7 @@ impl Workspace {
             can_down: index + 1 < tabs.len() && tabs[index + 1].pinned == tab.pinned,
             compact: false,
             on_server: self.tab_runs_on_server(&tabs[index], cx),
+            project: self.tab_project_choice(&tabs[index], cx),
         };
         // The menu works on any tab, built or not, in any workspace: it only
         // reorders, pins or closes. Dragging reorders within the shown one.
@@ -743,7 +765,7 @@ impl Workspace {
             MouseButton::Right,
             cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                 cx.stop_propagation();
-                this.open_tab_menu(actions, event.position, window, cx);
+                this.open_tab_menu(actions.clone(), event.position, window, cx);
             }),
         );
         let row = row.on_drag(

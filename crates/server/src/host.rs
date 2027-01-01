@@ -43,6 +43,7 @@ mod library;
 mod models;
 mod permissions;
 mod profiles;
+mod project_sessions;
 
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
@@ -473,7 +474,7 @@ pub fn serve(paths: &Paths, options: &Options) -> Result<()> {
         }),
         assignment_writes: Mutex::default(),
         counter: AtomicU64::new(0),
-        pairing: Mutex::new(Pairing::load(&paths.dir, hello(has_terminals))),
+        pairing: Mutex::new(Pairing::load(&paths.dir, paired_hello(has_terminals))),
         tailnet: Mutex::new(Tailnet {
             switch,
             allow_identified: options.allow_identified,
@@ -490,6 +491,8 @@ pub fn serve(paths: &Paths, options: &Options) -> Result<()> {
         models: Mutex::default(),
         library: Mutex::default(),
         intercom: crate::intercom::Intercom::load(&paths.dir),
+        // Before the sessions come back: those of projects get the extension.
+        projects: crate::projects::Projects::load(&paths.dir),
         web: Mutex::new(Web {
             switch: web_switch,
             proxy: web_proxy,
@@ -502,6 +505,8 @@ pub fn serve(paths: &Paths, options: &Options) -> Result<()> {
         }),
     });
     server.restore();
+    // What waits for the sessions of projects goes, or wakes them.
+    crate::projects::resume(&server);
     // Recover due intake before admitting clients, after the restore so a
     // session it starts is not started again. What it queues starts once,
     // through the owner's start path.
@@ -634,6 +639,11 @@ pub fn hello(terminals: bool) -> Value {
     hello["holdsAsleep"] = json!(true);
     // It runs sessions on other agents (wire::supports_agents).
     hello["agents"] = json!(true);
+    // It runs projects for its owner (wire::projects::supports_projects),
+    // and threads of other machines' projects for them
+    // (wire::project_guests::supports_project_guests).
+    hello["projects"] = json!(1);
+    hello["project_guests"] = json!(1);
     if terminals {
         hello["terminalSessions"] = json!(true);
     }
@@ -642,6 +652,18 @@ pub fn hello(terminals: bool) -> Value {
     // (plain::redirection_guarded): the app starts one without it.
     if pi_rpc::redirection_guard() {
         hello["redirectionGuard"] = json!(true);
+    }
+    hello
+}
+
+/// The `hello` its pairing host answers paired devices with: [`hello`]
+/// without `projects` and `project_guests`, which are the machine's owner's
+/// alone.
+fn paired_hello(terminals: bool) -> Value {
+    let mut hello = hello(terminals);
+    if let Some(fields) = hello.as_object_mut() {
+        fields.remove("projects");
+        fields.remove("project_guests");
     }
     hello
 }
@@ -708,6 +730,9 @@ pub(crate) struct Server {
     library: Mutex<Library>,
     /// Its agents and other machines' writing to each other.
     pub(crate) intercom: crate::intercom::Intercom,
+    /// Projects: orchestrators and the threads they start
+    /// ([`crate::projects`]).
+    pub(crate) projects: crate::projects::Projects,
     // Drop last: detached client workers and other fields may still write.
     _ownership: Option<Arc<std::fs::File>>,
 }
@@ -2190,6 +2215,8 @@ impl Server {
         let was_interrupted = session.interrupted;
         let known = file.is_some();
         if let Some(file) = file.filter(|_| another) {
+            // A project's run cut by a crash is read there.
+            crate::projects::file_learned(self, id, &file);
             session.goes_on_in(file);
             self.intercom.look_again(id);
         } else {
@@ -2488,6 +2515,7 @@ impl Server {
             .clients
             .retain(|client| client.number != number);
         crate::intercom::left(&self, number);
+        self.projects.client_left(number);
     }
 
     /// Listen for paired devices as `setting` says (saved), or as the saved
@@ -3061,6 +3089,57 @@ impl Server {
             }
         };
         match message {
+            DeviceMessage::Project { id, request } => {
+                owner("use its projects")?;
+                let chooses = matches!(
+                    &request,
+                    wire::projects::ProjectRequest::Create {
+                        launch: Some(_),
+                        ..
+                    } | wire::projects::ProjectRequest::Adopt {
+                        launch: Some(_),
+                        ..
+                    }
+                );
+                if chooses && !local() {
+                    return Err(CHOOSES_START.into());
+                }
+                // On a thread of its own: starting a session takes a while.
+                let server = self.clone();
+                self.answer_apart(number, "project", move |_| {
+                    crate::projects::client::answer(&server, number, &id, request)
+                })
+                .map(|()| None)
+                .map_err(|error| Refusal::from(format!("could not do it: {error}")))
+            }
+            DeviceMessage::ProjectAnswer { id, answer } => {
+                owner("use its projects")?;
+                let server = self.clone();
+                self.answer_apart(number, "project", move |_| {
+                    crate::projects::client::answer_thread(&server, &id, answer)
+                })
+                .map(|()| None)
+                .map_err(|error| Refusal::from(format!("could not do it: {error}")))
+            }
+            // A project's home about its threads here: the owner's alone,
+            // as its projects are. Nothing it sends chooses how an agent
+            // starts (CHOOSES_START): a guest starts as any project's
+            // session of this server, with what this server carries.
+            DeviceMessage::ProjectGuest(request) => {
+                owner("use its projects")?;
+                let wire::project_guests::GuestRequest::Answer { .. } = request else {
+                    let server = self.clone();
+                    return self
+                        .answer_apart(number, "project-guest", move |_| {
+                            crate::projects::guests::request(&server, number, request)
+                                .unwrap_or_default()
+                        })
+                        .map(|()| None)
+                        .map_err(|error| Refusal::from(format!("could not do it: {error}")));
+                };
+                crate::projects::guests::request(self, number, request);
+                Ok(None)
+            }
             DeviceMessage::List => Ok(Some(self.state.lock().unwrap().sessions())),
             DeviceMessage::IdleTimeout { id, seconds } => {
                 owner("configure the server's idle timeout")?;
@@ -3694,7 +3773,9 @@ impl Server {
                         // answers it from there: its agent is up, or it asks
                         // nothing, and no forwarder tells this client.
                         let found = state.session(&session).ok_or(NO_SESSION)?;
-                        let allows = answer_question(found, &id, answer)?;
+                        let allows = answer_question(found, &id, answer.clone())?;
+                        self.projects.answered(&session, &id, &answer);
+                        let found = state.session(&session).ok_or(NO_SESSION)?;
                         found.note_activity();
                         state.touched(&session);
                         if allows {
@@ -3729,7 +3810,9 @@ impl Server {
                     .filter(|a| a.number == serial)
                     .ok_or(NOT_ATTACHED)?;
                 let found = state.session(&session).ok_or(NO_SESSION)?;
-                let allows = answer_question(found, &id, answer)?;
+                let allows = answer_question(found, &id, answer.clone())?;
+                self.projects.answered(&session, &id, &answer);
+                let found = state.session(&session).ok_or(NO_SESSION)?;
                 found.note_activity();
                 state.touched(&session);
                 if allows {
@@ -4281,6 +4364,8 @@ impl Server {
         }
         found.sync_work();
         found.told.asked(&command);
+        // A person's words or stop, in a thread of a project.
+        self.projects.client_wrote(session, &command);
         let wrote = letters::written(&command);
         let is_model = command["type"] == "set_model";
         let unheard = profiles::unheard_in(&command).filter(|_| found.bot_id.is_none());
@@ -4398,7 +4483,7 @@ impl Server {
                 })
             }
             None => self
-                .spawn_agent(&cwd, launch.as_ref(), agent, resume.as_deref(), None)
+                .spawn_agent(id, &cwd, launch.as_ref(), agent, resume.as_deref(), None)
                 .map(|(process, incoming)| (process, incoming, resume)),
         };
         let (process, incoming, resume) =
@@ -4528,6 +4613,7 @@ impl Server {
             return Err(why);
         }
         self.remember_file_later(id);
+        crate::projects::agent_started(self, id);
         // Their client never detached: it gets the new agent's snapshot, then
         // what it says, the waking request's answer included.
         for (number, serial, connection, pending, paging, gate, records) in following {
@@ -4660,7 +4746,8 @@ impl Server {
                     let backed_off = session.work.skip_probe();
                     (!backed_off
                         && session.idle_past(timeout)
-                        && session.hibernate_refusal().is_none())
+                        && session.hibernate_refusal().is_none()
+                        && !self.projects.holds_awake(&session.id))
                     .then(|| session.id.clone())
                 })
                 .collect()
@@ -4706,7 +4793,8 @@ impl Server {
             };
             let launching = self.assignment_writes.lock().unwrap();
             let mut state = self.state.lock().unwrap();
-            if !state.due_asleep(&launching, &id) {
+            // A project's session stays, asleep, with its project.
+            if !state.due_asleep(&launching, &id) || self.projects.is_member(&id) {
                 continue;
             }
             // Its close would delete them, and nobody asked for it.
@@ -4755,6 +4843,9 @@ impl Server {
             let launching = self.assignment_writes.lock().unwrap();
             let mut state = self.state.lock().unwrap();
             state.may_hibernate(&launching, id, sweep)?;
+            if self.projects.holds_awake(id) {
+                return Err("that session has project work under way".into());
+            }
             let asleep = state
                 .sessions
                 .iter()
@@ -5216,6 +5307,7 @@ impl Server {
     /// program's own `agent-rpc`. With `model`, its provider and id, on it.
     fn spawn_agent(
         &self,
+        id: &str,
         cwd: &std::path::Path,
         launch: Option<&Launch>,
         agent: Option<Agent>,
@@ -5224,6 +5316,14 @@ impl Server {
     ) -> Result<(Arc<PiProcess>, async_channel::Receiver<Incoming>), String> {
         retry_failed_login_path();
         let mut spec = self.agent_spec(cwd, launch, agent)?;
+        // A session of a project, however it starts: after a restart, a
+        // wake, a client's restart or another profile.
+        if agent.is_none()
+            && self.projects.is_member(id)
+            && let Err(error) = pi_rpc::extensions::give_projects(&mut spec, &self.paths.dir)
+        {
+            return Err(format!("could not give it its project: {error}"));
+        }
         if let Some(file) = resume {
             spec.args.push("--session".into());
             spec.args.push(file.to_string());
@@ -5308,6 +5408,7 @@ impl Server {
             (process, incoming)
         } else {
             self.spawn_agent(
+                &start.id,
                 &start.cwd,
                 start.launch.as_ref(),
                 start.agent,
@@ -5399,6 +5500,7 @@ impl Server {
             return Err(why);
         }
         self.remember_file_later(&id);
+        crate::projects::agent_started(self, &id);
         if let Some(trial) = trial {
             self.watch(&id, trial);
         }
@@ -5560,7 +5662,7 @@ impl Server {
             Some((spec, bot_id)) => self
                 .spawn_bot(&spec, &bot_id, resume.as_deref())
                 .map(|(process, incoming, _)| (process, incoming)),
-            None => self.spawn_agent(&cwd, launch.as_ref(), agent, resume.as_deref(), None),
+            None => self.spawn_agent(id, &cwd, launch.as_ref(), agent, resume.as_deref(), None),
         };
         let mut state = self.state.lock().unwrap();
         let ending = state.ending;
@@ -5643,6 +5745,7 @@ impl Server {
                 return Err(why);
             }
             self.remember_file_later(id);
+            crate::projects::agent_started(self, id);
         }
         if let Some(trial) = trial {
             self.watch(id, trial);
@@ -5661,6 +5764,11 @@ impl Server {
         let mut exit = None;
         while let Ok(item) = incoming.recv_blocking() {
             match item {
+                // The Projects extension's call: the engine's, which answers
+                // it on a thread of its own.
+                Incoming::Ui(request) if pi_rpc::extensions::is_project_call(&request.method) => {
+                    crate::projects::heard_call(self, id, request);
+                }
                 Incoming::Ui(request) => {
                     let mut state = self.state.lock().unwrap();
                     let ending = state.ending;
@@ -5694,14 +5802,30 @@ impl Server {
                         if session.answers_itself(&request) {
                             continue;
                         }
+                        // Gentle AI's review question, in a project whose
+                        // person skips reviews: its skip goes at once, and
+                        // no one is asked (`projects::reviews`).
+                        if let Some(answer) = self.projects.skips_review(id, &request)
+                            && (session.process.as_ref()).is_some_and(|process| {
+                                process.respond_ui(&request.id, answer).is_ok()
+                            })
+                        {
+                            self.projects.review_skipped(id, &request);
+                            continue;
+                        }
                         if let Some(timeout) = request.timeout {
                             self.expire_later(id, request.id.clone(), timeout);
                         }
+                        self.projects.heard_dialog(id, &request);
+                        let Some(session) = state.live(id, generation) else {
+                            continue;
+                        };
                         session.questions.push((request, now_ms()));
                         state.touched(id);
                     }
                 }
                 Incoming::Event(event) => {
+                    crate::projects::heard_event(self, id, &event);
                     let mut state = self.state.lock().unwrap();
                     let ending = state.ending;
                     let mut retitled = false;
@@ -5834,6 +5958,7 @@ impl Server {
             return;
         };
         let code = exit.flatten();
+        let mut failed = None;
         // One just started in place of another: that one comes back.
         if !session.closing
             && !stopping
@@ -5854,6 +5979,7 @@ impl Server {
                 state.persist(&self.saved_path());
             }
             Some(why) => {
+                failed = Some(why.clone());
                 session.ended = Some(why);
                 session.exit_code = code;
                 session.work = Work::default();
@@ -5869,6 +5995,9 @@ impl Server {
         state.announce();
         drop(state);
         self.drop_uploads(id);
+        if let Some(why) = failed {
+            crate::projects::agent_ended(self, id, &why);
+        }
     }
 
     /// Client `number` stops following `session`, which runs on.
@@ -5948,6 +6077,7 @@ impl Server {
                     if let Some(process) = &session.process {
                         process.expire_ui(&question);
                     }
+                    server.projects.expired(&id, &question);
                     state.touched(&id);
                 }
             }
@@ -7072,7 +7202,7 @@ mod tests {
             state: Mutex::default(),
             assignment_writes: Mutex::default(),
             counter: AtomicU64::default(),
-            pairing: Mutex::new(Pairing::load(&paths.dir, hello(has_terminals))),
+            pairing: Mutex::new(Pairing::load(&paths.dir, paired_hello(has_terminals))),
             tailnet: Mutex::new(Tailnet {
                 switch: tailnet::Switch::load(&paths.dir),
                 allow_identified: true,
@@ -7089,6 +7219,7 @@ mod tests {
             models: Mutex::default(),
             library: Mutex::default(),
             intercom: crate::intercom::Intercom::load(&paths.dir),
+            projects: crate::projects::Projects::load(&paths.dir),
             web: Mutex::new(Web {
                 switch: tailnet::Switch::read(&paths.dir.join("web.json"), web::DEFAULT_PORT),
                 proxy: WebProxy::default(),
@@ -8479,6 +8610,67 @@ mod tests {
         );
         drop(client);
         task.join().unwrap();
+    }
+
+    /// A paired device is never told of projects or guests.
+    #[test]
+    fn a_paired_device_is_not_offered_projects_or_guests() {
+        let own = hello(false);
+        assert_eq!(
+            (own["projects"].clone(), own["project_guests"].clone()),
+            (json!(1), json!(1))
+        );
+        let paired = paired_hello(false);
+        assert!(paired.get("projects").is_none(), "{paired}");
+        assert!(paired.get("project_guests").is_none(), "{paired}");
+    }
+
+    /// Projects are the machine's owner's: a paired device and someone the
+    /// tailnet only identifies are refused each request, under its id, and
+    /// nothing is listed or made for them.
+    #[test]
+    fn projects_are_for_the_machines_owner() {
+        let server = test_server("projects-via", None);
+        for (via, why) in [
+            (Via::Paired, "a paired device may not use its projects"),
+            (
+                Via::Tailnet { owner: false },
+                "only this machine's owner may use its projects",
+            ),
+        ] {
+            let (client, hello, task) = join(&server, via);
+            assert_eq!(hello["projects"], 1, "{hello}");
+            for request in [
+                json!({"type": "project_list", "id": "p1"}),
+                json!({"type": "project_create", "id": "p2", "name": "Shop", "folder": "/"}),
+                json!({"type": "project_answer", "id": "p3", "project": "p", "thread": "t",
+                    "dialog": "q", "value": "Red"}),
+                json!({"type": "project_guest_follow", "id": "p4",
+                    "home": "0123456789abcdef", "after": 0}),
+                json!({"type": "project_guest_start", "id": "p5",
+                    "home": "0123456789abcdef", "thread": "fedcba9876543210", "name": "A"}),
+                json!({"type": "project_guest_do", "id": "p6",
+                    "thread": "fedcba9876543210", "do": "stop"}),
+            ] {
+                client.send(&request).unwrap();
+                assert_eq!(
+                    plain::first_message(&client, HELLO_DEADLINE).unwrap(),
+                    json!({"type": "error", "id": request["id"], "message": why})
+                );
+            }
+            drop(client);
+            task.join().unwrap();
+        }
+        assert!(!server.projects.is_member("anything"));
+        assert!(!server.projects.is_member("fedcba9876543210"));
+        assert!(
+            !server.paths.dir.join("projects").exists(),
+            "nothing was made"
+        );
+        assert!(
+            !server.paths.dir.join("project-guests").exists(),
+            "no guest was made"
+        );
     }
 
     /// Letting another machine's agents wake this one's is for whoever may

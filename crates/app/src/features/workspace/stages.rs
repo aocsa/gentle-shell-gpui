@@ -885,6 +885,12 @@ impl Workspace {
     /// Tower panes are told apart: a hidden tab drops their page, while a
     /// screen or popover over them only conceals it, so it keeps its state.
     pub(super) fn sync_web_views(&mut self, covered: bool, cx: &mut App) {
+        // A page running in a custom view of the Project panel.
+        if let Some((panel, _)) = &self.projects_dock.panel
+            && panel.read(cx).is_covered() != covered
+        {
+            panel.update(cx, |panel, cx| panel.set_covered(covered, cx));
+        }
         let in_tab: std::collections::HashSet<PaneId> = self
             .tab()
             .map(|tab| tab.leaves().into_iter().collect())
@@ -1796,6 +1802,7 @@ mod tests {
                     sidebar_memory: None,
                     sidebar_agents_active: false,
                     sidebar_agents: None,
+                    projects_dock: Default::default(),
                     sidebar_history_active: false,
                     sidebar_history: None,
                     history_choices: Vec::new(),

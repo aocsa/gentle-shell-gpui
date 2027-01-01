@@ -204,7 +204,15 @@ impl Workspace {
         let focus = session.read(cx).composer().read(cx).focus_handle(cx);
         let title = {
             let session = session.clone();
-            Rc::new(move |cx: &App| SharedString::from(session.read(cx).title()))
+            Rc::new(move |cx: &App| {
+                let agent = session.read(cx);
+                // A project's sessions are called as the project and its threads.
+                let project = agent
+                    .on_server(cx)
+                    .filter(|(machine, _)| crate::features::remote::is_this_computer(machine, cx))
+                    .and_then(|(_, id)| crate::features::projects::tab_title(&id, cx));
+                SharedString::from(project.unwrap_or_else(|| agent.title()))
+            })
         };
         let subscriptions = vec![cx.subscribe_in(
             &session,
@@ -1289,10 +1297,12 @@ impl Workspace {
         self.start_shown(window, cx);
         self.reattach_shown(window, cx);
         // One selection: the tab shown selects its machine (another
-        // machine's session) or its workspace (this computer).
+        // machine's session) or its workspace (this computer); a project's
+        // selects its project, wherever its thread runs.
         self.selected_machine = self.spaces[space_index]
             .tabs
             .get(self.spaces[space_index].active)
+            .filter(|tab| self.tab_listed(tab, cx))
             .and_then(|tab| self.tab_machine(&tab.state, cx));
         self.schedule_save(cx);
         cx.notify();
@@ -2453,12 +2463,11 @@ impl Workspace {
 /// The agents of a tab closed before it was built, never attached, end in
 /// this machine's server as a built tab's would (`SessionView::close_agent`).
 pub(super) fn close_unbuilt_agents(saved: &SavedTab, cx: &mut App) {
-    for served in saved
-        .layout
-        .leaves()
-        .iter()
-        .filter_map(|p| p.served.as_ref())
-    {
+    let ending: Vec<String> = (saved.layout.leaves().iter())
+        .filter_map(|p| p.served.clone())
+        .filter(|served| !crate::features::projects::keeps_running(served, cx))
+        .collect();
+    for served in &ending {
         let undo = Some(pi_rpc::remote::relay::UNDO_CLOSE_SECS);
         let here = gentle_core::remote_machines::THIS_MACHINE;
         let _ = crate::features::remote::close_session(here, served, undo, cx);

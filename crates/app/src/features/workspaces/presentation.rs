@@ -13,6 +13,8 @@ pub enum LayoutTool {
     History,
     Engram,
     Agents,
+    /// The Project panel of the shown tab's project.
+    Projects,
     Docs,
     Devices,
     Usage,
@@ -24,12 +26,13 @@ pub enum LayoutTool {
 }
 
 impl LayoutTool {
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 14] = [
         Self::Files,
         Self::Git,
         Self::History,
         Self::Engram,
         Self::Agents,
+        Self::Projects,
         Self::Docs,
         Self::Devices,
         Self::Usage,
@@ -47,6 +50,7 @@ impl LayoutTool {
             Self::History => "settings.appearance.layout.tool.history",
             Self::Engram => "settings.appearance.layout.tool.engram",
             Self::Agents => "settings.appearance.layout.tool.agents",
+            Self::Projects => "settings.appearance.layout.tool.projects",
             Self::Docs => "settings.appearance.layout.tool.docs",
             Self::Devices => "settings.appearance.layout.tool.devices",
             Self::Usage => "settings.appearance.layout.tool.usage",
@@ -64,6 +68,7 @@ impl LayoutTool {
             Self::History => IconName::GitGraph,
             Self::Engram => IconName::Brain,
             Self::Agents => IconName::Users,
+            Self::Projects => IconName::FolderKanban,
             Self::Docs => IconName::BookOpen,
             Self::Devices => IconName::Smartphone,
             Self::Usage => IconName::Gauge,
@@ -77,7 +82,7 @@ impl LayoutTool {
     pub fn docked(self) -> bool {
         matches!(
             self,
-            Self::Files | Self::Git | Self::History | Self::Engram | Self::Agents
+            Self::Files | Self::Git | Self::History | Self::Engram | Self::Agents | Self::Projects
         )
     }
 
@@ -587,8 +592,17 @@ mod tests {
                 LayoutTool::History,
                 LayoutTool::Engram,
                 LayoutTool::Agents,
+                LayoutTool::Projects,
             ]
         );
+        // The Project panel is kept as the dock as well.
+        let mut projects = LayoutProfiles::default();
+        projects.expanded.dock = LayoutTool::Projects;
+        let saved = SavedState {
+            presentation: Some(projects.clone()),
+            ..SavedState::default()
+        };
+        assert_eq!(LayoutProfiles::from_saved(&saved), projects);
         let mut profiles = LayoutProfiles::default();
         profiles.minimal.dock = LayoutTool::Agents;
         profiles.expanded.dock = LayoutTool::Agents;

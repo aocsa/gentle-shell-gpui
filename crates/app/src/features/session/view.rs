@@ -45,6 +45,7 @@ mod paths;
 mod permissions;
 mod plan_limits;
 mod profile_picker;
+mod projects;
 mod rail;
 mod review;
 mod session_details;
@@ -2716,7 +2717,19 @@ impl SessionView {
             })
             .sum();
         let mut run_label = String::new();
-        let parts: Vec<AnyElement> = steps::run_summary(items, run)
+        // In a project's conversation, calls that hand work to threads and
+        // questions are counted by their lines and cards instead.
+        let orchestrator = crate::features::projects::chat::is_orchestrator(self.served(), cx);
+        let counted = (items[run.clone()].iter())
+            .any(|item| crate::features::projects::chat::drawn_call(item, orchestrator))
+            .then(|| {
+                crate::features::projects::chat::without_drawn(&items[run.clone()], orchestrator)
+            });
+        let summary = match &counted {
+            Some(rest) => steps::run_summary(rest, 0..rest.len()),
+            None => steps::run_summary(items, run),
+        };
+        let parts: Vec<AnyElement> = summary
             .into_iter()
             .enumerate()
             .flat_map(|(n, (kind, count))| {
@@ -2768,8 +2781,13 @@ impl SessionView {
         let narrow =
             self.pane_width.get() < f32::from(rems(NARROW / 16.).to_pixels(window.rem_size()));
         let hero = self.hero_shown();
+        // An orchestrator's empty chat offers ways to begin instead.
+        let starters = matches!(row, Row::Header)
+            .then(|| self.project_starters(cx))
+            .flatten();
+        let hero = hero && starters.is_none();
         // `render_backend_state` shows something unless the backend is ready.
-        let header = hero || !self.backend.is_ready();
+        let header = hero || starters.is_some() || !self.backend.is_ready();
         let now = Instant::now();
         let content = match row {
             Row::Header => {
@@ -2779,6 +2797,7 @@ impl SessionView {
                 v_flex()
                     .w_full()
                     .gap_4()
+                    .children(starters)
                     .when(hero, |this| this.child(self.render_hero(cx)))
                     .children(self.render_backend_state(cx))
                     .into_any_element()
@@ -2799,12 +2818,23 @@ impl SessionView {
                 // hidden) renders no row at all: no padding, no gap, and a
                 // run of steps flows across it. One that starts a run still
                 // holds the run's line.
-                let visible =
-                    assistant_visible(item, self.list.thinking()) && !self.genui.hides(i, item);
+                let visible = assistant_visible(item, self.list.thinking())
+                    && !self.genui.hides(i, item)
+                    && !crate::features::projects::chat::hides(item)
+                    && !crate::features::projects::chat::answered_in_card(
+                        &self.transcript.items,
+                        i,
+                    )
+                    && !crate::features::projects::chat::heard_before_report(
+                        &self.transcript.items,
+                        i,
+                    );
                 if !visible && group.is_none() {
                     return div().into_any_element();
                 }
+                let project = self.project_item(i, group, window, cx);
                 let element = match group {
+                    _ if project.is_some() => project.unwrap_or_else(|| div().into_any_element()),
                     Some(GroupRow::Summary) => self
                         .run_line(i, false, cx)
                         .test_support()
@@ -3249,6 +3279,16 @@ impl Render for SessionView {
                                 .when(todo_look == TodoStyle::Board && !surface_open, |d| {
                                     d.children(self.render_todo_board(rem_size, cx))
                                 })
+                                .children(crate::features::projects::chat::question_card(
+                                    self.served(),
+                                    cx,
+                                ))
+                                .children(crate::features::projects::chat::working(
+                                    self.served(),
+                                    self.pane_width.get(),
+                                    window,
+                                    cx,
+                                ))
                                 .children(self.render_path_menu(cx))
                                 .child(composer),
                         ),

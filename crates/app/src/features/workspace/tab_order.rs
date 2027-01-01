@@ -122,7 +122,7 @@ impl Workspace {
     /// Show the `n`th tab of the shown workspace as drawn (0: the first).
     pub(super) fn activate_drawn(&mut self, n: usize, window: &mut Window, cx: &mut Context<Self>) {
         // Past the end: the last drawn tab, as the shortcuts always did.
-        let order = self.tab_display_order(self.current, cx);
+        let order = self.stepped_order(cx);
         self.reveal_shown_tab();
         match order.get(n).or(order.last()) {
             Some(&index) => self.activate(index, window, cx),
@@ -131,7 +131,8 @@ impl Workspace {
     }
 
     /// Show the next or previous tab of the shown workspace as drawn,
-    /// wrapping around.
+    /// wrapping around. From a project's tab, which has no row, it goes to
+    /// the listed tab next to where that one sits.
     pub(super) fn step_drawn(
         &mut self,
         forward: bool,
@@ -139,20 +140,51 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let order = self.tab_display_order(self.current, cx);
-        let Some(active) = self.space().map(|space| space.active) else {
+        let Some(space) = self.space() else {
             return;
         };
+        let active = space.active;
+        let stepped: Vec<bool> = (order.iter())
+            .map(|&i| {
+                space
+                    .tabs
+                    .get(i)
+                    .is_some_and(|tab| self.tab_listed(tab, cx))
+            })
+            .collect();
         let Some(at) = order.iter().position(|&i| i == active) else {
             return;
         };
         let len = order.len();
-        let next = if forward {
-            (at + 1) % len
-        } else {
-            (at + len - 1) % len
+        let next = (1..=len)
+            .map(|k| {
+                if forward {
+                    (at + k) % len
+                } else {
+                    (at + len - k) % len
+                }
+            })
+            .find(|&next| stepped[next]);
+        if let Some(next) = next {
+            self.reveal_shown_tab();
+            self.activate(order[next], window, cx);
+        }
+    }
+
+    /// The shown workspace's tab positions the keyboard steps through, in
+    /// the order they are drawn ([`Self::tab_listed`]).
+    pub(super) fn stepped_order(&self, cx: &App) -> Vec<usize> {
+        let Some(space) = self.space() else {
+            return Vec::new();
         };
-        self.reveal_shown_tab();
-        self.activate(order[next], window, cx);
+        (self.tab_display_order(self.current, cx).into_iter())
+            .filter(|&i| {
+                space
+                    .tabs
+                    .get(i)
+                    .is_some_and(|tab| self.tab_listed(tab, cx))
+            })
+            .collect()
     }
 
     /// The ids of the shown workspace's tabs as drawn: what a Shift-click

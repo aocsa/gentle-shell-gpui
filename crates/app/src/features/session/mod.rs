@@ -1032,6 +1032,12 @@ impl SessionView {
         if self.keep_running {
             return;
         }
+        // A project's sessions go on without a tab: closing one only lets go.
+        if let Some((_, session)) = self.on_server(cx)
+            && crate::features::projects::keeps_running(&session, cx)
+        {
+            return;
+        }
         let undo = Some(pi_rpc::remote::relay::UNDO_CLOSE_SECS);
         if let Some(served) = &self.served {
             let here = gentle_core::remote_machines::THIS_MACHINE;
@@ -1257,6 +1263,20 @@ impl SessionView {
             self.genui.set_obscured(!shown, cx);
             cx.notify();
         }
+    }
+
+    /// Whether something the person put in this chat waits to be sent, and
+    /// would be lost with its view: words or long pastes in the composer,
+    /// images or files attached or still uploading, a recording, or words in
+    /// a question's field.
+    pub(crate) fn holds_unsent(&self, cx: &App) -> bool {
+        !self.composer.read(cx).value().trim().is_empty()
+            || !self.pasted.is_empty()
+            || !self.attachments.is_empty()
+            || !self.files.is_empty()
+            || !self.uploading.is_empty()
+            || self.dictating()
+            || !self.dialog_input.read(cx).value().trim().is_empty()
     }
 
     pub fn composer(&self) -> Entity<TextareaState> {

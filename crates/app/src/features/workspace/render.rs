@@ -376,12 +376,17 @@ impl Render for Workspace {
             self.sidebar_agents_active && (files_sidebar.is_some() || floating_sidebar.is_some()),
             cx,
         );
+        self.sync_project_panel(window, cx);
         if let Some((memory, _)) = &self.sidebar_memory {
             // Closing counts at once, not when its animation ends.
             let shown = self.sidebar_memory_active && self.right_tool_shown();
             memory.update(cx, |memory, cx| memory.set_shown(shown, cx));
         }
-        let overlay_width = self.files_sidebar_width.min(floating_width);
+        let overlay_width = self
+            .files_width_wanted(
+                f32::from(window.viewport_size().width) / (f32::from(window.rem_size()) / 16.),
+            )
+            .min(floating_width);
         // Native web views hide under a screen or a dialog opened over them,
         // and would swallow the pointer while a pane is dragged over them;
         // device cards stop capturing while covered.
@@ -515,6 +520,8 @@ impl Render for Workspace {
             })
             .on_action(cx.listener(Self::behind_screen(Self::on_new_tab)))
             .on_action(cx.listener(Self::on_open_remote_session))
+            .on_action(cx.listener(Self::on_open_project_thread))
+            .on_action(cx.listener(Self::on_show_project_panel))
             .on_action(cx.listener(Self::on_browse_machine))
             .on_action(cx.listener(Self::on_show_in_pane))
             .on_action(cx.listener(Self::on_close_viewer))

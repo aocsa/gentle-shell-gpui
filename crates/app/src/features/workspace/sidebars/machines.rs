@@ -277,9 +277,14 @@ impl Workspace {
             .filter_map(|machine| {
                 let named = found(&machine.saved.name);
                 let ignore_case = machine.ignore_case();
+                // A project's threads there list in its panel.
                 let sessions: Vec<_> = machine
                     .sessions
                     .iter()
+                    .filter(|info| {
+                        !self.project_tabs_apart()
+                            || !crate::features::projects::lists_apart(&info.id, cx)
+                    })
                     .map(|info| ListedSession {
                         id: info.id.clone(),
                         title: info.title.clone(),
@@ -812,6 +817,8 @@ impl Workspace {
             .into_iter()
             .zip(&here.sessions)
             .filter(|(placement, _)| *placement != Placement::Tab)
+            // A project lists in its own section, its threads in its panel.
+            .filter(|(_, info)| !crate::features::projects::lists_apart(&info.id, cx))
             .map(|(placement, info)| Detached {
                 at: SessionRef {
                     machine: here.saved.fingerprint.clone(),

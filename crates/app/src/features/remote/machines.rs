@@ -2383,6 +2383,10 @@ fn attached(
         .detach();
     }
     find_this_computer(fingerprint, cx);
+    // Its owner's projects, when its server runs them (`docs/projects.md`).
+    if fingerprint == remote_machines::THIS_MACHINE {
+        crate::features::projects::connected(hello, cx);
+    }
     request_sweep_setting(fingerprint, SweepSetting::IdleTimeout, None, cx);
     request_sweep_setting(fingerprint, SweepSetting::CloseAsleep, None, cx);
     super::agents::attached(fingerprint, hello, cx);
@@ -2427,6 +2431,10 @@ fn find_this_computer(fingerprint: &str, cx: &mut App) {
 pub(super) fn route(fingerprint: &str, message: &Value, cx: &mut App) {
     // What this machine's server says of its host.
     if fingerprint == remote_machines::THIS_MACHINE && super::heard_from_this_machine(message, cx) {
+        return;
+    }
+    if fingerprint == remote_machines::THIS_MACHINE && crate::features::projects::heard(message, cx)
+    {
         return;
     }
     if matches!(message["type"].as_str(), Some("bot_deleted" | "error"))
@@ -3504,6 +3512,7 @@ pub fn opening(fingerprint: &str, cx: &App) -> bool {
 fn lost(fingerprint: &str, cx: &mut App) {
     if fingerprint == remote_machines::THIS_MACHINE {
         super::this_machine_lost(cx);
+        crate::features::projects::lost(cx);
     }
     let Some(machine) = machine(fingerprint, cx) else {
         return;
@@ -3543,7 +3552,7 @@ fn lost(fingerprint: &str, cx: &mut App) {
 
 /// Send `message` to this machine's server; why not when it isn't
 /// connected.
-pub(super) fn tell_this_machine(message: &Value, cx: &App) -> Result<(), String> {
+pub(crate) fn tell_this_machine(message: &Value, cx: &App) -> Result<(), String> {
     cx.try_global::<Remote>()
         .and_then(|remote| {
             remote

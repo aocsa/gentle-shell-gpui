@@ -123,9 +123,11 @@ impl Workspace {
     /// What the agents of `space` do.
     pub(super) fn space_activity(&self, space: &Space, cx: &App) -> Activity {
         let mut activity = Activity::default();
+        // A project's tabs say theirs on its row in Projects and its panel.
         for status in space
             .tabs
             .iter()
+            .filter(|tab| self.tab_listed(tab, cx))
             .flat_map(|tab| self.tab_statuses(tab, false, cx))
         {
             match status {
@@ -360,6 +362,7 @@ impl Workspace {
                             can_down: false,
                             compact: true,
                             on_server: self.tab_runs_on_server(tab, cx),
+                            project: self.tab_project_choice(tab, cx),
                         };
                         let item = h_flex()
                             .min_w_0()
@@ -413,7 +416,12 @@ impl Workspace {
                                 MouseButton::Right,
                                 cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                                     cx.stop_propagation();
-                                    this.open_tab_menu(tab_menu, event.position, window, cx);
+                                    this.open_tab_menu(
+                                        tab_menu.clone(),
+                                        event.position,
+                                        window,
+                                        cx,
+                                    );
                                 }),
                             )
                             // A double-click on an agent tab renames its session.
@@ -1523,6 +1531,7 @@ pub(super) mod tests {
                     sidebar_memory: None,
                     sidebar_agents_active: false,
                     sidebar_agents: None,
+                    projects_dock: Default::default(),
                     sidebar_history_active: false,
                     sidebar_history: None,
                     history_choices: Vec::new(),
@@ -4530,6 +4539,7 @@ done"#;
                         sidebar_memory: None,
                         sidebar_agents_active: false,
                         sidebar_agents: None,
+                        projects_dock: Default::default(),
                         sidebar_history_active: false,
                         sidebar_history: None,
                         history_choices: Vec::new(),

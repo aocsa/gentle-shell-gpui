@@ -34,6 +34,9 @@ pub(in crate::features::session) struct Live {
     pub(in crate::features::session) skills: HashMap<usize, ConfirmedSkill>,
     /// Keyboard highlight of the front dialog, by dialog id.
     pub(super) dialog_cursor: Option<(String, usize)>,
+    /// The review question whose "Don't ask for code reviews in this project" is on
+    /// (`projects::reviews`), by dialog id.
+    pub(in crate::features::session) skip_project: Option<String>,
     pub(in crate::features::session) model_picker: bool,
     pub(in crate::features::session) welcome_picker: bool,
     /// Whether the composer's profile switch is open.

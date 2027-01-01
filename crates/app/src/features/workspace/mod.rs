@@ -72,6 +72,7 @@ mod panes;
 mod persistence;
 #[cfg(all(test, unix))]
 mod picked_session_tests;
+mod projects;
 mod quit;
 pub(crate) mod remote_close;
 mod render;
@@ -713,6 +714,8 @@ pub struct Workspace {
         Entity<crate::features::agents_dock::AgentsDock>,
         Subscription,
     )>,
+    /// The right sidebar's Project panel and the sidebar's Projects.
+    projects_dock: projects::ProjectsDock,
     sidebar_history_active: bool,
     sidebar_history: Option<(
         crate::features::git::Folder,
@@ -1025,6 +1028,10 @@ impl Workspace {
             sidebar_memory: None,
             sidebar_agents_active: presentation.dock == LayoutTool::Agents,
             sidebar_agents: None,
+            projects_dock: projects::ProjectsDock {
+                active: presentation.dock == LayoutTool::Projects,
+                ..Default::default()
+            },
             sidebar_history_active: presentation.dock == LayoutTool::History,
             sidebar_history: None,
             history_choices: Vec::new(),
@@ -1319,6 +1326,8 @@ impl Workspace {
             self.ensure_sidebar_history(self.history_folder(cx), window, cx);
         } else if self.sidebar_agents_active {
             self.ensure_sidebar_agents(window, cx);
+        } else if self.projects_dock.active {
+            self.ensure_project_panel(window, cx);
         }
         cx.notify();
     }

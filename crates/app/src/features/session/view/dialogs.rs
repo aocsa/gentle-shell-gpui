@@ -240,9 +240,11 @@ impl SessionView {
                             .test_support(),
                     );
                 }
+                let control = self.skip_project_control(dialog, options, cursor, cx);
                 v_flex()
                     .gap_2()
                     .child(rows)
+                    .children(control)
                     .when(primary_used, |this| this.child(actions))
                     .into_any_element()
             }
@@ -422,6 +424,43 @@ impl SessionView {
                 card,
             )
             .into_any_element(),
+        )
+    }
+
+    /// Under the three choices of Gentle AI's review question in a session
+    /// whose project asks (`projects::reviews`): "Skip reviews in this whole
+    /// project". It goes with the skipping choice: pressing it moves there,
+    /// and it is off on any other; choosing the skip then also sets the
+    /// project.
+    fn skip_project_control(
+        &self,
+        dialog: &super::super::state::Dialog,
+        options: &[String],
+        cursor: usize,
+        cx: &mut Context<Self>,
+    ) -> Option<Stateful<Div>> {
+        use crate::features::projects::reviews;
+        let UiMethod::Select { title, .. } = &dialog.method else {
+            return None;
+        };
+        let skip = reviews::skip_of(title, options)?;
+        let (_, now) = reviews::home_of(self.served()?, cx)?;
+        if now != gentle_core::projects::reviews::Reviews::Ask {
+            return None;
+        }
+        let active = cursor == skip;
+        let on = active && self.live.skip_project.as_deref() == Some(dialog.id.as_str());
+        let id = dialog.id.clone();
+        Some(
+            reviews::control("dialog-skip-project".into(), on, active, cx)
+                .cursor_pointer()
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let was_on = this.live.skip_project.as_deref() == Some(id.as_str())
+                        && this.dialog_cursor() == skip;
+                    this.live.dialog_cursor = Some((id.clone(), skip));
+                    this.live.skip_project = (!was_on).then(|| id.clone());
+                    cx.notify();
+                })),
         )
     }
 
@@ -622,7 +661,8 @@ fn review_labels(
             if ask_value == wire("session.review.permission_ask") && allow_value == wire(allow) =>
         {
             let (heading, rest) = title.split_once('\n')?;
-            let root = heading.strip_prefix(wire("session.review.permission_title").strip_suffix("{}")?)?;
+            let root = heading
+                .strip_prefix(wire("session.review.permission_title").strip_suffix("{}")?)?;
             let (current, detail) = rest.split_once('\n')?;
             if detail != wire("session.review.permission_scope") {
                 return None;
@@ -636,18 +676,26 @@ fn review_labels(
             ];
             let heading = [
                 language::text(cx, "session.review.permission_title").replace("{}", root),
-                language::text(cx, "session.review.permission_current").replace("{}", &labels[index]),
+                language::text(cx, "session.review.permission_current")
+                    .replace("{}", &labels[index]),
                 language::text(cx, "session.review.permission_scope"),
-            ].join("\n");
+            ]
+            .join("\n");
             Some((heading, labels, Some(index)))
         }
-        [_, _, session] if title.contains("\nOwnership: The first two actions are provider-owned and apply only to this candidate. The third action is owned by the Pi host.") => {
+        // The host's own constants, which the server's engine also reads
+        // (`gentle_core::projects::reviews`).
+        [_, _, session] if title.contains(gentle_core::projects::reviews::OWNERSHIP) => {
             let effect = "session.review.permission_effect";
-            if session != &format!("3. {}\n{}", wire(allow), wire(effect)) {
+            if session != gentle_core::projects::reviews::HOST_OPTION {
                 return None;
             }
             let mut labels = options.to_vec();
-            labels[2] = format!("3. {}\n{}", language::text(cx, allow), language::text(cx, effect));
+            labels[2] = format!(
+                "3. {}\n{}",
+                language::text(cx, allow),
+                language::text(cx, effect)
+            );
             Some((title.to_owned(), labels, None))
         }
         _ => None,
