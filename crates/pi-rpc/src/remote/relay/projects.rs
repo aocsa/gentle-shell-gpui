@@ -440,9 +440,12 @@ pub struct QuestionView {
     /// A `confirm`'s words under its title.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
-    /// A `select`'s choices, in order.
+    /// A `select`'s choices, in order; a `project_ask`'s choices.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub options: Vec<String>,
+    /// What hangs on a `project_ask`'s answer, when its agent said.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
 }
 
 /// A pull request of a thread, with its state when known.
@@ -519,6 +522,9 @@ pub struct ProjectView {
     /// The other machines its threads run on, and how their link stands.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub machines: Vec<MachineView>,
+    /// The orchestrator's own open questions, in the order asked.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub questions: Vec<QuestionView>,
     /// The project's files the app can show: documents, widgets and boards,
     /// newest last.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -881,6 +887,13 @@ mod tests {
                 name: "box".into(),
                 link: "down".into(),
                 error: Some("box is not reachable".into()),
+            }],
+            questions: vec![QuestionView {
+                dialog: "q-1".into(),
+                text: "Ship it?".into(),
+                options: vec!["Yes".into(), "No".into()],
+                why: Some("The release".into()),
+                ..QuestionView::default()
             }],
             artifacts: vec![ArtifactView {
                 id: "/w/plan.md".into(),

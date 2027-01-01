@@ -47,6 +47,13 @@ pub fn delivery_id() -> String {
     format!("d-{}", crate::saved::new_id())
 }
 
+/// Why a run the model failed ended, as the original says it (side A, A10).
+pub const MODEL_ERROR: &str = "model_error";
+
+/// What is reported of a run of the orchestrator's task that a person stopped.
+/// Pi Roam reports one as well (A/B cases A9 and G15); the words are ours.
+pub const USER_STOPPED: &str = "A person stopped this thread.";
+
 /// What an agent is told: kind, text, outcome and whether it starts a turn.
 pub type Told = (Kind, String, Option<Outcome>, bool);
 
@@ -108,7 +115,7 @@ pub fn end_run(inner: &mut Inner, at: usize, session: &str, end: End) {
     };
     let end = match (end, error) {
         (End::Answered(_), Some(detail)) => End::Failed {
-            reason: "error".into(),
+            reason: MODEL_ERROR.into(),
             detail: Some(detail),
         },
         (end, _) => end,
@@ -130,7 +137,14 @@ pub fn end_run(inner: &mut Inner, at: usize, session: &str, end: End) {
     }
     let told = told_of(&name, &heard, &end);
     for told in told {
-        queue_from(inner, at, &main, &name, Some(session.to_string()), told);
+        // What came in is told by Projects, the report by the thread; both
+        // name its session (side A: `heard` from "Projects").
+        let from = if told.0 == Kind::Heard {
+            ENGINE
+        } else {
+            name.as_str()
+        };
+        queue_from(inner, at, &main, from, Some(session.to_string()), told);
     }
 }
 
@@ -152,7 +166,12 @@ pub fn told_of(name: &str, heard: &Heard, end: &End) -> Vec<Told> {
                 told.push(report(&answer_words(answer.as_deref()), Outcome::Answered))
             }
             End::Stopped { by_person: false } => {}
-            End::Stopped { by_person: true } | End::Failed { .. } => {
+            // Pi Roam reports a person's stop of the run it started itself,
+            // in its own words (side A, A9 and G15).
+            End::Stopped { by_person: true } => {
+                told.push(report(USER_STOPPED, Outcome::Stopped));
+            }
+            End::Failed { .. } => {
                 // Its words, as the rules say them of a run nobody asked for.
                 let alone = Heard::default();
                 let (reason, detail, by_person) = match end {
@@ -232,7 +251,9 @@ pub fn heard_event(server: &Arc<Server>, session: &str, event: &Value) {
     let mut save = None;
     match kind {
         "agent_start" => {
-            inner.live.entry(session.into()).or_default().error = None;
+            let live = inner.live.entry(session.into()).or_default();
+            live.error = None;
+            live.answered = false;
             let member = inner.projects[at].member_mut(session).expect("a member");
             member.run = Run::Busy;
             member.last_activity = now();
@@ -249,6 +270,9 @@ pub fn heard_event(server: &Arc<Server>, session: &str, event: &Value) {
             } else if let Some(text) = text_of(&message["content"]) {
                 let member = inner.projects[at].member_mut(session).expect("a member");
                 member.answer = Some(text);
+                if message["stopReason"] == "stop" {
+                    inner.live.entry(session.into()).or_default().answered = true;
+                }
             }
             let member = inner.projects[at].member_mut(session).expect("a member");
             member.last_activity = now();
@@ -275,7 +299,37 @@ pub fn heard_event(server: &Arc<Server>, session: &str, event: &Value) {
                 save = Some(inner.touch(at, true));
             }
         }
+        "message_end" if thread && event["message"]["role"] == "user" => {
+            // The agent takes words it queued while it worked: the run that
+            // answered ends here, and they make the next one.
+            let answered = inner.live.get(session).is_some_and(|live| live.answered);
+            let member = inner.projects[at].member(session).expect("a member");
+            if member.run != Run::Busy || member.later.is_empty() || !answered {
+                return;
+            }
+            let end = End::Answered(member.answer.clone());
+            end_run(&mut inner, at, session, end);
+            inner.live.entry(session.into()).or_default().answered = false;
+            let member = inner.projects[at].member_mut(session).expect("a member");
+            member.inputs = std::mem::take(&mut member.later);
+            member.run = Run::Busy;
+            member.last_activity = now();
+            save = Some(inner.touch(at, true));
+            let main = inner.projects[at].orchestrator.session.clone();
+            drop(inner);
+            let (server, id) = (server.clone(), save.take().expect("saved").0);
+            apart("project-report", move || {
+                server.projects.persist(&id);
+                super::engine::changed(&server, &id);
+                send(&server, &main, false);
+            });
+            return;
+        }
         "agent_settled" => {
+            // Words queued that the agent took in this run after all.
+            let member = inner.projects[at].member_mut(session).expect("a member");
+            let later = std::mem::take(&mut member.later);
+            member.inputs.extend(later);
             let member = inner.projects[at].member(session).expect("a member");
             let was_running = member.run == Run::Busy;
             if !thread {
@@ -350,6 +404,7 @@ pub fn heard_dialog(engine: &Projects, session: &str, request: &UiRequest) {
                 .filter(|message| !message.is_empty())
                 .map(str::to_string),
             options,
+            why: None,
         });
     inner.touch(at, true);
 }
@@ -362,17 +417,31 @@ pub fn client_wrote(engine: &Projects, session: &str, command: &Value) {
     };
     let member = inner.projects[at].member_mut(session).expect("a member");
     match command["type"].as_str() {
-        Some("prompt" | "steer" | "follow_up") => {
+        Some(kind @ ("prompt" | "steer" | "follow_up")) => {
             let Some(words) = command["message"].as_str() else {
                 return;
             };
-            if words.starts_with(PROJECT_DELIVER) {
+            // The engine's own, and the app's requests to the agent's
+            // extensions, are no person's words.
+            if words.starts_with(PROJECT_DELIVER)
+                || words.starts_with("/gentle:desktop")
+                || words.starts_with("/gentle-ui:event")
+            {
                 return;
             }
-            member.inputs.push(Input::Words {
+            let input = Input::Words {
                 from: From::Person(person()),
                 words: words.into(),
-            });
+            };
+            // Queued by the agent for after the run under way, as the
+            // original queues a person's message: it makes the next run.
+            let queued = kind == "follow_up"
+                || (kind == "prompt" && command["streamingBehavior"] == "followUp");
+            if queued && member.run == Run::Busy {
+                member.later.push(input);
+            } else {
+                member.inputs.push(input);
+            }
         }
         Some("abort") if member.run == Run::Busy && member.stop.is_none() => {
             member.stop = Some(Stopper::Person);
@@ -640,11 +709,12 @@ fn going(inner: &mut Inner, at: usize, session: &str, entries: usize) -> Option<
         .iter()
         .any(|one| one.to == session && one.from == ENGINE && one.kind == Kind::Task);
     if !told {
-        queue(
+        queue_from(
             inner,
             at,
             session,
             ENGINE,
+            Some(session.to_string()),
             (Kind::Task, GO_ON.into(), None, true),
         );
     }
@@ -965,6 +1035,7 @@ mod tests {
                 threads,
                 deliveries: Vec::new(),
                 added: Default::default(),
+                questions: Vec::new(),
             }],
             ..Inner::default()
         }
@@ -1121,7 +1192,7 @@ mod tests {
         );
         after_crash(&mut inner);
         let all = told(&inner);
-        assert!(all[0].2.ends_with("Stopped before it answered."), "{all:?}");
+        assert!(all[0].2.ends_with(USER_STOPPED), "{all:?}");
         assert_eq!(
             all[1],
             ("t2".into(), Kind::Task, GO_ON.into()),
@@ -1161,7 +1232,10 @@ mod tests {
         assert!(told.is_empty());
         let told = told_of("Docs", &heard(true, &[]), &End::Stopped { by_person: true });
         assert_eq!(told[0].2, Some(Outcome::Stopped));
-        assert!(told[0].1.ends_with("Stopped before it answered."));
+        assert_eq!(
+            told[0].1,
+            "Thread \"Docs\" reported:\nA person stopped this thread."
+        );
         let told = told_of(
             "Docs",
             &heard(false, &[]),

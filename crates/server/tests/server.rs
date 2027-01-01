@@ -24,6 +24,8 @@ mod models;
 mod profiles;
 #[path = "server/projects.rs"]
 mod projects;
+#[path = "server/questions.rs"]
+mod questions;
 
 const SERVER: &str = env!("CARGO_BIN_EXE_gentle-shell-server");
 

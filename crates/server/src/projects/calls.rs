@@ -29,7 +29,7 @@ use super::{Inner, MACHINE, now, pulls, remote, worktrees};
 use crate::host::Server;
 
 /// The tools each role gets, as `hello` says them.
-pub(crate) const ORCHESTRATOR_TOOLS: [&str; 12] = [
+pub(crate) const ORCHESTRATOR_TOOLS: [&str; 13] = [
     "project_start_thread",
     "project_message_thread",
     "project_stop_thread",
@@ -40,6 +40,7 @@ pub(crate) const ORCHESTRATOR_TOOLS: [&str; 12] = [
     "project_show_artifact",
     "project_remember",
     "project_edit_memory",
+    "project_ask",
     "project_make_worktree",
     "project_remove_worktree",
 ];
@@ -51,7 +52,16 @@ pub(crate) const ORCHESTRATORS_ONLY: [&str; 3] = [
 ];
 /// Gentle Shell's own tools that compete with threads: off for an
 /// orchestrator.
-const OFF_FOR_ORCHESTRATOR: [&str; 3] = ["subagent", "subagent_*", "orchestrator_*"];
+const OFF_FOR_ORCHESTRATOR: [&str; 5] = [
+    "subagent",
+    "subagent_*",
+    "orchestrator_*",
+    "ask_user_question",
+    "ask_user_choice",
+];
+/// Gentle Shell's own questions, which wait inside their call: off for a
+/// thread too, which asks with `project_ask` and ends its turn.
+pub(crate) const OFF_FOR_THREAD: [&str; 2] = ["ask_user_question", "ask_user_choice"];
 
 pub const NOT_OURS: &str = "projects: this session belongs to no project";
 
@@ -153,7 +163,7 @@ fn hello(server: &Arc<Server>, session: &str) -> Result<Value, String> {
                     .copied()
                     .filter(|tool| !ORCHESTRATORS_ONLY.contains(tool))
                     .collect();
-                json!({"role": "thread", "tools": tools, "off": []})
+                json!({"role": "thread", "tools": tools, "off": OFF_FOR_THREAD})
             }
         })
     })
@@ -454,6 +464,7 @@ fn tool(server: &Arc<Server>, session: &str, args: &Value) -> Result<Value, Stri
                 .edit_memory(&old, &new)
                 .map_err(|error| error.agent_text())
         })?,
+        "project_ask" => super::questions::ask(server, session, input)?,
         "project_make_worktree" | "project_remove_worktree"
             if remote::machine_of(server, session).is_some() =>
         {

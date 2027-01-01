@@ -511,3 +511,63 @@ fn takes_the_first_project_made_in_whatever_order_they_are_listed() {
     assert_eq!(first_project(&[second, first], |one| one), Some(&first));
     assert_eq!(first_project::<&str>(&[], |one| one), None);
 }
+
+/// Side A, G9 (T12b): every text limit counts as the original's does. A
+/// schema's `max` counts characters (Unicode code points), so 160 `é`, or
+/// 159 `a` and an emoji, fit a line; the memory's total is JavaScript's
+/// `.length`, UTF-16 units, where an emoji is two.
+#[test]
+fn every_text_limit_counts_as_the_original_at_its_edge() {
+    let at = |n: usize, tail: &str| "a".repeat(n - tail.chars().count()) + tail;
+    let mut project = Project::default();
+    for tail in ["é", "😀"] {
+        assert!(
+            project.set_instructions(&at(GOAL_MAX, tail)).is_ok(),
+            "{tail}"
+        );
+        assert!(
+            project.set_instructions(&at(GOAL_MAX + 1, tail)).is_err(),
+            "{tail}"
+        );
+        assert!(project.set_note("t", &at(NOTE_MAX, tail), None, 1).is_ok());
+        assert!(
+            project
+                .set_note("t", &at(NOTE_MAX + 1, tail), None, 1)
+                .is_err()
+        );
+        let step = |n| Some(vec![at(n, tail)]);
+        assert!(project.set_plan("t", step(STEP_MAX), None).is_ok());
+        assert!(project.set_plan("t", step(STEP_MAX + 1), None).is_err());
+        let mut fresh = Project::default();
+        assert!(fresh.remember(&at(MEMORY_LINE_MAX, tail)).is_ok());
+        assert!(fresh.remember(&at(MEMORY_LINE_MAX + 1, tail)).is_err());
+        let place = |n| Place {
+            machine: "local".into(),
+            name: at(n, tail),
+            folder: "/w".into(),
+            vms: false,
+        };
+        assert!(project.set_place("local", Some(place(NAME_MAX))).is_ok());
+        assert!(
+            project
+                .set_place("local", Some(place(NAME_MAX + 1)))
+                .is_err()
+        );
+        let mut memory = Project::default();
+        assert!(memory.set_memory(&at(MEMORY_MAX, "é"), "").is_ok());
+        assert!(memory.set_memory(&at(MEMORY_MAX + 1, "é"), "").is_err());
+    }
+    // The memory's total is in UTF-16 units: 11,999 `a` and an emoji are
+    // 12,001 of them, one too many, though 12,000 characters.
+    let mut memory = Project::default();
+    assert_eq!(
+        memory.set_memory(&at(MEMORY_MAX, "😀"), ""),
+        Err(EditError::MemoryChanged)
+    );
+    let mut full = Project::default();
+    full.set_memory(&"a".repeat(MEMORY_MAX - 3), "").unwrap();
+    assert!(
+        full.remember("é").is_err(),
+        "the bar and a line break count"
+    );
+}

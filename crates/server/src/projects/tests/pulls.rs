@@ -133,6 +133,7 @@ fn project(id: &str) -> Saved {
         threads: vec![Member::new(THREAD, "/w", "local", "Fix", 1)],
         deliveries: Vec::new(),
         added: Default::default(),
+        questions: Vec::new(),
     }
 }
 

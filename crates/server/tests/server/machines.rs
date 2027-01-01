@@ -616,7 +616,7 @@ fn questions_are_answered_from_home_and_stops_and_words_come_from_both_ends() {
     let all = reports(&home.scratch, &main_file, 2);
     assert!(
         all.iter()
-            .any(|one| one.3 == "Thread \"Long\" reported:\nStopped before it answered."),
+            .any(|one| one.3 == "Thread \"Long\" reported:\nA person stopped this thread."),
         "{all:?}"
     );
     // Stopped by a person there.
@@ -1055,4 +1055,77 @@ fn two_machines_at_once_and_a_thread_moved_between_them() {
     let raw = std::fs::read_to_string(two.dir().join("project.log.raw")).unwrap_or_default();
     assert!(raw.contains("quick moved"), "it ran on the second machine");
     once_each(&home.scratch, &main_file);
+}
+
+/// A thread on another machine asks with `project_ask`: saved at home,
+/// answered from home, and the answer reaches it there; it started in its
+/// orchestrator's permission mode.
+#[test]
+fn a_thread_there_asks_is_answered_from_home_and_starts_in_the_projects_mode() {
+    let world = World::new("mg9", 1);
+    let (home, there) = (&world.home, &world.boxes[0]);
+    let _there = there.run();
+    let _home = home.run();
+    let client = home.client();
+    let (project, main, main_file) = project(&client, home, "Asks");
+    let widget = json!({"event": "permission_mode_changed", "data": {"mode": "auto"}});
+    let told = json!({"type": "extension_ui_request", "id": "w", "method": "setWidget",
+        "widgetKey": "gentle-desktop-rpc", "widgetLines": [widget.to_string()]});
+    std::fs::write(home.dir().join("project/emit"), format!("{told}\n")).unwrap();
+    client
+        .send(&relay::request(&main, "e", json!({"type": "emit"})))
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    tick(&client, &project, "box", &there.folder(), false);
+    let started = start_on(&client, home, &main, "Far", "hold-run far", "box");
+    assert_eq!(started["ok"], true, "{started}");
+    let session = thread(&client, &project, "Far")["session"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let box_client = there.client();
+    let file = file_of(&box_client, &session);
+    wait("told the project's mode there", || {
+        log(&there.scratch, false)
+            .iter()
+            .any(|line| *line == format!("mode {file} auto"))
+    });
+    attach(&box_client, &session);
+    let asked = tool(
+        &box_client,
+        &there.scratch,
+        &session,
+        "project_ask",
+        json!({"question": "Which box?", "choices": ["This", "That"]}),
+    );
+    assert_eq!(asked["ok"], true, "{asked}");
+    let said: Value = serde_json::from_str(asked["result"]["text"].as_str().unwrap()).unwrap();
+    let id = said["request"].as_str().unwrap().to_string();
+    let question = thread(&client, &project, "Far")["question"].clone();
+    assert_eq!(question["dialog"], id.as_str(), "{question}");
+    box_client
+        .send(&relay::request(&session, "s", json!({"type": "settle"})))
+        .unwrap();
+    reports(&home.scratch, &main_file, 1);
+    let answered = ask(
+        &client,
+        json!({"type": "project_answer", "id": "a", "project": project, "thread": session,
+            "dialog": id, "value": "That"}),
+    );
+    assert_eq!(answered["type"], "project_answered", "{answered}");
+    let all = reports(&home.scratch, &main_file, 2);
+    assert!(
+        all.iter().any(|one| one.0 == "heard"
+            && one
+                .3
+                .contains("answered its question \"Which box?\" with \"That\"")),
+        "{all:?}"
+    );
+    let raw = raw_deliveries(&there.scratch, &file);
+    assert_eq!(
+        raw.iter().filter(|one| one["kind"] == "answer").count(),
+        1,
+        "{raw:?}"
+    );
+    assert!(thread(&client, &project, "Far")["question"].is_null());
 }

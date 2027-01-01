@@ -446,6 +446,10 @@ pub fn start_guest(server: &Arc<Server>, session: &str) -> Result<(), String> {
         )
     };
     let link = ready(server, &machine)?;
+    let mode = server
+        .projects
+        .orchestrator_of(session)
+        .and_then(|main| server.permission_mode(&main));
     let request = GuestRequest::Start {
         id: link.next("start"),
         home: server.projects.remote.home(),
@@ -453,6 +457,7 @@ pub fn start_guest(server: &Arc<Server>, session: &str) -> Result<(), String> {
         name,
         folder: Some(folder).filter(|folder| !folder.is_empty()),
         model,
+        mode,
     };
     let started = link.ask(&request.to_json())?;
     if let Some(folder) = started["folder"].as_str() {

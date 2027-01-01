@@ -69,6 +69,9 @@ pub enum GuestRequest {
         name: String,
         folder: Option<String>,
         model: Option<String>,
+        /// The permission mode its orchestrator's session has: it starts in
+        /// it, as far as its machine allows.
+        mode: Option<String>,
     },
     /// Act on guest `thread`.
     Do {
@@ -129,8 +132,11 @@ impl GuestDelivery {
         if delivery.id.is_empty() || delivery.id.len() > ID_LIMIT {
             return bad("its id must be text of 1 to 256 bytes");
         }
-        if !matches!(delivery.kind.as_str(), "task" | "heard" | "report" | "pull") {
-            return bad("its kind is task, heard, report or pull");
+        if !matches!(
+            delivery.kind.as_str(),
+            "task" | "heard" | "report" | "pull" | "answer"
+        ) {
+            return bad("its kind is task, heard, report, pull or answer");
         }
         if !matches!(delivery.when.as_str(), "steer" | "followUp") {
             return bad("its when is steer or followUp");
@@ -235,6 +241,15 @@ impl GuestRequest {
                 name: name(message, "name")?,
                 folder: folder(message, "folder")?,
                 model: model(message, "model")?,
+                mode: match message.get("mode") {
+                    None | Some(Value::Null) => None,
+                    Some(Value::String(mode))
+                        if mode.parse::<crate::desktop_rpc::PermissionMode>().is_ok() =>
+                    {
+                        Some(mode.clone())
+                    }
+                    Some(_) => return Err("mode must be a permission mode".into()),
+                },
             },
             "project_guest_do" => Self::Do {
                 id: id(message, "id")?,
@@ -302,8 +317,9 @@ impl GuestRequest {
                 name,
                 folder,
                 model,
+                mode,
             } => json!({"type": "project_guest_start", "id": id, "home": home,
-                "thread": thread, "name": name, "folder": folder, "model": model}),
+                "thread": thread, "name": name, "folder": folder, "model": model, "mode": mode}),
             Self::Do { id, thread, act } => {
                 let mut message = json!({"type": "project_guest_do", "id": id, "thread": thread});
                 let (what, fields) = match act {
@@ -479,6 +495,7 @@ mod tests {
                 name: "Docs".into(),
                 folder: Some("/w".into()),
                 model: Some("p/m".into()),
+                mode: Some("super-yolo".into()),
             },
             GuestRequest::Do {
                 id: "d".into(),

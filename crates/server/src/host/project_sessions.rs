@@ -52,6 +52,17 @@ impl Server {
             .projects
             .file_of(id)
             .filter(|file| Path::new(file).is_file());
+        // A thread starts in the mode its orchestrator's session has now: a
+        // person who chose one for the project's chat means its threads too.
+        let mode = self
+            .projects
+            .orchestrator_of(id)
+            .and_then(|main| self.permission_mode(&main))
+            .or_else(|| self.projects.guests.mode_of(id));
+        let permissions = Permissions {
+            mode,
+            ..Permissions::default()
+        };
         self.start(Start {
             id: id.to_string(),
             title: title.to_string(),
@@ -61,10 +72,16 @@ impl Server {
             bot_id: None,
             resume,
             restored: false,
-            permissions: Permissions::default(),
+            permissions,
             profile: None,
             interrupted: false,
         })
+    }
+
+    /// The permission mode session `id` has now, when it is known.
+    pub(crate) fn permission_mode(&self, id: &str) -> Option<String> {
+        let mut state = self.state.lock().unwrap();
+        state.session(id)?.permissions.mode.clone()
     }
 
     /// Starts sleeping session `id`'s agent again, as a client's write does.
