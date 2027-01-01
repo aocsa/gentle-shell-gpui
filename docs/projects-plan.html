@@ -89,7 +89,7 @@ svg marker path{fill:var(--accent)}
 <li><strong>The engine goes in <code>gentle-shell-server</code>.</strong> That program already runs your agent tabs and keeps them alive when the window closes. The app shows projects and sends your decisions.</li>
 <li><strong>Each thread is a full agent session</strong>, so you can open it, read it and write in it like any other chat.</li>
 <li><strong>Nine slices on <code>feat/projects</code></strong>, about 13,000 lines with tests. The original is about 8,500 lines of source plus 5,600 of tests.</li>
-<li><strong>A/B tests decide.</strong> 38 cases run against the original and ours with the same scripted model. The feature is complete when no case shows a gap.</li>
+<li><strong>A/B tests decide.</strong> 56 cases, 18 of them long and messy on purpose, run against the original and ours with the same scripted model. The feature is complete when no case shows a gap.</li>
 <li><strong>One review, at the very end</strong>, after the A/B run is clean. Nothing is pushed without you.</li>
 </ul>
 <div class="note"><p><strong>Already running:</strong> Pi Roam with the plugin installed, in a folder of its own, apart from your Pi. The original's own tests pass on this machine: 101 of 101 without a browser, and 22 of 25 with one. The other 3 were skipped because they need a second machine over SSH.</p></div>
@@ -309,7 +309,30 @@ svg marker path{fill:var(--accent)}
 <tr><td>F3</td><td>Pin an artifact, rename the view, change a widget, remove the view, add a 13th</td><td>A changed widget waits for a press. The artifact stays. The 13th is refused</td></tr>
 <tr><td>F4</td><td>Turn an existing chat into a project, take it off the list, and put it back</td><td>Everything is still in it, and the list is ordered by activity</td></tr>
 </table></div>
-<p>That is 38 cases with the scripted model. Three more with a real model check that the orchestrator makes sensible choices by itself: a bug fix, a feature that splits in three, and a research question without code.</p>
+<h3>G. Long and messy work</h3>
+<p>The cases above try one behaviour at a time. These put several together, because that is where such a feature breaks.</p>
+<div class="scroll"><table class="cases">
+<tr><th>Case</th><th>What we do</th><th>What must match</th></tr>
+<tr><td>G1</td><td>A whole day's work: six threads with code, research, a question, a failing pull request and a crash, while you interrupt twice</td><td>Every group along the way, every message the orchestrator got, and the final branches</td></tr>
+<tr><td>G2</td><td>Twelve threads finish at the same moment, while the orchestrator works and you write to it</td><td>Twelve reports, in order, each once. Your message isn't lost among them</td></tr>
+<tr><td>G3</td><td>Kill the server outright at six bad moments: task saved but not sent, thread at work, answer given but not reported, report half delivered, question open, pull request news pending</td><td>After each start: nothing lost, nothing twice, the same groups</td></tr>
+<tr><td>G4</td><td>Work that depends on other work: B waits for A, C for both</td><td>On hold until its turn, then it goes on in the same thread</td></tr>
+<tr><td>G5</td><td>Two threads change the same lines. One is merged. The other conflicts, rebases, fails a check and fixes it</td><td>Each notice goes to the right thread, once. Both branches end up right</td></tr>
+<tr><td>G6</td><td>You take over a running thread: contradict its task, answer its question, stop it, write again</td><td>The orchestrator hears exactly what came from you, and what didn't</td></tr>
+<tr><td>G7</td><td>A conversation long enough to be compacted, for the orchestrator and a thread, while instructions and memory change</td><td>After it both know the current state, with no old news left over</td></tr>
+<tr><td>G8</td><td>Hostile text in a file, a pull request comment, a report and the shared memory: fake news, a fake person, a fake permission</td><td>None of it is passed on as news, or as your words</td></tr>
+<tr><td>G9</td><td>Every limit at once, with emoji and accents right at the edge</td><td>The same cuts and refusals, to the character</td></tr>
+<tr><td>G10</td><td>Five agents write to the memory while you save your own edit, and one corrects a line that just went</td><td>No line lost, the same refusals</td></tr>
+<tr><td>G11</td><td>Two projects at once in the same repository, with threads of the same names</td><td>Nothing leaks from one to the other, and their folders don't clash</td></tr>
+<tr><td>G12</td><td>Threads with one name, a rename while it runs, a message to the old name, a resolved name used again</td><td>The same thread gets each message, or the same refusal</td></tr>
+<tr><td>G13</td><td>Awkward repositories: changes not committed, no remote, no branch checked out, a branch that exists, spaces and accents in the path, a folder deleted by hand</td><td>The same outcome, and your copy untouched each time</td></tr>
+<tr><td>G14</td><td>Close the window while threads work, and open it again after they are done</td><td>They went on, and the panel shows what happened meanwhile</td></tr>
+<tr><td>G15</td><td>Questions at bad moments: answered in two places at once, its thread stopped, the server restarted, and one by the orchestrator itself</td><td>One answer counts, and no question is left behind</td></tr>
+<tr><td>G16</td><td>Three pull requests in one thread, one by a colleague, a renamed repository, and GitHub signed out and slow for a while</td><td>The last known state stays, and the right ones are still followed afterwards</td></tr>
+<tr><td>G17</td><td>Forty threads over five rounds</td><td>The same groups and counts. Ours also has to stay quick, and we record its memory use</td></tr>
+<tr><td>G18</td><td>Random: 50 generated sequences of 30 actions each, the same on both sides, from fixed seeds</td><td>The same panel at every step. No report lost or doubled. A seed that fails is kept as a case of its own</td></tr>
+</table></div>
+<p>That is 56 cases with the scripted model. Three more with a real model check that the orchestrator makes sensible choices by itself: a bug fix, a feature that splits in three, and a research question without code.</p>
 
 <h2 id="differ">Differences on purpose</h2>
 <div class="scroll"><table>

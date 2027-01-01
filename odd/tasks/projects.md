@@ -8,6 +8,7 @@ S2. "Review how Pi-roam works and how pi-roam-projects pluging works then create
 S3. "To validate the features completeness,   we want you to install pi-roam configure the project plugin then run A/B test with different cases so that we are sure that i'ts feature complete"
 S4. "only do one final review at the end. our main validation process will be by running A/B tests."
 S5. The feature to match: "projects with an orchestrator that splits work into threads" · https://github.com/benvinegar/pi-roam-projects
+S6. "work everyting you can do without asking me permissions, plan more complex A/B test so we can be sure this new feature is complete and conver not only simple cases but also complex cases"
 
 ## Tasks
 Plan with slices, rules, limits and A/B cases: `docs/projects-plan.html`. Source of truth for behaviour: the plugin at `2cbbdaa`.
@@ -22,9 +23,9 @@ T8 · S1,S5 · slice 5, sidebar section and Threads tab · pending
 T9 · S1,S5 · slice 6, Context tab and custom views · pending
 T10 · S1,S5 · slice 7, pull requests · pending
 T11 · S1,S5 · slice 8, machines · pending
-T12 · S3,S4 · A/B harness: one scripted model for both sides, same actions, compared traces, screenshots · parent · pending
-T13 · S3,S4 · run all 38 cases, close every gap, report in `docs/projects-ab.html` · pending
-T14 · S4 · the one final review · pending
+T12 · S3,S4,S6 · A/B harness: one scripted model for both sides, same actions, compared traces, screenshots · parent · pending
+T13 · S3,S4,S6 · run all 56 cases (A to F, and the complex ones in G), close every gap, report in `docs/projects-ab.html` · pending
+T14 · S4 · the one final review. Native review needs the human's own consent: leave it ready if they are asleep · pending
 
 ## Log
 L1. "review this project which replicates a claude code project feature using Pi Roam. This project is a Pi Roam plugin: projects with an orchestrator that splits work into threads https://github.com/benvinegar/pi-roam-projects We want to replicate this feature into gentle-shell-gpui project in a new branch in my fork. Review how Pi-roam works and how pi-roam-projects pluging works then create a plan to replicate this project featue  into  gentle-shell-gpui. To validate the features completeness,   we want you to install pi-roam configure the project plugin then run A/B test with different cases so that we are sure that i'ts feature complete"
@@ -34,3 +35,7 @@ L4. Reference set up under /tmp/roam: Node 26.15.1, Pi Roam 1.12.0, Chromium 161
 L5. Browser tests of the original: 22 of 25 pass, 3 skipped (they need SSH to a second machine).
 L6. Design: the engine lives in the server, threads are full sessions, tools come from one Pi extension that the server answers over stdio. A server refuses launch options from another machine (`CHOOSES_START`); we keep that rule, so each server carries the Projects tools itself.
 L7. Pi Roam states no licence: run it, copy nothing from it. The plugin is MIT: its agent wording and test tables may be ported with credit.
+L8. "go ahead and continue working once the A/B test is done, report me the results" · Implementation of every slice is authorised. Report after the A/B run.
+L9. Plan page served read-only for the user: `systemctl --user stop projects-plan` stops it.
+L10. "i'm going to go to sleep so work everyting you can do without asking me permissions, plan more complex A/B test so we can be sure this new feature is complete and conver not only simple cases but also complex cases" · 18 cases added (G1 to G18). Not done without the user: pushing, real-model runs, review consent.
+L11. Contract between engine, agents and app: `docs/projects.md`. Extension and harness workers started beside slice 1.
