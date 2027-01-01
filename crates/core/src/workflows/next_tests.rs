@@ -187,3 +187,15 @@ fn a_chat_about_a_pull_request_is_told_where_its_commits_are() {
     );
     assert_eq!(built(|_| {}).pull_title(), None);
 }
+
+#[test]
+fn a_message_reads_as_it_was_written() {
+    let added = super::next::run_context(&["a ``` in the run".into()], Some(("Answer it.", "x")));
+    for (words, notes) in [("go on", ""), ("go on", "\n[note of an image]"), ("", "")] {
+        let sent = format!("{words}{added}{notes}");
+        assert_eq!(super::next::as_written(&sent), format!("{words}{notes}"));
+    }
+    for plain in ["go on", "a\n\n---\nrule", "```\ncode\n```"] {
+        assert_eq!(super::next::as_written(plain), plain);
+    }
+}

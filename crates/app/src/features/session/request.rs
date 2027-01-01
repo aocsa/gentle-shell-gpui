@@ -4,7 +4,7 @@
 use super::state::BackendStatus;
 use super::*;
 use gentle_core::transcript::{Block, Item};
-use gentle_core::workflows::next::as_words;
+use gentle_core::workflows::next::{as_words, as_written};
 use gentle_core::workflows::step::{FENCE, Proposal, proposed};
 use std::borrow::Cow;
 use std::rc::Rc;
@@ -102,6 +102,14 @@ impl SessionView {
         }
     }
 
+    /// `message` left the agent's queue: what the app had added to it is told
+    /// again.
+    pub(super) fn untold(&mut self, message: &str) {
+        if as_written(message).len() != message.len() {
+            self.beside.told = None;
+        }
+    }
+
     /// `owner` draws, and answers for, the proposals in this chat's replies.
     pub fn draw_proposals<T: 'static>(
         &mut self,
@@ -164,6 +172,7 @@ impl SessionView {
     /// The first message, sent once the agent is up.
     pub fn set_first_request(&mut self, text: String) {
         self.backend.pending_prompt = Some(text.into());
+        self.backend.prompt_for = self.conversation();
     }
 
     /// The request this chat has not sent yet.
@@ -195,10 +204,15 @@ impl SessionView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.fork_pending || self.reconnecting || self.holds_another(&text) {
+        if self.fork_pending || self.holds_another(&text) {
             return false;
         }
-        let ready = self.link().is_some() && !self.awaiting_workspace_snapshot;
+        // Left out of a reconnect, it attaches now and gets the words then.
+        if self.reconnecting && !self.attach_deferred(false, cx) {
+            return false;
+        }
+        let ready =
+            self.link().is_some() && !self.awaiting_workspace_snapshot && !self.reconnecting;
         if ready && self.backend.pending_prompt.is_none() {
             self.run_text(text, cx);
             return true;
@@ -206,6 +220,7 @@ impl SessionView {
         self.backend
             .pending_prompt
             .get_or_insert_with(|| text.into());
+        self.backend.prompt_for = self.conversation();
         if matches!(self.backend.status, BackendStatus::FolderMissing) {
             self.retry_start(window, cx);
         } else if self.cannot_start() {

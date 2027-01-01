@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use gentle_core::attachments::{mixed_attachment_text, parse_skill_block};
 use gentle_core::transcript::Item;
+use gentle_core::workflows::next::as_written;
 use gpui_kit::*;
 
 use super::BubbleText;
@@ -213,7 +214,7 @@ impl Pending {
             _ => None,
         });
         let same = |(_, text): &(usize, &str)| {
-            text.trim() == self.text || parse_skill_block(text, &self.text).is_some()
+            as_written(text).trim() == self.text || parse_skill_block(text, &self.text).is_some()
         };
         let mut same = said.take_while(same).map(|(ix, _)| ix);
         let last = same.next();

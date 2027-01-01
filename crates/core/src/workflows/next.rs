@@ -1,6 +1,7 @@
 //! What a person does next with a run: the first message of a chat beside it,
 //! and what else its words are checked for.
 use super::*;
+use std::borrow::Cow;
 
 /// The most a message carries of the run and of its waiting step, in bytes.
 pub const MAX_CONTEXT: usize = 12 * 1024;
@@ -83,6 +84,24 @@ pub fn without_context(message: &str) -> Option<(&str, &str)> {
     let added = &message[at..];
     (added.contains(FACTS) && added.ends_with("```"))
         .then(|| (&message[..at], added.trim_start_matches(['\n', '-'])))
+}
+
+/// The person's words of `message`, without what the app added to them. What
+/// Pi noted under it, of its images, stays.
+pub fn as_written(message: &str) -> Cow<'_, str> {
+    let Some(at) = message.find(INTRO) else {
+        return message.into();
+    };
+    let (words, added) = (message[..at].trim_end(), &message[at..]);
+    match added.rsplit_once("\n```") {
+        Some((facts, notes)) if facts.contains(FACTS) => {
+            match notes.trim_start_matches('`').trim_end() {
+                "" => words.into(),
+                notes => format!("{words}{notes}").into(),
+            }
+        }
+        _ => message.into(),
+    }
 }
 
 /// A goal in one line: a pasted document is named without its heading marks.

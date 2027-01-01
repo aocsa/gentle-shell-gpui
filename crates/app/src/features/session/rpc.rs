@@ -1,6 +1,7 @@
 //! Requests a tab makes of its backend: the request/response plumbing, the
 //! state it reads back, and the commands the UI and window run.
 
+use gentle_core::workflows::next::as_written;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -1957,7 +1958,11 @@ impl SessionView {
         if edit.composer.is_empty() {
             return;
         }
-        let text = edit.composer.join("\n\n");
+        let written = edit.composer.iter().map(|text| {
+            self.untold(text);
+            as_written(text)
+        });
+        let text = written.collect::<Vec<_>>().join("\n\n");
         self.in_window(cx, move |this, window, cx| {
             this.put_ahead_of_draft(&text, window, cx);
             this.focus_composer(window, cx);
@@ -2283,6 +2288,7 @@ impl SessionView {
         let images = draft.attached.images.clone();
         let held = self.hold(&text, draft);
         let (sent, mut added) = self.with_added(&text);
+        self.hold_added(held, added.as_ref());
         let command = attachments::prompt_command(&sent, &images, turn != Turn::New);
         for image in &images {
             self.image_cache.insert(image);

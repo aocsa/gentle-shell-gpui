@@ -14,6 +14,7 @@ use super::super::attach::Tile;
 use super::super::attachments::{AttachedFile, Attachment, Loaded, PastedText};
 use super::super::command_center::Refused;
 use super::super::message::{Attached, Message};
+use super::super::request::Added;
 use super::super::rpc::UNSEEN_TURN_CHECK;
 use super::super::{InertTestBackend, SessionView};
 use super::sleep::{Played, SESSION, attachment, listed, pair, tab};
@@ -1289,4 +1290,76 @@ fn a_message_sent_before_a_switched_conversation_is_read_returns(cx: &mut TestAp
     lose_and_return(&view, &mut played, cx, json!([user("hello"), user("go")]));
     assert_eq!(composer_text(&view, cx), "go");
     assert_eq!(warnings(cx), 1);
+}
+
+/// A chat beside a workflow run: the run's state goes with its next message.
+fn run_state(step: &str) -> Added {
+    Added {
+        label: "The run".into(),
+        text: gentle_core::workflows::next::run_context(&[format!("step: {step}")], None),
+        of: step.into(),
+        step: step.into(),
+    }
+}
+
+/// What the app adds to a message is no part of the person's words: one that
+/// arrived with a run's state is known again, and one that didn't comes back
+/// without it, which goes with the next message again.
+#[gpui_kit::test]
+fn a_message_with_a_runs_state_is_known_by_its_words(cx: &mut TestAppContext) {
+    for arrived in [true, false] {
+        let (view, mut played, cx) = tab(vec![listed(false)], cx);
+        view.update(cx, |view, cx| view.add_to_next(run_state("plan"), cx));
+        send_text(&view, &mut played, cx, "merge it");
+        let sent = commands(&played, "prompt").pop().unwrap().1;
+        let sent = sent["message"].as_str().unwrap().to_owned();
+        assert!(sent.starts_with("merge it\n") && sent.contains("step: plan"));
+        assert!(!view.read_with(cx, |view, _| view.holds_added()));
+        let messages = match arrived {
+            true => json!([user("hello"), user(&sent)]),
+            false => json!([user("hello")]),
+        };
+        lose_and_return(&view, &mut played, cx, messages);
+        let back = if arrived { "" } else { "merge it" };
+        assert_eq!(composer_text(&view, cx), back);
+        assert_eq!(warnings(cx), usize::from(!arrived));
+        assert!(!pending(&view, cx));
+        let again = view.read_with(cx, |view, _| view.holds_added());
+        assert_eq!(again, !arrived, "the run's state goes with the next one");
+    }
+}
+
+#[gpui_kit::test]
+fn a_queued_message_returns_without_the_runs_state(cx: &mut TestAppContext) {
+    let with = |words: &str| format!("{words}{}", run_state("plan").text);
+    let (a, b) = (with("A"), with("B"));
+    for editing in [false, true] {
+        let (view, mut played, cx) = tab(vec![listed(false)], cx);
+        queued(&view, &mut played, cx, &[&a, &b]);
+        if editing {
+            edit_first(&view, &mut played, cx);
+        } else {
+            view.update(cx, |view, cx| view.stop(cx));
+            played.settle(&view, cx);
+        }
+        let messages = json!([user("hello"), user(&a)]);
+        lose_and_return(&view, &mut played, cx, messages);
+        assert_eq!(composer_text(&view, cx), "B", "editing: {editing}");
+    }
+}
+
+/// A request kept for later is for the conversation it was asked in.
+#[gpui_kit::test]
+fn a_request_from_beside_waits_for_the_conversation_of_now(cx: &mut TestAppContext) {
+    let (view, _played, cx) = tab(vec![listed(false)], cx);
+    view.update_in(cx, |view, window, cx| {
+        view.backend.prompt_for = u64::MAX;
+        view.awaiting_workspace_snapshot = true;
+        assert!(view.take_request("go on".into(), window, cx));
+        assert_eq!(view.backend.prompt_for, view.conversation());
+        view.backend.pending_prompt = None;
+        view.backend.prompt_for = u64::MAX;
+        view.set_first_request("start".into());
+        assert_eq!(view.backend.prompt_for, view.conversation());
+    });
 }
