@@ -25,6 +25,8 @@ S9. Small tasks, speed: "what was the issue with small tasks and were not able t
 
 S10. "We want to implement both: C. Dynamic: main session if it's one short task and nothing else is going on, otherwise threads · D. Make threads start faster". In every case the person's own copy is never changed unless they ask for it.
 
+S11. "the thread "Test eviction agains ..." of the project "lru-test-proj" it's also part of the workspaces -> git. It should be there, it should be hidden because it's a thread so that we avoid to popule the workspace agents." (read: it should not be there)
+
 ## Tasks
 Plan with slices, rules, limits and A/B cases: `docs/projects-plan.html`. Source of truth for behaviour: the plugin at `2cbbdaa`.
 T1 · S2 · map Pi Roam, the plugin and GPUI · explorers · done
@@ -100,3 +102,4 @@ L53. The card of a question, clicked in the window with the question of L51 (cho
 L54. "in a new sub-agent, what was the issue with small tasks […] I want you to measure which option is fast. So we can decide dinamically to dont run all small tasks in threads with the porpuse of making the whole project goal more faster. Propose options" · S9. Measured on our side only, Opus 5.6 high, on a quiet computer after R6; options are proposed, the rule of cc8a65da isn't changed before the person decides.
 L55. Where a thread's extra time goes (S9, from the saved conversations): R2 22 s inline, 62 s with a thread: brief +3, start 1.4, cold prompt and looking again about 7, work +11, commit, review check and note 7, report 7, check and second summary 4. R1: 110 s for an independent verifier that Gentle Shell started after the thread's report named a risk. About 15 to 20 s per small task can go without moving the work.
 L56. "We want to implement both: C. Dynamic: main session if it's one short task and nothing else is going on, otherwise threads / D. Make threads start faster" · S10. Replaces the line of cc8a65da (everything to a thread). The measure compares the build before with the build after.
+L57. S11, with a picture: WORKSPACES > git lists 7 agents, all of one project: its 6 threads and its orchestrator. Threads are left out of the workspace's list and its count; the orchestrator too, since PROJECTS has it, as in the original, whose list has neither.
