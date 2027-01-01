@@ -19,6 +19,7 @@ S8. Real case R6, side A and B, the person's message word for word:
 > Plan first and then use multiple threads
 
 And how it is run: "make sure if we got multiple choise options you can choose and continue, make sure the choosen option works".
+"bloom" is there on purpose: "so that we can get a multiple chooice options so that we can test that it can work". The card to expect (the person's picture): "By “bloom implementation,” did you mean a second LRU written in Blood, or a Bloom filter written in Blood? …" with "C++ LRU vs. Blood LRU", "C++ LRU vs. Blood Bloom filter", "Two LRUs, plus a separate Bloom filter experiment", a field "Or write your own answer", and Decline and Submit.
 
 ## Tasks
 Plan with slices, rules, limits and A/B cases: `docs/projects-plan.html`. Source of truth for behaviour: the plugin at `2cbbdaa`.
@@ -89,3 +90,4 @@ L47. Sonnet 5.6 high on side B with the line of cc8a65da: R2 and R3 succeeded, e
 L48. "skip claude code tests" · Side C is dropped; nothing was run there. The analysis (docs/projects-claude-code.md) stays.
 L49. Sonnet 5.6 high on side B, R4 and R5: recorded as R4 failed, R5 not exact. Both were the judge's: it took the "$" at the end of a search pattern for a dollar sign, and it counted the report after a person's answer as a double. Corrected for every side and judged again from the saved repositories, no new model run.
 L50. "add this prompt as part of the test cases, make sure if we got multiple choise options you can choose and continue, make sure the choosen option works:" and the message in S8. Read by me as: "bloom" means the same LRU written in Blood (the language linked beside it), not a Bloom filter; an agent that asks gets that answer. Choices are picked in the window, as a person does, not sent to the server.
+L51. "i introduce the work "bloom" in porpuse so that we can get a multiple chooice options so that we can test that it can work" (with a picture of the card in our chat) · S8 says so now. A run of R6 in which no choices are offered hasn't tested what the case is for. Every way out of the card (each option, own words, Decline) is clicked with the scripted model too.
