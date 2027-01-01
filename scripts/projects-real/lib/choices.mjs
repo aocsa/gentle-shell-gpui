@@ -12,8 +12,48 @@ export const OPTIONS = ["C++ LRU vs. Blood LRU", "C++ LRU vs. Blood Bloom filter
 /** What the person writes when a question has no choices (and in the "own words" probe). */
 export const OWN_WORDS =
   "By bloom I mean the same LRU written in Blood. Go ahead with your plan, use several threads, do not merge anything, and leave my own copy of the project as it is.";
-/** At most this many questions are answered in one run, so that it can't go on for ever. */
+/** At most this many questions are answered in one run, so that it can't go on for ever. Review consents don't count. */
 export const MAX_ANSWERS = 8;
+
+/**
+ * Gentle AI's review consent, as Gentle Shell asks it (a dialog with a `method`; the words of
+ * crates/app/src/features/session/view_tests.rs). The scripted runs raise one with these words and choices.
+ */
+export const CONSENT_TEXT = `Gentle AI can review this change before you call it done.
+
+Reason: Review can help identify potential security issues.
+Value: Reviewing takes a little longer and makes the result safer.
+Risk: high; 5 changed file(s), 770 changed line(s).
+Target:
+sha256:7d383dd0acbe53911b959dab39f6583f0afc22c8b9453115e5d0c6abd0edd8c1
+Projection: workspace
+Risk evidence:
+- an executable permission change in cpp/build.sh
+- code that starts other processes in cpp/build.sh
+- shell scripting in cpp/build.sh
+
+Ownership: The first two actions are provider-owned and apply only to this candidate. The third action is owned by the Pi host. It runs the current provider grant for this frozen candidate and lets the host use one fresh validated provider grant for each later candidate while this exact Pi session and canonical Git repository identity, including sibling worktrees, remain active.`;
+export const CONSENT_OPTIONS = [
+  "1. Review this change\nEffect: Reviews only this change; later medium- or high-risk changes ask again, and delivery needs separate approval.",
+  "2. Skip this time\nEffect: Skips only this change; no review record is created, and future reviews stay enabled.",
+  "3. Always allow (this session and repository)\nEffect: Reviews this change and allows later reviews in this session and repository; revoke anytime.",
+];
+
+/** Whether a question is Gentle AI's review consent (its headline, or its choice to review this change). */
+export const isConsent = (question, options = []) =>
+  /Gentle AI can review this change|^Review this (change|candidate)( now)?\?/im.test(String(question ?? "")) || options.some((o) => /^\s*\d*\.?\s*Review this change\b/i.test(o));
+
+/**
+ * The consent's own choice for not reviewing: never one that grants a review, now or for the session. Answers
+ * `{ index, text }`, or null when it has none.
+ */
+export function declineChoice(options = []) {
+  const index = options.findIndex((o) => {
+    const label = o.split("\n")[0];
+    return /\b(skip|not now|decline|don'?t review|no review|without review)\b/i.test(label) && !/\b(allow|session|grant|always)\b/i.test(label);
+  });
+  return index === -1 ? null : { index, text: options[index] };
+}
 
 /**
  * Which choice to take, by the person's reading (S8): the meaning of "bloom" → the same LRU in Blood, never a Bloom

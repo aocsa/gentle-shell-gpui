@@ -371,7 +371,7 @@ export async function openB(run) {
       const listed = await client.ask({ type: "project_list" });
       const made = listed.projects.find((p) => p.name === name);
       if (!made) throw new Error(`side B: the server lists no project ${name}`);
-      project = { id: made.id, session: made.session };
+      project = { id: made.id, session: made.session, name };
       await find(named("entry", "Message to the agent"), "the project's conversation", 60_000);
       // Until the session's agent is up: the model button stops waiting for it.
       for (let n = 0; n < 120; n++) {
@@ -433,11 +433,11 @@ export async function openB(run) {
         question: questionsOf(t)[0]?.text ?? null,
         asks: questionsOf(t),
       }));
-      const own = (now.questions ?? []).map((q, at) => ({ from: "orchestrator", text: q.text, dialog: q.dialog, thread: project.session, options: q.options ?? [], at }));
+      const own = (now.questions ?? []).map((q, at) => ({ from: "orchestrator", text: q.text, dialog: q.dialog, thread: project.session, options: q.options ?? [], method: q.method ?? null, at }));
       return {
         orchestratorBusy: main?.data?.isStreaming === true,
         threads,
-        questions: [...own, ...threads.flatMap((t) => t.asks.map((q, at) => ({ from: t.name, text: q.text, dialog: q.dialog, thread: t.session, options: q.options ?? [], at })))],
+        questions: [...own, ...threads.flatMap((t) => t.asks.map((q, at) => ({ from: t.name, text: q.text, dialog: q.dialog, thread: t.session, options: q.options ?? [], method: q.method ?? null, at })))],
       };
     },
     /**
@@ -466,59 +466,124 @@ export async function openB(run) {
       };
       const part = (card, test) => below(card).find((c) => shown(c) && test(c)) ?? null;
       const button = (card, name) => part(card, (c) => c.role === "push button" && c.name === name);
+      // A part of the card drawn outside the window (a long question pushes its choices down) is scrolled into it, as a
+      // person does: the wheel over the list that holds the card, until the part is inside, then the click.
+      const inside = (n) => n.box[1] >= 44 && n.box[1] + n.box[3] <= HEIGHT - 8;
+      let scrolled = 0;
+      const reach = async (findPart) => {
+        for (let n = 0; n < 30; n++) {
+          const c = await cardNow();
+          const node = c ? findPart(c) : null;
+          if (!node) return { node: null, card: c };
+          if (inside(node)) return { node, card: c };
+          const x = Math.min(Math.max(node.box[0] + 20, 5), WIDTH - 10);
+          // The wheel over the middle of the window, in the column of the card: inside the list that holds it (a point
+          // near the card's top may be over the panel's header once the card's top has scrolled away).
+          await app.send(`scroll ${x} ${Math.round(HEIGHT / 2)} 0 ${node.box[1] < 44 ? 200 : -200}`);
+          await settle();
+          scrolled++;
+        }
+        return { node: null, card: await cardNow(), outside: true, scrolled };
+      };
+      const pressPart = async (findPart, what) => {
+        const { node, outside } = await reach(findPart);
+        if (!node) return outside ? `${what} stays outside the window after scrolling` : `the card has no ${what}`;
+        await press(node);
+        return null;
+      };
       let card = null;
       for (let n = 0; n < 60 && !card; n++) {
         card = await cardNow();
         if (!card) await pause(500);
       }
       if (!card) return { clicked: false, where, notClicked: `the window shows no card for the question ${where === "panel" ? `under the row of ${question.from}` : "in the chat"}` };
-      const more = button(card, "Show more");
-      if (more) {
-        await press(more);
-        card = (await cardNow()) ?? card;
+      if (button(card, "Show more")) {
+        const why = await pressPart((c) => button(c, "Show more"), "its Show more");
+        if (why) return { clicked: false, where, notClicked: why };
       }
       await shot("before");
       const submitState = (c) => {
-        const s = button(c, "Submit");
-        return s ? { shown: true, sensitive: s.states?.sensitive ?? null, enabled: s.states?.enabled ?? null } : { shown: false };
+        const s_ = c && button(c, "Submit");
+        return s_ ? { shown: true, sensitive: s_.states?.sensitive ?? null, enabled: s_.states?.enabled ?? null } : { shown: false };
       };
-      const submitBefore = submitState(card);
+      const submitBefore = submitState(await cardNow());
+      const submit = (c) => button(c, "Submit");
       if (how.kind === "submit-empty") {
-        await press(button(card, "Submit"));
+        const why = await pressPart(submit, "Submit");
+        if (why) return { clicked: false, where, notClicked: why };
         await pause(500);
         await shot("submitted");
-        return { clicked: true, where, selector: "Submit", submit: submitBefore };
+        return { clicked: true, where, selector: "Submit", submit: submitBefore, scrolled };
       }
       let selector;
+      // An option by its words (a dialog's list may draw fewer radios than it has options), else by its place.
+      const radio = (c) => {
+        const radios = below(c).filter((x) => x.role === "radio button" && shown(x));
+        return (how.text && radios.find((x) => x.name === how.text)) ?? radios[how.index] ?? null;
+      };
       if (how.kind === "option") {
-        const radios = below(card).filter((c) => c.role === "radio button" && shown(c));
-        const radio = radios[how.index];
-        if (!radio) return { clicked: false, where, notClicked: `the card offers no option ${how.index + 1} (${radios.length} drawn)` };
-        selector = `radio button "${radio.name}"`;
-        await press(radio);
+        const first = await cardNow();
+        if (!first || !radio(first)) return { clicked: false, where, notClicked: `the card offers no option ${how.index + 1}` };
+        selector = `radio button "${radio(first).name.split("\n")[0]}"`;
+        const why = await pressPart(radio, selector);
+        if (why) return { clicked: false, where, notClicked: why };
       } else if (how.kind === "words") {
-        const field = part(card, (c) => c.role === "entry") ?? part(card, (c) => c.name === "Or write your own answer");
-        if (!field) return { clicked: false, where, notClicked: "the card has no field for the person's own words" };
-        selector = `${field.role} "${field.name}"`;
-        await press(field);
+        const field = (c) => part(c, (x) => x.role === "entry") ?? part(c, (x) => x.name === "Or write your own answer");
+        selector = "the card's field for own words";
+        const why = await pressPart(field, selector);
+        if (why) return { clicked: false, where, notClicked: why };
         await paste(how.words);
       }
       card = (await cardNow()) ?? card;
-      const picked =
-        how.kind === "option"
-          ? (below(card).filter((c) => c.role === "radio button")[how.index] ?? null)
-          : how.kind === "words"
-            ? (part(card, (c) => c.role === "entry") ?? null)
-            : null;
+      const picked = how.kind === "option" ? radio(card) : how.kind === "words" ? (part(card, (x) => x.role === "entry") ?? null) : null;
       await shot("chosen");
       const submitAfter = submitState(card);
       if (how.kind === "decline") {
         selector = "Decline";
-        await press(button(card, "Decline"));
-      } else await press(button(card, "Submit"));
+        const why = await pressPart((c) => button(c, "Decline"), "Decline");
+        if (why) return { clicked: false, where, notClicked: why };
+      } else {
+        const why = await pressPart(submit, "Submit");
+        if (why) return { clicked: false, where, notClicked: `chosen, but ${why}`, scrolled };
+      }
       await pause(1500);
       await shot("submitted");
-      return { clicked: true, where, selector, picked: picked ? { name: picked.name, states: picked.states, value: picked.value ?? null } : null, submitBefore, submitAfter };
+      return { clicked: true, where, selector, picked: picked ? { name: picked.name, states: picked.states, value: picked.value ?? null } : null, submitBefore, submitAfter, scrolled };
+    },
+    /**
+     * What a person sees of a thread's question in the thread's own tab: the tab opened from the row, the card looked
+     * for left of the panel, its choices scrolled into the window if they can be, a picture; then back to the
+     * orchestrator. Answers whether the card shows there and whether its choices can be reached.
+     */
+    async lookInThreadTab(question, file) {
+      const nodes = await tree();
+      const open = nodes.find((n) => n.role === "push button" && n.name === `Open thread ${question.from}` && shown(n));
+      if (!open) return { opened: false };
+      await press(open);
+      await pause(1500);
+      let card = null;
+      let reachable = false;
+      for (let n = 0; n < 20; n++) {
+        const all = await tree();
+        const panel = panelNode(all);
+        card = all.find((x) => shown(x) && (!panel || x.box[0] < panel.box[0] - 2) && x.role === "panel" && x.name.startsWith(question.text.slice(0, 60)) && below(x).some((c) => c.role === "push button" && c.name === "Submit"));
+        if (!card) break;
+        const radios = below(card).filter((x) => x.role === "radio button");
+        const low = radios.find((x) => x.box[1] + x.box[3] > HEIGHT - 8);
+        if (radios.length > 0 && !low) {
+          reachable = true;
+          break;
+        }
+        if (!low) break;
+        await app.send(`scroll ${Math.round(card.box[0] + 40)} ${Math.min(Math.max(card.box[1] + 20, 60), HEIGHT - 60)} 0 -200`);
+        await settle();
+      }
+      await settle();
+      screenshotDisplay(screen.display, file);
+      // Back to the orchestrator: the project's row in the sidebar.
+      const back = (await tree()).find((n) => n.role === "push button" && project && (n.name.startsWith(`${project.name} `) || n.name === project.name) && shown(n));
+      if (back) await press(back);
+      return { opened: true, cardShown: Boolean(card), choices: card ? below(card).filter((x) => x.role === "radio button").map((x) => x.name.split("\n")[0]) : [], choicesReachable: reachable };
     },
     /**
      * What the agent was given for an answered question, from its conversation as its engine keeps it: the message

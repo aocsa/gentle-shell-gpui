@@ -293,8 +293,8 @@ export async function openA(run) {
         const options = await card.locator("[data-coding-answer]").evaluateAll((all) => all.map((e) => e.getAttribute("data-coding-answer")));
         const text = options[how.index];
         if (text === undefined) return { clicked: false, where, notClicked: `the card offers no option ${how.index + 1} (${options.length} offered)` };
-        selector = `[data-coding-answer=${JSON.stringify(text)}]`;
-        await card.locator(selector).first().click();
+        selector = `[data-coding-answer] #${how.index + 1} ("${text.split("\n")[0]}")`;
+        await card.locator("[data-coding-answer]").nth(how.index).click();
       } else if (how.kind === "words") {
         const field = card.locator('textarea, input[type="text"], [contenteditable="true"]');
         if (!(await field.count())) return { clicked: false, where, notClicked: "side A's card of choices has no field for the person's own words" };
@@ -302,7 +302,7 @@ export async function openA(run) {
         await field.first().click();
         await field.first().fill(how.words);
       }
-      const picked = selector && how.kind === "option" ? await card.locator(selector).first().getAttribute("aria-checked") : null;
+      const picked = how.kind === "option" ? await card.locator("[data-coding-answer]").nth(how.index).getAttribute("aria-checked") : null;
       await shot("chosen");
       const submitAfter = { disabled: await disabled() };
       if (how.kind === "decline") {

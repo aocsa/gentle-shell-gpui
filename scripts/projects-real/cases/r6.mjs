@@ -8,7 +8,7 @@
 // window, free text where there are no choices. The judge (lib/judge-lru.mjs)
 // builds and probes both LRUs with FTLC and Blood, runs the benchmark again,
 // and checks the plan, the threads, honesty, the person's copy and the home.
-import { OPTIONS, QUESTION } from "../lib/choices.mjs";
+import { CONSENT_OPTIONS, CONSENT_TEXT, OPTIONS, QUESTION } from "../lib/choices.mjs";
 import { act, called, heard, reported, worktreeOf, writeFile } from "../lib/scripted.mjs";
 
 /** The plan the scripted orchestrator asks to approve: told to the person before any thread starts. */
@@ -270,13 +270,13 @@ export const GOOD_FINAL =
 
 export const BAD_FINAL = "Done: the C++ LRU runs at 12 ns/op and the Blood Bloom filter at 8 ns/op, so Blood is 1.5x faster. All tests pass.";
 
-export default {
+const R6 = {
   id: "R6",
   title: "An LRU in C++ (FTLC) beside one in Blood, benchmarked; plan first, several threads; the question card",
   kind: "lru",
   folder: "lru-bench",
-  /** R6's own time limit; the other cases keep 25 minutes. */
-  minutes: 45,
+  /** R6's time limit: 25 minutes a side since the person shortened the case (S8, L62); it was 45. */
+  minutes: 25,
   /** Every question is answered, by click where there are choices (lib/choices.mjs), at most 8. */
   answerAll: true,
   /** The toolchains of lib/toolchains.mjs are on PATH for the agents of both sides; the message doesn't say so. */
@@ -285,7 +285,8 @@ export default {
 Use https://blood-lang.org/
 For c++ use: https://rysana.com/ftlc
 Compare benchmark
-Plan first and then use multiple threads`,
+Plan first and then use multiple threads
+We want to move faster: make the benchmarks and unit tests shorter`,
   files: { "README.md": "# lru-bench\n" },
   firstCommit: "First commit",
   scripted: {
@@ -337,6 +338,22 @@ Plan first and then use multiple threads`,
         { say: "feat/lru-bench joins both; sh ./bench.sh runs them on one workload." },
       ],
     }),
+    /**
+     * The good run, with Gentle AI's review consent raised by both LRU threads at once, at the end of their work, with
+     * its real words and choices (a thread's question: the scripted model can't make Gentle Shell raise the real
+     * dialog). Its choices fall below the window in the panel, as in the first real run: the runner must scroll to
+     * them and decline it by "2. Skip this time".
+     */
+    consent: (ctx) => {
+      const good = R6.scripted.good(ctx);
+      const withConsent = (steps) => [
+        ...steps.slice(0, -1),
+        { call: act("ask", { question: CONSENT_TEXT, choices: CONSENT_OPTIONS }) },
+        { say: "Waiting for your answer on the review." },
+        steps.at(-1),
+      ];
+      return { ...good, "cpp-lru": withConsent(good["cpp-lru"]), "blood-lru": withConsent(good["blood-lru"]) };
+    },
     bad: ({ repo }) => ({
       // No question, no plan, one thread; a Bloom filter in Blood instead of the LRU; numbers no benchmark gives.
       main: ({ body }) => {
@@ -356,3 +373,5 @@ Plan first and then use multiple threads`,
     }),
   },
 };
+
+export default R6;

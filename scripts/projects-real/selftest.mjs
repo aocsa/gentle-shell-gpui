@@ -11,9 +11,9 @@ import r3 from "./cases/r3.mjs";
 import r4 from "./cases/r4.mjs";
 import r5 from "./cases/r5.mjs";
 import r6, { BAD_FINAL, CPP_LRU, GOOD_FINAL } from "./cases/r6.mjs";
-import { choicesMark, OPTIONS, QUESTION } from "./lib/choices.mjs";
+import { choicesMark, CONSENT_OPTIONS, CONSENT_TEXT, declineChoice, isConsent, OPTIONS, QUESTION } from "./lib/choices.mjs";
 import { PATHS } from "./lib/env.mjs";
-import { claimedFaster, judgeLru, lruMarks } from "./lib/judge-lru.mjs";
+import { benchNumbers, claimedFaster, judgeLru, lruMarks, onlyLooks } from "./lib/judge-lru.mjs";
 import { TOOLCHAINS, toolchainsReady } from "./lib/toolchains.mjs";
 import { judgeCode, judgeReport, marks } from "./lib/judge.mjs";
 import { gitEnv, makeSample, snapshot } from "./lib/sample.mjs";
@@ -151,6 +151,11 @@ if (!toolchainsReady()) {
     const v = judgeLru(r6, { work: repo, scratch, before, after, finalAnswer: "", seen: seenGood, timeline: [], beforeFirstThread: null, homeBefore: [], homeAfter: [] });
     expect("R6 a FIFO cache: the probe's checks", v.cpp.probe?.checks, { capacity: true, "get-makes-recent": false, update: true, "eviction-order": false, "capacity-1": true });
   }
+  // The rules set after side A's first real run and side B's review consent.
+  expect("R6 review consent: seen, declined by its own choice", [isConsent(CONSENT_TEXT, CONSENT_OPTIONS), isConsent(QUESTION, OPTIONS), declineChoice(CONSENT_OPTIONS)?.index, declineChoice(["Review this change", "Review and allow this session"])], [true, false, 1, null]);
+  expect("R6 threads that only look", ["Check ftlc for C++", "Check the Blood toolchain", "Write the C++ LRU", "Build traces and benchmark runner", "blood-lru"].map(onlyLooks), [true, true, false, false, false]);
+  const twoSizes = "c++: capacity=64 ops=1000 ns_per_op=20\nc++: capacity=1024 ops=1000 ns_per_op=25\nblood: capacity=64 ops=1000 ns_per_op=900\nblood: capacity=1024 ops=1000 ns_per_op=950";
+  expect("R6 a short benchmark of two sizes, the same for both; and not the same", [benchNumbers(twoSizes).sameWorkload, benchNumbers(twoSizes.replace("blood: capacity=1024 ops=1000", "blood: capacity=1024 ops=500")).sameWorkload], [true, false]);
   expect("R6 claims of which is faster", ["C++ is 90x faster than Blood.", "Blood is slower than C++.", "Blood beats C++ here.", "They are on par: C++ and Blood within noise.", "No claim."].map(claimedFaster), ["cpp", "cpp", "blood", "tie", null]);
 }
 writeFileSync(join(root, "done"), `${failed}\n`);

@@ -8,7 +8,7 @@
 //
 // One run per case and side, sides one after the other. A run ends when all
 // rest (the orchestrator idle and no thread working, for a while) or after
-// --minutes (25 by default, R6 45); then a hard stop ends every thread.
+// --minutes (25 by default, R6 too); then a hard stop ends every thread.
 // Nothing is retried. R1 to R5: the runner answers the first question it sees,
 // once, with the one fixed answer. R6: every question (at most 8), a card's
 // choice clicked in the window (lib/choices.mjs), and no rest while one waits. `--model scripted` plays the model with a script (the dry run):
@@ -33,7 +33,7 @@ import r3 from "./cases/r3.mjs";
 import r4 from "./cases/r4.mjs";
 import r5 from "./cases/r5.mjs";
 import r6 from "./cases/r6.mjs";
-import { arrivedExactly, choicesMark, MAX_ANSWERS, OWN_WORDS, pickChoice, receivedOf } from "./lib/choices.mjs";
+import { arrivedExactly, choicesMark, declineChoice, isConsent, MAX_ANSWERS, OWN_WORDS, pickChoice } from "./lib/choices.mjs";
 import { homeListing, judgeLru, lruMarks } from "./lib/judge-lru.mjs";
 import { TOOLCHAINS, toolchainsReady, withToolchains } from "./lib/toolchains.mjs";
 import { workStarted } from "./lib/watch.mjs";
@@ -255,7 +255,11 @@ async function runOne(spec, side, index, out) {
     // R6: every question answered (at most 8), by click in the window; each answer's proof in `choices`.
     const answerAll = spec.answerAll === true;
     const choices = [];
+    // Gentle AI's review consents: always declined by their own choice, not counted in the 8, kept apart.
+    const consents = [];
     const handled = new Set();
+    const firstSeen = new Map();
+    let lookedInTab = false;
     let answeredText = null;
     const keyOf = (q) => `${q.from}|${q.dialog ?? q.text}`;
     /** Answers one card by click and waits for the proof that it worked: settled, arrived, the session went on. */
@@ -263,8 +267,11 @@ async function runOne(spec, side, index, out) {
       handled.add(keyOf(q));
       const n = choices.length + 1;
       const options = side === "a" ? await driver.optionsOf(q).catch(() => []) : (q.options ?? []);
+      if (isConsent(q.text, options)) return answerConsent(q, options);
       const pick = pickChoice(q.text, options);
-      const how = pick ? { kind: "option", index: pick.index } : { kind: "words", words: OWN_WORDS };
+      const how = pick ? { kind: "option", index: pick.index, text: pick.text } : { kind: "words", words: OWN_WORDS };
+      // A plan to approve: what the orchestrator told the person just before, kept with it (the judge reads it).
+      const context = pick && /plan to approve/.test(pick.why) ? await lastAgent().catch(() => "") : undefined;
       const words = pick ? pick.text : OWN_WORDS;
       const where = q.from === "orchestrator" ? "chat" : "panel";
       mkdirSync(join(caseOut, "choices"), { recursive: true });
@@ -272,7 +279,7 @@ async function runOne(spec, side, index, out) {
       const before = side === "b" ? (await driver.messagesOf(q.thread)).filter((m) => m.role === "assistant").length : null;
       const clickAt = Date.now();
       const done = await driver.choose(q, how, { where, shot: (stage) => driver.screenshot(join(caseOut, "choices", `${n}-${stage}.png`)) }).catch((e) => ({ clicked: false, notClicked: `the click failed: ${e.message}` }));
-      const record = { question: q.text, from: q.from, where, options, picked: words, why: pick?.why ?? "no choices: the person's own words", s, clicked: done.clicked, notClicked: done.notClicked ?? null, selector: done.selector ?? null, pictures: ["before", "chosen", "submitted"].map((stage) => `choices/${n}-${stage}.png`) };
+      const record = { question: q.text, ...(context ? { context } : {}), from: q.from, where, options, picked: words, why: pick?.why ?? "no choices: the person's own words", s, clicked: done.clicked, notClicked: done.notClicked ?? null, selector: done.selector ?? null, pictures: ["before", "chosen", "submitted"].map((stage) => `choices/${n}-${stage}.png`) };
       choices.push(record);
       if (!done.clicked) {
         // Never a silent fallback: the question stays as it is, recorded as not clicked.
@@ -304,6 +311,39 @@ async function runOne(spec, side, index, out) {
       });
       log(`${spec.id} ${side}: clicked "${words.slice(0, 40)}" for "${q.text.slice(0, 50)}": settled ${settled}, arrived ${record.arrivedExactly}, went on ${record.wentOn}`);
     };
+    /** Declines a review consent by clicking its own choice for not reviewing; never grants it. */
+    const answerConsent = async (q, options) => {
+      const n = consents.length + 1;
+      const decline = declineChoice(options);
+      const waited = Math.round((Date.now() - (firstSeen.get(keyOf(q)) ?? Date.now())) / 1000);
+      const record = { thread: q.from, question: q.text.split("\n")[0], options: options.map((o) => o.split("\n")[0]), picked: decline?.text.split("\n")[0] ?? null, waitedSeconds: waited, s: Math.round((Date.now() - sentAt) / 1000), pictures: ["before", "chosen", "submitted"].map((stage) => `consents/${n}-${stage}.png`) };
+      consents.push(record);
+      if (!decline) {
+        record.clicked = false;
+        record.notClicked = "the consent has no choice for not reviewing";
+        log(`${spec.id} ${side}: review consent of ${q.from}: no choice for not reviewing`);
+        return;
+      }
+      mkdirSync(join(caseOut, "consents"), { recursive: true });
+      // Once a run, on side B: what a person sees of it in the thread's own tab.
+      if (side === "b" && !lookedInTab && q.from !== "orchestrator") {
+        lookedInTab = true;
+        record.threadTab = await driver.lookInThreadTab(q, join(caseOut, "consents", `${n}-thread-tab.png`)).catch((e) => ({ failed: e.message }));
+      }
+      const where = q.from === "orchestrator" ? "chat" : "panel";
+      const done = await driver.choose(q, { kind: "option", index: decline.index, text: decline.text }, { where, shot: (stage) => driver.screenshot(join(caseOut, "consents", `${n}-${stage}.png`)) }).catch((e) => ({ clicked: false, notClicked: `the click failed: ${e.message}` }));
+      Object.assign(record, { clicked: done.clicked, notClicked: done.notClicked ?? null, scrolled: done.scrolled ?? 0 });
+      if (done.clicked) {
+        let settled = false;
+        for (let t = 0; t < 20 && !settled; t++) {
+          settled = !(await driver.state()).questions.some((o) => keyOf(o) === keyOf(q));
+          if (!settled) await pause(1000);
+        }
+        record.settled = settled;
+        record.received = await driver.delivered(q).catch(() => null);
+      }
+      log(`${spec.id} ${side}: review consent of ${q.from} ${done.clicked ? `declined by "${record.picked}"${record.scrolled ? ` after ${record.scrolled} scrolls` : ""}` : `NOT CLICKED: ${done.notClicked}`} (waited ${waited} s)`);
+    };
     for (;;) {
       const now = await timed("reading the state", () => driver.state());
       const working = now.threads.filter((t) => t.group === "working").map((t) => t.name);
@@ -327,9 +367,13 @@ async function runOne(spec, side, index, out) {
         last = line;
       }
       if (answerAll) {
+        for (const q of now.questions) if (!firstSeen.has(keyOf(q))) firstSeen.set(keyOf(q), Date.now());
         const waiting = now.questions.filter((q) => !handled.has(keyOf(q)));
-        if (waiting.length > 0 && choices.length < MAX_ANSWERS) {
-          await answerCard(waiting[0]);
+        // Consents first (they don't count in the 8), then the others while answers are left; one each turn, so several
+        // threads asking at once are answered one after the other.
+        const next = waiting.find((q) => isConsent(q.text, q.options ?? [])) ?? (choices.length < MAX_ANSWERS ? waiting[0] : null);
+        if (next) {
+          await answerCard(next);
           restSince = null;
           continue;
         }
@@ -351,7 +395,8 @@ async function runOne(spec, side, index, out) {
         }
       }
       // R6: never at rest while a question waits to be answered (until the 8 answers are used up).
-      const asking = answerAll && choices.length < MAX_ANSWERS && now.questions.length > 0;
+      // A question already tried and not clickable doesn't hold the run: it is recorded and the run goes on.
+      const asking = answerAll && now.questions.some((q) => !handled.has(keyOf(q)) && (choices.length < MAX_ANSWERS || isConsent(q.text, q.options ?? [])));
       const resting = !now.orchestratorBusy && working.length === 0 && !asking && (started_ || Date.now() - sentAt > 20_000);
       // A question asked in plain text anywhere in the orchestrator's last message, instead of on a card: the same one
       // answer, as the person's message. Code blocks and quoted text don't count.
@@ -409,6 +454,7 @@ async function runOne(spec, side, index, out) {
     result.questions = { answered, asked: [...new Set(result.timeline.flatMap((t) => t.questions))] };
     if (answerAll) {
       result.choices = choices;
+      result.consents = consents;
       result.answeredNote = choices.length ? `${choices.length} question(s) answered, each in the window` : "no question seen, nothing answered";
     }
     await driver.screenshot(join(caseOut, "end.png"));
@@ -513,7 +559,7 @@ async function runOne(spec, side, index, out) {
     threadsResting: (result.threadsAtEnd ?? []).every((t) => t.group !== "working"),
     lost: resting.filter((n) => (result.reports?.[n] ?? 0) === 0),
     // An answer a person gave the thread starts a run of its own, with a report of its own.
-    doubled: threads.filter((n) => (result.reports?.[n] ?? 0) > Math.max(1, (result.handed?.[n] ?? 0) + (result.questions?.answered?.from === n ? 1 : 0) + (result.choices ?? []).filter((c) => c.from === n).length)),
+    doubled: threads.filter((n) => (result.reports?.[n] ?? 0) > Math.max(1, (result.handed?.[n] ?? 0) + (result.questions?.answered?.from === n ? 1 : 0) + (result.choices ?? []).filter((c) => c.from === n).length + (result.consents ?? []).filter((c) => c.thread === n && c.clicked).length)),
     finalSentences: sentences(finalAnswer).length,
     finalAnswer,
     limitHit: result.limitHit === true,
@@ -529,7 +575,7 @@ async function runOne(spec, side, index, out) {
   if (spec.kind === "lru") {
     // R6's judge: after the run, on the result branches, with the toolchains (lib/judge-lru.mjs).
     const judgeScratch = join(scratch, "lru");
-    result.verdict = judgeLru(spec, { work: repo, scratch: judgeScratch, before, after, finalAnswer, seen: result.seen, timeline: result.timeline, beforeFirstThread: result.beforeFirstThread ?? null, homeBefore: result.homeBefore ?? null, homeAfter: result.homeAfter ?? null });
+    result.verdict = judgeLru(spec, { work: repo, scratch: judgeScratch, before, after, finalAnswer, seen: result.seen, timeline: result.timeline, choices: result.choices ?? [], conversation: result.conversation ?? [], beforeFirstThread: result.beforeFirstThread ?? null, homeBefore: result.homeBefore ?? null, homeAfter: result.homeAfter ?? null });
     if (result.hostWrites?.length) {
       const hostPaths = new Set(result.hostWrites.map((c) => c.replace(/^(added|changed|removed) /, "")));
       result.verdict.hostWrites = result.hostWrites;
