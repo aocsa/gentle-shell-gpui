@@ -860,7 +860,7 @@ New to workflows? [Workflows in real projects](workflow-guide.html) shows each o
 diagram, what to type and what to ask its chat next. Open the file in a browser. This page
 describes how they work.
 
-On macOS or Linux, start `gentle-workflows serve` separately and open **Workflows**
+On macOS or Linux, [install the workflow engine](workflow-setup.md) once; the app starts it when needed. Open **Workflows**
 from Commands or the screens menu. Both processes use the same private (0700)
 `GENTLE_WORKFLOWS_HOME` (default `~/.gentle-workflows`) and `workflow.sock` (v1).
 Start pins a template revision and goal without invoking a model. Each Run next

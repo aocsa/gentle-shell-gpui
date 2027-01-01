@@ -76,6 +76,8 @@ fn message_at(error: &Error, machine: Option<String>, cx: &App) -> String {
         #[cfg(unix)]
         Error::Offline => text(cx, "workflows.offline"),
         #[cfg(unix)]
+        Error::Start(why) => fill(cx, "workflows.engine.failed", &[("{why}", literal(why))]),
+        #[cfg(unix)]
         Error::Unsafe => text(cx, "workflows.unsafe"),
         #[cfg(unix)]
         Error::Version => text(cx, "workflows.version"),
