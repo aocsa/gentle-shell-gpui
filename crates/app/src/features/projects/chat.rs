@@ -54,9 +54,21 @@ pub struct ShowPanel;
 pub(crate) fn hides(item: &Item) -> bool {
     match item {
         Item::User { text, .. } => text.trim_start().starts_with(DELIVER),
+        Item::Custom { kind, details, .. } if kind == DELIVERY => engine_note(details),
         Item::Custom { kind, .. } => kind == NEWS || kind == BEGUN,
         _ => false,
     }
+}
+
+/// Who signs what the engine itself tells an agent.
+const ENGINE: &str = "Projects";
+
+/// Whether a delivery is a note of the engine's for the agent alone, which
+/// the original never draws: what came in while a thread ran without the
+/// orchestrator asking (`heard`), and the word to go on after a restart (a
+/// `task`). News of a pull request is shown, as the original shows it.
+fn engine_note(details: &serde_json::Value) -> bool {
+    details["from"] == ENGINE && matches!(details["kind"].as_str(), Some("heard" | "task"))
 }
 
 /// The thread a call hands work to; none for other calls and for the
@@ -643,6 +655,11 @@ pub(crate) fn heard_before_report(items: &[Item], ix: usize) -> bool {
         return false;
     }
     let of = delivered_by(details);
+    // Only an older one, which names no session, pairs with its report: a
+    // thread's own keeps its line, and the engine's draws nothing anyway.
+    if of.1.is_some() {
+        return false;
+    }
     for item in &items[ix + 1..] {
         match item {
             Item::Custom { kind, details, .. } if kind == DELIVERY => {
@@ -655,6 +672,35 @@ pub(crate) fn heard_before_report(items: &[Item], ix: usize) -> bool {
         }
     }
     false
+}
+
+/// The threads each script among `items` handed work to, with where the
+/// script's first such call is: one assistant message is one script, and
+/// each has a line of its own, as the original's "two scripts make two
+/// lines". A message's calls follow its own assistant item in the
+/// transcript, live and loaded alike, so an assistant item starts the next.
+pub(crate) fn scripts(items: &[Item]) -> Vec<(usize, Vec<String>)> {
+    let mut scripts: Vec<(usize, Vec<String>)> = Vec::new();
+    let mut open = false;
+    for (at, item) in items.iter().enumerate() {
+        if matches!(item, Item::Assistant { .. }) {
+            open = false;
+            continue;
+        }
+        let Some(name) = handed(item) else {
+            continue;
+        };
+        match scripts.last_mut() {
+            Some((_, names)) if open => {
+                if !names.contains(&name) {
+                    names.push(name);
+                }
+            }
+            _ => scripts.push((at, vec![name])),
+        }
+        open = true;
+    }
+    scripts
 }
 
 /// Whether every one of `items` that is a tool call hands work to a thread:
@@ -1088,7 +1134,7 @@ mod tests {
     // Not a glob: GPUI exports a `test` attribute that would shadow `#[test]`.
     use super::{
         DELIVER, DELIVERY, Item, MESSAGE, NEWS, START, Shape, capitalized, delivered_by, handed,
-        handed_in, heard_before_report, hides, only_handed, shape, without_handed,
+        handed_in, heard_before_report, hides, only_handed, scripts, shape, without_handed,
     };
     use serde_json::json;
 
@@ -1195,8 +1241,22 @@ mod tests {
         assert_eq!((name.as_str(), session), ("Docs", None));
     }
 
-    /// Polish 1: a heard delivery and the report after it draw one line; one
-    /// alone keeps its own, and so does one another message follows.
+    /// A8: what the engine notes for an agent draws nothing, as in the
+    /// original: what came in while a thread ran (`heard` from Projects),
+    /// with or without a report after it, and a "go on" (`task` from
+    /// Projects). News of a pull request stays, as the original shows it.
+    #[test]
+    fn the_engine_s_notes_draw_nothing() {
+        assert!(hides(&delivery("heard", "Projects", Some("t1"))));
+        assert!(hides(&delivery("task", "Projects", Some("t1"))));
+        assert!(!hides(&delivery("pull", "Projects", Some("t1"))));
+        assert!(!hides(&delivery("task", "main", Some("o1"))));
+        assert!(!hides(&delivery("heard", "Docs", Some("t1"))));
+        assert!(!hides(&delivery("report", "Docs", Some("t1"))));
+    }
+
+    /// A heard of a thread (one that wrote to main) keeps its line; an older
+    /// one, with no session, and the report after it draw one line.
     #[test]
     fn heard_and_its_report_are_one_line() {
         let said = Item::User {
@@ -1207,26 +1267,55 @@ mod tests {
             delivery("heard", "Docs", Some("t1")),
             delivery("report", "Docs", Some("t1")),
         ];
-        assert!(heard_before_report(&pair, 0));
-        assert!(!heard_before_report(&pair, 1), "the report keeps its line");
-        let alone = [delivery("heard", "Docs", Some("t1"))];
-        assert!(!heard_before_report(&alone, 0));
-        let other = [
-            delivery("heard", "Docs", Some("t1")),
-            delivery("report", "Tests", Some("t2")),
-        ];
-        assert!(!heard_before_report(&other, 0));
-        let apart = [
-            delivery("heard", "Docs", Some("t1")),
-            said,
-            delivery("report", "Docs", Some("t1")),
-        ];
-        assert!(!heard_before_report(&apart, 0));
+        assert!(
+            !heard_before_report(&pair, 0),
+            "a thread's heard keeps its line"
+        );
         let older = [
             delivery("heard", "Docs", None),
             delivery("report", "Docs", None),
         ];
         assert!(heard_before_report(&older, 0));
+        assert!(!heard_before_report(&older, 1), "the report keeps its line");
+        let alone = [delivery("heard", "Docs", None)];
+        assert!(!heard_before_report(&alone, 0));
+        let other = [
+            delivery("heard", "Docs", None),
+            delivery("report", "Tests", None),
+        ];
+        assert!(!heard_before_report(&other, 0));
+        let apart = [
+            delivery("heard", "Docs", None),
+            said,
+            delivery("report", "Docs", None),
+        ];
+        assert!(!heard_before_report(&apart, 0));
+    }
+
+    /// B7: calls of one assistant message are one script and one line;
+    /// calls of separate messages are separate.
+    #[test]
+    fn each_script_has_its_own_line() {
+        let said = || Item::Assistant {
+            blocks: vec![],
+            streaming: false,
+            error: None,
+        };
+        let items = [
+            said(),
+            tool(START, json!({"name": "Alpha", "task": "a"})),
+            said(),
+            tool(START, json!({"name": "Beta", "task": "b"})),
+            tool(MESSAGE, json!({"to": "Gamma", "message": "c"})),
+            tool("bash", json!({"command": "ls"})),
+        ];
+        assert_eq!(
+            scripts(&items),
+            [
+                (1, vec!["Alpha".to_string()]),
+                (3, vec!["Beta".to_string(), "Gamma".to_string()])
+            ]
+        );
     }
 
     /// Polish 3: thread calls are counted by their line, not as tools.

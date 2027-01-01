@@ -27,6 +27,11 @@ impl SessionView {
         let items = &self.transcript.items;
         let item = items.get(i)?;
         let session = self.served().map(str::to_string);
+        // What the engine notes for the agent alone draws nothing, also
+        // inside a run of steps.
+        if chat::hides(item) {
+            return Some(div().into_any_element());
+        }
         if let Item::Custom {
             kind,
             text,
@@ -52,12 +57,17 @@ impl SessionView {
             let end = (i + 1..items.len())
                 .find(|j| self.list.group(*j) != Some(GroupRow::Hidden))
                 .unwrap_or(items.len());
-            let names = chat::handed_in(&items[i..end]);
-            if names.is_empty() {
+            // A line for each script (assistant message) of the run.
+            let scripts = chat::scripts(&items[i..end]);
+            if scripts.is_empty() {
                 return None;
             }
-            let named = chat::resolve(session.as_deref(), &names, cx);
-            let line = chat::line(("calls", i), named, None, window, cx);
+            let mut lines = v_flex().w_full().gap_1();
+            for (at, names) in scripts {
+                let named = chat::resolve(session.as_deref(), &names, cx);
+                lines = lines.child(chat::line(("calls", i + at), named, None, window, cx));
+            }
+            let line = lines.into_any_element();
             // Only thread calls: their line stands for the whole run.
             if chat::only_handed(&items[i..end]) {
                 return Some(line);

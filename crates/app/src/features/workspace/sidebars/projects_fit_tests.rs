@@ -468,7 +468,12 @@ fn a_heard_before_its_report_draws_nothing(cx: &mut TestAppContext) {
     hear(
         &workspace,
         vec![
-            delivered("heard", "Alpha", "t1", "Alpha heard you"),
+            delivered(
+                "heard",
+                "Projects",
+                "t1",
+                "Thread Alpha ran without you asking.",
+            ),
             delivered("report", "Alpha", "t1", "Alpha is done"),
         ],
         &mut cx,
@@ -1092,4 +1097,176 @@ fn a_cut_question_shows_more_where_it_ends(cx: &mut TestAppContext) {
     click(&mut cx, "project-thread-t1-more");
     click(&mut cx, "project-thread-t1-answer-0");
     redraw_until(&mut cx, |cx| !drawn(cx, "project-thread-t1-waits"));
+}
+
+/// A8: the engine's note of what came in draws nothing, with no report
+/// after it either; a pull request's news still shows.
+#[gpui_kit::test]
+fn the_engine_s_note_draws_nothing_alone(cx: &mut TestAppContext) {
+    let scratch = Scratch::new("fit-engine-note");
+    let (workspace, mut cx) = chat(cx, &scratch);
+    hear(
+        &workspace,
+        vec![
+            delivered(
+                "heard",
+                "Projects",
+                "t1",
+                "Thread Alpha ran without you asking.",
+            ),
+            delivered(
+                "pull",
+                "Projects",
+                "t1",
+                "Pull request #7 failed its checks.",
+            ),
+        ],
+        &mut cx,
+    );
+    redraw_until(&mut cx, |_| true);
+    let shown: Vec<bool> = (0..8)
+        .map(|ix| drawn(&mut cx, &format!("project-delivery-{ix}")))
+        .collect();
+    assert_eq!(
+        shown.iter().filter(|s| **s).count(),
+        1,
+        "only the pull's: {shown:?}"
+    );
+    assert!(!drawn(&mut cx, "project-line-t1"));
+}
+
+/// One assistant message's calls, each starting thread `name` as `id`.
+fn script(stamp: u64, calls: &[(&str, &str)]) -> Vec<Value> {
+    let blocks: Vec<Value> = calls
+        .iter()
+        .map(|(id, name)| {
+            json!({"type": "toolCall", "id": id, "name": "project_start_thread",
+                "arguments": {"name": name, "task": "go"}})
+        })
+        .collect();
+    let message = json!({"role": "assistant", "content": blocks, "timestamp": stamp, "stopReason": "toolUse"});
+    let mut events = vec![
+        json!({"type": "message_start", "message": message}),
+        json!({"type": "message_end", "message": message}),
+    ];
+    for (id, name) in calls {
+        events.push(json!({"type": "tool_execution_start", "toolCallId": id,
+            "toolName": "project_start_thread", "args": {"name": name, "task": "go"}}));
+        events.push(json!({"type": "tool_execution_end", "toolCallId": id,
+            "toolName": "project_start_thread", "isError": false,
+            "result": {"content": [{"type": "text", "text": "Started."}]}}));
+    }
+    events
+}
+
+/// B7: each script that starts threads has a line of its own: calls of one
+/// assistant message share one, calls of separate messages don't.
+#[gpui_kit::test]
+fn two_scripts_make_two_lines(cx: &mut TestAppContext) {
+    let scratch = Scratch::new("fit-scripts");
+    let now = projects::now_ms();
+    let mut alpha = thread("t1", RunView::Busy, now - 1000);
+    alpha.name = "Alpha".into();
+    let mut beta = thread("t2", RunView::Busy, now - 1000);
+    beta.name = "Beta".into();
+    let mut gamma = thread("t3", RunView::Busy, now - 1000);
+    gamma.name = "Gamma".into();
+    let (workspace, mut cx, relay) = opened_at(
+        cx,
+        &scratch,
+        view("p1", "o1", vec![alpha, beta, gamma]),
+        1280.,
+    );
+    relay.send(&wire::sessions(&[])).unwrap();
+    let mut events = vec![json!({"type": "agent_start"})];
+    events.extend(script(1, &[("c1", "Alpha")]));
+    events.extend(script(2, &[("c2", "Beta"), ("c3", "Gamma")]));
+    hear(&workspace, events, &mut cx);
+    redraw_until(&mut cx, |cx| drawn(cx, "project-line-t1"));
+    assert!(
+        drawn(&mut cx, "project-lines-2"),
+        "Beta and Gamma, one script"
+    );
+    assert!(!drawn(&mut cx, "project-lines-3"), "never all three");
+}
+
+/// Every tab whole in the strip now.
+fn tabs_in_sight(cx: &mut VisualTestContext, all: &[String]) -> Vec<String> {
+    redraw_until(cx, |_| true);
+    let row = bounds(cx, "project-tabs");
+    all.iter()
+        .filter(|tab| {
+            cx.debug_bounds(sel(format!("project-tab-{tab}")))
+                .is_some_and(|at| {
+                    at.left() >= row.left() - px(0.5) && at.right() <= row.right() + px(0.5)
+                })
+        })
+        .cloned()
+        .collect()
+}
+
+/// F3: with twelve custom views every tab is reached at 1280 × 820: with
+/// the arrows, each press bringing one in, with the wheel and with the
+/// keyboard.
+#[gpui_kit::test]
+fn twelve_views_are_all_reached(cx: &mut TestAppContext) {
+    let scratch = Scratch::new("fit-twelve");
+    let mut shown = view("p1", "o1", vec![]);
+    shown.views = (0..12)
+        .map(|n| View {
+            id: format!("v{n:02}"),
+            name: None,
+            artifact: None,
+        })
+        .collect();
+    let mut all: Vec<String> = ["threads", "context", "machines"]
+        .map(String::from)
+        .to_vec();
+    all.extend(shown.views.iter().map(|v| v.id.clone()));
+    let (_workspace, mut cx, _relay) = opened_at(cx, &scratch, shown, 1280.);
+    cx.simulate_resize(gpui_kit::size(px(1280.), px(820.)));
+    let mut seen = std::collections::BTreeSet::new();
+    seen.extend(tabs_in_sight(&mut cx, &all));
+    for _ in 0..20 {
+        if !drawn(&mut cx, "project-tabs-next") {
+            break;
+        }
+        let before = tabs_in_sight(&mut cx, &all);
+        click(&mut cx, "project-tabs-next");
+        let after = tabs_in_sight(&mut cx, &all);
+        assert!(
+            after.iter().any(|t| !before.contains(t)),
+            "More tabs brings one in: {before:?} → {after:?}"
+        );
+        seen.extend(after);
+    }
+    assert_eq!(seen.len(), all.len(), "every tab: {seen:?}");
+    assert!(tabs_in_sight(&mut cx, &all).contains(&"v11".to_string()));
+    // The wheel goes back to the first.
+    let row = bounds(&mut cx, "project-tabs");
+    for _ in 0..20 {
+        cx.simulate_event(gpui_kit::ScrollEvent {
+            position: row.center(),
+            delta: gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(60.))),
+            ..Default::default()
+        });
+        redraw_until(&mut cx, |_| true);
+    }
+    assert!(
+        tabs_in_sight(&mut cx, &all).contains(&"threads".to_string()),
+        "wheel back"
+    );
+    // By keyboard: on a tab, the arrows choose the next one, which comes
+    // into sight.
+    click(&mut cx, "project-tab-threads");
+    for tab in all.iter().skip(1) {
+        cx.simulate_keystrokes("right");
+        let now = tabs_in_sight(&mut cx, &all);
+        assert!(now.contains(tab), "{tab} chosen and in sight: {now:?}");
+    }
+    let chosen = super::super::command_center::tests::nodes("project-tab-v11", &mut cx);
+    assert!(
+        chosen.iter().any(|n| n["aria"]["selected"] == true),
+        "{chosen:?}"
+    );
 }
