@@ -11,7 +11,7 @@ export const ROWS = [
   "Viewers, participants and editors share a project",
   "Phone layout in the browser",
   "Agents run any command",
-  "A run goes on silently after a crash",
+  "After a crash the chat says that the answer failed, and a report on its way then is not answered",
   "Messages you queue for an agent reach it all at once",
   'The orchestrator may do itself "what takes a few seconds"',
   "A worktree's tool answers its folder, branch and whether it is fresh",
