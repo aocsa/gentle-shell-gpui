@@ -263,10 +263,10 @@ export default function projects(pi) {
     return turn ? out.every((id) => !quiet.has(id)) : out.length === 0;
   }
 
-  function send({ id, kind, from, text: said, outcome, when, turn }) {
+  function send({ id, kind, from, sender, text: said, outcome, when, turn }) {
     sent.add(id);
     if (!turn) quiet.add(id);
-    pi.sendMessage({ customType: DELIVERY, content: said, display: true, details: { id, kind, from, outcome } }, { triggerTurn: turn, deliverAs: when });
+    pi.sendMessage({ customType: DELIVERY, content: said, display: true, details: { id, kind, from, ...(sender && { session: sender }), outcome } }, { triggerTurn: turn, deliverAs: when });
     // Added at once while idle.
     confirmSoon();
   }
@@ -314,8 +314,8 @@ export default function projects(pi) {
       session = context;
       let delivery;
       try { delivery = JSON.parse(args); } catch { return; }
-      const { id, kind, from, text: said, outcome, when, turn = true } = delivery ?? {};
-      if (typeof id !== 'string' || !id || !KINDS.includes(kind) || typeof from !== 'string' || typeof said !== 'string' || !WHEN.includes(when) || typeof turn !== 'boolean') return;
+      const { id, kind, from, session: sender, text: said, outcome, when, turn = true } = delivery ?? {};
+      if (typeof id !== 'string' || !id || !KINDS.includes(kind) || typeof from !== 'string' || !optional(sender) || typeof said !== 'string' || !WHEN.includes(when) || typeof turn !== 'boolean') return;
       const ids = landed();
       if (ids.has(id)) {
         await call('delivered', { id }, { context }).catch(() => {});
@@ -323,7 +323,7 @@ export default function projects(pi) {
       }
       // On its way: confirmed once it is in.
       if (sent.has(id) || held.some((one) => one.id === id)) return;
-      const one = { id, kind, from, text: said, outcome, when, turn };
+      const one = { id, kind, from, sender, text: said, outcome, when, turn };
       if (held.length || !free(one, ids)) held.push(one);
       else send(one);
     },

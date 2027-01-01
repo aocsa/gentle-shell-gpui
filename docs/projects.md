@@ -47,7 +47,7 @@ Request: `{"v":1,"op":"…","args":{…}}`. Answer, as the dialog's `value`: `{"
 
 `begin` returns the same bytes every time until the section must be written anew. News already given is not given again. `news` is confirmed by the next call of any kind, so a call lost to a crash is repeated.
 
-**Engine to agent.** The engine sends the prompt `/gentle-projects:deliver <JSON>` with `{id, kind, from, text, outcome?, when:"steer"|"followUp", turn}`. Pi runs an extension's command at once, also while the agent works. The extension adds it with `pi.sendMessage`, `customType: "gentle-projects"`, `details: {id, kind, from, outcome}` and `triggerTurn: turn`, and then calls `delivered`.
+**Engine to agent.** The engine sends the prompt `/gentle-projects:deliver <JSON>` with `{id, kind, from, session?, text, outcome?, when:"steer"|"followUp", turn}`; `session` is the sender's, so that its line in the chat finds its thread after a rename. Pi runs an extension's command at once, also while the agent works. The extension adds it with `pi.sendMessage`, `customType: "gentle-projects"`, `details: {id, kind, from, session, outcome}` and `triggerTurn: turn`, and then calls `delivered`.
 
 | `kind` | To | What |
 | --- | --- | --- |
@@ -95,6 +95,10 @@ A run goes from an agent's start to `agent_settled`. For each run of a thread th
 Under `~/.gentle-shell-projects/<repository folder>/<branch with / as ->`, numbered from `-2` when taken. Clones go to `~/.gentle-shell-projects/.clones/<owner>-<name>`. A marker file `gentle-shell-projects` in the worktree's git dir says that we made it. Removal follows the plan's rules, and the branch always stays.
 
 A session keeps its process folder when it gets a worktree, so `check` puts each later call of that thread there: `bash` starts in the worktree, and a relative path of `read`, `edit`, `write`, `grep`, `find` and `ls` means one in it. The tool's answer names the folder and the panel shows it. Once a call was moved this way, calls are refused rather than run elsewhere while the engine can't answer.
+
+## Artifacts
+
+Pi Roam has documents, widgets and boards. Here an artifact is a **file** of one of the kinds the app can show: a Markdown file (`document`), an HTML page (`widget`) or a canvas (`board`). Agents make them as files and name them to `project_add_files` or `project_show_artifact`; the full path, with its machine, is the id. `project_show_artifact` refuses one that doesn't exist or is of another kind, and adds it to the project's files. The view lists them with name, kind, machine, who added it, when, and a `version` that changes with the file (its time and size), so that a changed page waits for a press again. A file that went away stays in the list as missing. A page runs in the app's sandbox for agent-written HTML, and only once it was opened.
 
 ## Other machines
 
