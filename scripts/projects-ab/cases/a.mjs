@@ -216,7 +216,8 @@ export default [
     title: "Write in a thread yourself: short, very long, and 15 messages",
     model: () => ({
       main: [{ calls: [start("Alpha")] }, { say: "Alpha is on it." }, ...replies(12)],
-      alpha: [{ say: "Alpha done." }, { say: "Got the short one." }, { say: "Got the long one." }, { gate: "many", say: "Got many." }, ...replies(20, "ok")],
+      // The same words whatever the turn: queued words may take one turn (the original) or one each (ours).
+      alpha: [{ say: "Alpha done." }, { say: "Got the short one." }, { say: "Got the long one." }, { gate: "many", say: "Got many." }, ...Array.from({ length: 20 }, () => ({ say: "Got the rest." }))],
     }),
     async run(ctx) {
       const { d, m } = ctx;

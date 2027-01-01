@@ -1,5 +1,5 @@
 // F. Machines, views and the sidebar.
-import { appendFileSync, existsSync, symlinkSync } from "node:fs";
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, symlinkSync } from "node:fs";
 import { userInfo } from "node:os";
 import { join } from "node:path";
 import { secondMachine } from "../lib/sshd.mjs";
@@ -50,6 +50,10 @@ export default [
         const bin = join(twin, "bin");
         const { env } = prepareB(twin, { modelUrl: base.modelUrl, bin });
         symlinkSync(B_PATHS.server, join(bin, "gentle-shell-server"));
+        // The machine's sessions run with its own HOME (twin-home): its agent's models are there too.
+        const agent = join(base.dir, "twin-home", ".gentle-shell", "agent");
+        mkdirSync(agent, { recursive: true });
+        for (const file of ["models.json", "settings.json"]) copyFileSync(join(env.GENTLE_PI_AGENT_HOME, file), join(agent, file));
         exports = Object.fromEntries(Object.entries(env).filter(([name]) => name !== "HOME" && name !== "USER" && name !== "LOGNAME"));
         base.twinState = env.GENTLE_SHELL_SERVER_DIR;
       }

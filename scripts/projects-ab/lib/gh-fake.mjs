@@ -33,6 +33,12 @@ if (args[0] === "api") {
   } catch {
     head = "0000000000000000000000000000000000000000";
   }
+  let branch = "";
+  try {
+    branch = execFileSync("git", ["rev-parse", "--abbrev-ref", "HEAD"], { encoding: "utf8" }).trim();
+  } catch {
+    branch = "";
+  }
   const title = args.includes("--title") ? args[args.indexOf("--title") + 1] : "A change";
   // Three threads may open pull requests at once: the number is taken under the lock.
   let url;
@@ -45,6 +51,8 @@ if (args[0] === "api") {
       title,
       author: { login: now.user },
       headRefOid: head,
+      // The branch it was opened from: cases tie a pull request to its thread by it, never by its number.
+      headRefName: branch,
       statusCheckRollup: [],
       mergeable: "MERGEABLE",
       comments: [],

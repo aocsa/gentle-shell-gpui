@@ -182,6 +182,8 @@ export async function open(run) {
     },
     async machines() {
       const now = await view();
+      // No places means only the project's own machine, ticked and the last: as the Machines tab shows it.
+      if (now.places.length === 0) return [{ name: "This machine", ticked: true, locked: true, note: null }];
       return now.places.map((place) => ({ name: place.name, ticked: true, locked: now.places.length === 1, note: null }));
     },
     /** Another machine as the app knows it: its SSH address. The Machines tab ticks it (`tick`). */

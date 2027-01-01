@@ -115,7 +115,6 @@ export default [
   },
   {
     id: "B5",
-    unordered: ["main"],
     title: "Put threads in every group, and in two at once",
     model: () => ({
       main: [
@@ -125,20 +124,25 @@ export default [
         { say: "Started nine." },
         ...replies(12),
       ],
-      res: [{ say: "Done, resolve me." }],
-      ask: [{ call: ask("Which colour?") }, { say: "Asked." }],
-      both: [{ call: act("note", { line: "Ready for a look", status: "ready" }) }, { call: ask("Merge now?") }, { say: "Asked." }],
-      fail: [{ fail: "Out of credit" }],
-      failready: [{ call: act("note", { line: "Ready", status: "ready" }) }, { fail: "Out of credit" }],
+      // Each held until the one before it reported: the order isn't the point here, so it is the same on both sides.
+      res: [{ gate: "Res", say: "Done, resolve me." }],
+      ask: [{ gate: "Ask", call: ask("Which colour?") }, { say: "Asked." }],
+      both: [{ gate: "Both", call: act("note", { line: "Ready for a look", status: "ready" }) }, { call: ask("Merge now?") }, { say: "Asked." }],
+      fail: [{ gate: "Fail", fail: "Out of credit" }],
+      failready: [{ gate: "FailReady", call: act("note", { line: "Ready", status: "ready" }) }, { fail: "Out of credit" }],
       work: [{ gate: "never", say: "never" }],
-      ready: [{ call: act("note", { line: "Ready to merge", status: "ready" }) }, { say: "Ready." }],
-      hold: [{ call: act("note", { line: "Waits for Ready", status: "waiting" }) }, { say: "Waiting." }],
-      idle: [{ say: "Nothing to do." }],
+      ready: [{ gate: "Ready", call: act("note", { line: "Ready to merge", status: "ready" }) }, { say: "Ready." }],
+      hold: [{ gate: "Hold", call: act("note", { line: "Waits for Ready", status: "waiting" }) }, { say: "Waiting." }],
+      idle: [{ gate: "Idle", say: "Nothing to do." }],
     }),
     async run(ctx) {
-      const { d } = ctx;
+      const { d, m } = ctx;
       await project(ctx);
       await d.tell("Nine things.");
+      for (const [at, name] of ["Res", "Ask", "Both", "Fail", "FailReady", "Ready", "Hold", "Idle"].entries()) {
+        m.open(name);
+        await reports(ctx, at + 1);
+      }
       const want = { needs: ["Ask", "Both"], failed: ["Fail", "FailReady"], working: ["Work"], ready: ["Ready"], waiting: ["Hold"], idle: ["Res", "Idle"] };
       await d.until((p) => Object.entries(want).every(([group, names]) => allIn(p, group, names)), "every group filled", 180_000);
       await d.resolve("Res");
@@ -193,7 +197,6 @@ export default [
   },
   {
     id: "B7",
-    unordered: ["main"],
     title: "Give steps, tick them off, tick too many, tick without steps",
     model: () => ({
       // Started one by one, so each has a line of its own in the conversation.
@@ -205,7 +208,8 @@ export default [
         { gate: "more", call: act("note", { done: 5 }) },
         { say: "Alpha done." },
       ],
-      beta: [{ call: act("note", { done: 1 }) }, { say: "Beta done." }],
+      // Beta goes once Alpha has reported, so the two reports come in one order on both sides.
+      beta: [{ gate: "beta", call: act("note", { done: 1 }) }, { say: "Beta done." }],
     }),
     async run(ctx) {
       const { d, m } = ctx;
@@ -215,6 +219,8 @@ export default [
       await ctx.cp("two-of-three");
       ctx.note({ type: "fact", name: "card", value: await d.card("Alpha") });
       m.open("more");
+      await reports(ctx, 1);
+      m.open("beta");
       await reports(ctx, 2);
       await m.quiet();
       ctx.note({ type: "fact", name: "card-after", value: await d.card("Alpha") });

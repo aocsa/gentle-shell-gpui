@@ -5,7 +5,7 @@
 // collaborators/<login>/permission`, `gh pr view <url> --json …`) and what
 // threads run (`gh pr create [--draft]`). Every call is logged as a JSON line.
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { PATHS } from "./env.mjs";
@@ -34,6 +34,8 @@ export function sampleRepository(dir, env, { name = "sample" } = {}) {
   mkdirSync(join(work, "src"), { recursive: true });
   writeFileSync(join(work, "src", "app.js"), 'export const greet = (name) => `Hello, ${name}`;\n');
   writeFileSync(join(work, ".gitignore"), "node_modules/\n.env\n");
+  // An ignored file that is no secret, for D4: the rule is the same for any file git ignores.
+  appendFileSync(join(work, ".gitignore"), "local-settings.conf\n");
   git(work, env, "add", "-A");
   git(work, env, "commit", "-q", "-m", "First");
   writeFileSync(join(work, "src", "util.js"), "export const add = (a, b) => a + b;\n");
@@ -110,6 +112,8 @@ export function fakeGh(dir, bin, { user = "maya", repo = REPO } = {}) {
         return now;
       }),
     urls: () => Object.keys(read().pulls),
+    /** The address of the pull request opened from `branch`. */
+    urlOf: (branch) => Object.entries(read().pulls).find(([, pull]) => pull.headRefName === branch)?.[0],
     calls: () =>
       existsSync(calls)
         ? readFileSync(calls, "utf8")

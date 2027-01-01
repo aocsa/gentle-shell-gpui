@@ -45,24 +45,40 @@ const sides = args.side === "both" ? ["a", "b"] : [args.side];
 const modules = Object.fromEntries(await Promise.all(sides.map(async (side) => [side, await import(`./side-${side}.mjs`)])));
 const jobs = Math.max(1, Number(args.jobs) || 1);
 
+/** The kind of a verdict, without its count or "protocol only": same, on purpose, differs, failed, blocked, passed. */
+export const kindOf = (verdict) => verdict.replace(/ \([^)]*\)/, "").replace(/ — protocol only$/, "");
+
 /** Runs one case on every side asked for (in its slot's ports) and answers its row. */
 async function runRow(spec, slot) {
   const row = { case: spec.id, title: spec.title, group: spec.id[0], sides: {} };
-  for (const [index, side] of sides.entries()) {
-    row.sides[side] = await runCase(spec, modules[side], { root, out, port: PATHS.firstPort + 10 * slot + index + 1 });
-  }
-  if (sides.length === 2 && row.sides.a.status === "passed" && row.sides.b.status === "passed") {
-    row.diffs = compareTraces(row.sides.a.trace, row.sides.b.trace);
-    // What went through the protocol instead of the window is a first look: shown, never counted as compared.
-    row.verdict = row.sides.b.through === "protocol" ? "first look" : verdictOf(row.diffs);
-  } else if (sides.length === 2 && row.sides.a.status === "passed" && row.sides.b.trace) {
-    row.diffs = compareTraces(row.sides.a.trace, row.sides.b.trace);
-    row.verdict = row.sides.b.status === "blocked" ? "blocked" : "gap";
-  } else if (sides.length === 2) {
-    row.verdict = Object.values(row.sides).some((s) => s.status === "blocked") ? "blocked" : "gap";
+  const where = (index) => ({ root, out, port: PATHS.firstPort + 10 * slot + index + 1 });
+  for (const [index, side] of sides.entries()) row.sides[side] = await runCase(spec, modules[side], where(index));
+  const statusOf = (r) => (r.status === "passed" ? "passed" : r.status === "blocked" ? "blocked" : "failed");
+  if (sides.length === 1) {
+    row.verdict = statusOf(row.sides[sides[0]]);
   } else {
-    const only = row.sides[sides[0]];
-    row.verdict = only.status === "passed" ? "passed" : only.status;
+    const [a, b] = [row.sides.a, row.sides.b];
+    if (a.trace && b.trace) row.diffs = compareTraces(a.trace, b.trace);
+    if (a.status === "blocked" || b.status === "blocked") row.verdict = "blocked";
+    else if (a.status !== "passed" || b.status !== "passed") row.verdict = "failed";
+    else row.verdict = verdictOf(row.diffs);
+    // The original isn't always steady: where the sides differ in a case marked so, side A runs twice more and is
+    // compared each time; a run of A that matches B settles it, and the report says how many did.
+    if (spec.unsteady && !["same", "on purpose", "blocked"].includes(kindOf(row.verdict))) {
+      const tries = [{ verdict: row.verdict, a: a.status }];
+      for (let n = 2; n <= 3; n++) {
+        const again = await runCase({ ...spec, id: spec.id }, modules.a, where(0));
+        const diffs = again.trace && b.trace ? compareTraces(again.trace, b.trace) : null;
+        tries.push({ verdict: again.status === "passed" && b.status === "passed" ? verdictOf(diffs) : "failed", a: again.status, diffs });
+      }
+      const matched = tries.filter((t) => ["same", "on purpose"].includes(t.verdict));
+      row.unsteady = tries.map((t) => `${t.verdict} (side A ${t.a})`);
+      // A case whose result changes from run to run is unsteady, with how often it matched; never same.
+      const varies = new Set(tries.map((t) => `${t.verdict}|${t.a}`)).size > 1;
+      if (varies) row.verdict = `unsteady (${matched.length} of ${tries.length} match)`;
+    }
+    // What went through the protocol for more than the host's part isn't compared: it says so, and never counts.
+    if (b.through === "protocol") row.verdict = `${row.verdict} — protocol only`;
   }
   for (const side of Object.values(row.sides)) delete side.trace;
   return row;
@@ -94,7 +110,10 @@ await Promise.all(
 );
 const results = save();
 
-const counts = results.reduce((all, row) => ({ ...all, [row.verdict]: (all[row.verdict] ?? 0) + 1 }), {});
+const counts = results.reduce((all, row) => {
+  const key = kindOf(row.verdict) + (row.verdict.endsWith("protocol only") ? " — protocol only" : "");
+  return { ...all, [key]: (all[key] ?? 0) + 1 };
+}, {});
 const lines = [
   `# A/B run: side ${args.side}`,
   "",
@@ -105,7 +124,8 @@ const lines = [
   ...results.map((row) => {
     const notes = Object.entries(row.sides)
       .flatMap(([side, s]) => s.failures.map((f) => `${side}: ${f.split("\n")[0]}`))
-      .concat((row.diffs ?? []).filter((d) => !d.accepted).map((d) => `gap at ${d.where}`))
+      .concat((row.diffs ?? []).filter((d) => !d.accepted).map((d) => `differs at ${d.where}`))
+      .concat(row.unsteady ? [`side A run 3 times: ${row.unsteady.join(", ")}`] : [])
       .join("; ")
       .replace(/\|/g, "\\|");
     return `| ${row.case} | ${row.verdict} | ${notes} |`;
@@ -114,5 +134,6 @@ const lines = [
 writeFileSync(join(out, "summary.md"), `${lines.join("\n")}\n`);
 writeReport(out);
 console.log(`\n${lines.slice(2, 3).join("")}\nOutput: ${out}`);
+// Only same and on purpose (or passed, for one side) pass; anything through the protocol alone doesn't.
 const bad = results.some((row) => !["same", "on purpose", "passed"].includes(row.verdict));
 process.exitCode = bad ? 1 : 0;

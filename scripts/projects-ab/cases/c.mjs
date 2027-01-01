@@ -48,6 +48,10 @@ export default [
   },
   {
     id: "C2",
+    // The original once lost the person's line when agents wrote at the same moment (1 run in 4).
+    unsteady: true,
+    // Two agents and the person write at one moment on purpose: compared as sets.
+    unordered: ["main", "alpha", "beta"],
     title: "Two agents and you change the memory at the same time, up to its limit",
     model: () => ({
       main: [{ calls: [start("Alpha"), start("Beta")] }, { say: "Started two." }, ...replies(6)],

@@ -74,6 +74,12 @@ export async function runCase(spec, side, where) {
       extraEnv: { BENV_PROJECTS_WATCH_MS: String(spec.watchMs ?? 1000), GENTLE_PROJECTS_WATCH_MS: String(spec.watchMs ?? 1000), ...(spec.env ?? {}) },
     });
     if (driver.through) result.through = driver.through;
+    // A restart is a fact of the run: a row of "Differences on purpose" depends on it.
+    const restart = driver.restart.bind(driver);
+    driver.restart = async (options) => {
+      trace.add({ type: "fact", name: "restarted", value: options?.kill === true ? "kill" : "stop" });
+      return restart(options);
+    };
     const received = () => entriesFromRequests(model.requests(), side.entriesOfMessage, side.traceContext?.(base));
     const ctx = {
       ...base,
@@ -101,10 +107,16 @@ export async function runCase(spec, side, where) {
       }),
     ]).finally(() => clearTimeout(timer));
     await ctx.shot("end");
+    // A window run that reached for the protocol for the person isn't compared.
+    if (driver.usedProtocol) result.through = "protocol";
     trace.chat(await driver.chat());
     trace.panel("end", await driver.panel());
     trace.disk(diskOf(repo.work, env));
     for (const entry of received()) trace.add(entry);
+    // How many model turns each conversation took (compared; a row explains queued words taking more).
+    const turns = new Map();
+    for (const record of model.requests()) if (record.conv !== "aux") turns.set(record.conv, (turns.get(record.conv) ?? 0) + 1);
+    for (const [to, count] of turns) trace.add({ type: "turns", to, count });
     result.status = "ran";
   } catch (error) {
     // What this machine can't do is blocked, with its reason; never passed.
@@ -116,6 +128,15 @@ export async function runCase(spec, side, where) {
       result.shots.push(path);
     } catch {
       // no window
+    }
+    // What the window showed then, as a screen reader heard it: the evidence of a failed step.
+    if (driver?.debugTree) {
+      try {
+        const nodes = await driver.debugTree();
+        writeFileSync(join(out, "failed-tree.txt"), nodes.filter((n) => n.name && n.box?.[2] > 0).map((n) => `${"  ".repeat(Math.min(n.depth, 20))}${n.role} ${JSON.stringify(n.name)} ${JSON.stringify(n.box)}${n.value != null ? ` =${JSON.stringify(n.value)}` : ""}`).join("\n"));
+      } catch {
+        // no tree
+      }
     }
     for (const entry of entriesFromRequests(model.requests(), side.entriesOfMessage, side.traceContext?.(base))) trace.add(entry);
   } finally {
@@ -137,11 +158,30 @@ export async function runCase(spec, side, where) {
     worktrees: [side.worktreeRoot(env.HOME), side.worktreeRoot("~")],
     tools: side.TOOL_NAMES,
     marks: side.marksOf(records),
-    machines: ["This device", hostname()],
+    machines: ["This device", "This machine", hostname()],
   };
   const normal = normalise(trace.toJSON(), context);
   // Cases whose threads finish at one moment on purpose: the order of what reached these conversations is a race
   // on both sides, so it is compared sorted (`unordered`).
+  // A case's own evening out, where which of two racing things wins isn't the point (named and explained in the case).
+  if (spec.evenOut) {
+    const even = (value) =>
+      typeof value === "string"
+        ? spec.evenOut.reduce((text, [pattern, to]) => text.replace(pattern, to), value)
+        : Array.isArray(value)
+          ? value.map(even)
+          : value && typeof value === "object"
+            ? Object.fromEntries(Object.entries(value).map(([k, v]) => [k, even(v)]))
+            : value;
+    normal.entries = even(normal.entries);
+  }
+  if ((spec.unordered ?? []).length > 0) {
+    // Their thread lines and the order of threads within a group are that race too.
+    for (const entry of normal.entries) {
+      if (entry.type === "chat") entry.lines = entry.lines.toSorted((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)));
+      if (entry.type === "panel") for (const group of entry.groups) group.threads = group.threads.toSorted((a, b) => a.name.localeCompare(b.name));
+    }
+  }
   for (const to of spec.unordered ?? []) {
     const at = normal.entries.map((e, n) => (e.type === "received" && e.to === to ? n : -1)).filter((n) => n >= 0);
     const sorted = at.map((n) => normal.entries[n]).toSorted((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)));

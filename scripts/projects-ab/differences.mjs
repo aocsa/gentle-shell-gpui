@@ -10,11 +10,17 @@ export const ROWS = [
   "Documents, widgets and boards",
   "Viewers, participants and editors share a project",
   "Phone layout in the browser",
+  "Agents run any command",
+  "A run goes on silently after a crash",
+  "Messages you queue for an agent reach it all at once",
 ];
 
 /**
  * `accepts(diff)` gets one difference: { section, where, a, b } with both
  * sides normalised. It answers true only for what its row explains.
+ * `extra(entry, { side, facts })`, where a row explains something one side has
+ * and the other hasn't, says whether that one entry is left out before the
+ * lists are compared; each left out is still shown, as accepted.
  */
 export const DIFFERENCES = [
   {
@@ -35,7 +41,8 @@ export const DIFFERENCES = [
       if (section !== "panel" || !/\.artifacts$/.test(where) || !Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
       return a.every((one, at) => {
         const two = b[at];
-        return one.name === two.name && one.new === two.new && KINDS[one.kind] === two.kind;
+        // A document named "Plan" is our Markdown file "Plan.md": the extension is the file's, no other name.
+        return one.name === String(two.name).replace(/\.(md|html)$/, "") && one.new === two.new && KINDS[one.kind] === two.kind;
       });
     },
   },
@@ -52,6 +59,40 @@ export const DIFFERENCES = [
     },
   },
 ];
+
+/** Our safety rules' refusal, as our agent words it. */
+const SAFETY = /^Gentle AI safety policy blocked /;
+/** What our engine tells an agent it started again after a crash. */
+const GO_ON = "Gentle Shell stopped while you worked and started you again. Go on where you stopped";
+
+DIFFERENCES.push(
+  {
+    id: "safety-rules",
+    row: ROWS[5],
+    why: "Gentle Shell's safety rules hold for threads too (no secret files, no force push): the refusal itself only, never what follows from it.",
+    accepts: () => false,
+    extra: (entry, { side }) => side === "b" && entry.type === "refused" && SAFETY.test(entry.text ?? ""),
+  },
+  {
+    id: "go-on-after-crash",
+    row: ROWS[6],
+    why: "Our agents end with the server: after a restart the agent is started again and told to go on. That message only, and only in a run with a restart.",
+    accepts: () => false,
+    extra: (entry, { side, facts }) =>
+      side === "b" &&
+      facts.includes("restarted") &&
+      entry.type === "received" &&
+      entry.kind === "task" &&
+      entry.from === "Projects" &&
+      String(entry.text).startsWith(GO_ON),
+  },
+  {
+    id: "queued-one-by-one",
+    row: ROWS[7],
+    why: "Words a person queues reach our agent one after another, so it takes more model turns; the words it got and all the orchestrator heard must be the same.",
+    accepts: ({ section, receivedSame, mainSame }) => section === "turns" && receivedSame === true && mainSame === true,
+  },
+);
 
 /** The kinds of artifact each side has, the original's to ours. */
 export const KINDS = { Document: "Markdown file", Widget: "HTML surface", Board: "Canvas" };

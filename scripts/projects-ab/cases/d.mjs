@@ -13,13 +13,14 @@ export default [
     id: "D1",
     title: "Make a worktree, then another with the same branch name",
     model: ({ repo }) => ({
-      main: [
-        { call: start("Alpha") },
-        { say: "Alpha is on it." },
-        { calls: [start("Beta"), start("Gamma")] },
-        { say: "Beta and Gamma are on it." },
-        ...replies(4),
-      ],
+      // By what the person says: a report's turn never takes the next start (that would race the person's words).
+      main: {
+        rules: [
+          { when: "Alpha first", step: { call: start("Alpha") } },
+          { when: "Now Beta and Gamma", step: { calls: [start("Beta"), start("Gamma")] } },
+        ],
+        otherwise: { say: "Noted." },
+      },
       alpha: [{ call: worktree(repo.work, "feature/login") }, { say: "Alpha has its worktree." }],
       // Another branch whose folder is taken: numbered. The same branch again: refused by git.
       beta: [{ call: worktree(repo.work, "feature-login") }, { say: "Beta has its worktree." }],
@@ -53,7 +54,13 @@ export default [
     title: "Name a repository that isn't on the machine",
     setup: ({ dir, env }) => seedRepository(dir, env, "acme/other"),
     model: () => ({
-      main: [{ call: start("Alpha") }, { say: "Alpha is on it." }, { call: start("Beta") }, { say: "Beta is on it." }, ...replies(4)],
+      main: {
+        rules: [
+          { when: "Alpha first", step: { call: start("Alpha") } },
+          { when: "Now Beta", step: { call: start("Beta") } },
+        ],
+        otherwise: { say: "Noted." },
+      },
       alpha: [{ call: worktree("https://github.com/acme/other", "try-one") }, { say: "Alpha has it." }],
       beta: [{ call: worktree("https://github.com/acme/other", "try-two") }, { say: "Beta has it." }],
     }),
@@ -112,7 +119,7 @@ export default [
   },
   {
     id: "D4",
-    title: "Remove one with uncommitted work, with a .env, with only node_modules, and one made by hand",
+    title: "Remove one with uncommitted work, with an ignored file (local-settings.conf), with only node_modules, and one made by hand",
     model: ({ repo, home, worktrees }) => {
       const tree = (branch) => treeOf(worktrees, branch);
       return {
@@ -122,7 +129,7 @@ export default [
           {
             calls: [
               act("bash", { command: `echo change >> ${tree("dirty")}/README.md` }),
-              act("bash", { command: `echo TOKEN=1 > ${tree("secret")}/.env` }),
+              act("bash", { command: `echo colour=blue > ${tree("secret")}/local-settings.conf` }),
               act("bash", { command: `mkdir -p ${tree("deps")}/node_modules/x && echo 1 > ${tree("deps")}/node_modules/x/i.js` }),
               act("bash", { command: `cd ${repo.work} && git worktree add -q -b by-hand ${home}/by-hand` }),
             ],

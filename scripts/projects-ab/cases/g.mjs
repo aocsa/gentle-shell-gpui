@@ -213,7 +213,6 @@ export default [
   },
   {
     id: "G4",
-    unordered: ["main"],
     title: "Work that depends on other work: B waits for A, C for both",
     model: () => ({
       main: {
@@ -226,12 +225,15 @@ export default [
       },
       worka: [{ gate: "a", say: "A done." }],
       workb: [{ call: act("note", { line: "Waits for A", status: "waiting" }) }, { say: "Waiting for A." }, { say: "B went on." }],
-      workc: [{ call: act("note", { line: "Waits for A and B", status: "waiting" }) }, { say: "Waiting for both." }, { say: "C went on." }],
+      // C says it waits once B has said so: the two reports in one order on both sides.
+      workc: [{ gate: "c-after-b", call: act("note", { line: "Waits for A and B", status: "waiting" }) }, { say: "Waiting for both." }, { say: "C went on." }],
     }),
     async run(ctx) {
       const { d, m } = ctx;
       await project(ctx);
       await d.tell("Build in order: A, then B, then C.");
+      await ctx.untilReceived((v) => v.reports().some((r) => r.text === "Waiting for A."), "B's report");
+      m.open("c-after-b");
       await d.until((p) => allIn(p, "waiting", ["B", "C"]) && allIn(p, "working", ["A"]), "B and C on hold");
       await ctx.cp("on-hold");
       m.open("a");
@@ -250,7 +252,7 @@ export default [
   },
   {
     id: "G5",
-    title: "Two threads change the same lines. One is merged; the other conflicts, rebases, fails a check and fixes it",
+    title: "Two threads change the same lines. One is merged; the other conflicts, merges the base in, fails a check and fixes it",
     model: ({ repo, home, worktrees }) => {
       const change = (branch, text) => [
         { call: act("make_worktree", { repo: repo.work, branch }) },
@@ -262,9 +264,11 @@ export default [
         main: [{ calls: [start("Left"), start("Right")] }, { say: "Started two." }, ...replies(12)],
         left: [...change("left", "Hi"), ...replies(4, "Left")],
         right: [
-          ...change("right", "Howdy"),
-          { call: act("bash", { command: `cd ${tree(worktrees, "right")} && git fetch -q origin && (git rebase -q origin/main || (git checkout --theirs src/app.js; git add src/app.js; GIT_EDITOR=true git rebase --continue)) ; git push -qf origin right` }) },
-          { say: "Rebased." },
+          // Its pull request after Left's, so that both sides number them alike.
+          ...change("right", "Howdy").map((step, at) => (at === 2 ? { ...step, gate: "right-pr" } : step)),
+          // The base merged in, the conflict settled for the merged side, and a plain push: no force push, on both sides.
+          { call: act("bash", { command: `cd ${tree(worktrees, "right")} && git fetch -q origin && (git merge -q --no-edit origin/main || (git checkout --theirs src/app.js; git add src/app.js; git commit -q --no-edit)) ; git push -q origin right` }) },
+          { say: "Merged the base in." },
           { call: act("bash", { command: `cd ${tree(worktrees, "right")} && git commit --allow-empty -qm fix && git push -q origin right` }) },
           { say: "Fixed the check." },
           ...replies(4, "Right"),
@@ -275,16 +279,18 @@ export default [
       const { d, gh, repo, env } = ctx;
       await project(ctx);
       await d.tell("Two changes to the greeting.");
+      await ctx.poll(() => gh.urlOf("left"), "Left's pull request");
+      ctx.m.open("right-pr");
       await reports(ctx, 2);
-      await ctx.poll(() => gh.urls().length === 2, "two pull requests");
-      const byBranch = Object.fromEntries(Object.entries(gh.read().pulls).map(([url, p]) => [p.title === "A change" ? url : url, url]));
-      const [left, right] = Object.keys(byBranch).sort();
+      await ctx.poll(() => gh.urlOf("right"), "Right's pull request");
+      // Each tied to its thread by its branch.
+      const [left, right] = [gh.urlOf("left"), gh.urlOf("right")];
       // The left one is merged on "GitHub": its commit lands on main.
       git(tree(ctx.worktrees, "left"), env, "push", "-q", "origin", "left:main");
       gh.pull(left, { state: "MERGED" });
       gh.pull(right, { headRefOid: sha(1), mergeable: "CONFLICTING" });
       await ctx.untilReceived((v) => v.received("right", "pull").length === 1, "the conflict notice");
-      await ctx.untilReceived((v) => v.reports().some((r) => r.text === "Rebased."), "the rebase");
+      await ctx.untilReceived((v) => v.reports().some((r) => r.text === "Merged the base in."), "the merge of the base");
       gh.pull(right, { headRefOid: sha(2), mergeable: "MERGEABLE", statusCheckRollup: [{ conclusion: "FAILURE" }] });
       await ctx.untilReceived((v) => v.received("right", "pull").length === 2, "the failed check notice");
       await ctx.untilReceived((v) => v.reports().some((r) => r.text === "Fixed the check."), "the fix");
@@ -302,7 +308,7 @@ export default [
       t.match(right[0], /conflicts/, "first the conflict");
       t.match(right[1], /Checks failed/, "then the check");
       t.match(fact(v, "main-has"), /Hi/, "main has the merged change");
-      t.match(fact(v, "right-has"), /Hi|Howdy/, "the other branch ends up rebased on it");
+      t.match(fact(v, "right-has"), /Hi|Howdy/, "the other branch ends up with the base merged in");
     },
   },
   {
@@ -436,21 +442,21 @@ export default [
       const at = (n, tail) => "a".repeat(n - tail.length) + tail;
       return {
         main: [{ call: start("Alpha") }, { say: "Alpha is on it." }, ...replies(4)],
+        // One call a turn: side A would do a turn's calls in one script, with one result; ours has one result a call,
+        // and news comes with a result.
         alpha: [
-          {
-            calls: [
-              act("note", { line: at(160, "é") }),
-              act("note", { line: at(161, "é") }),
-              act("note", { line: at(159, "😀") }),
-              act("note", { line: at(161, "😀") }),
-              act("note", { steps: [at(80, "ñ"), "two"] }),
-              act("note", { steps: [at(81, "ñ")] }),
-              act("note", { steps: Array.from({ length: 11 }, (_, n) => `s${n}`) }),
-              act("remember", { line: at(1000, "ü") }),
-              act("remember", { line: at(1001, "ü") }),
-              act("remember", { line: at(999, "😀") }),
-            ],
-          },
+          ...[
+            act("note", { line: at(160, "é") }),
+            act("note", { line: at(161, "é") }),
+            act("note", { line: at(159, "😀") }),
+            act("note", { line: at(161, "😀") }),
+            act("note", { steps: [at(80, "ñ"), "two"] }),
+            act("note", { steps: [at(81, "ñ")] }),
+            act("note", { steps: Array.from({ length: 11 }, (_, n) => `s${n}`) }),
+            act("remember", { line: at(1000, "ü") }),
+            act("remember", { line: at(1001, "ü") }),
+            act("remember", { line: at(999, "😀") }),
+          ].map((call) => ({ call })),
           { say: "Tried every limit." },
         ],
       };
@@ -478,7 +484,8 @@ export default [
   },
   {
     id: "G10",
-    unordered: ["main"],
+    // Five writers at one moment on purpose: compared as sets.
+    unordered: ["main", "m1", "m2", "m3", "m4", "m5"],
     title: "Five agents write to the memory while you save your own edit, and one corrects a line that just went",
     model: () => {
       const names = ["M1", "M2", "M3", "M4", "M5"];
@@ -659,6 +666,12 @@ export default [
   {
     id: "G15",
     unordered: ["main"],
+    // Which of two answers given at the same moment counts is a race on both sides: what must hold is that one
+    // counts (the check), not which. The chosen word of "Answer me twice?" is evened out for the comparison.
+    evenOut: [
+      [/("text":"|with ")(Yes|No)(?=")/g, "$1<the first answer>"],
+      [/(\\"text\\":\\")(Yes|No)(?=\\")/g, "$1<the first answer>"],
+    ],
     title: "Questions at bad moments: answered in two places at once, its thread stopped, the server restarted, one by the orchestrator",
     model: () => ({
       main: {

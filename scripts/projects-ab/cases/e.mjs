@@ -25,17 +25,19 @@ const pulls = (v, to = "alpha") => v.received(to, "pull");
 export default [
   {
     id: "E1",
-    unordered: ["main"],
     title: "A thread opens a pull request, and another opens a draft",
     model: ({ repo, worktrees }) => ({
       main: [{ calls: [start("Alpha"), start("Beta")] }, { say: "Started two." }, ...replies(6)],
       alpha: opener(repo, worktrees, "e1-open"),
-      beta: opener(repo, worktrees, "e1-draft", { draft: true }),
+      // After Alpha's, so that the numbers are the same on both sides.
+      beta: opener(repo, worktrees, "e1-draft", { draft: true }).map((step, at) => (at === 1 ? { ...step, gate: "after-alpha" } : step)),
     }),
     async run(ctx) {
       const { d, gh } = ctx;
       await project(ctx);
       await d.tell("Open pull requests.");
+      await ctx.poll(() => gh.urls().length === 1, "Alpha's pull request");
+      ctx.m.open("after-alpha");
       await reports(ctx, 2);
       await ctx.poll(() => gh.urls().length === 2, "two pull requests on GitHub");
       for (const url of gh.urls()) gh.pull(url, { statusCheckRollup: [{ conclusion: "SUCCESS" }] });
@@ -133,22 +135,27 @@ export default [
   },
   {
     id: "E5",
-    unordered: ["main"],
     title: "Merge it, close it, turn following off, sign out of gh",
     watchMs: 1000,
     model: ({ repo, worktrees }) => ({
       main: [{ calls: [start("Alpha"), start("Beta"), start("Gamma")] }, { say: "Started three." }, ...replies(8)],
+      // One after the other, so that the numbers and the reports come in one order on both sides.
       alpha: opener(repo, worktrees, "e5-a"),
-      beta: opener(repo, worktrees, "e5-b"),
-      gamma: opener(repo, worktrees, "e5-c"),
+      beta: opener(repo, worktrees, "e5-b").map((step, at) => (at === 1 ? { ...step, gate: "b-pr" } : step)),
+      gamma: opener(repo, worktrees, "e5-c").map((step, at) => (at === 1 ? { ...step, gate: "c-pr" } : step)),
     }),
     async run(ctx) {
       const { d, gh } = ctx;
       await project(ctx);
       await d.tell("Open three pull requests.");
+      await reports(ctx, 1);
+      ctx.m.open("b-pr");
+      await reports(ctx, 2);
+      ctx.m.open("c-pr");
       await reports(ctx, 3);
       await ctx.poll(() => gh.urls().length === 3, "three pull requests");
-      const [merged, closed, open] = gh.urls().sort();
+      // Each tied to its thread by its branch.
+      const [merged, closed, open] = ["e5-a", "e5-b", "e5-c"].map((branch) => gh.urlOf(branch));
       const views = (url) => gh.calls().filter((c) => c.args[0] === "pr" && c.args[1] === "view" && c.args[2] === url).length;
       const window = async (name) => {
         const before = Object.fromEntries([merged, closed, open].map((u) => [u, views(u)]));

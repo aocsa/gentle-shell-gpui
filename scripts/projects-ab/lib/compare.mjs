@@ -32,6 +32,18 @@ function diffLists(section, where, a, b, out) {
 /** Every difference between `a` and `b`, each with the rule that accepts it, if any. */
 export function compareTraces(a, b, rules = DIFFERENCES) {
   const diffs = [];
+  // What a row explains that one side has alone is left out first, and shown as accepted.
+  const allFacts = [...(Array.isArray(a) ? a : a.entries), ...(Array.isArray(b) ? b : b.entries)].filter((e) => e.type === "fact").map((e) => e.name);
+  const leftOut = [];
+  const keep = (entries, side) =>
+    entries.filter((entry) => {
+      const rule = rules.find((one) => one.extra?.(entry, { side, facts: allFacts }));
+      if (rule === undefined) return true;
+      leftOut.push({ section: entry.type, where: `${entry.type}[${entry.to ?? entry.by ?? ""}] (${side} only)`, a: side === "a" ? entry : null, b: side === "b" ? entry : null, accepted: rule.id });
+      return false;
+    });
+  a = keep(Array.isArray(a) ? a : a.entries, "a");
+  b = keep(Array.isArray(b) ? b : b.entries, "b");
   // Threads the case ran on another machine, for the rule of that row.
   const facts = (entries) => entries.filter((e) => e.type === "fact" && e.name === "remote-threads").flatMap((e) => e.value);
   const ea = Array.isArray(a) ? a : a.entries;
@@ -75,15 +87,36 @@ export function compareTraces(a, b, rules = DIFFERENCES) {
       else if (!same(x, y)) diffs.push({ section: "disk", where: `disk.${field}`, a: x, b: y });
     }
   }
+  // How many model turns each conversation took.
+  const turns = (entries) => new Map(entries.filter((e) => e.type === "turns").map((e) => [e.to, e.count]));
+  const ta = turns(ea);
+  const tb = turns(eb);
+  const receivedOf = (entries, to) => JSON.stringify(entries.filter((e) => e.type === "received" && e.to === to).map(SECTIONS.received));
+  for (const to of new Set([...ta.keys(), ...tb.keys()])) {
+    if (ta.get(to) === tb.get(to)) continue;
+    diffs.push({
+      section: "turns",
+      where: `turns[${to}]`,
+      a: ta.get(to) ?? null,
+      b: tb.get(to) ?? null,
+      receivedSame: receivedOf(ea, to) === receivedOf(eb, to),
+      mainSame: receivedOf(ea, "main") === receivedOf(eb, "main"),
+    });
+  }
   const remote = [...new Set([...facts(ea), ...facts(eb)])];
-  return diffs.map((diff) => {
-    const rule = acceptedBy({ ...diff, remote }, rules);
-    return rule === undefined ? diff : { ...diff, accepted: rule.id };
-  });
+  return [
+    ...leftOut,
+    ...diffs.map((diff) => {
+      const rule = acceptedBy({ ...diff, remote }, rules);
+      const { receivedSame: _, mainSame: __, ...shown } = diff;
+      return rule === undefined ? shown : { ...shown, accepted: rule.id };
+    }),
+  ];
 }
 
-/** "same", "on purpose" or "gap", from the differences. */
+/** "same", "on purpose" (only accepted ones, by rule) or "differs (n)", from the differences. */
 export function verdictOf(diffs) {
   if (diffs.length === 0) return "same";
-  return diffs.every((diff) => diff.accepted !== undefined) ? "on purpose" : "gap";
+  const left = diffs.filter((diff) => diff.accepted === undefined).length;
+  return left === 0 ? "on purpose" : `differs (${left})`;
 }

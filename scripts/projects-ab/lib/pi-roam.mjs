@@ -3,6 +3,7 @@
 // the scripted model, through models.json.
 import { spawn, spawnSync } from "node:child_process";
 import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { createConnection } from "node:net";
 import { basename, join } from "node:path";
 import { cleanEnv, PATHS } from "./env.mjs";
 
@@ -65,6 +66,17 @@ export function piRoam(pi, env, args, { timeout = 60_000 } = {}) {
  * outright (SIGKILL) and started again on the same data. Resolves once it listens.
  */
 export async function startServer(pi, env, port, { log } = {}) {
+  // The port of a server that just stopped is free only once its last worker let go of it.
+  for (let n = 0; n < 150; n++) {
+    const taken = await new Promise((done) => {
+      const socket = createConnection(port, "127.0.0.1", () => {
+        socket.destroy();
+        done(true);
+      }).on("error", () => done(false));
+    });
+    if (!taken) break;
+    await new Promise((done) => setTimeout(done, 200));
+  }
   const child = spawn(PATHS.node, [PATHS.piRoam, "server", "--dir", pi, "--port", String(port)], {
     env,
     stdio: ["ignore", "pipe", "pipe"],

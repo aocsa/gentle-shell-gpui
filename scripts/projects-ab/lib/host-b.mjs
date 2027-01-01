@@ -27,6 +27,8 @@ export const ACTIONS_B = {
   make_worktree: (a) => ["project_make_worktree", a],
   remove_worktree: (a) => ["project_remove_worktree", a],
   bash: (a) => ["bash", { command: a.command }],
+  // Our documents are Markdown files (a row of "Differences on purpose"): the file, in the thread's folder.
+  make_document: (a) => ["bash", { command: `printf '%s\\n' ${JSON.stringify(a.markdown)} > ${JSON.stringify(`${a.name}.md`)}` }],
 };
 
 /** Our tool names → neutral actions, for the `tool-names` rule. */

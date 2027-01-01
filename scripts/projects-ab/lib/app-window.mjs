@@ -10,12 +10,17 @@ import { createInterface } from "node:readline";
 
 export const APP = process.env.AB_APP ?? "/tmp/roam/ab/target/debug/gentle-shell-gpui";
 const XVFB = process.env.AB_XVFB ?? "/usr/bin/Xvfb";
+/** A tall window: the conversation and the panel draw only what is in sight, so most of a case fits without scrolling. */
+export const HEIGHT = Number(process.env.AB_WINDOW_HEIGHT ?? 2000);
+const HEIGHT_SIZE = `1440x${HEIGHT}`;
 
 const pause = (ms) => new Promise((done) => setTimeout(done, ms));
 
 /** A virtual screen `:display`, stopped with the answer's `stop`. */
-export async function virtualScreen(display, { size = "1440x900" } = {}) {
+export async function virtualScreen(display, { size = HEIGHT_SIZE } = {}) {
   if (!existsSync(XVFB)) throw new Error("not built: no Xvfb on this machine");
+  // A display another server holds (a stale one, another run's) is never borrowed: its size and its windows aren't ours.
+  if (existsSync(`/tmp/.X${display}-lock`) || existsSync(`/tmp/.X11-unix/X${display}`)) throw new Error(`the virtual display :${display} is taken`);
   const child = spawn(XVFB, [`:${display}`, "-screen", "0", `${size}x24`, "-nolisten", "tcp", "-nolisten", "unix"].slice(0, 6), {
     stdio: "ignore",
     detached: true,
@@ -39,7 +44,7 @@ export async function startApp(env, { display, dataDir, socket, folder, log }) {
       DISPLAY: display,
       GENTLE_SHELL_GPUI_DATA_DIR: dataDir,
       GPUI_KIT_DRIVER: `socket:${socket}`,
-      GPUI_KIT_DRIVER_SIZE: "1440x900",
+      GPUI_KIT_DRIVER_SIZE: HEIGHT_SIZE,
       LIBGL_ALWAYS_SOFTWARE: "1",
     },
     stdio: ["ignore", "pipe", "pipe"],
