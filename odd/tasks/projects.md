@@ -9,7 +9,7 @@ S3. "To validate the features completeness,   we want you to install pi-roam con
 S4. "only do one final review at the end. our main validation process will be by running A/B tests."
 S5. The feature to match: "projects with an orchestrator that splits work into threads" · https://github.com/benvinegar/pi-roam-projects
 S6. "work everyting you can do without asking me permissions, plan more complex A/B test so we can be sure this new feature is complete and conver not only simple cases but also complex cases"
-
+S7. "what we should do to validate the A/B tests is the success rate and queality of the resutls"
 ## Tasks
 Plan with slices, rules, limits and A/B cases: `docs/projects-plan.html`. Source of truth for behaviour: the plugin at `2cbbdaa`.
 T1 · S2 · map Pi Roam, the plugin and GPUI · explorers · done
@@ -63,3 +63,4 @@ L31. "i want you to make thw window of the app bigger to see all the panels, so 
 L32. Measured: a resting window costs nothing at any size. Starting a real Gentle Shell takes about 12 s with an empty TMPDIR and under 2 s with a warm compile cache (`jiti`, `node-compile-cache`), so the harness shares those two folders.
 L33. G3, two causes. Pull request news and the record that it was told are now one save. A question was shown before it was in the file, so a kill in between lost one the person had seen (2 of 20 runs): saved first now, ten of ten G3 runs pass through the protocol. Still to confirm in a full run: A8, A9, C4, G1, G7.
 L34. Third run through the window: the dot differences of G18 were ours, not the harness's as first thought. Tested on the original: an answer that comes after the person left the thread has the dot. ThreadView has `ended` for that; the order of threads is unchanged. Also ours, G9: rows showed steps, which the original leaves to the card.
+L35. S7 added: the report leads with success rate and quality (complete, correct, exact, safe, clear) for both sides, three runs of each entry; likeness comes after. Definitions in the plan, "How we judge the result".

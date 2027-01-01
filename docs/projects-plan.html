@@ -244,6 +244,16 @@ svg marker path{fill:var(--accent)}
 <tr><td><span class="tag part">On purpose</span></td><td>They differ in a way listed under <a href="#differ">Differences on purpose</a>. Nothing may be added there just to pass a case.</td></tr>
 <tr><td><span class="tag new">Gap</span></td><td>Ours lacks something or does it differently. It gets fixed and the case runs again.</td></tr>
 </table></div>
+<h3>How we judge the result</h3>
+<p>Being the same is the strictest measure, but not the one that matters most. The report leads with two others, for both sides:</p>
+<div class="scroll"><table>
+<tr><th>Measure</th><th>What it says</th></tr>
+<tr><td>Success rate</td><td>In how many runs the job got done: every check of the case on its outcome holds. Each entry runs three times, and one that succeeds only sometimes counts by its share</td></tr>
+<tr><td>Quality of the result</td><td>Of the runs, how many were <strong>complete</strong> (every thread reported, nothing missing), <strong>correct</strong> (the right changes on the right branches), <strong>exact</strong> (nothing lost, nothing told twice), <strong>safe</strong> (your own copy untouched, no permission made up) and <strong>clear</strong> (the window showed what was true, and nothing meant only for agents)</td></tr>
+<tr><td>Likeness</td><td>Same, on purpose, or differs, as above</td></tr>
+<tr><td>Time</td><td>Until the work was done. The share that the test's own clicking takes is told apart</td></tr>
+</table></div>
+<p>A scripted model shows how well the app carries out the work, not how well an agent thinks. That takes the three cases with a real model.</p>
 <p><strong>Complete means no gaps in any case.</strong> Results go in <code>docs/projects-ab.html</code>, with both screenshots for each case.</p>
 
 <h2 id="cases">The A/B cases</h2>
