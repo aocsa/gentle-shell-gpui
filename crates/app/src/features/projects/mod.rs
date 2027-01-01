@@ -212,19 +212,76 @@ impl Projects {
         self.refused.get(project).map(String::as_str)
     }
 
-    /// The project `session` belongs to, and what it is there.
+    /// The project `session` belongs to, and what it is there: as the server
+    /// lists it, else, until its list or its project's view comes (right
+    /// after the start), as it was last listed.
     pub(crate) fn of_session(&self, session: &str) -> Option<(&str, Role)> {
-        for summary in self.list.iter().flatten() {
-            if summary.session == session {
-                return Some((&summary.id, Role::Orchestrator));
-            }
+        let list = self.list.iter().flatten();
+        if let Some(summary) = list.clone().find(|p| p.session == session) {
+            return Some((&summary.id, Role::Orchestrator));
         }
-        self.views.values().find_map(|view| {
+        if let Some(summary) = list
+            .clone()
+            .find(|p| p.sessions.iter().any(|s| s == session))
+        {
+            return Some((&summary.id, Role::Thread));
+        }
+        let live = self.views.values().find_map(|view| {
             view.threads
                 .iter()
                 .any(|thread| thread.session == session)
                 .then_some((view.id.as_str(), Role::Thread))
-        })
+        });
+        if live.is_some() {
+            return live;
+        }
+        let known = self.own.known(session)?;
+        let unheard = match &self.list {
+            None => true,
+            // A listed orchestrator would have been found above.
+            Some(list) => {
+                !known.orchestrator
+                    && list.iter().any(|p| p.id == known.project)
+                    && !self.views.contains_key(&known.project)
+            }
+        };
+        let role = if known.orchestrator {
+            Role::Orchestrator
+        } else {
+            Role::Thread
+        };
+        unheard.then_some((known.project.as_str(), role))
+    }
+
+    /// Keeps the sessions of the projects as now listed, for the next start;
+    /// whether that changed what is kept.
+    fn remember_sessions(&mut self) -> bool {
+        let Some(list) = &self.list else {
+            return false;
+        };
+        let mut known = std::collections::BTreeMap::new();
+        let thread = |project: &str| own::Known {
+            project: project.to_string(),
+            orchestrator: false,
+        };
+        for summary in list {
+            for session in &summary.sessions {
+                known.insert(session.clone(), thread(&summary.id));
+            }
+        }
+        for view in self.views.values() {
+            for t in &view.threads {
+                known.insert(t.session.clone(), thread(&view.id));
+            }
+        }
+        for summary in list {
+            let orchestrator = own::Known {
+                project: summary.id.clone(),
+                orchestrator: true,
+            };
+            known.insert(summary.session.clone(), orchestrator);
+        }
+        self.own.set_known(known)
     }
 
     /// A thread, by its session.

@@ -22,7 +22,16 @@ pub(super) struct ProjectsDock {
     pub(super) new: Option<(Entity<NewProjectSheet>, Subscription)>,
     /// The project being renamed in the sidebar, with its new name.
     pub(super) rename: Option<(String, Entity<InputState>, Subscription)>,
+    /// By tab id, when each project tab was last the shown one (a count
+    /// that only grows), and the tab shown last: which threads are kept
+    /// ([`Workspace::project_tabs_behind`]).
+    pub(super) shown: HashMap<usize, u64>,
+    pub(super) shown_last: Option<usize>,
 }
+
+/// How many thread tabs a workspace keeps while the tabs list in the
+/// sidebar: those shown last.
+pub(super) const THREADS_KEPT: usize = 4;
 
 impl Workspace {
     pub(super) fn ensure_project_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -67,7 +76,8 @@ impl Workspace {
 
     /// Point the panel at the shown tab; the first time a project shows on
     /// this computer its panel opens by itself, without taking the keyboard.
-    /// A thread shown is seen up to its last activity.
+    /// A thread shown is seen up to its last activity. Project tabs with no
+    /// row are let go by [`Self::project_tabs_behind`]'s rule.
     pub(super) fn sync_project_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let session = self.shown_served(cx);
         let role = session
@@ -108,6 +118,183 @@ impl Workspace {
             }
         }
         if renamed {
+            cx.notify();
+        }
+        self.note_project_tab_shown(cx);
+        let behind = self.project_tabs_behind(cx);
+        if !behind.is_empty() {
+            cx.defer_in(window, move |this, _, cx| {
+                this.let_go_project_tabs(&behind, cx)
+            });
+        }
+    }
+
+    /// The server session pane `pane`'s agent follows: this computer's, or
+    /// another machine's.
+    pub(super) fn pane_server_session(&self, pane: PaneId, cx: &App) -> Option<String> {
+        let agent = self.panes.get(&pane)?.session.as_ref()?.read(cx);
+        (agent.served().map(str::to_string))
+            .or_else(|| agent.remote_session().map(|at| at.session.clone()))
+    }
+
+    /// Whether `tab` is a project's orchestrator or thread, known by its
+    /// session (every pane of it one that [`projects::lists_apart`]). While
+    /// tabs list in the sidebar it lists in Projects or in its panel, not
+    /// among its workspace's tabs ([`Self::tab_listed`]). A tab mixing one
+    /// with other panes lists as any other.
+    pub(super) fn tab_lists_apart(&self, tab: &Tab, cx: &App) -> bool {
+        let apart = |session: Option<&str>| session.is_some_and(|s| projects::lists_apart(s, cx));
+        match &tab.state {
+            TabState::Built { tree, .. } => {
+                let leaves = tree.leaves();
+                !leaves.is_empty()
+                    && (leaves.iter())
+                        .all(|pane| apart(self.pane_server_session(*pane, cx).as_deref()))
+            }
+            TabState::Unbuilt(saved) => {
+                let panes = saved.layout.leaves();
+                !panes.is_empty() && panes.iter().all(|pane| apart(pane.served.as_deref()))
+            }
+        }
+    }
+
+    /// Whether the shown workspace's shown tab is a project's that has no
+    /// row ([`Self::tab_listed`]): its project's row is the chosen one then.
+    pub(super) fn shown_lists_apart(&self, cx: &App) -> bool {
+        self.project_tabs_apart()
+            && (self.space())
+                .and_then(|space| space.tabs.get(space.active))
+                .is_some_and(|tab| self.tab_lists_apart(tab, cx))
+    }
+
+    /// Whether `tab` is in what lists the workspace's tabs (the sidebar, its
+    /// counts and states, Search tabs, the Command center, the keyboard's
+    /// steps): all but a project's while the tabs list in the sidebar, where
+    /// Projects and its panel have them. With horizontal tabs there is no
+    /// Projects section and the strip draws them, so they are in, as any tab.
+    pub(super) fn tab_listed(&self, tab: &Tab, cx: &App) -> bool {
+        !(self.project_tabs_apart() && self.tab_lists_apart(tab, cx))
+    }
+
+    /// Whether a project's sessions list apart from the workspace's: while
+    /// the tabs list in the sidebar.
+    pub(super) fn project_tabs_apart(&self) -> bool {
+        self.layout_profiles.current().vertical_tabs()
+    }
+
+    /// What project `tab` ([`Self::tab_lists_apart`]) is of, and what it is
+    /// there, by its shown pane's session.
+    fn tab_project(&self, tab: &Tab, cx: &App) -> Option<(String, Role)> {
+        let session = match &tab.state {
+            TabState::Built { focused, .. } => self.pane_server_session(*focused, cx)?,
+            TabState::Unbuilt(_) => tab.state.saved_focused()?.served.clone()?,
+        };
+        projects::of_session(&session, cx)
+    }
+
+    /// Whether a pane of `tab` holds something the person hasn't sent
+    /// ([`SessionView::holds_unsent`]).
+    fn tab_holds_unsent(&self, tab: &Tab, cx: &App) -> bool {
+        (tab.leaves().into_iter())
+            .filter_map(|pane| self.pane_agent(pane, cx))
+            .any(|agent| agent.read(cx).holds_unsent(cx))
+    }
+
+    /// Notes the shown workspace's shown tab as shown now, when it is a
+    /// project's.
+    fn note_project_tab_shown(&mut self, cx: &App) {
+        let Some(tab) = (self.space()).and_then(|space| space.tabs.get(space.active)) else {
+            return;
+        };
+        let id = tab.id;
+        if self.projects_dock.shown_last == Some(id) || !self.tab_lists_apart(tab, cx) {
+            return;
+        }
+        // Tabs closed since are forgotten.
+        let open: std::collections::HashSet<usize> = (self.spaces.iter())
+            .flat_map(|space| space.tabs.iter().map(|tab| tab.id))
+            .collect();
+        let shown = &mut self.projects_dock.shown;
+        shown.retain(|id, _| open.contains(id));
+        let next = shown.values().max().copied().unwrap_or(0) + 1;
+        shown.insert(id, next);
+        self.projects_dock.shown_last = Some(id);
+    }
+
+    /// The ids of the project tabs to let go, in every workspace, while they
+    /// have no row ([`Self::tab_listed`]). Never the shown tab, nor one that
+    /// holds something unsent. An orchestrator stays while its project is
+    /// the one its workspace shows; of threads, the [`THREADS_KEPT`] last
+    /// shown stay (by when they were shown; restored ones, never shown yet,
+    /// by when their tabs were opened), the older ones go.
+    fn project_tabs_behind(&self, cx: &App) -> Vec<usize> {
+        if !self.project_tabs_apart() {
+            return Vec::new();
+        }
+        let mut behind = Vec::new();
+        for space in &self.spaces {
+            let shown = (space.tabs.get(space.active))
+                .filter(|tab| self.tab_lists_apart(tab, cx))
+                .and_then(|tab| self.tab_project(tab, cx))
+                .map(|(project, _)| project);
+            let mut threads = Vec::new();
+            for (index, tab) in space.tabs.iter().enumerate() {
+                if !self.tab_lists_apart(tab, cx) {
+                    continue;
+                }
+                let keep = index == space.active || self.tab_holds_unsent(tab, cx);
+                match self.tab_project(tab, cx) {
+                    Some((_, Role::Thread)) => {
+                        let at = self.projects_dock.shown.get(&tab.id).copied();
+                        let when = (at.unwrap_or(0), self.tab_stamps(tab.id).opened, index);
+                        threads.push((when, tab.id, keep));
+                    }
+                    Some((project, Role::Orchestrator))
+                        if !keep && shown.as_ref() != Some(&project) =>
+                    {
+                        behind.push(tab.id);
+                    }
+                    _ => {}
+                }
+            }
+            threads.sort_by_key(|(when, ..)| std::cmp::Reverse(*when));
+            let old = threads.into_iter().skip(THREADS_KEPT);
+            behind.extend(old.filter(|(.., keep)| !keep).map(|(_, id, _)| id));
+        }
+        behind
+    }
+
+    /// A project's tab has no row, so no close button of its own; the tabs
+    /// [`Self::project_tabs_behind`] names are let go: their sessions go on
+    /// in the server, Projects or the panel open them again, reloaded and
+    /// shown at their end. Closing by the shortcut works as for any tab.
+    /// The tabs kept come back at the next start, and go by the same rule.
+    fn let_go_project_tabs(&mut self, ids: &[usize], cx: &mut Context<Self>) {
+        let behind = self.project_tabs_behind(cx);
+        let mut gone = false;
+        for id in ids.iter().filter(|id| behind.contains(id)) {
+            let found = self.spaces.iter().enumerate().find_map(|(space, s)| {
+                let index = s.tabs.iter().position(|tab| tab.id == *id)?;
+                Some((space, index))
+            });
+            let Some((space, index)) = found else {
+                continue;
+            };
+            let space = &mut self.spaces[space];
+            let tab = space.tabs.remove(index);
+            if index < space.active {
+                space.active -= 1;
+            }
+            // Its agents only let go: a project's sessions never end with a
+            // tab (`SessionView::close_agent`).
+            for pane in tab.leaves() {
+                self.drop_pane(pane, cx);
+            }
+            gone = true;
+        }
+        if gone {
+            self.prune_tab_selection(cx);
+            self.schedule_save(cx);
             cx.notify();
         }
     }

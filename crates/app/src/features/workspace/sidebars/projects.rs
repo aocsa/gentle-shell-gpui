@@ -50,13 +50,19 @@ impl Workspace {
         }
     }
 
-    /// The project whose orchestrator the shown tab is.
-    fn shown_project(&self, cx: &App) -> Option<String> {
-        let session = self.shown_served(cx)?;
-        match projects::of_session(&session, cx)? {
-            (project, projects::Role::Orchestrator) => Some(project),
-            _ => None,
+    /// The project whose orchestrator or thread the shown tab is: its row is
+    /// the chosen one, as the tab has no row of its own.
+    pub(super) fn shown_project(&self, cx: &App) -> Option<String> {
+        if self.home.is_some() || self.selected_machine.is_some() {
+            return None;
         }
+        let tab = self.space()?.tabs.get(self.space()?.active)?;
+        let pane = tab.focused()?;
+        let session = self.pane_server_session(pane, cx)?;
+        if !projects::lists_apart(&session, cx) {
+            return None;
+        }
+        projects::of_session(&session, cx).map(|(project, _)| project)
     }
 
     /// The section; none while the server runs no projects.

@@ -123,9 +123,11 @@ impl Workspace {
     /// What the agents of `space` do.
     pub(super) fn space_activity(&self, space: &Space, cx: &App) -> Activity {
         let mut activity = Activity::default();
+        // A project's tabs say theirs on its row in Projects and its panel.
         for status in space
             .tabs
             .iter()
+            .filter(|tab| self.tab_listed(tab, cx))
             .flat_map(|tab| self.tab_statuses(tab, false, cx))
         {
             match status {

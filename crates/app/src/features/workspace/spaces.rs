@@ -133,14 +133,12 @@ impl Workspace {
             return;
         }
         let space = &self.spaces[index];
-        let shown_remote = space
-            .tabs
-            .get(space.active)
-            .is_some_and(|tab| self.tab_machine(&tab.state, cx).is_some());
-        let local = space
-            .tabs
-            .iter()
-            .rposition(|tab| self.tab_machine(&tab.state, cx).is_none());
+        // A project's tab has no row here either: its workspace's row goes
+        // back to the workspace's own tabs.
+        let elsewhere =
+            |tab: &Tab| self.tab_machine(&tab.state, cx).is_some() || !self.tab_listed(tab, cx);
+        let shown_remote = space.tabs.get(space.active).is_some_and(elsewhere);
+        let local = space.tabs.iter().rposition(|tab| !elsewhere(tab));
         match local {
             Some(local) if shown_remote => self.activate(local, window, cx),
             _ if self.home.is_some() => self.switch_workspace(index, window, cx),

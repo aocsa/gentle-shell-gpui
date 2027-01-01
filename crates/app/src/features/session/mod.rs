@@ -1265,6 +1265,20 @@ impl SessionView {
         }
     }
 
+    /// Whether something the person put in this chat waits to be sent, and
+    /// would be lost with its view: words or long pastes in the composer,
+    /// images or files attached or still uploading, a recording, or words in
+    /// a question's field.
+    pub(crate) fn holds_unsent(&self, cx: &App) -> bool {
+        !self.composer.read(cx).value().trim().is_empty()
+            || !self.pasted.is_empty()
+            || !self.attachments.is_empty()
+            || !self.files.is_empty()
+            || !self.uploading.is_empty()
+            || self.dictating()
+            || !self.dialog_input.read(cx).value().trim().is_empty()
+    }
+
     pub fn composer(&self) -> Entity<TextareaState> {
         self.composer.clone()
     }

@@ -2,7 +2,8 @@
 //! app's folder (`projects.json`), written to a sibling and renamed over so
 //! a crash keeps the last whole file: when they last had each thread open,
 //! which projects' panels opened once by themselves, the projects taken off
-//! the list, the groups folded by hand and the tab each panel shows.
+//! the list, the groups folded by hand, the tab each panel shows, and the
+//! sessions of each project as the server last listed them.
 //!
 //! Only the engine changes a project (`docs/projects.md`); none of this is
 //! told to it.
@@ -67,6 +68,19 @@ pub(crate) struct Own {
     /// By project, the version of each page the person last had open in a
     /// view: a page changed since waits for a press.
     pages: BTreeMap<String, BTreeMap<String, String>>,
+    /// By session, the project the server last listed it in: what keeps
+    /// restored tabs of projects out of the workspaces' lists at the start,
+    /// before the server lists its projects again.
+    known: BTreeMap<String, Known>,
+}
+
+/// A session of a project, as last listed.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Known {
+    pub(crate) project: String,
+    /// Its orchestrator; else one of its threads.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) orchestrator: bool,
 }
 
 impl Own {
@@ -208,6 +222,20 @@ impl Own {
         pages.insert(id.to_string(), version.to_string()).as_deref() != Some(version)
     }
 
+    /// The project session `session` was last listed in.
+    pub(crate) fn known(&self, session: &str) -> Option<&Known> {
+        self.known.get(session)
+    }
+
+    /// Keeps `known` as the sessions of the projects; whether that changed.
+    pub(crate) fn set_known(&mut self, known: BTreeMap<String, Known>) -> bool {
+        if self.known == known {
+            return false;
+        }
+        self.known = known;
+        true
+    }
+
     /// Forgets what was kept of projects that are gone from the server.
     pub(crate) fn keep_only<'a>(&mut self, living: impl Iterator<Item = &'a str>) -> bool {
         let living: BTreeSet<&str> = living.collect();
@@ -220,6 +248,8 @@ impl Own {
         self.views.retain(|id, _| living.contains(id.as_str()));
         self.artifacts.retain(|id, _| living.contains(id.as_str()));
         self.pages.retain(|id, _| living.contains(id.as_str()));
+        self.known
+            .retain(|_, known| living.contains(known.project.as_str()));
         *self != before
     }
 }

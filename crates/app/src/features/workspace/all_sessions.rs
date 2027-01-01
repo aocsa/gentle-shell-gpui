@@ -118,6 +118,16 @@ impl Workspace {
             _ => 1,
         };
         let mut add = |at: Option<(String, String)>, session: Found<'a>| {
+            // While tabs list in the sidebar, a project's orchestrator and
+            // threads are its own: Projects and its panel list them, and say
+            // when one waits. With horizontal tabs they are in, as before.
+            if self.project_tabs_apart()
+                && at
+                    .as_ref()
+                    .is_some_and(|(_, id)| crate::features::projects::lists_apart(id, cx))
+            {
+                return;
+            }
             if let Some(at) = at {
                 match held.entry(at) {
                     Entry::Occupied(same) => {
