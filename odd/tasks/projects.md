@@ -23,7 +23,7 @@ T8 · S1,S5 · slice 5, sidebar section and Threads tab · worker · in progress
 T9 · S1,S5 · slice 6, Context tab and custom views · pending
 T10 · S1,S5 · slice 7, pull requests · worker, with T7 · done
 T11 · S1,S5 · slice 8, machines: contract in docs/projects.md, "Other machines" · worker · in progress
-T12 · S3,S4,S6 · A/B harness: one scripted model for both sides, same actions, compared traces, screenshots · parent · pending
+T12 · S3,S4,S6 · A/B harness: one scripted model for both sides, same actions, compared traces, screenshots · worker · in progress: all cases run on the original, side B being built
 T13 · S3,S4,S6 · run all 56 cases (A to F, and the complex ones in G), close every gap, report in `docs/projects-ab.html` · pending
 T14 · S4 · the one final review. Native review needs the human's own consent: leave it ready if they are asleep · pending
 
