@@ -72,7 +72,7 @@ export function worktreesOf(work, env) {
  * The tree the run produced, in a scratch clone at `clone`: the branch that holds every other, else all branches
  * merged in the order they were last committed; else main where it moved; else the person's copy as it stands.
  */
-function resultTree(spec, work, env, before, after, branches, clone) {
+export function resultTree(spec, work, env, before, after, branches, clone) {
   tryGit(dirname(clone), env, "clone", "-q", "--no-hardlinks", work, clone);
   const notes = [];
   tryGit(clone, env, "checkout", "-q", "-B", "judged", before.head);

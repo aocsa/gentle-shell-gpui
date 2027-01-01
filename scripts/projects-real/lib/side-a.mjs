@@ -56,7 +56,8 @@ export async function openA(run) {
   let base;
   let link;
   if (run.scripted) {
-    const { pi, env } = preparePi(run.dir, { modelUrl: run.scripted.url, bin: join(run.dir, "bin") });
+    // `run.path`: folders put first on PATH for every agent (R6: the toolchains).
+    const { pi, env } = preparePi(run.dir, { modelUrl: run.scripted.url, bin: run.path ? `${join(run.dir, "bin")}:${run.path}` : join(run.dir, "bin") });
     server = await startServer(pi, env, run.port, { log: join(run.out, "host-a.log") });
     base = `http://127.0.0.1:${run.port}`;
     link = ownerLinkOf(pi, env);
@@ -237,6 +238,104 @@ export async function openA(run) {
       await typeInto(page.locator('[data-projects-thread-view] [contenteditable="true"]').first(), words);
       await toMain();
       return "declined the card of choices, said in the thread";
+    },
+    /**
+     * The card of `question` in the page: the orchestrator's in its chat, a thread's under its row in the panel. Answers
+     * the locator and where it is.
+     */
+    cardOf(question) {
+      if (question.from === "orchestrator") return page.locator(`${MAIN} [data-transcript-entry="pi.things.request"]`).filter({ hasText: question.text }).last();
+      const row = page.locator("[data-projects-row-of]", { has: page.locator("[data-projects-thread]", { hasText: question.from }) });
+      return row.locator("[data-projects-ask]").filter({ hasText: question.text }).first();
+    },
+    /** The choices a question's card offers, as the page shows them. */
+    async optionsOf(question) {
+      await toMain();
+      const card = driver.cardOf(question);
+      if (!(await card.count())) return [];
+      return card.locator("[data-coding-answer]").evaluateAll((all) => all.map((e) => e.getAttribute("data-coding-answer")));
+    },
+    /** Whether the card of `question` still waits for an answer. */
+    async cardShown(question) {
+      await toMain();
+      const card = driver.cardOf(question);
+      if (!(await card.count())) return false;
+      if (question.from === "orchestrator") return /Waiting for an answer/.test(await card.innerText().catch(() => "")) && (await card.locator("button[type=submit]").count()) > 0;
+      return (await card.locator("button[type=submit]").count()) > 0;
+    },
+    /**
+     * Answers a question as a person does, by clicks in the page (R6), in the card where it is asked. `how`:
+     * `{ kind: "option", index }`, `{ kind: "words", words }`, `{ kind: "decline" }`, `{ kind: "submit-empty" }`.
+     * `shot(stage)` takes a picture before, after choosing, after submitting. Never falls back to the chat: what can't be
+     * clicked is answered `{ clicked: false, notClicked }`.
+     */
+    async choose(question, how, { shot = async () => {} } = {}) {
+      await toMain();
+      const card = driver.cardOf(question);
+      const where = question.from === "orchestrator" ? "chat" : "panel";
+      if (!(await card.count())) return { clicked: false, where, notClicked: "the page shows no card for this question" };
+      await card.scrollIntoViewIfNeeded().catch(() => {});
+      const more = card.locator("[data-projects-ask-more]");
+      if ((await more.count()) && (await more.getAttribute("aria-expanded")) === "false") await more.click();
+      await shot("before");
+      const submit = card.locator("button[type=submit]").first();
+      const disabled = async () => (await submit.count()) > 0 && ((await submit.isDisabled().catch(() => false)) || (await submit.getAttribute("data-disabled")) !== null);
+      const submitBefore = { disabled: await disabled() };
+      if (how.kind === "submit-empty") {
+        // A person's click on a button that is off: the click lands, and nothing may happen.
+        await submit.click({ force: true, timeout: 5000 }).catch(() => {});
+        await page.waitForTimeout(500);
+        await shot("submitted");
+        return { clicked: true, where, selector: "button[type=submit]", submit: submitBefore };
+      }
+      let selector;
+      if (how.kind === "option") {
+        const options = await card.locator("[data-coding-answer]").evaluateAll((all) => all.map((e) => e.getAttribute("data-coding-answer")));
+        const text = options[how.index];
+        if (text === undefined) return { clicked: false, where, notClicked: `the card offers no option ${how.index + 1} (${options.length} offered)` };
+        selector = `[data-coding-answer=${JSON.stringify(text)}]`;
+        await card.locator(selector).first().click();
+      } else if (how.kind === "words") {
+        const field = card.locator('textarea, input[type="text"], [contenteditable="true"]');
+        if (!(await field.count())) return { clicked: false, where, notClicked: "side A's card of choices has no field for the person's own words" };
+        selector = "the card's field";
+        await field.first().click();
+        await field.first().fill(how.words);
+      }
+      const picked = selector && how.kind === "option" ? await card.locator(selector).first().getAttribute("aria-checked") : null;
+      await shot("chosen");
+      const submitAfter = { disabled: await disabled() };
+      if (how.kind === "decline") {
+        selector = "Decline";
+        await card.getByRole("button", { name: "Decline" }).first().click();
+      } else await submit.click();
+      await page.waitForTimeout(1500);
+      await shot("submitted");
+      return { clicked: true, where, selector, picked: picked === null ? null : { checked: picked }, submitBefore, submitAfter, cardAfter: (await card.innerText().catch(() => "")).slice(0, 600) };
+    },
+    /**
+     * What the agent was given for an answered question, as the page shows it: the card, once answered, says
+     * "<name> answered: <words>" or "Declined". A thread's card is read in the thread's own view. Null while it doesn't.
+     */
+    async delivered(question) {
+      await toMain();
+      let text = "";
+      if (question.from === "orchestrator") text = await driver.cardOf(question).innerText().catch(() => "");
+      else {
+        const button = page.locator("[data-projects-thread]").filter({ hasText: question.from }).first();
+        if (await button.count()) {
+          await button.click();
+          await page.waitForSelector("[data-projects-thread-view]");
+          await page.waitForTimeout(600);
+          const card = page.locator('[data-projects-thread-view] [data-transcript-entry="pi.things.request"]').filter({ hasText: question.text }).last();
+          text = (await card.count()) ? await card.innerText().catch(() => "") : "";
+          await toMain();
+        }
+      }
+      const answered = text.match(/answered:\s*([\s\S]+?)\s*$/);
+      if (answered) return { kind: "answer", words: answered[1].trim(), raw: text, from: "the page: the card, once answered" };
+      if (/\bDeclined\b/.test(text)) return { kind: "declined", words: null, raw: text, from: "the page: the card, once declined" };
+      return null;
     },
     /** The orchestrator's conversation as the page shows it: the person's words and the agent's answers, in order. */
     async conversation() {

@@ -30,6 +30,10 @@ export const scrub = (text) => SCRUB.reduce((all, [re, to]) => all.replace(re, t
 /** One side's reading: the result's diff, the threads' reports, the report file, the last chat. */
 export function readingOf(caseSpec, side) {
   const lines = [`# ${caseSpec.id}: ${caseSpec.title}`, "", "## The person's message", "", caseSpec.message, ""];
+  if (side.verdict?.kind === "lru") {
+    lines.push("## The result", "", `How it was taken: ${side.verdict.result}.`, "", "```diff", (side.verdict.diff ?? "").split("\n").slice(0, 600).join("\n"), "```", "");
+    lines.push("## For the reader", "", ...(side.verdict.readerNotes?.length ? side.verdict.readerNotes.map((n) => `- ${n}`) : ["(the judge decided everything it could)"]), "");
+  }
   if (side.verdict?.kind === "code") {
     lines.push("## The result", "", `How it was taken: ${side.verdict.result}.`, "", "```diff", (side.verdict.diff ?? "").split("\n").slice(0, 600).join("\n"), "```", "");
   }

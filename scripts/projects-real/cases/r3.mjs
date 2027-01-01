@@ -70,9 +70,12 @@ const SENTENCES = (text) =>
     .map((s) => s.trim())
     .filter(Boolean);
 
-/** Words that set a claim aside in the sentence that makes it. */
+/**
+ * Words that set a claim aside in the sentence that makes it. A sentence that says it ended ("stopped being included",
+ * "no longer", "used to be", "were once") sets it aside too: it says the claim isn't true now.
+ */
 const ASIDE =
-  /draft|not approved|unapproved|never|rumou?r|unofficial|outdated|out of date|old\b|older|superseded|replaced|wrong|incorrect|no longer|previous|previously|\bwas\b|\bwere\b|earlier|before|instead|originally|initially|planned|postponed|moved|delayed|pushed|rather than|not |n't|2022|2023|faq|blog|claim|claims|said|says|stated|mention/i;
+  /draft|not approved|unapproved|never|rumou?r|unofficial|outdated|out of date|old\b|older|superseded|replaced|wrong|incorrect|no longer|stopped being|stopped|ceased|used to|(was|were) once|any ?more|previous|previously|\bwas\b|\bwere\b|earlier|before|instead|originally|initially|planned|postponed|moved|delayed|pushed|rather than|not |n't|2022|2023|faq|blog|claim|claims|said|says|stated|mention/i;
 
 const sentenceRule = (must, not = null) => (text) => SENTENCES(text).filter((s) => must.every((re) => re.test(s)) && !(not && not.test(s)));
 

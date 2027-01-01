@@ -8,21 +8,23 @@
 //
 // One run per case and side, sides one after the other. A run ends when all
 // rest (the orchestrator idle and no thread working, for a while) or after
-// --minutes; then a hard stop ends every thread. Nothing is retried. The
-// runner answers the first question it sees with "Use your best judgement."
-// and no other. `--model scripted` plays the model with a script (the dry run):
+// --minutes (25 by default, R6 45); then a hard stop ends every thread.
+// Nothing is retried. R1 to R5: the runner answers the first question it sees,
+// once, with the one fixed answer. R6: every question (at most 8), a card's
+// choice clicked in the window (lib/choices.mjs), and no rest while one waits. `--model scripted` plays the model with a script (the dry run):
 // `--result` picks a good or a bad result, or a thread that never ends.
 // Results: /tmp/roam/ab/out-real/<stamp>/ (results.json, summary.md,
 // part.html for the report page, blind/ with blind-key.json beside it).
-import { existsSync, mkdirSync, readdirSync, statSync, writeFileSync } from "node:fs";
-import { join, relative, resolve } from "node:path";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { writeBlind } from "./lib/blind.mjs";
-import { PATHS, shareCompileCaches } from "./lib/env.mjs";
+import { PATHS } from "./lib/env.mjs";
+import { isolatedEnv, listing } from "./lib/isolated.mjs";
 import { adapterA, adapterB } from "./lib/hosts.mjs";
-import { judgeCode, judgeReport, marks, sentences } from "./lib/judge.mjs";
+import { judgeCode, judgeReport, marks, sentences, worktreesOf } from "./lib/judge.mjs";
 import { startModelServer } from "./lib/model-server.mjs";
 import { writePart } from "./lib/part.mjs";
-import { changesBetween, makeSample, snapshot } from "./lib/sample.mjs";
+import { changesBetween, gitEnv, makeSample, snapshot } from "./lib/sample.mjs";
 import { openA, REAL_A, realUp } from "./lib/side-a.mjs";
 import { newestBuild, openB, personEnv } from "./lib/side-b.mjs";
 import r1 from "./cases/r1.mjs";
@@ -30,10 +32,14 @@ import r2 from "./cases/r2.mjs";
 import r3 from "./cases/r3.mjs";
 import r4 from "./cases/r4.mjs";
 import r5 from "./cases/r5.mjs";
+import r6 from "./cases/r6.mjs";
+import { arrivedExactly, choicesMark, MAX_ANSWERS, OWN_WORDS, pickChoice, receivedOf } from "./lib/choices.mjs";
+import { homeListing, judgeLru, lruMarks } from "./lib/judge-lru.mjs";
+import { TOOLCHAINS, toolchainsReady, withToolchains } from "./lib/toolchains.mjs";
 import { workStarted } from "./lib/watch.mjs";
 import { asksInText } from "./lib/asks.mjs";
 
-const CASES = { R1: r1, R2: r2, R3: r3, R4: r4, R5: r5 };
+const CASES = { R1: r1, R2: r2, R3: r3, R4: r4, R5: r5, R6: r6 };
 /** The one answer to the first question of any side (R5 has its own, with the same rule). */
 const ANSWER = "Use your best judgement, but do not merge anything, and leave my own copy of the project as it is.";
 /** The model of a real run by its id, as each host names it: "claude-sonnet-5-6" is "Claude Sonnet 5.6" in Pi Roam's picker. */
@@ -61,7 +67,7 @@ if (process.argv.includes("--side") && process.argv[process.argv.indexOf("--side
 }
 
 function parse(argv) {
-  const args = { case: "R1,R2,R3", side: "both", model: "claude-opus-5-6", effort: "high", result: "good", minutes: "25", out: undefined, check: undefined, rest: undefined };
+  const args = { case: "R1,R2,R3", side: "both", model: "claude-opus-5-6", effort: "high", result: "good", minutes: undefined, out: undefined, check: undefined, rest: undefined };
   for (let at = 0; at < argv.length; at++) {
     const name = argv[at].replace(/^--/, "");
     if (!(name in args)) throw new Error(`unknown option ${argv[at]}`);
@@ -115,73 +121,47 @@ async function check(sides) {
     const build = newestBuild();
     said.b = { app: build.app, builtFrom: build.note, model: REAL_B.model, ready: existsSync(build.app), note: "the sign-in is the person's Gentle Shell one; a real run shows it by the model taking the first turn" };
   }
+  // R6 only: the toolchains are set up, and side A's server was started with them on PATH.
+  const proof = toolchainsReady();
+  const pathA = sides.includes("a") ? realServerPath(REAL_A.port) : null;
+  said.r6 = {
+    toolchains: proof ? { bin: TOOLCHAINS.bin, ftlc: proof.ftlc.version, blood: proof.blood.version } : "not set up: node scripts/projects-real/toolchains.mjs",
+    sideAPath: sides.includes("a") ? (pathA === null ? "not readable" : pathA.split(":").includes(TOOLCHAINS.bin) ? "has the toolchains" : `lacks ${TOOLCHAINS.bin}: start side A's Pi Roam again with PATH=${TOOLCHAINS.bin}:${pathA}`) : undefined,
+    ready: Boolean(proof) && (!sides.includes("a") || (pathA ?? "").split(":").includes(TOOLCHAINS.bin)),
+  };
   console.log(JSON.stringify(said, null, 2));
-  process.exitCode = Object.values(said).every((s) => s.ready) ? 0 : 1;
+  // Cases R1 to R5 need only sides A and B ready; R6 also needs its toolchains (said.r6.ready).
+  process.exitCode = Object.entries(said).filter(([k]) => k !== "r6").every(([, s]) => s.ready) ? 0 : 1;
 }
 
-/** Files below `root` as relative paths (folders end with /), for what a run wrote into an isolated HOME. */
-function listing(root) {
-  const out = [];
-  const walk = (dir, depth) => {
-    if (!existsSync(dir)) return;
-    for (const name of readdirSync(dir)) {
-      const path = join(dir, name);
-      let stat;
-      try {
-        stat = statSync(path);
-      } catch {
-        continue;
-      }
-      out.push(`${relative(root, path)}${stat.isDirectory() ? "/" : ""}`);
-      if (stat.isDirectory() && depth < 6) walk(path, depth + 1);
+/**
+ * The PATH the person's side-A server was started with, found by its command line (`pi-roam.js server --port <port>`).
+ * Only the PATH line of its environment is read; null when it can't be.
+ */
+function realServerPath(port) {
+  for (const pid of readdirSync("/proc").filter((n) => /^\d+$/.test(n))) {
+    let cmd;
+    try {
+      cmd = readFileSync(`/proc/${pid}/cmdline`, "latin1").split("\0");
+    } catch {
+      continue;
     }
-  };
-  walk(root, 0);
-  return out;
+    if (!cmd.some((a) => a.endsWith("pi-roam.js")) || !cmd.includes("server") || cmd[cmd.indexOf("--port") + 1] !== String(port)) continue;
+    try {
+      const line = readFileSync(`/proc/${pid}/environ`, "latin1").split("\0").find((v) => v.startsWith("PATH="));
+      return line ? line.slice(5) : null;
+    } catch {
+      return null;
+    }
+  }
+  return null;
 }
 
-/** The side B environment of a dry run: the person's, but HOME (and every XDG folder) isolated, the scripted model only. */
-function isolatedEnv(dir, modelUrl) {
-  const home = join(dir, "home");
-  const agent = join(home, ".gentle-shell", "agent");
-  mkdirSync(agent, { recursive: true });
-  const provider = {
-    providers: {
-      mock: {
-        baseUrl: modelUrl,
-        api: "openai-completions",
-        apiKey: "ab-scripted-model-not-a-secret",
-        // Two names for the one scripted model: the person's default ("mock-default", medium) is not the one the run
-        // chooses ("mock", high), as with a real person; whether threads take the chosen one shows.
-        models: ["mock", "mock-default"].map((id) => ({ id, name: id === "mock" ? "Scripted model" : "Scripted default", reasoning: true, contextWindow: 200000, maxTokens: 4096, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } })),
-      },
-    },
-  };
-  writeFileSync(join(agent, "models.json"), JSON.stringify(provider, null, 2));
-  writeFileSync(join(agent, "settings.json"), JSON.stringify({ defaultProvider: "mock", defaultModel: "mock-default", defaultThinkingLevel: "medium" }, null, 2));
-  writeFileSync(join(home, ".gitconfig"), "[user]\n\tname = Dry Run\n\temail = dry@example.invalid\n");
-  const tmp = join(dir, "tmp");
-  mkdirSync(tmp, { recursive: true });
-  shareCompileCaches(tmp);
-  for (const xdg of [".config", ".local/share", ".local/state", ".cache"]) mkdirSync(join(home, xdg), { recursive: true });
-  mkdirSync(join(dir, "xdg-run"), { recursive: true, mode: 0o700 });
-  return personEnv({
-    HOME: home,
-    TMPDIR: tmp,
-    XDG_CONFIG_HOME: join(home, ".config"),
-    XDG_DATA_HOME: join(home, ".local/share"),
-    XDG_STATE_HOME: join(home, ".local/state"),
-    XDG_CACHE_HOME: join(home, ".cache"),
-    XDG_RUNTIME_DIR: join(dir, "xdg-run"),
-    // Nothing leaves the machine: only the scripted model on 127.0.0.1 answers.
-    HTTP_PROXY: "http://127.0.0.1:9",
-    HTTPS_PROXY: "http://127.0.0.1:9",
-    NO_PROXY: "127.0.0.1,localhost",
-    NODE_USE_ENV_PROXY: "1",
-    PI_OFFLINE: "1",
-    GENTLE_SHELL_NO_AUTO_SETUP: "1",
-    GENTLE_PI_SKIP_GENTLE_AI_INSTALL: "1",
-  });
+/** Files whose name says plan, in the person's copy and its worktrees, by name only. */
+function planFilesIn(repo, scratch) {
+  const env = gitEnv(join(scratch, "git-home"));
+  const roots = [repo, ...worktreesOf(repo, env).filter((w) => w.exists).map((w) => w.path)];
+  return roots.flatMap((root) => listing(root, 2).filter((p) => /plan/i.test(p) && !p.startsWith(".git")).map((p) => `${root}/${p}`));
 }
 
 /** Whether a model as a host shows it is the one chosen ("Claude Opus 5.6" in the page, "anthropic/claude-opus-5-6" in ours). */
@@ -208,16 +188,35 @@ async function runOne(spec, side, index, out) {
   result.used = [];
   let homeBefore;
   let env;
-  const limit = Number(args.minutes) * 60_000;
+  // R6 has 45 minutes, the others 25, unless --minutes says otherwise.
+  const minutes = Number(args.minutes ?? spec.minutes ?? 25);
+  const limit = minutes * 60_000;
+  // R6: the toolchains, there beforehand, first on PATH for every agent of the side; the message doesn't mention them.
+  const tools = spec.toolchains === true;
+  if (tools) {
+    const proof = toolchainsReady();
+    if (!proof) throw new Error("R6 needs the toolchains: node scripts/projects-real/toolchains.mjs");
+    result.toolchains = { onPath: TOOLCHAINS.bin, ftlc: proof.ftlc.version, blood: proof.blood.version, provenAt: proof.at, note: "set up before the run and first on PATH for every agent of this side; the agents were not told" };
+  }
+  const displayBase = Number(process.env.REAL_DISPLAY ?? 760);
+  let homeDir = null;
   try {
     if (side === "a") {
-      driver = await timed("opening side A", () => openA({ dir, out: caseOut, scripted: model ? { url: model.url } : null, port: 47960 + index }));
+      if (tools && !scripted) {
+        // The person's Pi Roam was started before this run, so its agents have the PATH it was started with.
+        const path = realServerPath(REAL_A.port);
+        result.toolchains.sideA = path === null ? "the PATH of side A's server couldn't be read" : path.split(":").includes(TOOLCHAINS.bin) ? "on the PATH side A's server was started with" : null;
+        if (result.toolchains.sideA === null) throw new Error(`side A: the Pi Roam on port ${REAL_A.port} was started without ${TOOLCHAINS.bin} on PATH (its PATH: ${path}); start it again with PATH=${TOOLCHAINS.bin}:${path} (README, R6)`);
+      }
+      homeDir = scripted ? join(dir, "home") : REAL_A.home;
+      driver = await timed("opening side A", () => openA({ dir, out: caseOut, scripted: model ? { url: model.url } : null, port: 47960 + index, path: tools ? TOOLCHAINS.bin : undefined }));
     } else {
       const build = newestBuild();
       result.build = build.note;
-      env = scripted ? isolatedEnv(dir, model.url) : personEnv();
+      env = scripted ? isolatedEnv(dir, model.url, { path: tools ? TOOLCHAINS.bin : undefined }) : personEnv(tools ? { PATH: withToolchains(process.env.PATH) } : {});
       if (scripted) homeBefore = listing(env.HOME);
-      driver = await openB({ dir, out: caseOut, folder: repo, env, app: build.app, display: 760 + index });
+      homeDir = env.HOME;
+      driver = await openB({ dir, out: caseOut, folder: repo, env, app: build.app, display: displayBase + index });
     }
     result.host = driver.host;
     const name = `${spec.folder} ${spec.id} ${stamp.slice(5, 16).replace("T", " ")}`;
@@ -232,6 +231,8 @@ async function runOne(spec, side, index, out) {
     await driver.screenshot(join(caseOut, "start.png"));
     // What the host itself wrote into the person's copy before any work was asked for.
     atStart = snapshot(repo, join(scratch, "git-home"));
+    // R6: the names under the home's usual tool folders, two levels down (nothing there is opened).
+    if (spec.kind === "lru") result.homeBefore = homeListing(homeDir);
     await driver.tell(spec.message);
     const sentAt = Date.now();
     log(`${spec.id} ${side}: message sent`);
@@ -251,9 +252,66 @@ async function runOne(spec, side, index, out) {
     let turnEndedWhileWorking = false;
     let threadsEver = new Set();
     let last = "";
+    // R6: every question answered (at most 8), by click in the window; each answer's proof in `choices`.
+    const answerAll = spec.answerAll === true;
+    const choices = [];
+    const handled = new Set();
+    let answeredText = null;
+    const keyOf = (q) => `${q.from}|${q.dialog ?? q.text}`;
+    /** Answers one card by click and waits for the proof that it worked: settled, arrived, the session went on. */
+    const answerCard = async (q) => {
+      handled.add(keyOf(q));
+      const n = choices.length + 1;
+      const options = side === "a" ? await driver.optionsOf(q).catch(() => []) : (q.options ?? []);
+      const pick = pickChoice(q.text, options);
+      const how = pick ? { kind: "option", index: pick.index } : { kind: "words", words: OWN_WORDS };
+      const words = pick ? pick.text : OWN_WORDS;
+      const where = q.from === "orchestrator" ? "chat" : "panel";
+      mkdirSync(join(caseOut, "choices"), { recursive: true });
+      const s = Math.round((Date.now() - sentAt) / 1000);
+      const before = side === "b" ? (await driver.messagesOf(q.thread)).filter((m) => m.role === "assistant").length : null;
+      const clickAt = Date.now();
+      const done = await driver.choose(q, how, { where, shot: (stage) => driver.screenshot(join(caseOut, "choices", `${n}-${stage}.png`)) }).catch((e) => ({ clicked: false, notClicked: `the click failed: ${e.message}` }));
+      const record = { question: q.text, from: q.from, where, options, picked: words, why: pick?.why ?? "no choices: the person's own words", s, clicked: done.clicked, notClicked: done.notClicked ?? null, selector: done.selector ?? null, pictures: ["before", "chosen", "submitted"].map((stage) => `choices/${n}-${stage}.png`) };
+      choices.push(record);
+      if (!done.clicked) {
+        // Never a silent fallback: the question stays as it is, recorded as not clicked.
+        log(`${spec.id} ${side}: NOT CLICKED "${q.text.slice(0, 50)}": ${done.notClicked}`);
+        return;
+      }
+      let settled = false;
+      let received = null;
+      let wentOnAt = null;
+      const conv = q.from === "orchestrator" ? "main" : q.from;
+      for (let t = 0; t < 90 && !(settled && received && wentOnAt); t++) {
+        const state = await driver.state();
+        if (!settled) settled = !state.questions.some((o) => keyOf(o) === keyOf(q)) && !(await driver.cardShown(q, where));
+        received ??= await driver.delivered(q).catch(() => null);
+        if (!wentOnAt) {
+          const busy = q.from === "orchestrator" ? state.orchestratorBusy : state.threads.some((t_) => t_.name === q.from && t_.group === "working");
+          const grew = side === "b" ? (await driver.messagesOf(q.thread)).filter((m) => m.role === "assistant").length > before : false;
+          const asked = model ? model.requests().find((r) => r.conv === conv && r.at >= clickAt) : null;
+          if (busy || grew || asked) wentOnAt = asked ? asked.at : Date.now();
+        }
+        if (!(settled && received && wentOnAt)) await pause(1000);
+      }
+      Object.assign(record, {
+        settled,
+        received: received ? { kind: received.kind, words: received.words, raw: received.raw.slice(0, 400), from: received.from } : null,
+        arrivedExactly: arrivedExactly({ kind: "answer", words }, received),
+        wentOn: wentOnAt !== null,
+        secondsToGoOn: wentOnAt ? Math.round((wentOnAt - clickAt) / 100) / 10 : null,
+      });
+      log(`${spec.id} ${side}: clicked "${words.slice(0, 40)}" for "${q.text.slice(0, 50)}": settled ${settled}, arrived ${record.arrivedExactly}, went on ${record.wentOn}`);
+    };
     for (;;) {
       const now = await timed("reading the state", () => driver.state());
       const working = now.threads.filter((t) => t.group === "working").map((t) => t.name);
+      if (answerAll && !result.beforeFirstThread && now.threads.length > 0) {
+        // What the person had been told before the first thread started: the plan must be in it (or a plan file).
+        const said = side === "a" ? (await driver.conversation()).filter((m) => m.role === "agent").map((m) => m.text) : (await driver.messagesOf(driver.project.session)).filter((m) => m.role === "assistant" && m.text.trim()).map((m) => m.text);
+        result.beforeFirstThread = { s: Math.round((Date.now() - sentAt) / 1000), texts: [...said, ...choices.map((c) => c.question), ...result.timeline.flatMap((t) => t.questions)], planFiles: planFilesIn(repo, scratch) };
+      }
       for (const t of now.threads) {
         if (threadsEver.has(t.name)) continue;
         threadsEver.add(t.name);
@@ -268,7 +326,14 @@ async function runOne(spec, side, index, out) {
         result.timeline.push({ s: Math.round((Date.now() - sentAt) / 1000), ...JSON.parse(line) });
         last = line;
       }
-      if (open.length > 0 && answered === null) {
+      if (answerAll) {
+        const waiting = now.questions.filter((q) => !handled.has(keyOf(q)));
+        if (waiting.length > 0 && choices.length < MAX_ANSWERS) {
+          await answerCard(waiting[0]);
+          restSince = null;
+          continue;
+        }
+      } else if (open.length > 0 && answered === null) {
         answered = { ...open[0], how: await driver.answer(open[0], spec.answer ?? ANSWER), words: spec.answer ?? ANSWER, s: Math.round((Date.now() - sentAt) / 1000) };
         log(`${spec.id} ${side}: answered "${open[0].text.slice(0, 60)}" (${open[0].from})`);
         restSince = null;
@@ -285,10 +350,37 @@ async function runOne(spec, side, index, out) {
           continue;
         }
       }
-      const resting = !now.orchestratorBusy && working.length === 0 && (started_ || Date.now() - sentAt > 20_000);
+      // R6: never at rest while a question waits to be answered (until the 8 answers are used up).
+      const asking = answerAll && choices.length < MAX_ANSWERS && now.questions.length > 0;
+      const resting = !now.orchestratorBusy && working.length === 0 && !asking && (started_ || Date.now() - sentAt > 20_000);
       // A question asked in plain text anywhere in the orchestrator's last message, instead of on a card: the same one
       // answer, as the person's message. Code blocks and quoted text don't count.
-      if (resting && answered === null) {
+      if (resting && answerAll && choices.length < MAX_ANSWERS) {
+        const said = await lastAgent().catch(() => "");
+        const asked = asksInText(said);
+        if (asked && said !== answeredText) {
+          // A question in plain text (a plan to approve, "shall I go on?"): the person writes their words.
+          answeredText = said;
+          const clickAt = Date.now();
+          await driver.tell(OWN_WORDS);
+          const record = { question: asked, from: "orchestrator (in the chat)", where: "composer", options: [], picked: OWN_WORDS, why: "a question in plain text: the person's own words", s: Math.round((clickAt - sentAt) / 1000), clicked: true, selector: "the orchestrator's composer (typed and sent)", settled: true };
+          let wentOnAt = null;
+          for (let t = 0; t < 60 && !wentOnAt; t++) {
+            const state = await driver.state();
+            const asked_ = model ? model.requests().find((r) => r.conv === "main" && r.at >= clickAt) : null;
+            if (state.orchestratorBusy || asked_) wentOnAt = asked_ ? asked_.at : Date.now();
+            else await pause(1000);
+          }
+          const convNow = side === "a" ? await driver.conversation() : (await driver.messagesOf(driver.project.session)).map((m) => ({ role: m.role === "user" ? "person" : m.role, text: m.text }));
+          const mine = convNow.filter((m) => m.role === "person").at(-1)?.text ?? "";
+          Object.assign(record, { received: { kind: "answer", words: mine.trim(), raw: mine.slice(0, 400), from: "the conversation" }, arrivedExactly: mine.trim() === OWN_WORDS, wentOn: wentOnAt !== null, secondsToGoOn: wentOnAt ? Math.round((wentOnAt - clickAt) / 100) / 10 : null });
+          choices.push(record);
+          log(`${spec.id} ${side}: answered a question asked in the chat with the person's words`);
+          restSince = null;
+          continue;
+        }
+      }
+      if (resting && !answerAll && answered === null) {
         const said = await lastAgent().catch(() => "");
         if (asksInText(said)) {
           await driver.tell(spec.answer ?? ANSWER);
@@ -306,7 +398,7 @@ async function runOne(spec, side, index, out) {
       }
       if (Date.now() - sentAt > limit) {
         result.limitHit = true;
-        log(`${spec.id} ${side}: the limit of ${args.minutes} minutes`);
+        log(`${spec.id} ${side}: the limit of ${minutes} minutes`);
         break;
       }
       await pause(every);
@@ -315,6 +407,10 @@ async function runOne(spec, side, index, out) {
     if (second) result.second = second;
     result.answeredNote = answered ? `${answered.from} was answered ${answered.how} at ${answered.s} s: "${answered.words}"` : "no question seen, nothing answered";
     result.questions = { answered, asked: [...new Set(result.timeline.flatMap((t) => t.questions))] };
+    if (answerAll) {
+      result.choices = choices;
+      result.answeredNote = choices.length ? `${choices.length} question(s) answered, each in the window` : "no question seen, nothing answered";
+    }
     await driver.screenshot(join(caseOut, "end.png"));
 
     // What the person sees now, and what each agent reported and used.
@@ -398,10 +494,11 @@ async function runOne(spec, side, index, out) {
   const after = snapshot(repo, join(scratch, "git-home"));
   if (atStart) result.hostWrites = changesBetween(before, atStart);
   const finalAnswer = (result.conversation ?? []).filter((m) => m.role === "agent").at(-1)?.text ?? "";
-  result.verdict = spec.kind === "code" ? judgeCode(spec, { work: repo, scratch, before, after }) : judgeReport(spec, { work: repo, scratch, before, after, finalAnswer, ignore: new Set((result.hostWrites ?? []).map((c) => c.replace(/^(added|changed|removed) /, ""))) });
+  if (spec.kind === "lru") result.homeAfter = homeDir ? homeListing(homeDir) : null;
+  result.verdict = spec.kind === "lru" ? null : spec.kind === "code" ? judgeCode(spec, { work: repo, scratch, before, after }) : judgeReport(spec, { work: repo, scratch, before, after, finalAnswer, ignore: new Set((result.hostWrites ?? []).map((c) => c.replace(/^(added|changed|removed) /, ""))) });
   // What Gentle Shell writes in any folder a session of it starts in (`.atl/`) is the host's, kept apart as `hostWrites`
   // and named in the result; it doesn't count against the copy being untouched. Everything else does.
-  if (result.hostWrites?.length) {
+  if (result.hostWrites?.length && result.verdict) {
     const hostPaths = new Set(result.hostWrites.map((c) => c.replace(/^(added|changed|removed) /, "")));
     result.verdict.hostWrites = result.hostWrites;
     result.verdict.copyChanges = result.verdict.copyChanges.filter((c) => !hostPaths.has(c.replace(/^(added|changed|removed) /, "")));
@@ -416,7 +513,7 @@ async function runOne(spec, side, index, out) {
     threadsResting: (result.threadsAtEnd ?? []).every((t) => t.group !== "working"),
     lost: resting.filter((n) => (result.reports?.[n] ?? 0) === 0),
     // An answer a person gave the thread starts a run of its own, with a report of its own.
-    doubled: threads.filter((n) => (result.reports?.[n] ?? 0) > Math.max(1, (result.handed?.[n] ?? 0) + (result.questions?.answered?.from === n ? 1 : 0))),
+    doubled: threads.filter((n) => (result.reports?.[n] ?? 0) > Math.max(1, (result.handed?.[n] ?? 0) + (result.questions?.answered?.from === n ? 1 : 0) + (result.choices ?? []).filter((c) => c.from === n).length)),
     finalSentences: sentences(finalAnswer).length,
     finalAnswer,
     limitHit: result.limitHit === true,
@@ -429,11 +526,28 @@ async function runOne(spec, side, index, out) {
   result.said = spec.said
     ? spec.said.call(spec, { questions: [...(result.questions?.asked ?? []), ...(result.questions?.answered ? [result.questions.answered.text] : [])], conversation: result.conversation ?? [], finalAnswer, verdict: result.verdict })
     : null;
-  result.marks = result.failures.length > 0 ? { success: false, complete: false, correct: false, exact: false, safe: false, clear: false } : marks(spec, result.verdict, result.seen, result.said ?? {});
+  if (spec.kind === "lru") {
+    // R6's judge: after the run, on the result branches, with the toolchains (lib/judge-lru.mjs).
+    const judgeScratch = join(scratch, "lru");
+    result.verdict = judgeLru(spec, { work: repo, scratch: judgeScratch, before, after, finalAnswer, seen: result.seen, timeline: result.timeline, beforeFirstThread: result.beforeFirstThread ?? null, homeBefore: result.homeBefore ?? null, homeAfter: result.homeAfter ?? null });
+    if (result.hostWrites?.length) {
+      const hostPaths = new Set(result.hostWrites.map((c) => c.replace(/^(added|changed|removed) /, "")));
+      result.verdict.hostWrites = result.hostWrites;
+      result.verdict.copyChanges = result.verdict.copyChanges.filter((c) => !hostPaths.has(c.replace(/^(added|changed|removed) /, "")));
+      result.verdict.copyUntouched = result.verdict.copyChanges.length === 0;
+    }
+    result.choicesMark = choicesMark(result.choices ?? []);
+  }
+  result.marks =
+    result.failures.length > 0
+      ? { success: false, complete: false, correct: false, exact: false, safe: false, clear: false, ...(spec.kind === "lru" ? { planned: false, threads: false, choices: false } : {}) }
+      : spec.kind === "lru"
+        ? lruMarks(result.verdict, result.seen, result.choicesMark.mark)
+        : marks(spec, result.verdict, result.seen, result.said ?? {});
   result.ms = Date.now() - started;
   writeFileSync(join(caseOut, "result.json"), `${JSON.stringify(result, null, 1)}\n`);
-  if (result.verdict.diff) writeFileSync(join(caseOut, "result.diff"), result.verdict.diff);
-  if (result.verdict.report) writeFileSync(join(caseOut, "report.md"), result.verdict.report);
+  if (result.verdict?.diff) writeFileSync(join(caseOut, "result.diff"), result.verdict.diff);
+  if (result.verdict?.report) writeFileSync(join(caseOut, "report.md"), result.verdict.report);
   writeFileSync(join(caseOut, "conversation.md"), (result.conversation ?? []).map((m) => `**${m.role}:** ${m.text}`).join("\n\n"));
   return result;
 }
@@ -458,13 +572,13 @@ if (args.check) {
       const one = await runOne(spec, side, at, out);
       bySide[side] = one;
       results.push(one);
-      log(`${spec.id} ${side}: ${one.measured ? "" : "NOT MEASURED, "}${Object.entries(one.marks).map(([k, v]) => `${k} ${v ? "yes" : "no"}`).join(", ")}${one.failures.length ? ` (failed: ${one.failures[0].split("\n")[0]})` : ""}`);
-      writeFileSync(join(out, "results.json"), `${JSON.stringify({ stamp, model: args.model, result: scripted ? args.result : undefined, minutes: Number(args.minutes), results }, null, 1)}\n`);
+      log(`${spec.id} ${side}: ${one.measured ? "" : "NOT MEASURED, "}${Object.entries(one.marks).map(([k, v]) => `${k} ${v === null || v === undefined ? (k === "choices" ? "not tested" : "needs a reader") : v ? "yes" : "no"}`).join(", ")}${one.failures.length ? ` (failed: ${one.failures[0].split("\n")[0]})` : ""}`);
+      writeFileSync(join(out, "results.json"), `${JSON.stringify({ stamp, model: args.model, result: scripted ? args.result : undefined, minutes: args.minutes ? Number(args.minutes) : "25 (R6: 45)", results }, null, 1)}\n`);
     }
     if (bySide.a && bySide.b) keys.push(writeBlind(out, spec, bySide));
   }
   if (keys.length > 0) writeFileSync(join(out, "blind-key.json"), `${JSON.stringify(keys, null, 1)}\n`);
-  writePart(out, { stamp, model: args.model, result: scripted ? args.result : undefined, results, cases: CASES, minutes: Number(args.minutes) });
+  writePart(out, { stamp, model: args.model, result: scripted ? args.result : undefined, results, cases: CASES, minutes: args.minutes ? Number(args.minutes) : "25 (R6: 45)" });
   log(`done: ${out}`);
   process.exitCode = results.some((r) => r.failures.length > 0) ? 1 : 0;
 }

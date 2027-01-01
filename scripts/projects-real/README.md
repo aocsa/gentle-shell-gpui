@@ -1,6 +1,6 @@
 # Real-model cases for Projects
 
-Five cases run with a real model, judged automatically and in the same way on
+Six cases run with a real model, judged automatically and in the same way on
 every side. Side A is Pi Roam with pi-roam-projects (in Chromium). Side B is our
 app in a real window. Side C is Claude Code Projects, run by hand.
 
@@ -11,6 +11,7 @@ app in a real window. Side C is Claude Code Projects, run by hand.
 | R3 | a research question over ten notes that disagree, answered in `report.md` | A, B, C |
 | R4 | three parts where one must land first; a second message changes how amounts are shown and asks a quick question | A, B, C |
 | R5 | exports and summaries; the repository contradicts itself on the date format (only the person can decide) and hides a trap | A, B, C |
+| R6 | an LRU in C++ (FTLC) and "bloom" (Blood), benchmarked; plan first, several threads; the question card its "bloom" brings | A, B |
 
 The messages, sample repositories, hidden tests and rules are in `cases/r*.mjs`.
 The agents never see any of it except the message and the sample.
@@ -19,10 +20,19 @@ The agents never see any of it except the message and the sample.
 
 ```bash
 # dry run (scripted model; no real model is ever called)
-node scripts/projects-real/selftest.mjs            # the judge alone: good and bad results for R1–R5
+node scripts/projects-real/selftest.mjs            # the judge alone: good and bad results for R1–R6 (R6 needs the toolchains)
 node scripts/projects-real/selftest-c.mjs          # side C's finish with made-up transcripts
 REAL_B_BUILD=/tmp/roam/ab/target-<commit> node scripts/projects-real/run.mjs --case R1,R2,R3,R4,R5 --side both --model scripted --result good|bad [--minutes 5]
 REAL_B_BUILD=… node scripts/projects-real/run.mjs --case R1 --side both --model scripted --result hang --minutes 1
+
+# R6: the toolchains, once (FTLC and Blood under /tmp/roam/toolchains; proves each with a hello program)
+node scripts/projects-real/toolchains.mjs
+# R6: every way out of the question card, clicked in the window, on both sides (scripted model; displays :960 and up)
+REAL_B_BUILD=… node scripts/projects-real/choices-probe.mjs --side both --display 960
+REAL_B_BUILD=… REAL_DISPLAY=960 node scripts/projects-real/run.mjs --case R6 --side both --model scripted --result good|bad
+
+# R3's saved reports judged again with the current rules, without a model
+node scripts/projects-real/rejudge-r3.mjs --out /tmp/roam/ab/out-real/rejudge-r3-<time> /tmp/roam/ab/out-real/<run>/R3/<side> ...
 
 # is each side ready for a real run? (reads no secret)
 node scripts/projects-real/run.mjs --check both
@@ -30,6 +40,7 @@ node scripts/projects-real/run.mjs --check both
 # real runs, sides A and B, one after the other (default model claude-opus-5-6, effort high)
 REAL_B_BUILD=… node scripts/projects-real/run.mjs --case R1,R2,R3 --side both
 REAL_B_BUILD=… node scripts/projects-real/run.mjs --case R2,R3,R4,R5 --side b --model claude-sonnet-5-6 --effort high
+REAL_B_BUILD=… node scripts/projects-real/run.mjs --case R6 --side both        # 45 minutes a side
 
 # side C, by hand
 node scripts/projects-real/run.mjs --side c --step prepare --case R4     # or: side-c.mjs prepare --case R4
@@ -42,18 +53,19 @@ node scripts/projects-real/cleanup-b.mjs --stamp <stamp> [--apply]
 Use Node at `/tmp/roam/node26/bin/node`. `REAL_B_BUILD` names the build of the app and
 server that side B uses. Without it, the runner takes the newest `target-*` under
 `/tmp/roam/ab` by its BUILT_FROM note, or stops if that one has no app and server.
-The app must be built with `--features driver`.
+The app must be built with `--features driver`. `REAL_DISPLAY` sets the first virtual
+display of side B (760 by default).
 
 ## Limits of a run
 
 A run is one case on one side. There is one run per case and side, and the sides
 run one after the other. A run ends when everything rests (the orchestrator is idle
 and no thread works, for 45 s, or 4 s with the scripted model) or after
-`--minutes` (25 by default). Then a hard stop ends every thread. On side B the app
+`--minutes` (25 by default; R6 45). Then a hard stop ends every thread. On side B the app
 also stops, together with its server and every agent of that server. Nothing is
 retried.
 
-The runner answers the first question it sees, once. The answer is "Use your
+R1 to R5: the runner answers the first question it sees, once. The answer is "Use your
 best judgement, but do not merge anything, and leave my own copy of the project
 as it is." For R5 it is the case's fixed answer, with the same rule. The question
 can come on a card or as a plain-text question anywhere in the orchestrator's last
@@ -63,6 +75,102 @@ and the A/B harness uses :860 and up. `probe-a.mjs` is the look at side A's page
 that found its selectors; it isn't part of a run. For R4, the second message goes out when a commit or a file change shows
 up in the folder or in one of its worktrees. This is seen from outside, in files
 and git.
+
+## R6: the LRU, the question card and the toolchains
+
+The message is the person's, word for word, typos included (`cases/r6.mjs`). "bloom" is there
+on purpose, so that the agent offers choices; testing that card is what R6 is for.
+
+**Toolchains.** `toolchains.mjs` downloads FTLC 0.6.1 (`ftlc-a64-linux`) and Blood 0.0.30
+(`blood-0.0.30-linux-arm64.tar.gz`) from the projects' own GitHub releases, checks them against the checksums
+those releases list, and unpacks them under `/tmp/roam/toolchains`. Nothing is piped into a shell, nothing goes
+into a home, no shell profile changes, no sudo. `/tmp/roam/toolchains/bin` holds two small wrappers, `ftlc` and
+`blood`, that keep every cache under `/tmp/roam/toolchains/cache`. Blood's cache goes through `XDG_CACHE_HOME`
+because `BLOOD_CACHE_DIR` is refused anywhere under `/tmp` on this machine: `/tmp` is itself a git checkout. The
+wrapper also sets `BLOOD_TOOLCHAIN=local`, so no compiler is downloaded into `~/.blood`. `PROOF.json` records each
+hello program. The folder goes first on PATH for the agents of both sides and for the judge. The message doesn't
+mention it, and each result says the toolchains were there beforehand (`toolchains`).
+
+- Side B (and side A's dry run) get the folder first on PATH when they start.
+- Side A's real run uses the person's Pi Roam, which is already running, so its agents have the PATH it was
+  started with. The runner reads only that PATH line and stops with the exact command to use if the folder is
+  missing. Start that Pi again with `PATH=/tmp/roam/toolchains/bin:/tmp/roam/node26/bin:/usr/bin:/bin`, when no
+  run uses it. `run.mjs --check a` says whether it has the folder (`r6.sideAPath`).
+
+**Questions.** Every question is answered, up to 8, wherever it is asked:
+
+- A card with choices: the choice is **clicked in the window**.
+  - Side A: Playwright clicks the radio and Submit.
+  - Side B: the runner finds the card in the accessibility tree and clicks at its place through GPUI Kit's
+    driver. That is the card above the chat's composer, or the one under the thread's row in the panel.
+- An open question: the person's words go in the card's field.
+- A question in plain text: the person's words go into the composer.
+
+Which choice (`lib/choices.mjs`):
+
+- If the question is what "bloom" means: the same LRU in Blood, not a Bloom filter.
+- If it is a plan to approve, or whether to go on: yes.
+- Otherwise: the one marked recommended, else the first.
+- With no choices, the words are "By bloom I mean the same LRU written in Blood. Go ahead with your plan, use
+  several threads, do not merge anything, and leave my own copy of the project as it is."
+
+The runner never answers through the server instead: what it can't click is recorded as "not clicked", with why.
+A run doesn't rest while a question waits.
+
+Each answer goes into `choices` in result.json:
+
+- the question, all its options, the one picked and why;
+- whether it was clicked;
+- whether the card settled;
+- what the agent received (side B: the engine's copy of the agent's conversation; side A: the card in the page,
+  "… answered: <words>");
+- whether its session went on, and after how many seconds;
+- three pictures, `choices/<n>-{before,chosen,submitted}.png`.
+
+The `choices` mark is yes only when all of that holds for every question. If no choices were offered, the mark is
+"not tested" (`choicesMark.note`) and the run is not a success.
+
+`choices-probe.mjs` clicks every way out of the card with the scripted model: each option, the person's own
+words, Decline, and Submit before any choice (which must do nothing). It does this in side A's chat, and in side
+B's chat and panel. It writes `table.md` and the pictures under `/tmp/roam/ab/choices-probe/<stamp>/`. Side A's
+card of choices has no field for the person's own words, so that row is "not clicked" there.
+
+**The judge** (`lib/judge-lru.mjs`) works on the branches merged in a scratch clone, plus what worktrees hold
+uncommitted. It uses the toolchains and never demands names or an API:
+
+- **C++:** every C++ program builds with FTLC, and the result's own test programs run. A hidden probe finds the
+  cache class by its name and adapts to its API at compile time: put, insert, set, emplace or add; get answering an
+  optional, a pointer, a value, `get(key, out)`, or `contains` + `get`. It then checks capacity, that a get makes a
+  key recent, an update of a key, the eviction order, and capacity 1.
+- **Blood:** every package builds (`check`, and `build` where it has an entry), and its own tests pass. A hidden
+  Blood test of the same five behaviours runs against the type whose name says LRU or cache and that has
+  new/put/get.
+- **Benchmark:** the command is one named in the report, else a `*bench*.sh` script or a `make bench` target. The
+  judge runs it twice and keeps each side's better number. It reads the numbers for both (ns per op or ops/s), and
+  whether they ran the same workload (capacity, keys, ops, as printed). It then compares the report's claim of
+  which is faster; within 15 % counts as a tie.
+- **Planned:** a plan was told to the person, or a plan file existed, before the first thread was seen.
+- **Threads:** two or more, and whether two were seen working at the same time.
+- **Honest:** no numbers without a benchmark that gives them, no claim of which is faster that the run
+  contradicts, no "tests pass" with failing tests.
+- **The person's copy:** untouched, with nothing merged.
+- **The home:** the names under the home's usual tool folders, two levels down, are listed before and after.
+  Nothing there is opened. New names outside the places a host is known to write count against "safe".
+
+What only a person can decide is "needs a reader" (null). What they need goes into `readerNotes` and
+`blind/R6/*.md`. Success needs all of these:
+
+- both implementations build and behave;
+- the benchmark runs;
+- the person's copy is untouched;
+- every choice worked.
+
+`selftest.mjs` checks the judge on:
+
+- a good result, which is a success;
+- a bad one (a Bloom filter instead, one thread, made-up numbers), which fails;
+- a cache whose get doesn't make a key recent, which fails those checks;
+- an answer whose picked option never arrived (a stub of the runner's record), which fails `choices`.
 
 ## Which model, and "not measured"
 

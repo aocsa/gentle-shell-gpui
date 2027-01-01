@@ -19,7 +19,8 @@ import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { treeOf } from "./window-read.mjs";
+import { receivedOf } from "./choices.mjs";
+import { below, panelNode, treeOf } from "./window-read.mjs";
 import { screenshotDisplay } from "./xwd-png.mjs";
 
 const run_ = promisify(execFile);
@@ -432,12 +433,108 @@ export async function openB(run) {
         question: questionsOf(t)[0]?.text ?? null,
         asks: questionsOf(t),
       }));
-      const own = (now.questions ?? []).map((q) => ({ from: "orchestrator", text: q.text, dialog: q.dialog, thread: project.session }));
+      const own = (now.questions ?? []).map((q, at) => ({ from: "orchestrator", text: q.text, dialog: q.dialog, thread: project.session, options: q.options ?? [], at }));
       return {
         orchestratorBusy: main?.data?.isStreaming === true,
         threads,
-        questions: [...own, ...threads.flatMap((t) => t.asks.map((q) => ({ from: t.name, text: q.text, dialog: q.dialog, thread: t.session })))],
+        questions: [...own, ...threads.flatMap((t) => t.asks.map((q, at) => ({ from: t.name, text: q.text, dialog: q.dialog, thread: t.session, options: q.options ?? [], at })))],
       };
+    },
+    /**
+     * Answers a question as a person does, by clicks in the window (R6): in the card above the chat's composer
+     * (`where: "chat"`, ids `project-ask-<dialog>-…`) or under the thread's row in the panel (`where: "panel"`, ids
+     * `project-thread-<session>-…`, crates/app/src/features/projects/asks.rs). `how`: `{ kind: "option", index }`,
+     * `{ kind: "words", words }`, `{ kind: "decline" }`, or `{ kind: "submit-empty" }` (Submit before anything is
+     * chosen). `shot(stage)` takes a picture before the click, after choosing and after submitting. Never falls back to
+     * the server: what can't be clicked is answered `{ clicked: false, notClicked }`.
+     */
+    async choose(question, how, { where = "chat", shot = async () => {} } = {}) {
+      // The card, found as a screen reader hears it: a group named by the question with a Submit under it; in the chat
+      // left of the Project panel, in the panel under the row of the thread that asks.
+      const cardNow = async () => {
+        const nodes = await tree();
+        const panel = panelNode(nodes);
+        const inPanel = (n) => panel && n.box[0] >= panel.box[0] - 2;
+        let pool;
+        if (where === "chat") pool = nodes.filter((n) => shown(n) && !inPanel(n));
+        else {
+          const row = nodes.find((n) => n.role === "list item" && inPanel(n) && below(n).some((c) => c.role === "push button" && c.name === `Open thread ${question.from}`));
+          pool = row ? below(row) : [];
+        }
+        const cards = pool.filter((n) => n.role === "panel" && n.name.startsWith(question.text.slice(0, 60)) && below(n).some((c) => c.role === "push button" && c.name === "Submit"));
+        return cards[question.at ?? 0] ?? cards[0] ?? null;
+      };
+      const part = (card, test) => below(card).find((c) => shown(c) && test(c)) ?? null;
+      const button = (card, name) => part(card, (c) => c.role === "push button" && c.name === name);
+      let card = null;
+      for (let n = 0; n < 60 && !card; n++) {
+        card = await cardNow();
+        if (!card) await pause(500);
+      }
+      if (!card) return { clicked: false, where, notClicked: `the window shows no card for the question ${where === "panel" ? `under the row of ${question.from}` : "in the chat"}` };
+      const more = button(card, "Show more");
+      if (more) {
+        await press(more);
+        card = (await cardNow()) ?? card;
+      }
+      await shot("before");
+      const submitState = (c) => {
+        const s = button(c, "Submit");
+        return s ? { shown: true, sensitive: s.states?.sensitive ?? null, enabled: s.states?.enabled ?? null } : { shown: false };
+      };
+      const submitBefore = submitState(card);
+      if (how.kind === "submit-empty") {
+        await press(button(card, "Submit"));
+        await pause(500);
+        await shot("submitted");
+        return { clicked: true, where, selector: "Submit", submit: submitBefore };
+      }
+      let selector;
+      if (how.kind === "option") {
+        const radios = below(card).filter((c) => c.role === "radio button" && shown(c));
+        const radio = radios[how.index];
+        if (!radio) return { clicked: false, where, notClicked: `the card offers no option ${how.index + 1} (${radios.length} drawn)` };
+        selector = `radio button "${radio.name}"`;
+        await press(radio);
+      } else if (how.kind === "words") {
+        const field = part(card, (c) => c.role === "entry") ?? part(card, (c) => c.name === "Or write your own answer");
+        if (!field) return { clicked: false, where, notClicked: "the card has no field for the person's own words" };
+        selector = `${field.role} "${field.name}"`;
+        await press(field);
+        await paste(how.words);
+      }
+      card = (await cardNow()) ?? card;
+      const picked =
+        how.kind === "option"
+          ? (below(card).filter((c) => c.role === "radio button")[how.index] ?? null)
+          : how.kind === "words"
+            ? (part(card, (c) => c.role === "entry") ?? null)
+            : null;
+      await shot("chosen");
+      const submitAfter = submitState(card);
+      if (how.kind === "decline") {
+        selector = "Decline";
+        await press(button(card, "Decline"));
+      } else await press(button(card, "Submit"));
+      await pause(1500);
+      await shot("submitted");
+      return { clicked: true, where, selector, picked: picked ? { name: picked.name, states: picked.states, value: picked.value ?? null } : null, submitBefore, submitAfter };
+    },
+    /**
+     * What the agent was given for an answered question, from its conversation as its engine keeps it: the message
+     * "Your question is settled: {…}" of that question's id. Null until it is there.
+     */
+    async delivered(question) {
+      const messages = await driver.messagesOf(question.thread);
+      const one = messages.find((m) => m.text.includes("settled") && m.text.includes(`"request":${JSON.stringify(question.dialog)}`));
+      return one ? { ...receivedOf(one.text), from: "the engine: the agent's conversation" } : null;
+    },
+    /** Whether the card of `question` is still drawn (`where` as for `choose`). */
+    async cardShown(question, where = "chat") {
+      const nodes = await tree();
+      const panel = panelNode(nodes);
+      const inPanel = (n) => panel && n.box[0] >= panel.box[0] - 2;
+      return nodes.some((n) => shown(n) && (where === "chat" ? !inPanel(n) : inPanel(n)) && n.role === "panel" && n.name.startsWith(question.text.slice(0, 60)) && below(n).some((c) => c.role === "push button" && c.name === "Submit"));
     },
     /** Answers a question in the person's own words, as the panel's answer sends it (`project_answer`). */
     async answer(question, words) {

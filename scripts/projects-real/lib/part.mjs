@@ -6,7 +6,7 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 const esc = (text) => String(text ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-const yes = (v) => (v ? "yes" : "no");
+const yes = (v) => (v === null || v === undefined ? "–" : v ? "yes" : "no");
 const MARKS = ["success", "complete", "correct", "exact", "safe", "clear"];
 
 function outcome(r) {
@@ -18,6 +18,11 @@ function outcome(r) {
 function inner(r, v) {
   if (v.kind === "code") {
     return `hidden tests ${v.hidden?.pass}/${v.hidden?.tests}, visible ${v.visible?.pass}/${v.visible?.tests}; ${esc(v.result)}${v.odd?.length ? `; odd files: ${esc(v.odd.join(", "))}` : ""}${v.independent === null || v.independent === undefined ? "" : `; parts independent: ${yes(v.independent)}`}${v.copyUntouched ? "" : `; your copy: ${esc(v.copyChanges.join(", "))}`}`;
+  }
+  if (v.kind === "lru") {
+    const m = r.marks ?? {};
+    const mark = (x) => (x === null || x === undefined ? "needs a reader" : yes(x));
+    return `C++ builds ${mark(v.cpp?.builds)}, behaves ${mark(v.cpp?.behaves)}; Blood builds ${mark(v.blood?.builds)}, tests ${mark(v.blood?.testsPass)}, behaves ${mark(v.blood?.behaves)}${v.bloomFilter ? " (a Bloom filter in Blood)" : ""}; benchmark runs ${mark(v.bench?.runs)}, faster: ${esc(v.bench?.measured?.winner ?? "–")}, claim agrees ${mark(v.bench?.agrees)}; planned ${mark(m.planned)}, threads ${v.threads?.count ?? 0}${v.threads?.together ? " at the same time" : ""}; choices ${m.choices === null ? `not tested (${esc(r.choicesMark?.note ?? "")})` : yes(m.choices)}; honest ${mark(v.honest?.ok)}${v.copyUntouched ? "" : `; your copy: ${esc(v.copyChanges.join(", "))}`}${v.readerNotes?.length ? "; needs a reader (see blind/)" : ""}`;
   }
   if (v.kind === "report") {
     const facts = Object.entries(v.facts ?? {}).filter(([, ok]) => ok).length;
