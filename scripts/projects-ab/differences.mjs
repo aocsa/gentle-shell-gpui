@@ -14,10 +14,71 @@ export const ROWS = [
   "A run goes on silently after a crash",
   "Messages you queue for an agent reach it all at once",
   'The orchestrator may do itself "what takes a few seconds"',
+  "A worktree's tool answers its folder, branch and whether it is fresh",
 ];
 
-/** Our one line in the orchestrator's prompt, right after "can open one and reply in it.": its own line, whole. */
-const OWN_RULE_LINE = /\n?These rules come before what Gentle Shell says elsewhere about when to work inline[^\n]*/;
+/**
+ * Our own lines in the prompts (crates/core/src/projects/prompt.rs: `host_first`, `own_copy`, `SMALL_BRIEF`,
+ * `SMALL_REPORT`, `small_thread`), each whole and each only right after the original's line it bears on (`after`, the
+ * start of that line). Tool names are any word: each host names its tools its own way. The orchestrator's prompt has
+ * the first four, a thread's the last.
+ */
+const esc = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const TOOL = "\\S+";
+export const OWN_LINES = [
+  {
+    prompt: "orchestrator",
+    after: "A thread is a subagent. The person sees all threads in the Project panel beside this conversation and can open one and reply in it.",
+    line: new RegExp(
+      `^${esc("These rules come before what Gentle Shell says elsewhere about when to work inline and when to delegate: its task sizes, budgets and small path are for an ordinary conversation, not for this one. Do a task yourself only when it is one short task you understand (a few files, no long build or test, no wide research), no thread is working and nothing else waits; that is what \"a few seconds\" below allows, and it comes before the rest of that line. Anything else goes to threads, and pieces that don't depend on each other always go to threads, all in the same turn. The person's messages wait while you work, so keep to short tasks: when one turns out longer than you thought, hand the rest to a thread.")}$`,
+    ),
+  },
+  {
+    prompt: "orchestrator",
+    after: "These rules come before what Gentle Shell says elsewhere",
+    line: new RegExp(
+      `^${esc("You never change the person's own copy of a repository unless they ask for it. To change a repository yourself, first call ")}${TOOL}${esc(" with a branch of your own, work in the folder it answers, commit there and say where the result is; each task gets a branch and a worktree of its own, and your calls go there until this run ends or you remove it. Projects refuses your `edit` and `write` in a repository outside such a worktree, and a worktree of yours while a thread works. Documents and pages you make for the person outside any repository need none.")}$`,
+    ),
+  },
+  {
+    prompt: "orchestrator",
+    after: "- Give a thread everything it needs in its task",
+    line: new RegExp(`^${esc("- For a small task, keep the task short but complete: the aim, the limits, the files and what to report, and nothing the thread finds in the repository by itself.")}$`),
+  },
+  {
+    prompt: "orchestrator",
+    after: "- When a thread reports, tell the person what changed",
+    line: new RegExp(`^${esc("- When a report is clear, pass it on in a few sentences of your own, and check only the claims that matter, without doing the thread's work again.")}$`),
+  },
+  {
+    prompt: "thread",
+    after: "- Your final answer, each time you end your turn, is a report",
+    line: new RegExp(
+      `^${esc("- For a small task, your report is a few sentences: the outcome, your branch and what is still open. Don't run Gentle Shell's review assessment for it, and set your line with ")}${TOOL}${esc(" only when it says something new.")}$`,
+    ),
+  },
+];
+
+/**
+ * `ours` without our own lines, where each stands right after its line of the original's; null unless every line of
+ * that prompt's kind is there, in its place.
+ */
+export function withoutOwnLines(ours) {
+  const lines = String(ours).split("\n");
+  const found = new Set();
+  const kept = [];
+  for (const [at, line] of lines.entries()) {
+    const before = lines[at - 1] ?? "";
+    const own = OWN_LINES.find((one) => !found.has(one) && one.line.test(line) && before.startsWith(one.after));
+    if (own) found.add(own);
+    else kept.push(line);
+  }
+  const kinds = new Set([...found].map((one) => one.prompt));
+  if (kinds.size !== 1) return null;
+  const [kind] = kinds;
+  if (OWN_LINES.some((one) => one.prompt === kind && !found.has(one))) return null;
+  return kept.join("\n");
+}
 
 /**
  * `accepts(diff)` gets one difference: { section, where, a, b } with both
@@ -65,6 +126,23 @@ export const DIFFERENCES = [
   },
 ];
 
+/** News that only lists files added to the project. */
+const FILES_ADDED = /^\[news\] The project changed since you were last told\. This is only for you to know and asks for no answer\.\n\nAdded to the project's files:\n((?:- .+ \(on [^)]+\)\n?)+)$/;
+
+DIFFERENCES.push({
+  id: "document-is-a-file",
+  row: ROWS[2],
+  why: "Our document is a Markdown file, so once made it is one of the project's files and the orchestrator is told so, as the original tells of any file added (pi-roam-projects src/agents/changes.ts:82); the original keeps a document in its own store, never among the files. Only news that lists nothing but files side B's panel shows as artifacts.",
+  accepts: () => false,
+  extra: (entry, { side, artifacts = [] }) => {
+    if (side !== "b" || entry.type !== "received" || entry.kind !== "news") return false;
+    const listed = String(entry.text).match(FILES_ADDED)?.[1];
+    if (!listed) return false;
+    const files = listed.trim().split("\n").map((line) => line.replace(/^- /, "").replace(/ \(on [^)]+\)$/, "").split("/").at(-1));
+    return files.length > 0 && files.every((file) => /\.md$/.test(file) && artifacts.includes(file));
+  },
+});
+
 /** Our safety rules' refusal, as our agent words it. */
 const SAFETY = /^Gentle AI safety policy blocked /;
 /** What our engine tells an agent it started again after a crash. */
@@ -105,13 +183,25 @@ DIFFERENCES.push(
 DIFFERENCES.push({
   id: "own-rule-line",
   row: ROWS[8],
-  why: "Gentle Shell's own instructions tell agents to work inline; our orchestrator's prompt says once that Projects' rules come first. That line only, right after \"can open one and reply in it.\"; nothing else may differ.",
-  accepts: ({ a, b }) =>
-    typeof a === "string" &&
-    typeof b === "string" &&
-    OWN_RULE_LINE.test(b) &&
-    /can open one and reply in it\.\s*\n?These rules come before/.test(b) &&
-    b.replace(OWN_RULE_LINE, "") === a,
+  why: "Gentle Shell's own instructions tell agents to work inline, and a thread costs a small task about a minute more: our orchestrator's prompt has two lines of its own right after \"can open one and reply in it.\" (when it does a task itself; how it changes a repository), one after \"Give a thread everything\" and one after \"When a thread reports\" (small tasks' briefs and reports); a thread's prompt one after its final answer's line. Exactly these lines, each whole and in its place; nothing else may differ.",
+  accepts: ({ a, b }) => typeof a === "string" && typeof b === "string" && withoutOwnLines(b) === a,
+});
+
+/** What our `project_make_worktree` answers beyond the original's folder, branch and freshness. */
+const WORKTREE_MORE = ["commit", "copy", "uncommitted", "more", "note"];
+
+DIFFERENCES.push({
+  id: "worktree-answer",
+  row: ROWS[9],
+  why: "Our worktree's tool also answers the commit it starts from and the uncommitted changes of the person's copy, which it holds none of (and a sentence saying so): only those fields may be there besides the original's, whose own fields must be the same.",
+  accepts: ({ section, a, b }) => {
+    if (section !== "result" || a?.action !== "make_worktree" || b?.action !== "make_worktree") return false;
+    if (typeof a.result !== "object" || typeof b.result !== "object" || a.result === null || b.result === null) return false;
+    const extra = Object.keys(b.result).filter((key) => !(key in a.result));
+    if (extra.length === 0 || !extra.every((key) => WORKTREE_MORE.includes(key))) return false;
+    const sorted = (value) => JSON.stringify(Object.fromEntries(Object.entries(value).toSorted(([x], [y]) => x.localeCompare(y))));
+    return sorted(Object.fromEntries(Object.entries(b.result).filter(([key]) => !extra.includes(key)))) === sorted(a.result);
+  },
 });
 
 /** The kinds of artifact each side has, the original's to ours. */

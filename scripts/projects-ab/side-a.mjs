@@ -568,6 +568,8 @@ export async function open(run) {
     /** A thread's own conversation, in its view, everything a person sees there; then back to the list. */
     async threadChat(name) {
       await openThread(name);
+      // The view as a person sees it first, top of the conversation: the evidence for what is read there.
+      await page.screenshot({ path: join(run.out, `thread-${name}.png`) });
       const items = await page.evaluate(readChat, name);
       await toThreads();
       return items;
@@ -575,6 +577,8 @@ export async function open(run) {
     async screenshot(path) {
       await page.screenshot({ path });
     },
+    /** Runs `fn` in the page as it is now, for diagnosis (a probe), never for a case's reading. */
+    debugEvaluate: (fn, arg) => page.evaluate(fn, arg),
     /** Stops the server (`kill`: outright, SIGKILL) and starts it again on the same data. */
     async restart({ kill = false } = {}) {
       await server.stop(kill ? "SIGKILL" : "SIGTERM");

@@ -64,6 +64,9 @@ export async function runCase(spec, side, where) {
   const base = { dir, home: env.HOME, env, repo, gh, worktrees: side.worktreeRoot(env.HOME), port: where.port, side: side.adapter.side };
   const model = await startModelServer({ adapter: side.adapter, log: join(out, "requests.jsonl") });
   const trace = newTrace(spec.id, sideName);
+  // Side A's page is read by what is drawn only (lib/page-read.mjs); traces saved before that lack this fact, and the
+  // rescore leaves out what the older reader took from text the page didn't show.
+  if (sideName === "a") trace.add({ type: "fact", name: "page-reader", value: "visible-only" });
   let driver;
   /** What the person wrote, as sent; the person's copy before the run and after. */
   const said = [];

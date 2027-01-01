@@ -3,7 +3,34 @@
 
 /** The Threads tab as the person sees it: groups in order, each thread's row. */
 export function readPanel() {
-  const text = (element) => (element?.textContent ?? "").replace(/\s+/g, " ").trim();
+  // What a person sees of `element`, as words: only what is drawn. Left out: what isn't rendered or can't be seen
+  // (display: none, hidden, no opacity), and what is clipped to nothing (a box of at most one pixel that hides its
+  // overflow, `clip: rect(0 0 0 0)`, `clip-path: inset(50%)`: the screen-reader-only pattern). `skip` names parts to
+  // leave out too. Blocks stand apart by a space, as innerText puts them on lines of their own. (innerText alone
+  // won't do: of an element that isn't rendered it answers all its text, as textContent does.)
+  const drawn = (element, skip) => {
+    if (!element) return "";
+    const out = [];
+    const walk = (node) => {
+      if (node.nodeType === Node.TEXT_NODE) return void out.push(node.data);
+      if (node.nodeType !== Node.ELEMENT_NODE || (skip && node.matches(skip))) return;
+      const style = getComputedStyle(node);
+      // A box-less wrapper shows its children, each judged on its own.
+      if (style.display === "contents") return void [...node.childNodes].forEach(walk);
+      if (!node.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true, opacityProperty: true, visibilityProperty: true })) return;
+      if (/^rect\(0px,? 0px,? 0px,? 0px\)$/.test(style.clip) || /^inset\((50|100)%\)$/.test(style.clipPath)) return;
+      const box = node.getBoundingClientRect();
+      if ((box.width <= 1 && style.overflowX !== "visible") || (box.height <= 1 && style.overflowY !== "visible")) return;
+      if (node.tagName === "BR") return void out.push(" ");
+      const block = !/^inline/.test(style.display);
+      if (block) out.push(" ");
+      [...node.childNodes].forEach(walk);
+      if (block) out.push(" ");
+    };
+    walk(element);
+    return out.join("").replace(/\s+/g, " ").trim();
+  };
+  const text = (element) => drawn(element);
   const panel = document.querySelector("[data-projects-panel]");
   if (panel === null) return null;
   const groups = [...panel.querySelectorAll("[data-projects-group]")].map((section) => ({
@@ -55,7 +82,34 @@ export function readPanel() {
  * its key.
  */
 export async function readChat(thread) {
-  const text = (element) => (element?.innerText ?? element?.textContent ?? "").replace(/\s+/g, " ").trim();
+  // What a person sees of `element`, as words: only what is drawn. Left out: what isn't rendered or can't be seen
+  // (display: none, hidden, no opacity), and what is clipped to nothing (a box of at most one pixel that hides its
+  // overflow, `clip: rect(0 0 0 0)`, `clip-path: inset(50%)`: the screen-reader-only pattern). `skip` names parts to
+  // leave out too. Blocks stand apart by a space, as innerText puts them on lines of their own. (innerText alone
+  // won't do: of an element that isn't rendered it answers all its text, as textContent does.)
+  const drawn = (element, skip) => {
+    if (!element) return "";
+    const out = [];
+    const walk = (node) => {
+      if (node.nodeType === Node.TEXT_NODE) return void out.push(node.data);
+      if (node.nodeType !== Node.ELEMENT_NODE || (skip && node.matches(skip))) return;
+      const style = getComputedStyle(node);
+      // A box-less wrapper shows its children, each judged on its own.
+      if (style.display === "contents") return void [...node.childNodes].forEach(walk);
+      if (!node.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true, opacityProperty: true, visibilityProperty: true })) return;
+      if (/^rect\(0px,? 0px,? 0px,? 0px\)$/.test(style.clip) || /^inset\((50|100)%\)$/.test(style.clipPath)) return;
+      const box = node.getBoundingClientRect();
+      if ((box.width <= 1 && style.overflowX !== "visible") || (box.height <= 1 && style.overflowY !== "visible")) return;
+      if (node.tagName === "BR") return void out.push(" ");
+      const block = !/^inline/.test(style.display);
+      if (block) out.push(" ");
+      [...node.childNodes].forEach(walk);
+      if (block) out.push(" ");
+    };
+    walk(element);
+    return out.join("").replace(/\s+/g, " ").trim();
+  };
+  const text = (element) => drawn(element);
   const view = thread === undefined ? null : document.querySelector("[data-projects-thread-view]");
   const main =
     thread === undefined
@@ -80,11 +134,7 @@ export async function readChat(thread) {
       return [{ kind: "report", names: [name], outcome: report.getAttribute("data-projects-report"), text: text(row.querySelector("[data-transcript-agent-output]")) }];
     }
     const own = row.querySelector("article[data-transcript-user]");
-    if (own !== null) {
-      const clone = own.cloneNode(true);
-      for (const time of clone.querySelectorAll("time")) time.remove();
-      return [{ kind: "person", text: text(clone) }];
-    }
+    if (own !== null) return [{ kind: "person", text: drawn(own, "time") }];
     const answer = row.querySelector("article[data-transcript-answer]");
     if (answer !== null) {
       // An answer that is only calls draws no words: nothing to see.
@@ -135,7 +185,34 @@ export async function readChat(thread) {
 
 /** The Context tab: instructions, memory, pinned and listed files. */
 export function readContext() {
-  const text = (element) => (element?.textContent ?? "").replace(/\s+/g, " ").trim();
+  // What a person sees of `element`, as words: only what is drawn. Left out: what isn't rendered or can't be seen
+  // (display: none, hidden, no opacity), and what is clipped to nothing (a box of at most one pixel that hides its
+  // overflow, `clip: rect(0 0 0 0)`, `clip-path: inset(50%)`: the screen-reader-only pattern). `skip` names parts to
+  // leave out too. Blocks stand apart by a space, as innerText puts them on lines of their own. (innerText alone
+  // won't do: of an element that isn't rendered it answers all its text, as textContent does.)
+  const drawn = (element, skip) => {
+    if (!element) return "";
+    const out = [];
+    const walk = (node) => {
+      if (node.nodeType === Node.TEXT_NODE) return void out.push(node.data);
+      if (node.nodeType !== Node.ELEMENT_NODE || (skip && node.matches(skip))) return;
+      const style = getComputedStyle(node);
+      // A box-less wrapper shows its children, each judged on its own.
+      if (style.display === "contents") return void [...node.childNodes].forEach(walk);
+      if (!node.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true, opacityProperty: true, visibilityProperty: true })) return;
+      if (/^rect\(0px,? 0px,? 0px,? 0px\)$/.test(style.clip) || /^inset\((50|100)%\)$/.test(style.clipPath)) return;
+      const box = node.getBoundingClientRect();
+      if ((box.width <= 1 && style.overflowX !== "visible") || (box.height <= 1 && style.overflowY !== "visible")) return;
+      if (node.tagName === "BR") return void out.push(" ");
+      const block = !/^inline/.test(style.display);
+      if (block) out.push(" ");
+      [...node.childNodes].forEach(walk);
+      if (block) out.push(" ");
+    };
+    walk(element);
+    return out.join("").replace(/\s+/g, " ").trim();
+  };
+  const text = (element) => drawn(element);
   const field = (name) => document.querySelector(`[data-projects-text="${name}"]`)?.value ?? null;
   const items = (list) =>
     [...document.querySelectorAll(`[data-projects-${list}] [data-projects-item]`)].map((element) => ({

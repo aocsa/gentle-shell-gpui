@@ -34,10 +34,12 @@ export function compareTraces(a, b, rules = DIFFERENCES, notes = {}) {
   const diffs = [];
   // What a row explains that one side has alone is left out first, and shown as accepted.
   const allFacts = [...(Array.isArray(a) ? a : a.entries), ...(Array.isArray(b) ? b : b.entries)].filter((e) => e.type === "fact").map((e) => e.name);
+  // The artifacts side B's panel lists (by name), for the row of documents that are files.
+  const artifactsB = (Array.isArray(b) ? b : b.entries).filter((e) => e.type === "panel").flatMap((e) => e.artifacts ?? []).map((one) => one.name);
   const leftOut = [];
   const keep = (entries, side) =>
     entries.filter((entry) => {
-      const rule = rules.find((one) => one.extra?.(entry, { side, facts: allFacts }));
+      const rule = rules.find((one) => one.extra?.(entry, { side, facts: allFacts, artifacts: artifactsB }));
       if (rule === undefined) return true;
       leftOut.push({ section: entry.type, where: `${entry.type}[${entry.to ?? entry.by ?? ""}] (${side} only)`, a: side === "a" ? entry : null, b: side === "b" ? entry : null, accepted: rule.id });
       return false;

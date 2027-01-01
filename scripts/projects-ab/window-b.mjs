@@ -342,6 +342,8 @@ export async function throughWindow(protocol, { run, env, projects, threadOf, se
   const machinesKnown = [];
   const addedByHost = new Set();
   let currentName;
+  /** A thread's view was opened and nothing has shown the orchestrator since (see `awayFromOrchestrator`). */
+  let threadShown = false;
   /** The tab of the chat made a project in F4, by its name then. */
   let adopted = null;
   /** When the server was last started again, by the host. */
@@ -356,14 +358,25 @@ export async function throughWindow(protocol, { run, env, projects, threadOf, se
     }
     await press(row.node);
     await settle();
+    threadShown = false;
+  };
+  /**
+   * Whether something other than the current project's orchestrator is shown. Builds that list a project's sessions
+   * as tabs in the sidebar say so by the selected tab's name; later builds list none (the project's row in PROJECTS
+   * shows as chosen for its orchestrator and its threads alike), so there the driver goes by what it opened itself: a
+   * thread's view, opened from its row.
+   */
+  const awayFromOrchestrator = async () => {
+    if (currentName === undefined) return false;
+    const selected = (await tree()).find((n) => n.role === "page tab" && n.states?.selected && n.box[0] < 300);
+    return selected ? selected.name !== currentName : threadShown;
   };
   /**
    * Out of a thread's view, as side A is whenever it goes back to its list (`toThreads`): the orchestrator's tab shown,
    * so nothing a thread does next counts as seen.
    */
   const leave = async () => {
-    const selected = (await tree()).find((n) => n.role === "page tab" && n.states?.selected && n.box[0] < 300);
-    if (selected && currentName !== undefined && selected.name !== currentName) await toOrchestrator();
+    if (await awayFromOrchestrator()) await toOrchestrator();
   };
   const readConversation = async () => {
       // The thread lines are the orchestrator's conversation's, which draws only the part in sight: it is scrolled
@@ -463,12 +476,12 @@ export async function throughWindow(protocol, { run, env, projects, threadOf, se
     const open = await inRow(name, named("push button", `Open thread ${name}`), "the open button");
     await press(open);
     await settle();
+    threadShown = true;
   };
   const panel = async () => {
     // Side A reads its panel from the list, which closes a thread's view there; here a thread's view is its tab, so
     // the orchestrator's tab is shown instead (no thread is open while the panel is read, on either side).
-    const selected = (await tree()).find((n) => n.role === "page tab" && n.states?.selected && n.box[0] < 300);
-    if (selected && currentName !== undefined && selected.name !== currentName) await toOrchestrator();
+    if (await awayFromOrchestrator()) await toOrchestrator();
     await toThreads();
     await settle();
     return readPanelB(await tree(), { machines: machinesKnown });
@@ -785,13 +798,26 @@ export async function throughWindow(protocol, { run, env, projects, threadOf, se
       // A project's own tab offers no "Make it a project": the refusal is that it isn't there.
       const nodes = await tree();
       const here = nodes.find((n) => n.role === "page tab" && shown(n) && n.box[0] < 300);
-      if (!here) throw notBuilt("the session's tab in the sidebar");
-      await app.send(`click ${center(here)} right`);
-      await settle();
-      const offered = (await tree()).some((n) => n.name === "Make it a project");
+      if (here) {
+        await app.send(`click ${center(here)} right`);
+        await settle();
+      } else {
+        // Later builds list no tab of a project's sessions: the project's own menu is its row's in PROJECTS.
+        const row = readSidebar(nodes).find((one) => one.project === currentName);
+        if (!row) throw notBuilt("the session's tab or the project's row in the sidebar");
+        const options = nodes.find((n) => n.role === "push button" && n.name === "Project options" && shown(n) && Math.abs(n.box[1] + n.box[3] / 2 - (row.node.box[1] + row.node.box[3] / 2)) < 12);
+        if (options) await press(options);
+        else await app.send(`click ${center(row.node)} right`);
+        await settle();
+      }
+      const after = await tree();
+      const offered = after.some((n) => n.name === "Make it a project");
+      // What the menu offered, as evidence that it opened at all.
+      const items = after.filter((n) => n.role === "menu item" && shown(n)).map((n) => n.name);
       await app.send("key escape");
+      if (items.length === 0) throw new Error("side B window: the session's menu never opened");
       // Not offered counts as refused (the original offers it and says why not).
-      return { refused: !offered, offered, reason: offered ? null : "the session's menu offers no Make it a project" };
+      return { refused: !offered, offered, reason: offered ? null : `the session's menu (${items.join(", ")}) offers no Make it a project` };
     },
     /** A plain chat: the sidebar's Agent button of the workspace, then the person's words. */
     async newChat(text) {
@@ -909,6 +935,11 @@ export async function throughWindow(protocol, { run, env, projects, threadOf, se
     /** A thread's own conversation, in its tab, everything a person sees there; then back, as side A's view closes. */
     threadChat: cost("scrolling", async (name) => {
       await openTab(name);
+      // The tab as a person sees it first: the evidence for what is read there.
+      screenshotDisplay(screen.display, join(run.out, `thread-${name}.png`));
+      // And as a screen reader hears it then: what the reading below can see there.
+      const heard = await tree();
+      writeFileSync(join(run.out, `thread-${name}-tree.txt`), heard.filter((n) => n.name || n.value).map((n) => `${"  ".repeat(Math.min(n.depth ?? 0, 20))}${n.role} ${JSON.stringify(n.name)} ${JSON.stringify(n.box)}${n.value ? ` =${JSON.stringify(n.value)}` : ""}`).join("\n"));
       const items = await readConversation();
       await leave();
       return items;
@@ -935,6 +966,7 @@ export async function throughWindow(protocol, { run, env, projects, threadOf, se
       await until(app, "id:command-center-entry", "the workspace", 60_000);
       const row = readSidebar(await tree())[0];
       if (row) await press(row.node);
+      threadShown = false;
     },
     async close() {
       await app.stop();

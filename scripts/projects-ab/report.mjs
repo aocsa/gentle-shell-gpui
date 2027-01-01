@@ -93,7 +93,7 @@ ${["typing", "scrolling", "reading", "waiting"].map(harnessRow).join("\n")}
       diffs.length === 0
         ? ""
         : `<details${title === "left" ? " open" : ""}><summary>${title === "left" ? `${diffs.length} difference${diffs.length === 1 ? "" : "s"} left` : `${diffs.length} accepted by rule`}</summary><div class="scroll"><table><tr><th>Where</th><th>Side A</th><th>Side B</th>${title === "left" ? "" : "<th>Rule</th>"}</tr>${diffs
-            .map((d) => `<tr><td>${html(d.where)}</td><td><code>${html(show(d.a))}</code></td><td><code>${html(show(d.b))}</code></td>${title === "left" ? "" : `<td>${html(d.accepted)}</td>`}</tr>`)
+            .map((d) => `<tr><td>${html(d.where)}${d.unsteadyIn === undefined ? "" : `<br><small>The original differs from itself here: ${typeof d.unsteadyIn === "number" ? `its run ${d.unsteadyIn} shows what side B shows` : html(d.unsteadyIn)}.</small>`}</td><td><code>${html(show(d.a))}</code></td><td><code>${html(show(d.b))}</code></td>${title === "left" ? "" : `<td>${html(d.accepted)}</td>`}</tr>`)
             .join("")}</table></div></details>`;
     return `<h3 id="${html(row.case)}">${html(row.case)} <span class="tag ${cls}">${html(word)}</span></h3>
 <p>${html(row.title)}</p>
@@ -157,7 +157,7 @@ ${Object.entries(counts)
   .join("\n")}
 <tr><td>Compared through the window</td><td>${compared} of ${results.length}</td></tr>
 </table></div>
-<div class="note"><p><strong>Same</strong>: no difference. <strong>On purpose</strong>: only differences a row of "Differences on purpose" accepts, by its rule. <strong>Differs (n)</strong>: n differences left. <strong>Unsteady (k of 3 match)</strong>: the original gave another result from run to run, and side B matched it that often; never counted as same. <strong>Failed</strong> or <strong>blocked</strong>: a side didn't get through the case. A verdict with "protocol only" behind it means side B used the protocol for more than the server's part: it is never counted as compared.</p></div>
+<div class="note"><p><strong>Same</strong>: no difference. <strong>On purpose</strong>: only differences a row of "Differences on purpose" accepts, by its rule. <strong>Differs (n)</strong>: n differences left. <strong>Unsteady in the original (n)</strong>: a run whose n differences left are all places where the original differs from itself: side A shows, in another of its runs, just what side B shows (or, for news, its runs tell that agent different news while all else it was told is the same); never counted as same. <strong>Unsteady (k of 3 match)</strong>: an entry whose runs got different verdicts, k of them same or on purpose. <strong>Failed</strong> or <strong>blocked</strong>: a side didn't get through the case. A verdict with "protocol only" behind it means side B used the protocol for more than the server's part: it is never counted as compared.</p></div>
 <h2 id="cases">All cases</h2>
 <div class="scroll"><table class="cases"><tr><th>Case</th><th>What we do</th><th>Verdict</th></tr>
 ${summaryRows}
