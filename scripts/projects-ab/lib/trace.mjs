@@ -14,12 +14,23 @@
  * Every request of a run as entries, through the side's `entriesOfMessage`:
  * for each conversation only the messages that are new since its last request.
  */
-export function entriesFromRequests(records, entriesOfMessage) {
+export function entriesFromRequests(records, entriesOfMessage, extra) {
   const seen = new Map();
   const entries = [];
-  for (const record of records) {
+  // The news marks each conversation was given so far.
+  const marks = new Map();
+  const markIn = (record) =>
+    (record.body.messages ?? [])
+      .filter((m) => m.role === "system")
+      .map((m) => (typeof m.content === "string" ? m.content : JSON.stringify(m.content)))
+      .join("\n")
+      .match(/News always begins with (\[Projects [^\]\s]+\])/)?.[1];
+  for (let record of records) {
     const to = record.conv;
     if (to === "aux") continue;
+    const mark = markIn(record);
+    if (mark) marks.set(to, [...new Set([...(marks.get(to) ?? []), mark])]);
+    record = { ...record, marks: marks.get(to) ?? [] };
     const messages = (record.body.messages ?? []).filter((message) => message.role !== "system");
     const flat = messages.map((message) => JSON.stringify([message.role, message.content]));
     const before = seen.get(to) ?? [];
@@ -35,7 +46,7 @@ export function entriesFromRequests(records, entriesOfMessage) {
     seen.set(to, flat);
     for (const message of messages.slice(from)) {
       if (message.role === "assistant") continue;
-      for (const entry of entriesOfMessage(to, message, record)) entries.push({ ...entry, n: record.n });
+      for (const entry of entriesOfMessage(to, message, record, extra)) entries.push({ ...entry, n: record.n });
     }
   }
   return entries;
@@ -79,6 +90,7 @@ export function shapePanel(panel) {
       })),
     amber: panel.amber ?? [],
     badge: panel.badge ?? null,
+    artifacts: panel.artifacts ?? [],
   };
 }
 

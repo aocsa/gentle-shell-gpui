@@ -1,5 +1,9 @@
 // F. Machines, views and the sidebar.
-import { act, project, replies, reports, start } from "./util.mjs";
+import { appendFileSync, existsSync, symlinkSync } from "node:fs";
+import { userInfo } from "node:os";
+import { join } from "node:path";
+import { secondMachine } from "../lib/sshd.mjs";
+import { act, project, replies, reports, rowOf, start } from "./util.mjs";
 
 export default [
   {
@@ -27,7 +31,7 @@ export default [
       t.equal(refused.map((r) => r.action), ["start_thread"], "refused");
       t.match(refused[0]?.text, /chose where|tick|machine/i, "with the reason");
       const after = v.entries.find((e) => e.name === "machines-after")?.value ?? [];
-      t.equal(after.map((m) => [m.name, m.ticked]), [["This device", true]], "the last tick stays");
+      t.equal(after.map((m) => [m.name, m.ticked]), [["<this machine>", true]], "the last tick stays");
       t.ok(after[0]?.locked, "it can't be unticked");
       t.match(after[0]?.note ?? "", /at least one machine/, "and says why");
     },
@@ -35,11 +39,59 @@ export default [
   {
     id: "F2",
     title: "Run a thread on a second machine",
-    blocked:
-      "needs a second machine: Pi Roam reaches one only over SSH, and this machine has no passwordless `ssh 127.0.0.1` for this user. Setting one up would mean writing the person's ~/.ssh, which the harness never touches.",
-    model: () => ({ main: [] }),
-    async run() {},
-    check() {},
+    // The second machine is this one over an sshd of the harness's own (lib/sshd.mjs): its own port, keys and HOME.
+    setup: async (base) => {
+      // On side B the other machine runs a gentle-shell-server of its own, in a folder and HOME of its own,
+      // with the same scripted model; the home reaches it as the app does: `ssh … gentle-shell-server stdio`.
+      let exports = {};
+      if (base.side === "b") {
+        const { prepareB, B_PATHS } = await import("../lib/gss.mjs");
+        const twin = join(base.dir, "twin");
+        const bin = join(twin, "bin");
+        const { env } = prepareB(twin, { modelUrl: base.modelUrl, bin });
+        symlinkSync(B_PATHS.server, join(bin, "gentle-shell-server"));
+        exports = Object.fromEntries(Object.entries(env).filter(([name]) => name !== "HOME" && name !== "USER" && name !== "LOGNAME"));
+        base.twinState = env.GENTLE_SHELL_SERVER_DIR;
+      }
+      base.twin = await secondMachine(base.dir, join(base.dir, "bin"), base.port + 500, { exports });
+    },
+    teardown: async (base) => {
+      base.twin?.stop();
+      if (base.twinState) (await import("../lib/gss.mjs")).reap(base.twinState);
+    },
+    model: ({ dir }) => ({
+      main: [
+        { call: start("Far", "far", "say where you are.", { machine: "twin", folder: join(dir, "twin-home") }) },
+        { say: "Far is on it." },
+        ...replies(3),
+      ],
+      far: [{ call: act("bash", { command: "echo \"$HOME\" > \"$HOME/where.txt\"" }) }, { say: "Far done, on the other machine." }],
+    }),
+    async run(ctx) {
+      const { d } = ctx;
+      ctx.note({ type: "fact", name: "remote-threads", value: ["far"] });
+      await project(ctx);
+      await d.addMachine({
+        name: "twin",
+        port: ctx.twin.port,
+        id: ctx.twin.id,
+        folder: join(ctx.dir, "twin-home"),
+        user: userInfo().username,
+        trust: (key) => appendFileSync(join(ctx.dir, "twin-ssh", "authorized_keys"), `${key}\n`),
+      });
+      await d.tick("twin", true);
+      ctx.note({ type: "fact", name: "machines", value: await d.machines() });
+      await d.tell("Run it on the other machine.");
+      await reports(ctx, 1);
+      await d.until((p) => rowOf(p, "Far")?.machine, "Far's machine on its row");
+      await ctx.cp("far");
+      ctx.note({ type: "fact", name: "ran-there", value: existsSync(join(ctx.dir, "twin-home", "where.txt")) });
+    },
+    check(v, t) {
+      t.equal(rowOf(v.panel("far"), "Far")?.machine, "twin", "its machine's name is on the row");
+      t.equal(v.reports().map((r) => [r.from, r.text]), [["Far", "Far done, on the other machine."]], "its report comes home");
+      t.equal(v.entries.find((e) => e.name === "ran-there")?.value, true, "its commands ran on the other machine");
+    },
   },
   {
     id: "F3",
@@ -74,7 +126,7 @@ export default [
       t.equal(fact("picked"), ["Launch plan"], "the view shows the artifact, under its name");
       t.equal(fact("renamed"), ["Cutting room"], "renamed");
       t.equal(fact("removed"), [], "the view went");
-      t.ok((fact("artifacts") ?? []).some((a) => /Launch plan/.test(a)), "the artifact stays");
+      t.ok((fact("artifacts") ?? []).some((a) => /Launch plan/.test(a.name ?? a)), "the artifact stays");
       t.equal(fact("thirteen")?.views, 12, "twelve views at most");
       t.equal(fact("thirteen")?.added.at(-1), false, "the 13th is refused");
     },

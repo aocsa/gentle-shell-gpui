@@ -32,6 +32,8 @@ function diffLists(section, where, a, b, out) {
 /** Every difference between `a` and `b`, each with the rule that accepts it, if any. */
 export function compareTraces(a, b, rules = DIFFERENCES) {
   const diffs = [];
+  // Threads the case ran on another machine, for the rule of that row.
+  const facts = (entries) => entries.filter((e) => e.type === "fact" && e.name === "remote-threads").flatMap((e) => e.value);
   const ea = Array.isArray(a) ? a : a.entries;
   const eb = Array.isArray(b) ? b : b.entries;
   for (const [type, key] of [
@@ -55,7 +57,7 @@ export function compareTraces(a, b, rules = DIFFERENCES) {
       diffs.push({ section: "panel", where: `panel[${at}]`, a: one ?? null, b: two ?? null });
       continue;
     }
-    for (const field of ["groups", "amber", "badge"]) {
+    for (const field of ["groups", "amber", "badge", "artifacts"]) {
       if (!same(one[field], two[field])) diffs.push({ section: "panel", where: `panel[${at}].${field}`, a: one[field], b: two[field] });
     }
   }
@@ -73,8 +75,9 @@ export function compareTraces(a, b, rules = DIFFERENCES) {
       else if (!same(x, y)) diffs.push({ section: "disk", where: `disk.${field}`, a: x, b: y });
     }
   }
+  const remote = [...new Set([...facts(ea), ...facts(eb)])];
   return diffs.map((diff) => {
-    const rule = acceptedBy(diff, rules);
+    const rule = acceptedBy({ ...diff, remote }, rules);
     return rule === undefined ? diff : { ...diff, accepted: rule.id };
   });
 }

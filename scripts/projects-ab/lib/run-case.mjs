@@ -2,6 +2,7 @@
 // the sample repository, the side's driver; then the trace, normalised, and the
 // case's own assertions on it. Retries nothing.
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { hostname } from "node:os";
 import { join } from "node:path";
 import { checker } from "./check.mjs";
 import { cleanEnv } from "./env.mjs";
@@ -12,13 +13,13 @@ import { entriesFromRequests, newTrace, view } from "./trace.mjs";
 
 const CASE_MS = Number(process.env.AB_CASE_MS ?? 15 * 60_000);
 
-/** The person's name as the host put it in the first message of a person. */
+/** The person's name as side A's host put it: the sender tag that opens a message of a person (never text inside one). */
 const personOf = (records) => {
   for (const record of records) {
     for (const message of record.body.messages ?? []) {
-      const text = JSON.stringify(message.content ?? "");
-      const name = text.match(/kind=\\"person\\"[^>]*name=\\"([^"\\]+)\\"/)?.[1];
-      if (name) return name;
+      const first = Array.isArray(message.content) ? message.content[0]?.text : undefined;
+      const name = first?.match(/^<sender kind="person"[^>]*name="([^"]+)"\/>$/)?.[1];
+      if (message.role === "user" && name) return name;
     }
   }
   return undefined;
@@ -54,12 +55,14 @@ export async function runCase(spec, side, where) {
   const bin = join(dir, "bin");
   const gh = fakeGh(dir, bin, spec.gh ?? {});
   const repo = sampleRepository(dir, env);
-  const base = { dir, home: env.HOME, env, repo, gh };
-  if (spec.setup) await spec.setup(base);
+  // Where this side puts worktrees: a case's scripts name folders there.
+  const base = { dir, home: env.HOME, env, repo, gh, worktrees: side.worktreeRoot(env.HOME), port: where.port, side: side.adapter.side };
   const model = await startModelServer({ adapter: side.adapter, log: join(out, "requests.jsonl") });
   const trace = newTrace(spec.id, sideName);
   let driver;
   try {
+    base.modelUrl = model.url;
+    if (spec.setup) await spec.setup(base);
     model.load(spec.model(base));
     driver = await side.open({
       dir,
@@ -70,7 +73,8 @@ export async function runCase(spec, side, where) {
       clock: spec.clock === true,
       extraEnv: { BENV_PROJECTS_WATCH_MS: String(spec.watchMs ?? 1000), GENTLE_PROJECTS_WATCH_MS: String(spec.watchMs ?? 1000), ...(spec.env ?? {}) },
     });
-    const received = () => entriesFromRequests(model.requests(), side.entriesOfMessage);
+    if (driver.through) result.through = driver.through;
+    const received = () => entriesFromRequests(model.requests(), side.entriesOfMessage, side.traceContext?.(base));
     const ctx = {
       ...base,
       d: driver,
@@ -103,7 +107,9 @@ export async function runCase(spec, side, where) {
     for (const entry of received()) trace.add(entry);
     result.status = "ran";
   } catch (error) {
-    result.failures.push(`error: ${error.stack ?? error}`);
+    // What this machine can't do is blocked, with its reason; never passed.
+    if (String(error.message).startsWith("blocked:")) result.status = "blocked";
+    result.failures.push(`${result.status === "blocked" ? "" : "error: "}${error.stack ?? error}`);
     try {
       const path = join(out, "failed.png");
       await driver?.screenshot(path);
@@ -111,10 +117,11 @@ export async function runCase(spec, side, where) {
     } catch {
       // no window
     }
-    for (const entry of entriesFromRequests(model.requests(), side.entriesOfMessage)) trace.add(entry);
+    for (const entry of entriesFromRequests(model.requests(), side.entriesOfMessage, side.traceContext?.(base))) trace.add(entry);
   } finally {
     await driver?.close().catch(() => {});
     await model.close();
+    await spec.teardown?.(base);
     if (driver?.log) writeFileSync(join(out, "host.log"), driver.log());
   }
   // No real model may ever be called: every request came here, for the scripted model.
@@ -125,12 +132,21 @@ export async function runCase(spec, side, where) {
   const context = {
     run: dir,
     home: env.HOME,
-    person: personOf(records),
+    // The person as each host names them: Pi Roam from the account, ours by the run's USER.
+    person: [personOf(records), env.USER].filter(Boolean),
     worktrees: [side.worktreeRoot(env.HOME), side.worktreeRoot("~")],
     tools: side.TOOL_NAMES,
     marks: side.marksOf(records),
+    machines: ["This device", hostname()],
   };
   const normal = normalise(trace.toJSON(), context);
+  // Cases whose threads finish at one moment on purpose: the order of what reached these conversations is a race
+  // on both sides, so it is compared sorted (`unordered`).
+  for (const to of spec.unordered ?? []) {
+    const at = normal.entries.map((e, n) => (e.type === "received" && e.to === to ? n : -1)).filter((n) => n >= 0);
+    const sorted = at.map((n) => normal.entries[n]).toSorted((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)));
+    at.forEach((n, k) => (normal.entries[n] = sorted[k]));
+  }
   writeFileSync(join(out, "trace.raw.json"), `${JSON.stringify(trace.toJSON(), null, 1)}\n`);
   writeFileSync(join(out, "trace.json"), `${JSON.stringify(normal, null, 1)}\n`);
   if (result.status === "ran") {

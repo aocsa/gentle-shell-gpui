@@ -115,6 +115,7 @@ export default [
   },
   {
     id: "B5",
+    unordered: ["main"],
     title: "Put threads in every group, and in two at once",
     model: () => ({
       main: [
@@ -192,6 +193,7 @@ export default [
   },
   {
     id: "B7",
+    unordered: ["main"],
     title: "Give steps, tick them off, tick too many, tick without steps",
     model: () => ({
       // Started one by one, so each has a line of its own in the conversation.
@@ -242,7 +244,9 @@ export default [
       await m.held("a1");
       await m.held("b1");
       await ctx.cp("working");
+      // One after the other: opened together, the order of the two reports would be a race on both sides.
       m.open("a1");
+      await reports(ctx, 1);
       m.open("b1");
       await reports(ctx, 2);
       await d.until((p) => rowOf(p, "Alpha")?.unread && rowOf(p, "Beta")?.unread, "both have news");

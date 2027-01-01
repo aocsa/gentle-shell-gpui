@@ -30,23 +30,26 @@ export default [
     title: "Ask for three unrelated things at once",
     model: () => ({
       main: [{ calls: [start("Alpha"), start("Beta"), start("Gamma")] }, { say: "Three threads started." }, ...replies(4)],
-      alpha: [{ gate: "finish", say: "Alpha done." }],
-      beta: [{ gate: "finish", say: "Beta done." }],
-      gamma: [{ gate: "finish", say: "Gamma done." }],
+      alpha: [{ gate: "a", say: "Alpha done." }],
+      beta: [{ gate: "b", say: "Beta done." }],
+      gamma: [{ gate: "c", say: "Gamma done." }],
     }),
     async run(ctx) {
       const { d, m } = ctx;
       await project(ctx);
       await d.tell("Three things: alpha, beta and gamma.");
-      await m.held("finish", 3);
+      for (const gate of ["a", "b", "c"]) await m.held(gate);
       // The turn ends while all three are held at work.
       await m.asked("main", 2);
-      ctx.note({ type: "fact", name: "turn-ended-while-working", value: m.holding("finish") === 3 });
+      ctx.note({ type: "fact", name: "turn-ended-while-working", value: ["a", "b", "c"].every((gate) => m.holding(gate) === 1) });
       await d.until((p) => allIn(p, "working", THREE), "three working");
       await ctx.cp("working");
       await ctx.shot("working");
-      m.open("finish");
-      await reports(ctx, 3);
+      // One after the other, so the order of the reports is the case's on both sides.
+      for (const [at, gate] of ["a", "b", "c"].entries()) {
+        m.open(gate);
+        await reports(ctx, at + 1);
+      }
       await d.until((p) => inGroup(p, "working").length === 0, "none working");
       await m.quiet();
     },
@@ -63,19 +66,22 @@ export default [
     title: "Write to the orchestrator while threads run",
     model: () => ({
       main: [{ calls: [start("Alpha"), start("Beta")] }, { say: "Started two." }, { say: "They are still at it." }, ...replies(4)],
-      alpha: [{ gate: "finish", say: "Alpha done." }],
-      beta: [{ gate: "finish", say: "Beta done." }],
+      alpha: [{ gate: "a", say: "Alpha done." }],
+      beta: [{ gate: "b", say: "Beta done." }],
     }),
     async run(ctx) {
       const { d, m } = ctx;
       await project(ctx);
       await d.tell("Two things: alpha and beta.");
-      await m.held("finish", 2);
+      await m.held("a");
+      await m.held("b");
       await m.asked("main", 2);
       await d.tell("How is it going?");
       await m.asked("main", 3);
-      ctx.note({ type: "fact", name: "answered-while-held", value: m.holding("finish") === 2 });
-      m.open("finish");
+      ctx.note({ type: "fact", name: "answered-while-held", value: m.holding("a") + m.holding("b") === 2 });
+      m.open("a");
+      await reports(ctx, 1);
+      m.open("b");
       await reports(ctx, 2);
       await m.quiet();
     },

@@ -23,6 +23,7 @@ const TAGS = {
   failed: ["new", "Failed"],
   error: ["new", "Error"],
   blocked: ["new", "Blocked"],
+  "first look": ["part", "First look (protocol)"],
 };
 
 /** The plan's style sheet, so the report reads like it. */
@@ -54,7 +55,7 @@ export function writeReport(out) {
       (d) => `<tr><td>${html(d.where)}</td><td><code>${html(JSON.stringify(d.a)).slice(0, 600)}</code></td><td><code>${html(JSON.stringify(d.b)).slice(0, 600)}</code></td><td>${d.accepted ? `<span class="tag part">${html(d.accepted)}</span>` : '<span class="tag new">Gap</span>'}</td></tr>`,
     );
     return `<h3 id="${html(row.case)}">${html(row.case)} <span class="tag ${tag}">${html(word)}</span></h3>
-<p>${html(row.title)}</p>
+<p>${html(row.title)}${row.sides.b?.through ? ` <span class="tag">side B through the ${html(row.sides.b.through)}</span>` : ""}</p>
 ${failures.length ? `<div class="note warn"><p>${failures.map(html).join("<br>")}</p></div>` : ""}
 ${gaps.length ? `<div class="scroll"><table><tr><th>Where</th><th>Side A</th><th>Side B</th><th>Verdict</th></tr>${gaps.join("")}</table></div>` : ""}
 ${sides.map((side) => picture(row, side)).join("\n")}`;

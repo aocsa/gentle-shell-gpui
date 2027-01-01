@@ -39,6 +39,7 @@ export const DRIVER = {
   moreQuestions: "(thread) — shows the rest of a thread's questions",
   makeProjectAgain: "() → { refused, reason } — tries to make the current project's session a project again",
   addMemoryLine: "(line) — adds a line at the end of the shared memory, as typed",
+  addMachine: "({ name, port, user, trust(publicKey) }) — adds this machine again, over the harness's sshd, as a person adds an SSH host",
   setFollow: "(on) — turns 'Follow up on pull requests' on or off",
   pickArtifact: "(name) — shows an artifact in the open custom view",
   renameView: "(name, to)",

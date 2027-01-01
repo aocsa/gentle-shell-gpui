@@ -38,7 +38,11 @@ export function readPanel() {
     project: text(row.querySelector("[data-coding-row-name]")) || text(row),
     needs: row.querySelector('[class*="_needsDot"]') !== null,
   }));
-  const artifacts = [...panel.querySelectorAll("[data-projects-artifact]")].map((element) => text(element));
+  const artifacts = [...panel.querySelectorAll("[data-projects-artifact]")].map((element) => ({
+    name: text(element.querySelector('[class*="_artifactName"]')) || element.getAttribute("title"),
+    kind: text(element.querySelector('[class*="_artifactKind"]')) || null,
+    new: element.querySelector('[class*="_artifactNew"]') !== null,
+  }));
   const empty = panel.querySelector("[data-projects-no-threads]") !== null;
   return { groups, badge: badge ?? null, amber, artifacts, empty };
 }
@@ -56,7 +60,11 @@ export function readChat() {
     .map((element) => {
       const report = element.closest("[data-projects-report]");
       if (report !== null) return { kind: "report", names: [element.getAttribute("data-projects-line")], outcome: report.getAttribute("data-projects-report") };
-      if (element.hasAttribute("data-projects-lines")) return { kind: "handed", count: Number(element.getAttribute("data-projects-lines")), text: text(element) };
+      if (element.hasAttribute("data-projects-lines")) {
+        // "3 threads · Alpha, …": the count and the first name it shows.
+        const first = text(element).split("·")[1]?.split(",")[0]?.trim() ?? null;
+        return { kind: "handed", count: Number(element.getAttribute("data-projects-lines")), first };
+      }
       return { kind: "handed", names: [element.getAttribute("data-projects-line")] };
     });
 }

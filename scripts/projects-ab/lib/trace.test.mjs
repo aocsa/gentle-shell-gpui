@@ -127,7 +127,7 @@ test("a deliberately wrong trace is reported as a gap, at the place it differs",
 
 test("a difference is accepted only by a rule that names a row of Differences on purpose", () => {
   const other = structuredClone(GOOD);
-  other[5].worktrees = [{ path: "~/.gentle-projects/sample/x", branch: "x" }];
+  other[5].worktrees = [{ path: "~/.gentle-shell-projects/sample/x", branch: "x" }];
   const diffs = compareTraces(trace(GOOD), trace(other));
   assert.equal(diffs.length, 1);
   assert.equal(diffs[0].accepted, "worktree-folder");
@@ -137,4 +137,65 @@ test("a difference is accepted only by a rule that names a row of Differences on
   const text = section.replace(/<[^>]+>/g, "");
   for (const row of ROWS) assert.ok(text.includes(row), `"${row}" is a row of the plan`);
   for (const rule of DIFFERENCES) assert.ok(ROWS.includes(rule.row), `${rule.id} points at a row`);
+});
+
+test("worktree-folder accepts only the other root, never another layout beside it", () => {
+  const other = structuredClone(GOOD);
+  other[5].worktrees = [{ path: "~/.gentle-shell-projects/sample/x", branch: "x" }, { path: "~/.gentle-shell-projects/sample/y", branch: "y" }];
+  const diffs = compareTraces(trace(GOOD), trace(other));
+  assert.deepEqual(diffs.map((d) => d.accepted ?? "gap"), ["worktree-folder", "gap"]);
+  assert.equal(verdictOf(diffs), "gap");
+  const elsewhere = structuredClone(GOOD);
+  elsewhere[5].worktrees = [{ path: "~/.gentle-shell-projects/other/x", branch: "x" }];
+  assert.equal(verdictOf(compareTraces(trace(GOOD), trace(elsewhere))), "gap", "another layout inside is a gap");
+});
+
+const withArtifacts = (artifacts) => {
+  const entries = structuredClone(GOOD);
+  entries[3].artifacts = artifacts;
+  return trace(entries);
+};
+
+test("artifact-kinds accepts the kind alone; another name, number or order is a gap", () => {
+  const a = withArtifacts([{ name: "Plan", kind: "Document", new: true }, { name: "Board", kind: "Board", new: false }]);
+  const same = withArtifacts([{ name: "Plan", kind: "Markdown file", new: true }, { name: "Board", kind: "Canvas", new: false }]);
+  assert.equal(verdictOf(compareTraces(a, same)), "on purpose");
+  const renamed = withArtifacts([{ name: "Plans", kind: "Markdown file", new: true }, { name: "Board", kind: "Canvas", new: false }]);
+  assert.equal(verdictOf(compareTraces(a, renamed)), "gap");
+  const swapped = withArtifacts([{ name: "Board", kind: "Canvas", new: false }, { name: "Plan", kind: "Markdown file", new: true }]);
+  assert.equal(verdictOf(compareTraces(a, swapped)), "gap");
+  const fewer = withArtifacts([{ name: "Plan", kind: "Markdown file", new: true }]);
+  assert.equal(verdictOf(compareTraces(a, fewer)), "gap");
+  // An accepted kind beside a real gap elsewhere: still a gap.
+  const both = structuredClone(same.entries);
+  both[1].text = "Alpha did something else.";
+  const diffs = compareTraces(a, trace(both));
+  assert.deepEqual(diffs.map((d) => d.accepted ?? "gap").sort(), ["artifact-kinds", "gap"]);
+  assert.equal(verdictOf(diffs), "gap");
+});
+
+test("remote-thread accepts folder and machine words of a remote thread only", () => {
+  const told = (text, extra = []) =>
+    trace([{ type: "fact", name: "remote-threads", value: ["far"] }, ...extra, { type: "received", to: "far", kind: "task", from: "main", text }]);
+  const a = told("far: work in ~/films on This device.");
+  assert.equal(verdictOf(compareTraces(a, told("far: work in /home/maya/films on twin."))), "on purpose");
+  assert.equal(verdictOf(compareTraces(a, told("far: work in /home/maya/films on twin, and delete it."))), "gap", "other words");
+  const near = (text) => trace([{ type: "received", to: "near", kind: "task", from: "main", text }]);
+  assert.equal(verdictOf(compareTraces(near("work in ~/films"), near("work in /home/maya/films"))), "gap", "not a remote thread");
+  const beside = told("far: work in /home/maya/films on twin.", [{ type: "refused", by: "main", action: "start_thread", text: "no" }]);
+  assert.equal(verdictOf(compareTraces(a, beside)), "gap", "a real gap beside the accepted one");
+});
+
+test("host notes are left out, and each host's own sentence for the same thing is evened out", () => {
+  const entries = [
+    { type: "received", to: "main", kind: "person", from: "person", text: "[Harness note, not written by the human] Reply language: English." },
+    { type: "received", to: "main", kind: "report", from: "Alpha", outcome: "stopped", text: "A person stopped this thread." },
+    { type: "refused", by: "main", action: "start_thread", text: "Tool call blocked: subagents: Same exists already: send to it" },
+  ];
+  const out = normalise(entries, {});
+  assert.equal(out.length, 2, "the note is gone");
+  assert.equal(out[0].text, "<stopped by the person>");
+  assert.equal(out[1].text, "<an open thread Same exists>");
+  assert.equal(normalise("The user stopped this subagent.", {}), "<stopped by the person>");
+  assert.equal(normalise('projects: there is an open thread called "Same" already: write to it with message_thread', {}), "<an open thread Same exists>");
 });

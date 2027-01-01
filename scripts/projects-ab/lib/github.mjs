@@ -9,6 +9,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "n
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { PATHS } from "./env.mjs";
+import { readState, withState } from "./gh-state.mjs";
 
 const FAKE = fileURLToPath(new URL("./gh-fake.mjs", import.meta.url));
 
@@ -93,22 +94,21 @@ export function fakeGh(dir, bin, { user = "maya", repo = REPO } = {}) {
   const state = join(dir, "gh", "state.json");
   const calls = join(dir, "gh", "calls.jsonl");
   mkdirSync(join(dir, "gh"), { recursive: true });
-  const script = `#!/bin/sh\nAB_GH_STATE=${JSON.stringify(state)} AB_GH_CALLS=${JSON.stringify(calls)} exec ${JSON.stringify(PATHS.node)} ${JSON.stringify(FAKE)} "$@"\n`;
+  const script = `#!/bin/sh\nAB_GH_STATE=${JSON.stringify(state)} AB_GH_CALLS=${JSON.stringify(calls)} exec ${JSON.stringify(existsSync(PATHS.node) ? PATHS.node : process.execPath)} ${JSON.stringify(FAKE)} "$@"\n`;
   writeFileSync(join(bin, "gh"), script);
   chmodSync(join(bin, "gh"), 0o755);
-  const read = () => JSON.parse(readFileSync(state, "utf8"));
-  const write = (value) => writeFileSync(`${state}`, `${JSON.stringify(value, null, 2)}\n`);
-  write({ user, signedIn: true, repo, next: 7, pulls: {}, permissions: {}, failing: false });
+  writeFileSync(state, `${JSON.stringify({ user, signedIn: true, repo, next: 7, pulls: {}, permissions: {}, failing: false }, null, 2)}\n`);
+  const read = () => readState(state);
   return {
     state,
     read,
-    set: (patch) => write({ ...read(), ...patch }),
+    set: (patch) => withState(state, (now) => ({ ...now, ...patch })),
     /** Changes what GitHub says of the pull request at `url`. */
-    pull: (url, patch) => {
-      const now = read();
-      now.pulls[url] = { ...(now.pulls[url] ?? {}), ...patch };
-      write(now);
-    },
+    pull: (url, patch) =>
+      withState(state, (now) => {
+        now.pulls[url] = { ...(now.pulls[url] ?? {}), ...patch };
+        return now;
+      }),
     urls: () => Object.keys(read().pulls),
     calls: () =>
       existsSync(calls)

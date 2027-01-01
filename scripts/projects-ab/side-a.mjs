@@ -317,8 +317,50 @@ export async function open(run) {
       const place = page.locator(`[data-projects-place="${machine}"]`);
       const box = place.locator('[role="checkbox"]').first();
       if ((await box.getAttribute("aria-disabled")) === "true") return false;
-      if (((await box.getAttribute("aria-checked")) === "true") !== on) await place.locator("label").first().click();
+      // Pressed until it shows the tick: a press while the tab still loads is lost.
+      for (let n = 0; n < 20 && ((await box.getAttribute("aria-checked")) === "true") !== on; n++) {
+        await place.locator("label").first().click();
+        await page.waitForTimeout(500);
+      }
+      if (((await box.getAttribute("aria-checked")) === "true") !== on) throw new Error(`side A: ${machine} never ${on ? "ticked" : "unticked"}`);
       return true;
+    },
+    /**
+     * Adds an SSH host to Pi as a person does, in Pi's settings: its address, Pi's own key (which `trust`
+     * adds to the machine's authorized keys), a test, and Make. `machine` = { name, port, user, trust(publicKey) }.
+     */
+    async addMachine(machine) {
+      await toProject();
+      const pi = current.split("/")[2];
+      await page.goto(`${base}/w/${pi}/-/~settings?app=pi.coding.app`);
+      await press("New here");
+      await press("SSH host");
+      const sheet = page.locator("[data-sheet-frame]");
+      await sheet.locator("[data-ssh-host]").fill("127.0.0.1");
+      await sheet.locator("[data-ssh-port]").fill(String(machine.port));
+      await sheet.locator("[data-ssh-user]").fill(machine.user);
+      await sheet.locator('[data-ssh-method="managed"]').click();
+      const key = (await sheet.locator("[data-ssh-install-command]").textContent()).match(/ssh-ed25519 \S+/)?.[0];
+      if (!key) throw new Error("side A: Pi showed no key of its own");
+      machine.trust(key);
+      await sheet.locator("[data-things-make-name-open]").click();
+      await page.keyboard.press("ControlOrMeta+a");
+      await page.keyboard.type(machine.name);
+      await page.keyboard.press("Enter");
+      await sheet.locator("[data-ssh-test-run]").click();
+      // The host's key is shown to be trusted, then the test passes and Make is free.
+      const start = Date.now();
+      for (;;) {
+        const trust = sheet.getByRole("button", { name: /^Trust/ });
+        if (await trust.count()) await trust.first().click();
+        if (await sheet.locator("[data-things-make-go]:not([disabled])").count()) break;
+        if (Date.now() - start > 60_000) throw new Error(`side A: the SSH test never passed: ${(await sheet.innerText()).slice(0, 800)}`);
+        await page.waitForTimeout(300);
+      }
+      await sheet.locator("[data-things-make-go]").click();
+      await wait(() => document.querySelector("[data-sheet-frame]") === null, undefined, "the SSH host to be made");
+      await page.goto(`${base}${current}?app=pi.coding.app`);
+      await toProject();
     },
     /** Turns "Follow up on pull requests" on or off, behind the gear. */
     async setFollow(on) {

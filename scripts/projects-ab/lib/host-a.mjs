@@ -85,6 +85,9 @@ export function resultsOf(text) {
   }
 }
 
+/** How a compaction's summary begins in the conversation (both hosts use Pi's words). */
+export const SUMMARY = "The conversation history before this point was compacted";
+
 /** Actions whose answers the trace keeps: what they made is compared. */
 export const KEPT = new Set(["make_worktree", "remove_worktree", "threads"]);
 
@@ -109,7 +112,9 @@ export function markOf(body) {
 }
 
 /** Splits `text` at each real news mark: what is its own, and each piece of news. Text with another mark is no news. */
-export function splitNews(text, mark) {
+export function splitNews(text, marks) {
+  // Any mark this conversation was really given: news from before a compaction carries the old one.
+  const mark = [marks].flat().filter(Boolean).find((one) => text.includes(one));
   if (mark === undefined) return { own: text, news: [] };
   const at = text.indexOf(mark);
   if (at === -1) return { own: text, news: [] };
@@ -139,12 +144,14 @@ const SENDERS = {
  * what it received (of which kind, from whom) and what was refused to it.
  */
 export function entriesOfMessageA(to, message, record) {
-  const mark = markOf(record?.body);
+  const mark = record?.marks ?? markOf(record?.body);
   const entries = [];
   const parts = partsOf(message.content);
   if (message.role === "user") {
     const tag = parts[0]?.match(SENDER);
     const { own, news } = splitNews((tag ? parts.slice(1) : parts).join(""), mark);
+    // News goes ahead of the message it came with, as the agent reads it.
+    for (const one of news) entries.push({ type: "received", to, kind: "news", from: "projects", text: one });
     if (tag && own.trim() === "" && news.length > 0) {
       // A message of the plugin's that only carries news.
     } else if (tag) {
@@ -153,7 +160,10 @@ export function entriesOfMessageA(to, message, record) {
       const outcome = attr(attrs, "outcome");
       // The plugin speaks for itself twice: what came into a thread unasked (heard), and pull request news.
       const as = kind === "plugin" && /ran without you asking|while it worked on what you gave it/.test(own) ? "heard" : (SENDERS[kind]?.(name) ?? kind);
-      entries.push({ type: "received", to, kind: as, from: as === "person" ? "person" : name, ...(outcome ? { outcome } : {}), text: own });
+      const from = as === "person" ? "person" : name;
+      entries.push({ type: "received", to, kind: as, from, ...(outcome ? { outcome } : {}), text: own });
+    } else if (own.startsWith(SUMMARY)) {
+      entries.push({ type: "received", to, kind: "summary", from: "host", text: own });
     } else if (own.startsWith("Question status update (JSON): ")) {
       // A question's answer reaches the thread later, as a message of its own: ask doesn't wait.
       entries.push({ type: "received", to, kind: "answer", from: "person", text: own.slice("Question status update (JSON): ".length) });
@@ -161,7 +171,6 @@ export function entriesOfMessageA(to, message, record) {
       const heard = /ran without you asking/.test(own);
       entries.push({ type: "received", to, kind: heard ? "heard" : "other", from: heard ? "projects" : "", text: own });
     }
-    for (const one of news) entries.push({ type: "received", to, kind: "news", from: "projects", text: one });
   } else if (message.role === "tool") {
     const text = parts.join("");
     for (const one of splitNews(text, mark).news) entries.push({ type: "received", to, kind: "news", from: "projects", text: one });

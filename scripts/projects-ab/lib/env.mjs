@@ -51,8 +51,8 @@ export function cleanEnv(dir, { bin, extra = {} } = {}) {
   const home = join(dir, "home");
   const out = {
     HOME: home,
-    USER: "ab",
-    LOGNAME: "ab",
+    USER: "abperson",
+    LOGNAME: "abperson",
     SHELL: "/bin/sh",
     LANG: "C.UTF-8",
     TZ: "UTC",

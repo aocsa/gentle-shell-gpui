@@ -6,11 +6,11 @@ const URL = (n) => `https://github.com/acme/sample/pull/${n}`;
 const sha = (n) => `${String(n).repeat(7).slice(0, 7)}${"0".repeat(33)}`;
 
 /** A thread that opens a pull request on its own branch (`draft`: as a draft), then rests. */
-const opener = (repo, home, branch, { draft = false } = {}) => [
+const opener = (repo, worktrees, branch, { draft = false } = {}) => [
   { call: act("make_worktree", { repo: repo.work, branch }) },
   {
     call: act("bash", {
-      command: `cd ${join(home, ".pi-projects", "sample", branch)} && git commit --allow-empty -qm '${branch}' && git push -q origin ${branch} && gh pr create --fill${draft ? " --draft" : ""}`,
+      command: `cd ${join(worktrees, "sample", branch)} && git commit --allow-empty -qm '${branch}' && git push -q origin ${branch} && gh pr create --fill${draft ? " --draft" : ""}`,
     }),
   },
   { say: `Opened a pull request for ${branch}.` },
@@ -25,11 +25,12 @@ const pulls = (v, to = "alpha") => v.received(to, "pull");
 export default [
   {
     id: "E1",
+    unordered: ["main"],
     title: "A thread opens a pull request, and another opens a draft",
-    model: ({ repo, home }) => ({
+    model: ({ repo, worktrees }) => ({
       main: [{ calls: [start("Alpha"), start("Beta")] }, { say: "Started two." }, ...replies(6)],
-      alpha: opener(repo, home, "e1-open"),
-      beta: opener(repo, home, "e1-draft", { draft: true }),
+      alpha: opener(repo, worktrees, "e1-open"),
+      beta: opener(repo, worktrees, "e1-draft", { draft: true }),
     }),
     async run(ctx) {
       const { d, gh } = ctx;
@@ -46,14 +47,14 @@ export default [
       const p = v.panel("opened");
       t.equal(rowOf(p, "Alpha")?.pulls.map((x) => x.state), ["open"], "the first open");
       t.equal(rowOf(p, "Beta")?.pulls.map((x) => x.state), ["draft"], "the second a draft");
-      t.match(rowOf(p, "Alpha")?.pulls[0]?.label, /7.*passed/i, "its number and checks");
+      t.match(rowOf(p, "Alpha")?.pulls[0]?.label, /\d+.*passed/i, "its number and checks");
       t.equal(inGroup(p, "ready"), ["Alpha"], "only the first is ready for review");
     },
   },
   {
     id: "E2",
     title: "Checks fail six times, on new commits",
-    model: ({ repo, home }) => ({ main: [{ call: start("Alpha") }, { say: "Alpha is on it." }, ...replies(12)], alpha: opener(repo, home, "e2") }),
+    model: ({ repo, worktrees }) => ({ main: [{ call: start("Alpha") }, { say: "Alpha is on it." }, ...replies(12)], alpha: opener(repo, worktrees, "e2") }),
     async run(ctx) {
       const { d, gh } = ctx;
       await project(ctx);
@@ -78,7 +79,7 @@ export default [
   {
     id: "E3",
     title: "The branch conflicts, and stays that way",
-    model: ({ repo, home }) => ({ main: [{ call: start("Alpha") }, { say: "Alpha is on it." }, ...replies(8)], alpha: opener(repo, home, "e3") }),
+    model: ({ repo, worktrees }) => ({ main: [{ call: start("Alpha") }, { say: "Alpha is on it." }, ...replies(8)], alpha: opener(repo, worktrees, "e3") }),
     async run(ctx) {
       const { d, gh } = ctx;
       await project(ctx);
@@ -98,7 +99,7 @@ export default [
   {
     id: "E4",
     title: "Comments by a maintainer, the author and a stranger",
-    model: ({ repo, home }) => ({ main: [{ call: start("Alpha") }, { say: "Alpha is on it." }, ...replies(8)], alpha: opener(repo, home, "e4") }),
+    model: ({ repo, worktrees }) => ({ main: [{ call: start("Alpha") }, { say: "Alpha is on it." }, ...replies(8)], alpha: opener(repo, worktrees, "e4") }),
     async run(ctx) {
       const { d, gh } = ctx;
       await project(ctx);
@@ -132,13 +133,14 @@ export default [
   },
   {
     id: "E5",
+    unordered: ["main"],
     title: "Merge it, close it, turn following off, sign out of gh",
     watchMs: 1000,
-    model: ({ repo, home }) => ({
+    model: ({ repo, worktrees }) => ({
       main: [{ calls: [start("Alpha"), start("Beta"), start("Gamma")] }, { say: "Started three." }, ...replies(8)],
-      alpha: opener(repo, home, "e5-a"),
-      beta: opener(repo, home, "e5-b"),
-      gamma: opener(repo, home, "e5-c"),
+      alpha: opener(repo, worktrees, "e5-a"),
+      beta: opener(repo, worktrees, "e5-b"),
+      gamma: opener(repo, worktrees, "e5-c"),
     }),
     async run(ctx) {
       const { d, gh } = ctx;

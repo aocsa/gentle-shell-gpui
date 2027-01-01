@@ -28,13 +28,34 @@ export const RULES = [
     apply: (text, { marks = [] }) => marks.reduce((out, mark) => out.split(mark).join("[news]"), text),
   },
   {
+    name: "block-prefix",
+    reason: "Pi Roam puts \"Tool call blocked: \" before the reason a plugin refused a call with; ours gives the reason alone. The reason is what counts.",
+    apply: (text) => text.replace(/^Tool call blocked: /, ""),
+  },
+  {
+    name: "host-sentences",
+    reason: "Each host says in its own sentence that a person stopped a thread, or that a thread of that name is open already; we don't copy Pi Roam's own sentences. That it was said is what counts.",
+    apply: (text) =>
+      text
+        .replace(/^(The user stopped this subagent\.|A person stopped this thread\.)$/, "<stopped by the person>")
+        .replace(/^subagents: (.+?) exists already: send to it\.?\s*$/, "<an open thread $1 exists>")
+        .replace(/^projects: there is an open thread called "(.+?)" already: write to it with (?:project_)?message_thread\.?\s*$/, "<an open thread $1 exists>"),
+  },
+  {
+    name: "news-tool-result",
+    reason: "News that comes with a tool's result is followed by that result, which is the host's own tool's output (Pi Roam's code-mode script, our plain bash): only the news is compared.",
+    apply: (text) => text.replace(/(That was from Projects\. The tool's own result:)[\s\S]*$/, "$1 <result>"),
+  },
+  {
     name: "ids",
     reason: "Conversation, person, request and session ids are made by each host as it likes.",
     apply: (text) =>
       text
         .replace(/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi, "<id>")
         .replace(/conversation="\d+"/g, 'conversation="<id>"')
-        .replace(/"conversation":"[^"]*"/g, '"conversation":"<id>"'),
+        .replace(/"conversation":"[^"]*"/g, '"conversation":"<id>"')
+        .replace(/"request":"[^"<]+"/g, '"request":"<id>"')
+        .replace(/\\"request\\":\\"[^"\\<]+\\"/g, '\\"request\\":\\"<id>\\"'),
   },
   {
     name: "commits",
@@ -53,7 +74,17 @@ export const RULES = [
   {
     name: "host-names",
     reason: "The person's name and the machine's come from the OS account each host runs as.",
-    apply: (text, { person }) => (person ? text.replace(new RegExp(`\\b${escape(person)}\\b`, "g"), "<person>") : text),
+    apply: (text, { person }) =>
+      [person]
+        .flat()
+        .filter(Boolean)
+        .reduce((out, one) => out.replace(new RegExp(`(?<=")${escape(one)}(?=")|\\b${escape(one)}\\b`, "g"), "<person>"), text),
+  },
+  {
+    name: "machine-names",
+    reason: "Each host names the machine it runs on its own way: Pi Roam says \"This device\", ours the computer's name.",
+    apply: (text, { machines = [] }) =>
+      machines.filter(Boolean).reduce((out, name) => out.replace(new RegExp(`(?<![\\w-])${escape(name)}(?![\\w-])`, "g"), "<this machine>"), text),
   },
   {
     name: "tool-names",
@@ -63,10 +94,19 @@ export const RULES = [
   },
 ];
 
-/** `value` with every string evened out by the rules. */
+/** Entries left out of a trace, each by a named rule. */
+export const DROPS = [
+  {
+    name: "host-notes",
+    reason: "Gentle Shell adds notes of its own to a conversation (\"[Harness note, not written by the human] …\", such as the reply language); they are no part of Projects, and Pi Roam has none.",
+    drops: (entry) => entry?.type === "received" && typeof entry.text === "string" && entry.text.startsWith("[Harness note, not written by the human]"),
+  },
+];
+
+/** `value` with every string evened out by the rules, and entries the drop rules name left out. */
 export function normalise(value, context, rules = RULES) {
+  if (Array.isArray(value)) return value.filter((one) => !DROPS.some((rule) => rule.drops(one))).map((one) => normalise(one, context, rules));
   if (typeof value === "string") return rules.reduce((text, rule) => rule.apply(text, context), value);
-  if (Array.isArray(value)) return value.map((one) => normalise(one, context, rules));
   if (value !== null && typeof value === "object") {
     const out = {};
     for (const [key, one] of Object.entries(value)) {

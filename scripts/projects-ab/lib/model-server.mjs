@@ -46,8 +46,13 @@ export function keyOf(body, keys) {
 }
 
 /** The newest message that isn't the agent's own: what a rule is matched against. */
+/** What a host adds of its own after a message, never the person's or an agent's words. */
+export const HOST_NOTE = "[Harness note, not written by the human]";
+
 const newest = (body) => {
-  const last = (body.messages ?? []).findLast((message) => message.role === "user" || message.role === "tool");
+  const last = (body.messages ?? []).findLast(
+    (message) => (message.role === "user" || message.role === "tool") && !textOf(message.content).startsWith(HOST_NOTE),
+  );
   return last === undefined ? "" : textOf(last.content);
 };
 

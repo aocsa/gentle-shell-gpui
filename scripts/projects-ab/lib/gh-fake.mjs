@@ -1,12 +1,13 @@
 // The fake `gh` itself: answers from the state file the case controls.
 // Not a module to import; `github.mjs` installs a shell stub that runs it.
 import { execFileSync } from "node:child_process";
-import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync } from "node:fs";
+import { readState, withState } from "./gh-state.mjs";
 
 const statePath = process.env.AB_GH_STATE;
 const args = process.argv.slice(2);
 appendFileSync(process.env.AB_GH_CALLS, `${JSON.stringify({ args, cwd: process.cwd() })}\n`);
-const state = JSON.parse(readFileSync(statePath, "utf8"));
+const state = readState(statePath);
 const out = (text) => process.stdout.write(`${text}\n`);
 const fail = (text, code = 1) => {
   process.stderr.write(`${text}\n`);
@@ -26,28 +27,31 @@ if (args[0] === "api") {
   }
 } else if (args[0] === "pr" && args[1] === "create") {
   if (!state.signedIn) fail("You are not logged into any GitHub hosts.", 4);
-  const number = state.next;
-  const url = `https://github.com/${state.repo}/pull/${number}`;
   let head = "";
   try {
     head = execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim();
   } catch {
     head = "0000000000000000000000000000000000000000";
   }
-  const title = args[args.indexOf("--title") + 1] ?? "A change";
-  state.next = number + 1;
-  state.pulls[url] = {
-    state: "OPEN",
-    isDraft: args.includes("--draft"),
-    title: args.includes("--title") ? title : "A change",
-    author: { login: state.user },
-    headRefOid: head,
-    statusCheckRollup: [],
-    mergeable: "MERGEABLE",
-    comments: [],
-    reviews: [],
-  };
-  writeFileSync(statePath, `${JSON.stringify(state, null, 2)}\n`);
+  const title = args.includes("--title") ? args[args.indexOf("--title") + 1] : "A change";
+  // Three threads may open pull requests at once: the number is taken under the lock.
+  let url;
+  withState(statePath, (now) => {
+    url = `https://github.com/${now.repo}/pull/${now.next}`;
+    now.next += 1;
+    now.pulls[url] = {
+      state: "OPEN",
+      isDraft: args.includes("--draft"),
+      title,
+      author: { login: now.user },
+      headRefOid: head,
+      statusCheckRollup: [],
+      mergeable: "MERGEABLE",
+      comments: [],
+      reviews: [],
+    };
+    return now;
+  });
   out(url);
 } else if (args[0] === "pr" && args[1] === "view") {
   if (!state.signedIn) fail("You are not logged into any GitHub hosts.", 4);

@@ -96,8 +96,10 @@ export async function startServer(pi, env, port, { log } = {}) {
     stop: async (signal = "SIGTERM") => {
       if (child.exitCode !== null || child.signalCode !== null) return;
       const gone = new Promise((done) => child.once("exit", done));
+      // A crash (SIGKILL) ends the server alone, as a real one would; what it started fares as it does then.
+      // A clean stop ends its whole process group.
       try {
-        process.kill(-child.pid, signal);
+        process.kill(signal === "SIGKILL" ? child.pid : -child.pid, signal);
       } catch {
         child.kill(signal);
       }

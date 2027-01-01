@@ -6,7 +6,7 @@ import { act, project, replies, reports, start } from "./util.mjs";
 
 const worktree = (repo, branch) => act("make_worktree", { repo, branch });
 /** Where the original puts a worktree: the case scripts name it, the trace evens it out. */
-const treeOf = (home, branch) => join(home, ".pi-projects", "sample", branch.replaceAll("/", "-"));
+const treeOf = (worktrees, branch) => join(worktrees, "sample", branch.replaceAll("/", "-"));
 
 export default [
   {
@@ -65,7 +65,7 @@ export default [
       await d.tell("Now Beta.");
       await reports(ctx, 2);
       await ctx.m.quiet();
-      const clones = execFileSync("sh", ["-c", `ls -1 "${ctx.home}/.pi-projects/.clones" 2>/dev/null || true`], { encoding: "utf8" }).trim().split("\n").filter(Boolean);
+      const clones = execFileSync("sh", ["-c", `ls -1 "${ctx.worktrees}/.clones" 2>/dev/null || true`], { encoding: "utf8" }).trim().split("\n").filter(Boolean);
       ctx.note({ type: "fact", name: "clones", value: clones });
     },
     check(v, t) {
@@ -76,19 +76,21 @@ export default [
   },
   {
     id: "D3",
+    unordered: ["main"],
     title: "Two threads edit the same file at once",
-    model: ({ repo, home }) => {
-      const edit = (branch, text) => ({
-        calls: [
-          worktree(repo.work, branch),
-          act("bash", { command: `cd ${treeOf(home, branch)} && echo '${text}' >> src/app.js && git commit -qam '${text}' && git log --oneline -1 >/dev/null` }),
-        ],
-        gate: "together",
-      });
+    model: ({ repo, home, worktrees }) => {
+      // Two steps: a host may run the calls of one turn at once (ours does), and the edit needs the worktree.
+      const edit = (branch, text) => [
+        { call: worktree(repo.work, branch) },
+        {
+          call: act("bash", { command: `cd ${treeOf(worktrees, branch)} && echo '${text}' >> src/app.js && git commit -qam '${text}' && git log --oneline -1 >/dev/null` }),
+          gate: "together",
+        },
+      ];
       return {
         main: [{ calls: [start("Alpha"), start("Beta")] }, { say: "Started two." }, ...replies(4)],
-        alpha: [edit("alpha-edit", "// alpha"), { say: "Alpha edited." }],
-        beta: [edit("beta-edit", "// beta"), { say: "Beta edited." }],
+        alpha: [...edit("alpha-edit", "// alpha"), { say: "Alpha edited." }],
+        beta: [...edit("beta-edit", "// beta"), { say: "Beta edited." }],
       };
     },
     async run(ctx) {
@@ -111,8 +113,8 @@ export default [
   {
     id: "D4",
     title: "Remove one with uncommitted work, with a .env, with only node_modules, and one made by hand",
-    model: ({ repo, home }) => {
-      const tree = (branch) => treeOf(home, branch);
+    model: ({ repo, home, worktrees }) => {
+      const tree = (branch) => treeOf(worktrees, branch);
       return {
         main: [{ call: start("Alpha") }, { say: "Alpha is on it." }, ...replies(4)],
         alpha: [
