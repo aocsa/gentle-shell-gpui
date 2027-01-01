@@ -11,7 +11,6 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use gentle_core::projects::steps::{file_name, same_file};
 use gentle_core::projects::threads::{GROUPS, Group, is_new};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{InputEvent, InputState};
@@ -21,7 +20,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use pi_rpc::remote::relay::projects::{ProjectView, ThreadAct};
 
-use super::asks::{self, AskState};
+use super::asks::{self, AskView, Place};
 use super::own::Tab;
 use super::row::{self, RowOf};
 use super::{Projects, Support, now_ms, threads};
@@ -32,6 +31,7 @@ use crate::shared::{button::ActionButton, language, ui};
 const TICK: Duration = Duration::from_secs(10);
 
 /// What the panel asks of the window.
+#[derive(Clone)]
 pub(crate) enum PanelEvent {
     Close,
     /// Open thread `session` as a tab, called `title`.
@@ -42,6 +42,22 @@ pub(crate) enum PanelEvent {
     OpenFile(PathBuf),
     /// Turn the ordinary session `session` into a project.
     MakeProject(String),
+    /// Pick a file of this computer for `project`, from `start`.
+    PickFiles {
+        project: String,
+        start: String,
+    },
+    /// Pick the folder threads of `project` start in where `place` is.
+    PickFolder {
+        project: String,
+        place: gentle_core::projects::model::Place,
+    },
+    /// Put `text` in the composer of session `session`'s chat, for the
+    /// person to finish and send.
+    Ask {
+        session: String,
+        text: String,
+    },
 }
 
 impl EventEmitter<PanelEvent> for ProjectPanel {}
@@ -52,9 +68,29 @@ pub(crate) struct ProjectPanel {
     /// The project shown: the shown tab's, else the last one.
     project: Option<String>,
     search: Entity<InputState>,
-    pub(super) asks: AskState,
+    /// Each thread's questions, by its session.
+    asks: HashMap<String, Entity<AskView>>,
+    /// Each project's Context tab.
+    context: HashMap<String, Entity<super::context::ContextTab>>,
+    /// What is kept of each custom view, by its id.
+    pub(super) views: HashMap<String, super::views::ViewState>,
+    /// The custom views a project had when + was pressed: the one that
+    /// comes next is shown.
+    pub(super) adding: Option<(String, Vec<String>)>,
+    /// The tabs' row, which scrolls to keep the chosen tab in sight.
+    tab_scroll: ScrollHandle,
+    /// The custom view whose page this frame draws: a page of any other
+    /// goes, since a native web view covers whatever is drawn under it.
+    pub(super) page_shown: Option<String>,
     /// The thread being renamed, with its new name.
     rename: Option<(String, String, Entity<InputState>)>,
+    /// Each thread row's keyboard handle, and the rows in the order drawn.
+    focus: std::cell::RefCell<HashMap<String, FocusHandle>>,
+    order: std::cell::RefCell<Vec<String>>,
+    /// The thread whose row menu is open, and what gives its first item the
+    /// keyboard.
+    menu: Option<String>,
+    menu_focus: FocusHandle,
     scroll: ScrollHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -87,8 +123,17 @@ impl ProjectPanel {
             session: None,
             project: None,
             search,
-            asks: AskState::default(),
+            asks: HashMap::new(),
+            context: HashMap::new(),
+            views: HashMap::new(),
+            adding: None,
+            tab_scroll: ScrollHandle::new(),
+            page_shown: None,
             rename: None,
+            focus: Default::default(),
+            order: Default::default(),
+            menu: None,
+            menu_focus: cx.focus_handle(),
             scroll: ScrollHandle::new(),
             _subscriptions: subscriptions,
         }
@@ -118,6 +163,94 @@ impl ProjectPanel {
             input.set_value(text.to_string(), window, cx)
         });
         cx.notify();
+    }
+
+    /// The thread whose row has the keyboard.
+    #[cfg(test)]
+    pub(crate) fn focused_thread(&self, window: &Window, cx: &App) -> Option<String> {
+        let _ = cx;
+        (self.focus.borrow().iter())
+            .find(|(_, focus)| focus.is_focused(window))
+            .map(|(session, _)| session.clone())
+    }
+
+    /// The keyboard handle of thread `session`'s row, made on first use.
+    fn focus_of(&self, session: &str, cx: &App) -> FocusHandle {
+        self.focus
+            .borrow_mut()
+            .entry(session.to_string())
+            .or_insert_with(|| cx.focus_handle())
+            .clone()
+    }
+
+    /// Gives the keyboard to thread `session`'s row.
+    pub(crate) fn focus_thread(
+        &mut self,
+        session: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.focus_of(session, cx).focus(window, cx);
+    }
+
+    /// The arrows: the row `step` rows from `session`'s, as drawn, stopping
+    /// at either end.
+    pub(super) fn step_thread(
+        &mut self,
+        session: &str,
+        step: isize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let next = {
+            let order = self.order.borrow();
+            let Some(at) = order.iter().position(|one| one == session) else {
+                return;
+            };
+            let to = (at as isize + step).clamp(0, order.len() as isize - 1) as usize;
+            order[to].clone()
+        };
+        self.focus_thread(&next, window, cx);
+    }
+
+    /// The thread whose menu is open.
+    pub(super) fn thread_menu(&self) -> Option<&str> {
+        self.menu.as_deref()
+    }
+
+    pub(super) fn open_thread_menu(
+        &mut self,
+        session: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.menu = Some(session.to_string());
+        // Once drawn, its first item takes the keyboard (a click gives it to
+        // what was pressed first).
+        let focus = self.menu_focus.clone();
+        focus.focus(window, cx);
+        window.defer(cx, move |window, cx| focus.focus(window, cx));
+        cx.notify();
+    }
+
+    pub(super) fn close_thread_menu(&mut self, cx: &mut Context<Self>) {
+        self.menu = None;
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn menu_has_keyboard(&self, window: &Window) -> bool {
+        self.menu_focus.is_focused(window)
+    }
+
+    /// Whether Submit of thread `session`'s first question can be pressed.
+    #[cfg(test)]
+    pub(crate) fn can_submit(&self, session: &str, cx: &App) -> bool {
+        let Some(view) = self.asks.get(session) else {
+            return false;
+        };
+        let view = view.read(cx);
+        view.asks(cx).first().is_some_and(|ask| view.ready(ask, cx))
     }
 
     /// Scrolls the threads to their end.
@@ -170,7 +303,8 @@ impl ProjectPanel {
         let subscription = cx.subscribe_in(
             &input,
             window,
-            move |this, input, event: &InputEvent, _, cx| match event {
+            move |this, input, event: &InputEvent, window, cx| match event {
+                InputEvent::Change => super::hold_to(input, super::NAME_LIMIT, window, cx),
                 InputEvent::PressEnter { .. } => {
                     let name = input.read(cx).value().trim().to_string();
                     if !name.is_empty() {
@@ -196,7 +330,7 @@ impl ProjectPanel {
         cx.notify();
     }
 
-    fn set_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
+    pub(super) fn set_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
         if let Some(project) = self.project.clone() {
             super::change_own(cx, |own| own.set_tab(&project, tab));
         }
@@ -244,6 +378,7 @@ impl ProjectPanel {
         // the gear stays.
         let mut row = h_flex()
             .id("project-tabs")
+            .track_scroll(&self.tab_scroll)
             .role(Role::TabList)
             .flex_1()
             .min_w_0()
@@ -289,7 +424,15 @@ impl ProjectPanel {
                         .id(SharedString::from(selector.clone()))
                         .debug_selector(move || selector)
                         .role(Role::Tab)
-                        .aria_label(label.clone())
+                        .aria_label(if tab == Tab::Threads && needs > 0 {
+                            format!(
+                                "{label}, {}",
+                                language::text(cx, "projects.needs_count")
+                                    .replace("{}", &needs.to_string())
+                            )
+                        } else {
+                            label.clone()
+                        })
                         .aria_selected(on)
                         .flex_none()
                         .gap_1()
@@ -311,7 +454,28 @@ impl ProjectPanel {
                 .children(badge),
             );
         }
-        // Custom views (`+`) come with the next slice, after the tabs.
+        // The custom views, then + for another, which stays in sight as the
+        // gear does while the tabs scroll.
+        let mut add = None;
+        if let Some(view) = self.view(cx).cloned() {
+            let custom = (shown == Tab::View)
+                .then(|| super::get(cx).and_then(|p| p.own().view(&view.id).map(str::to_string)))
+                .flatten();
+            // The chosen tab stays in sight.
+            let at = match shown {
+                Tab::Threads | Tab::Settings => 0,
+                Tab::Context => 1,
+                Tab::Machines => 2,
+                Tab::View => {
+                    3 + (view.views.iter())
+                        .position(|v| Some(v.id.as_str()) == custom.as_deref())
+                        .unwrap_or(0)
+                }
+            };
+            self.tab_scroll.scroll_to_item(at);
+            row = row.children(super::views::tabs(&view, custom.as_deref(), cx));
+            add = Some(super::views::add_button(&view, cx));
+        }
         let on = shown == Tab::Settings;
         h_flex()
             .w_full()
@@ -320,6 +484,7 @@ impl ProjectPanel {
             .pt_1p5()
             .gap_1()
             .child(row)
+            .children(add)
             .child(ui::tab_stop(
                 ActionButton::new("project-tab-settings")
                     .ghost()
@@ -449,123 +614,6 @@ impl ProjectPanel {
         )
     }
 
-    /// What the threads made, as small cards: its files, the newest first.
-    // The original shows the session's artifacts (documents, widgets,
-    // boards) shrunk to pictures, with "New" since last opened; the view
-    // names files only, without their times, so they show by name.
-    fn artifacts(&self, view: &ProjectView, folded: bool, cx: &mut Context<Self>) -> Option<Div> {
-        let mut made: Vec<&gentle_core::projects::model::ProjectFile> = Vec::new();
-        for output in view
-            .record
-            .outputs
-            .values()
-            .collect::<Vec<_>>()
-            .into_iter()
-            .rev()
-        {
-            for file in output.files.iter().rev() {
-                if !made.iter().any(|known| same_file(known, file)) {
-                    made.push(file);
-                }
-            }
-        }
-        if made.is_empty() {
-            return None;
-        }
-        let heading = ui::tab_stop(
-            h_flex()
-                .id("project-group-artifacts")
-                .debug_selector(|| "project-group-artifacts".into())
-                .role(Role::Button)
-                .aria_expanded(!folded)
-                .gap_1()
-                .px_1()
-                .pt_2()
-                .pb_1()
-                .rounded_md()
-                .border_1()
-                .border_color(transparent_black())
-                .cursor_pointer()
-                .text_xs()
-                .text_color(ui::muted())
-                .hover(|s| s.text_color(ui::fg()))
-                .on_click(cx.listener({
-                    let project = view.id.clone();
-                    move |_, _, _, cx| {
-                        super::change_own(cx, |own| {
-                            own.toggle_fold(&project, "artifacts");
-                            true
-                        })
-                    }
-                })),
-        )
-        .child(language::text(cx, "projects.artifacts"))
-        .child(
-            Icon::new(if folded {
-                IconName::ChevronRight
-            } else {
-                IconName::ChevronDown
-            })
-            .xsmall(),
-        );
-        let mut cards = h_flex().flex_wrap().gap_2().px_1();
-        if !folded {
-            for (at, file) in made.iter().take(12).enumerate() {
-                let name = file_name(&file.path);
-                let path = PathBuf::from(&file.path);
-                let tip: SharedString = file.path.clone().into();
-                let selector = format!("project-artifact-{at}");
-                cards = cards.child(ui::tab_stop(
-                    v_flex()
-                        .id(SharedString::from(selector.clone()))
-                        .debug_selector(move || selector)
-                        .role(Role::Button)
-                        .aria_label(language::text(cx, "projects.open_file").replace("{}", &name))
-                        .w(rems(112. / 16.))
-                        .rounded_lg()
-                        .border_1()
-                        .border_color(ui::border())
-                        .overflow_hidden()
-                        .cursor_pointer()
-                        .hover(|s| s.bg(ui::surface_hover()))
-                        .tooltip(move |window, cx| ui::tooltip(tip.clone()).build(window, cx))
-                        .on_click(cx.listener(move |_, _, _, cx| {
-                            cx.emit(PanelEvent::OpenFile(path.clone()))
-                        }))
-                        .child(
-                            div()
-                                .h(rems(44. / 16.))
-                                .bg(ui::well())
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .child(
-                                    Icon::new(IconName::FileText)
-                                        .small()
-                                        .text_color(ui::muted()),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .px_2()
-                                .py_1()
-                                .min_w_0()
-                                .truncate()
-                                .text_xs()
-                                .text_color(ui::fg())
-                                .child(name),
-                        ),
-                ));
-            }
-        }
-        Some(
-            v_flex()
-                .w_full()
-                .child(heading)
-                .when(!folded, |d| d.child(cards)),
-        )
-    }
-
     fn threads_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let Some(projects) = super::get(cx) else {
             return div();
@@ -595,6 +643,7 @@ impl ProjectPanel {
             .iter()
             .map(|place| (place.machine.clone(), place.name.clone()))
             .collect();
+        self.order.borrow_mut().clear();
         let mut list = v_flex()
             .id("project-threads")
             .debug_selector(|| "project-threads".into())
@@ -617,7 +666,7 @@ impl ProjectPanel {
             );
         }
         if !searching {
-            list = list.children(self.artifacts(&view, folded["artifacts"], cx));
+            list = list.children(super::views::strip(&view, folded["artifacts"], cx));
         }
         let mut any = false;
         for (group, members) in groups.iter() {
@@ -639,14 +688,20 @@ impl ProjectPanel {
                         .threads
                         .iter()
                         .find(|t| t.session == thread.conversation);
-                    let question = of
-                        .and_then(|t| t.question.as_ref())
-                        .filter(|_| *group == Group::Needs);
-                    let away = of.is_some_and(|t| t.machine != view.machine);
-                    let home = away.then_some(project.as_str());
-                    let ask_list = asks::asks_of(&thread.conversation, question, home, cx);
-                    let asking = !ask_list.is_empty();
-                    let drawn = asks::render(self, &thread.conversation, &ask_list, window, cx);
+                    let _ = of;
+                    let asking = *group == Group::Needs
+                        && !asks::questions_of(&view, &thread.conversation).is_empty();
+                    let drawn = asking.then(|| {
+                        let session = thread.conversation.clone();
+                        let asks = self
+                            .asks
+                            .entry(session.clone())
+                            .or_insert_with(|| {
+                                cx.new(|_| AskView::new(&project, &session, Place::Row))
+                            })
+                            .clone();
+                        asks.into_any_element()
+                    });
                     let machine = thread
                         .machine
                         .as_ref()
@@ -657,6 +712,10 @@ impl ProjectPanel {
                                 .cloned()
                                 .unwrap_or_else(|| machine.clone())
                         });
+                    self.order.borrow_mut().push(thread.conversation.clone());
+                    let focus = self.focus_of(&thread.conversation, cx);
+                    let menu = (self.menu.as_deref() == Some(thread.conversation.as_str()))
+                        .then(|| self.menu_focus.clone());
                     let renaming = self
                         .rename
                         .as_ref()
@@ -674,6 +733,8 @@ impl ProjectPanel {
                             asks: drawn,
                             asking,
                             renaming,
+                            focus,
+                            menu,
                         },
                         window,
                         cx,
@@ -705,71 +766,41 @@ impl ProjectPanel {
             )
     }
 
-    /// Context, Machines and the settings show what the view says; editing
-    /// them comes with the next slice.
-    fn later_tab(&self, tab: Tab, cx: &mut Context<Self>) -> Div {
+    /// Context, Machines, the settings or a custom view.
+    fn other_tab(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(view) = self.view(cx).cloned() else {
-            return Self::note(language::text(cx, "projects.loading"), "project-loading");
+            return Self::note(language::text(cx, "projects.loading"), "project-loading")
+                .into_any_element();
         };
-        let section = |title: String, body: String, empty: String| {
-            v_flex().gap_1().child(ui::section_label(title)).child(
-                div()
-                    .text_sm()
-                    .whitespace_normal()
-                    .text_color(if body.trim().is_empty() {
-                        ui::faint()
-                    } else {
-                        ui::fg()
-                    })
-                    .child(if body.trim().is_empty() { empty } else { body }),
-            )
-        };
-        let none = language::text(cx, "projects.none_yet");
-        let body = match tab {
-            Tab::Context => v_flex()
-                .gap_4()
-                .child(section(
-                    language::text(cx, "projects.instructions"),
-                    view.record.instructions.clone(),
-                    none.clone(),
-                ))
-                .child(section(
-                    language::text(cx, "projects.memory"),
-                    view.record.memory.clone(),
-                    none,
-                )),
-            Tab::Machines => {
-                let places = if view.places.is_empty() {
-                    crate::features::remote::machine_name(&view.machine, cx)
-                } else {
-                    (view.places.iter().map(|p| p.name.clone()))
-                        .collect::<Vec<_>>()
-                        .join("\n")
+        match tab {
+            Tab::Context => {
+                let project = view.id.clone();
+                let context = match self.context.get(&project) {
+                    Some(context) => context.clone(),
+                    None => {
+                        let context =
+                            cx.new(|cx| super::context::ContextTab::new(&project, window, cx));
+                        cx.subscribe(&context, |_, _, event: &PanelEvent, cx| {
+                            cx.emit(event.clone());
+                        })
+                        .detach();
+                        self.context.insert(project, context.clone());
+                        context
+                    }
                 };
-                v_flex().gap_4().child(section(
-                    language::text(cx, "projects.places"),
-                    places,
-                    String::new(),
-                ))
+                context.into_any_element()
             }
-            _ => v_flex().gap_4().child(section(
-                language::text(cx, "projects.reacts"),
-                language::text(
-                    cx,
-                    if view.settings.reacts {
-                        "settings.toggle.on"
-                    } else {
-                        "settings.toggle.off"
-                    },
-                ),
-                String::new(),
-            )),
-        };
-        v_flex()
-            .debug_selector(move || format!("project-{}", tab.name()))
-            .p_3()
-            .gap_3()
-            .child(body)
+            Tab::Machines => super::machines::render(&view, cx).into_any_element(),
+            Tab::View => {
+                let shown = super::get(cx).and_then(|p| p.own().view(&view.id).map(str::to_string));
+                match shown.filter(|id| view.views.iter().any(|v| v.id == *id)) {
+                    Some(id) => self.custom_view(&view, &id, window, cx).into_any_element(),
+                    // A view that was removed shows the threads.
+                    None => self.threads_tab(window, cx).into_any_element(),
+                }
+            }
+            _ => super::machines::settings(&view, cx).into_any_element(),
+        }
     }
 }
 
@@ -779,8 +810,18 @@ impl Render for ProjectPanel {
         let frame = v_flex()
             .id("project-panel")
             .debug_selector(|| "project-panel".into())
+            .role(Role::Region)
+            .aria_label(language::text(cx, "projects.panel"))
             .size_full()
-            .min_h_0();
+            .min_h_0()
+            // Before the window's bindings, which take Escape for themselves.
+            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                let pressed = &event.keystroke;
+                if pressed.key == "escape" && this.menu.is_some() {
+                    this.close_thread_menu(cx);
+                    cx.stop_propagation();
+                }
+            }));
         let support = super::get(cx).map_or(Support::Unknown, Projects::support);
         if support == Support::No {
             return frame.child(self.header(cx)).child(Self::note(
@@ -814,23 +855,40 @@ impl Render for ProjectPanel {
             ));
         }
         let project = self.project.clone().unwrap_or_default();
+        // A view + just added shows once the project has it.
+        let added = self.adding.as_ref().and_then(|(of, had)| {
+            let view = super::get(cx)?.view(of)?;
+            let new = view.views.iter().find(|v| !had.contains(&v.id))?;
+            Some((of.clone(), new.id.clone()))
+        });
+        if let Some((of, id)) = added {
+            self.adding = None;
+            super::change_own(cx, |own| own.show_view(&of, &id));
+        }
         let shown = super::get(cx).map_or(Tab::Threads, |p| p.own().tab(&project));
         let needs = super::get(cx)
             .and_then(|p| p.view(&project))
             .map_or(0, |view| {
                 view.threads
                     .iter()
-                    .filter(|t| !t.archived && t.question.is_some())
+                    .filter(|t| !t.archived && !asks::questions_of(view, &t.session).is_empty())
                     .count()
             });
         let has_words = super::get(cx).is_some_and(|p| !p.words.is_empty());
         if has_words {
             cx.defer(asks::pass_words);
         }
+        self.page_shown = None;
         let body = match shown {
-            Tab::Threads => self.threads_tab(window, cx),
-            tab => self.later_tab(tab, cx),
+            Tab::Threads => self.threads_tab(window, cx).into_any_element(),
+            tab => self.other_tab(tab, window, cx),
         };
+        let page_shown = self.page_shown.clone();
+        for (id, state) in &mut self.views {
+            if page_shown.as_deref() != Some(id.as_str()) {
+                state.drop_page();
+            }
+        }
         frame
             .child(self.header(cx))
             .child(self.tabs(shown, needs, cx))

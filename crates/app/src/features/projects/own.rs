@@ -26,6 +26,8 @@ pub(crate) enum Tab {
     Context,
     Machines,
     Settings,
+    /// A custom view: which one is [`Own::view`].
+    View,
 }
 
 impl Tab {
@@ -36,6 +38,7 @@ impl Tab {
             Tab::Context => "context",
             Tab::Machines => "machines",
             Tab::Settings => "settings",
+            Tab::View => "view",
         }
     }
 }
@@ -55,8 +58,15 @@ pub(crate) struct Own {
     /// By project, the groups folded or unfolded by hand; resolved threads
     /// and nothing else start folded.
     folds: BTreeMap<String, BTreeMap<String, bool>>,
-    /// By project, the tab its panel shows.
+    /// By project, the tab its panel shows, and the custom view shown.
     tabs: BTreeMap<String, Tab>,
+    views: BTreeMap<String, String>,
+    /// By project, each artifact as it was when the person last opened it
+    /// (its version, else when it was added): "New" goes until it changes.
+    artifacts: BTreeMap<String, BTreeMap<String, String>>,
+    /// By project, the version of each page the person last had open in a
+    /// view: a page changed since waits for a press.
+    pages: BTreeMap<String, BTreeMap<String, String>>,
 }
 
 impl Own {
@@ -162,6 +172,42 @@ impl Own {
         self.tabs.insert(project.to_string(), tab) != Some(tab)
     }
 
+    /// The custom view the panel of `project` shows while on [`Tab::View`].
+    pub(crate) fn view(&self, project: &str) -> Option<&str> {
+        self.views.get(project).map(String::as_str)
+    }
+
+    /// Shows custom view `view` of `project`.
+    pub(crate) fn show_view(&mut self, project: &str, view: &str) -> bool {
+        let tab = self.set_tab(project, Tab::View);
+        self.views
+            .insert(project.to_string(), view.to_string())
+            .as_deref()
+            != Some(view)
+            || tab
+    }
+
+    /// How artifact `id` of `project` was when last opened.
+    pub(crate) fn artifact_seen(&self, project: &str, id: &str) -> Option<&str> {
+        self.artifacts.get(project)?.get(id).map(String::as_str)
+    }
+
+    /// Notes artifact `id` of `project` opened as `mark`; whether that changed.
+    pub(crate) fn see_artifact(&mut self, project: &str, id: &str, mark: &str) -> bool {
+        let seen = self.artifacts.entry(project.to_string()).or_default();
+        seen.insert(id.to_string(), mark.to_string()).as_deref() != Some(mark)
+    }
+
+    /// The version of page `id` of `project` last had open in a view.
+    pub(crate) fn page_opened(&self, project: &str, id: &str) -> Option<&str> {
+        self.pages.get(project)?.get(id).map(String::as_str)
+    }
+
+    pub(crate) fn open_page(&mut self, project: &str, id: &str, version: &str) -> bool {
+        let pages = self.pages.entry(project.to_string()).or_default();
+        pages.insert(id.to_string(), version.to_string()).as_deref() != Some(version)
+    }
+
     /// Forgets what was kept of projects that are gone from the server.
     pub(crate) fn keep_only<'a>(&mut self, living: impl Iterator<Item = &'a str>) -> bool {
         let living: BTreeSet<&str> = living.collect();
@@ -171,6 +217,9 @@ impl Own {
         self.removed.retain(|id| living.contains(id.as_str()));
         self.folds.retain(|id, _| living.contains(id.as_str()));
         self.tabs.retain(|id, _| living.contains(id.as_str()));
+        self.views.retain(|id, _| living.contains(id.as_str()));
+        self.artifacts.retain(|id, _| living.contains(id.as_str()));
+        self.pages.retain(|id, _| living.contains(id.as_str()));
         *self != before
     }
 }

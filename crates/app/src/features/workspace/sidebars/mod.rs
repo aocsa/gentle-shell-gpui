@@ -18,6 +18,10 @@ mod machine_spaces;
 mod machines;
 pub(super) mod parts;
 mod projects;
+#[cfg(all(test, unix))]
+mod projects_tabs_tests;
+#[cfg(all(test, unix))]
+mod projects_tests;
 
 pub use keys::bind_keys;
 pub(super) use keys::{TabList, TabListKind};

@@ -44,6 +44,15 @@ impl Workspace {
                 }
                 PanelEvent::OpenFile(path) => this.open_file(path.clone(), window, cx),
                 PanelEvent::MakeProject(session) => this.make_project(session.clone(), window, cx),
+                PanelEvent::PickFiles { project, start } => {
+                    this.pick_project_files(project.clone(), start.clone(), window, cx)
+                }
+                PanelEvent::PickFolder { project, place } => {
+                    this.pick_place_folder(project.clone(), place.clone(), window, cx)
+                }
+                PanelEvent::Ask { session, text } => {
+                    this.ask_in_chat(session.clone(), text.clone(), window, cx)
+                }
             },
         );
         self.projects_dock.panel = Some((panel, subscription));
@@ -84,6 +93,23 @@ impl Workspace {
         if let Some((panel, _)) = &self.projects_dock.panel {
             panel.update(cx, |panel, cx| panel.follow(session, cx));
         }
+        // A project's tabs are called after it and its threads, whose names
+        // change with no event of their own sessions.
+        let mut renamed = false;
+        for pane in self.panes.values_mut() {
+            let project = pane.session.as_ref().is_some_and(|agent| {
+                agent
+                    .read(cx)
+                    .on_server(cx)
+                    .is_some_and(|(_, id)| projects::of_session(&id, cx).is_some())
+            });
+            if project {
+                renamed |= pane.sync_chrome(cx);
+            }
+        }
+        if renamed {
+            cx.notify();
+        }
     }
 
     /// Opens session `session` of this computer's server, a project's
@@ -97,14 +123,26 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let machine_name = crate::features::remote::this_computer(cx)
-            .map(|machine| machine.saved.name.clone())
-            .unwrap_or_else(|| language::text(cx, "settings.remote.this_machine"));
-        let at = crate::features::remote::SessionRef {
-            machine: THIS_MACHINE.to_string(),
-            machine_name,
-            session,
-            title,
+        // A thread on another machine is a session of that machine's server.
+        let elsewhere = projects::get(cx)
+            .and_then(|p| p.thread(&session))
+            .map(|(_, thread)| thread.machine.clone())
+            .filter(|machine| machine != crate::features::projects::HOME);
+        let at = match elsewhere {
+            Some(machine) => crate::features::remote::SessionRef {
+                machine_name: crate::features::remote::machine_name(&machine, cx),
+                machine,
+                session,
+                title,
+            },
+            None => crate::features::remote::SessionRef {
+                machine: THIS_MACHINE.to_string(),
+                machine_name: crate::features::remote::this_computer(cx)
+                    .map(|machine| machine.saved.name.clone())
+                    .unwrap_or_else(|| language::text(cx, "settings.remote.this_machine")),
+                session,
+                title,
+            },
         };
         self.open_relay_session(at, false, window, cx);
     }
@@ -153,6 +191,128 @@ impl Workspace {
                 })
                 .detach();
             }
+        }
+    }
+
+    /// The Context tab's add: a file or folder of this computer, picked
+    /// with the explorer, is added to `project`.
+    fn pick_project_files(
+        &mut self,
+        project: String,
+        start: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::features::explorer::{ExplorerEvent, ExplorerView};
+        let dir = std::path::PathBuf::from(&start);
+        let dir = if dir.is_dir() {
+            dir
+        } else {
+            self.active_cwd(cx)
+        };
+        let recent = self.recent_folders(cx);
+        let backend = crate::features::backend::saved();
+        let view = cx.new(|cx| ExplorerView::new(dir, recent, backend, window, cx).picking());
+        let subscription = cx.subscribe_in(
+            &view,
+            window,
+            move |this, _, event: &ExplorerEvent, window, cx| match event {
+                ExplorerEvent::Pick(path) => {
+                    this.close_overlay(window, cx);
+                    let file = gentle_core::projects::model::ProjectFile {
+                        machine: crate::features::projects::HOME.into(),
+                        path: path.to_string_lossy().into_owned(),
+                    };
+                    projects::edit(
+                        &project,
+                        pi_rpc::remote::relay::projects::ProjectEdit::AddFiles {
+                            files: vec![file],
+                        },
+                        cx,
+                    );
+                }
+                ExplorerEvent::Close => this.close_overlay(window, cx),
+                _ => {}
+            },
+        );
+        self.show_overlay(Overlay::Explorer(view), subscription, window, cx);
+    }
+
+    /// The folder threads start in where `place` is, picked with the
+    /// explorer on that machine.
+    fn pick_place_folder(
+        &mut self,
+        project: String,
+        place: gentle_core::projects::model::Place,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::features::explorer::{ExplorerEvent, ExplorerView};
+        let here = place.machine == crate::features::projects::HOME;
+        let view = if here {
+            let dir = std::path::PathBuf::from(&place.folder);
+            let dir = if dir.is_dir() {
+                dir
+            } else {
+                self.active_cwd(cx)
+            };
+            let recent = self.recent_folders(cx);
+            let backend = crate::features::backend::saved();
+            cx.new(|cx| ExplorerView::new(dir, recent, backend, window, cx).picking())
+        } else {
+            let name = crate::features::remote::machine_name(&place.machine, cx);
+            let (machine, start) = (place.machine.clone(), Some(place.folder.clone()));
+            cx.new(|cx| ExplorerView::remote(machine, name, start, window, cx).picking())
+        };
+        let subscription = cx.subscribe_in(
+            &view,
+            window,
+            move |this, _, event: &ExplorerEvent, window, cx| match event {
+                ExplorerEvent::Pick(folder) => {
+                    this.close_overlay(window, cx);
+                    let folder = if here {
+                        folder.to_string_lossy().into_owned()
+                    } else {
+                        crate::features::explorer::remote_path(folder)
+                    };
+                    let place = gentle_core::projects::model::Place {
+                        folder,
+                        ..place.clone()
+                    };
+                    projects::edit(
+                        &project,
+                        pi_rpc::remote::relay::projects::ProjectEdit::Place {
+                            machine: place.machine.clone(),
+                            place: Some(place),
+                        },
+                        cx,
+                    );
+                }
+                ExplorerEvent::Close => this.close_overlay(window, cx),
+                _ => {}
+            },
+        );
+        self.show_overlay(Overlay::Explorer(view), subscription, window, cx);
+    }
+
+    /// Opens `session`'s chat and puts `text` in its composer, for the person
+    /// to finish and send.
+    fn ask_in_chat(
+        &mut self,
+        session: String,
+        text: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let title = projects::tab_title(&session, cx).unwrap_or_default();
+        self.open_project_session(session.clone(), title, window, cx);
+        let agent = self.panes.values().find_map(|pane| {
+            let agent = pane.session.clone()?;
+            let on = agent.read(cx).on_server(cx)?;
+            (on.1 == session).then_some(agent)
+        });
+        if let Some(agent) = agent {
+            agent.update(cx, |agent, cx| agent.begin_with(text, window, cx));
         }
     }
 }

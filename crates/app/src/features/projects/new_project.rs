@@ -57,8 +57,11 @@ impl NewProjectSheet {
         let subscriptions = vec![cx.subscribe_in(
             &name,
             window,
-            |this, _, event: &InputEvent, _, cx| match event {
-                InputEvent::Change => cx.notify(),
+            |this, input, event: &InputEvent, window, cx| match event {
+                InputEvent::Change => {
+                    super::hold_to(input, super::NAME_LIMIT, window, cx);
+                    cx.notify()
+                }
                 InputEvent::PressEnter { .. } => this.create(cx),
                 _ => {}
             },
