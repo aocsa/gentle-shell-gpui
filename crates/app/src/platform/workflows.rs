@@ -18,9 +18,9 @@ mod engine;
 #[cfg(unix)]
 pub use engine::Engine;
 #[cfg(all(unix, not(test)))]
-pub use engine::engine;
+pub use engine::{asleep, engine};
 #[cfg(all(unix, test))]
-pub use fake::engine;
+pub use fake::{asleep, engine};
 
 pub use gentle_core::workflows::bridge::{Failure, NoTarget, Note, Target};
 
@@ -335,6 +335,17 @@ pub mod fake {
     #[cfg(unix)]
     pub fn set_engine(engine: super::Engine) {
         ENGINE.set(engine);
+    }
+    #[cfg(unix)]
+    thread_local!(static ASLEEP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
+    /// The next [`super::asleep`] says that it sleeps.
+    #[cfg(unix)]
+    pub fn sleep() {
+        ASLEEP.set(true);
+    }
+    #[cfg(unix)]
+    pub fn asleep() -> bool {
+        ASLEEP.take()
     }
     #[cfg(unix)]
     pub fn engine() -> super::Engine {
@@ -791,7 +802,11 @@ mod unix {
         match ask(home, method, params.clone()) {
             Err(Error::Offline) => {
                 engine::start(home)?;
-                ask(home, method, params.clone())
+                ask(home, method, params.clone()).map_err(|error| match error {
+                    // Installed, or it would not have been started.
+                    Error::Offline => Error::Start("nothing answers".into()),
+                    error => error,
+                })
             }
             asked => asked,
         }

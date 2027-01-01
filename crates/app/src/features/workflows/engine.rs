@@ -2,7 +2,7 @@
 //! is ready, or what is in the way and the button for it.
 use super::view::fill;
 use super::*;
-use crate::platform::workflows::{Engine, engine};
+use crate::platform::workflows::{Engine, asleep, engine};
 use crate::shared::{button::ActionButton, copy, language::text, ui};
 use gentle_core::transcript::NoticeLevel;
 use gentle_core::workflows::literal;
@@ -26,11 +26,15 @@ impl WorkflowsView {
         self.session.is_some() && self.selected.is_none() && !self.host.remote()
     }
 
+    #[cfg(test)]
+    pub(super) fn engine_state(&self) -> Option<Engine> {
+        self.engine.state.clone()
+    }
+
     pub(super) fn check_engine(&mut self, cx: &mut Context<Self>) {
         let now = cx.background_executor().now();
         let holds = match &self.engine.state {
             Some(Engine::Ready(_)) => WELL,
-            Some(Engine::Starting) => Duration::ZERO,
             _ => AILING,
         };
         let fresh = |at: Instant| now.saturating_duration_since(at) < holds;
@@ -39,6 +43,12 @@ impl WorkflowsView {
         }
         self.engine.asking = true;
         cx.spawn(async move |this, cx| {
+            if cx.background_spawn(async { asleep() }).await {
+                _ = this.update(cx, |view, cx| {
+                    view.engine.state = Some(Engine::Starting);
+                    cx.notify();
+                });
+            }
             let state = cx.background_spawn(async { engine() }).await;
             _ = this.update(cx, |view, cx| {
                 view.engine = Shown {

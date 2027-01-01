@@ -5,14 +5,15 @@ use super::Error;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 /// What this app needs the service to offer (its `service.status` `api`).
 const NEEDED: u64 = 1;
 /// After a start that failed, requests say why instead of trying again at once.
 const AGAIN: Duration = Duration::from_secs(10);
+/// The program itself gives up after 20 s.
+const PATIENCE: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 30 });
 
 /// What the person is told about the service of this machine.
 #[derive(Clone, Debug, PartialEq)]
@@ -28,15 +29,25 @@ pub enum Engine {
     Away,
 }
 
-static STARTING: AtomicBool = AtomicBool::new(false);
-
 /// How the service is, asking it, which starts it where it can be started.
 #[cfg(not(test))]
 pub fn engine() -> Engine {
-    if STARTING.load(Ordering::Relaxed) {
-        return Engine::Starting;
-    }
     state(|method| super::call(method, json!({})))
+}
+
+/// Whether the next request will have to start the service, which takes a
+/// moment.
+#[cfg(not(test))]
+pub fn asleep() -> bool {
+    super::home().is_ok_and(|home| sleeps(&home))
+}
+
+fn sleeps(home: &Path) -> bool {
+    !answers(home) && program().is_some_and(|file| file.is_file())
+}
+
+fn answers(home: &Path) -> bool {
+    std::os::unix::net::UnixStream::connect(home.join("workflow.sock")).is_ok()
 }
 
 fn state(ask: impl Fn(&str) -> Result<Value, Error>) -> Engine {
@@ -81,7 +92,7 @@ pub(super) fn start(home: &Path) -> Result<(), Error> {
         .ok_or(Error::Offline)?;
     let mut failed = FAILED.lock().unwrap_or_else(|e| e.into_inner());
     // Another request started it while this one waited.
-    if std::os::unix::net::UnixStream::connect(home.join("workflow.sock")).is_ok() {
+    if answers(home) {
         return Ok(());
     }
     if let Some((at, why)) = failed.get(home)
@@ -89,25 +100,30 @@ pub(super) fn start(home: &Path) -> Result<(), Error> {
     {
         return Err(Error::Start(why.clone()));
     }
-    STARTING.store(true, Ordering::Relaxed);
-    let ran = std::process::Command::new(program)
+    let mut command = std::process::Command::new(program);
+    command
         .arg("start")
         // A window has a shorter PATH than the person's terminal.
         .env("PATH", pi_rpc::child_path())
         .env("GENTLE_WORKFLOWS_HOME", home)
-        .stdin(std::process::Stdio::null())
-        .output();
-    STARTING.store(false, Ordering::Relaxed);
-    let why = match ran {
-        Ok(out) if out.status.success() => {
+        .stdin(std::process::Stdio::null());
+    // Others wait for this one: it must end, whatever the program does.
+    let (done, ended) = mpsc::channel();
+    std::thread::spawn(move || _ = done.send(command.output()));
+    let why = match ended.recv_timeout(PATIENCE) {
+        Ok(Ok(out)) if out.status.success() => {
             failed.remove(home);
             return Ok(());
         }
-        Ok(out) => {
+        Ok(Ok(out)) => {
             let said = String::from_utf8_lossy(&out.stderr);
-            said.trim().lines().last().unwrap_or_default().to_owned()
+            match said.trim().lines().last() {
+                Some(line) => line.to_owned(),
+                None => out.status.to_string(),
+            }
         }
-        Err(error) => error.to_string(),
+        Ok(Err(error)) => error.to_string(),
+        Err(_) => format!("no answer in {} s", PATIENCE.as_secs()),
     };
     failed.insert(home.to_owned(), (Instant::now(), why.clone()));
     Err(Error::Start(why))
@@ -210,6 +226,30 @@ mv "$GENTLE_WORKFLOWS_HOME/ready.sock" "$GENTLE_WORKFLOWS_HOME/workflow.sock""#;
             std::fs::read_to_string(dir.0.join("starts")).unwrap(),
             "x\n"
         );
+    }
+
+    #[test]
+    fn a_start_always_ends_with_a_reason() {
+        let why = |name: &str, script: &str| {
+            let dir = place(name, script);
+            send(&dir.0, "runs.list", json!({}))
+        };
+        let said = |why: &str| Err(Error::Start(why.into()));
+        assert_eq!(why("hangs", "sleep 20"), said("no answer in 2 s"));
+        assert_eq!(why("silent", "exit 3"), said("exit status: 3"));
+        // It says it started, and nobody is there.
+        assert_eq!(why("nobody", "exit 0"), said("nothing answers"));
+    }
+
+    #[test]
+    fn it_sleeps_only_where_it_can_be_started_and_nobody_answers() {
+        let dir = place("sleeps", STARTS);
+        assert!(sleeps(&dir.0));
+        let _listener = UnixListener::bind(dir.0.join("workflow.sock")).unwrap();
+        assert!(!sleeps(&dir.0));
+        std::fs::remove_file(dir.0.join("workflow.sock")).unwrap();
+        PROGRAM.set(None);
+        assert!(!sleeps(&dir.0));
     }
 
     #[test]

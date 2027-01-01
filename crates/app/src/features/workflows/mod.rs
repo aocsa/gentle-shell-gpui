@@ -908,6 +908,12 @@ impl WorkflowsView {
         self.read(Noted::All, cx);
     }
 
+    /// There is no engine on this system to speak of.
+    #[cfg(not(unix))]
+    fn engine_line(&self, _: &Context<Self>) -> Option<Div> {
+        None
+    }
+
     fn read(&mut self, what: Noted, cx: &mut Context<Self>) {
         #[cfg(unix)]
         self.check_engine(cx);

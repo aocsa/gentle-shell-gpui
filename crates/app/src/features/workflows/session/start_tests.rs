@@ -253,6 +253,28 @@ fn a_new_workflow_says_how_the_engine_is(cx: &mut TestAppContext) {
     click(cx, "engine-again");
     settle(cx);
     assert!(cx.debug_bounds("engine-ready").is_some());
+    // It has to be started first: said until it answers.
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let states = seen.clone();
+    cx.update(|_, cx| {
+        cx.observe(&view, move |view, cx| {
+            states.borrow_mut().push(view.read(cx).engine_state());
+        })
+        .detach();
+        fake::sleep();
+        view.update(cx, |v, cx| {
+            v.engine = Default::default();
+            v.check_engine(cx);
+        })
+    });
+    settle(cx);
+    let seen = seen.borrow().clone();
+    let first = seen.iter().position(|s| *s == Some(Engine::Starting));
+    assert!(first.is_some(), "{seen:?}");
+    assert!(
+        matches!(seen.last(), Some(Some(Engine::Ready(_)))),
+        "{seen:?}"
+    );
     // A run has its own state to show.
     click(cx, "start-ready");
     settle(cx);
