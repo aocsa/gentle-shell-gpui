@@ -12,8 +12,8 @@ use std::sync::Arc;
 use gentle_core::projects::changes::{Shown, Tell, Told, changes_text, what_to_tell};
 use gentle_core::projects::model::{NAME_MAX, ProjectFile, ThreadStatus, ViewArtifact};
 use gentle_core::projects::prompt::{
-    Choices, Machine, NO_WAITING, Role, machine_named, news_mark, not_here, not_own, thread_now,
-    waits_for_thread,
+    Choices, Machine, NO_WAITING, OWN_COPY, Role, machine_named, news_mark, not_here, not_own,
+    thread_now, waits_for_thread,
 };
 use gentle_core::projects::pulls::{pull_address, pulls_in};
 use gentle_core::projects::reports::{PERSON_MAX, QUOTE_MAX, quote};
@@ -301,14 +301,22 @@ fn why_not(server: &Server, inner: &Inner, at: usize, asked: Option<&str>) -> Op
     not_here(machine.as_deref(), places)
 }
 
+/// A call of the orchestrator's that its file's place decides: [`in_copy`].
+struct Guard {
+    /// Its arguments, as moved into its worktree.
+    moved: Option<Value>,
+    /// Its own folder, where a relative path starts.
+    folder: String,
+}
+
 /// Whether a call may go on: `{block}` when not, `{input}` with the
 /// arguments to change.
 fn check(server: &Arc<Server>, session: &str, args: &Value) -> Result<Value, String> {
     let tool = args["tool"].as_str().unwrap_or_default();
     let input = &args["input"];
-    with(server, session, |inner, at| {
+    let decided = with(server, session, |inner, at| {
         let project = &inner.projects[at];
-        let block = |why: String| Ok(json!({"block": why}));
+        let block = |why: String| Ok(Err(json!({"block": why})));
         match role(project, session) {
             Role::Orchestrator => {
                 if waits_for_thread(tool, input, &tool_names()) {
@@ -330,23 +338,65 @@ fn check(server: &Arc<Server>, session: &str, args: &Value) -> Result<Value, Str
                     }
                     _ => None,
                 };
-                match why {
-                    Some(why) => block(why),
-                    None => Ok(json!({})),
+                if let Some(why) = why {
+                    return block(why);
                 }
+                // Its calls go into its worktree, as a thread's; its edits
+                // stay out of the person's copy unless the person let it.
+                let member = project.member(session).expect("a member");
+                let moved = worktrees::moved_input(member, tool, input);
+                let let_in = inner.live.get(session).is_some_and(|live| live.own_copy);
+                if matches!(tool, "edit" | "write") && !let_in {
+                    return Ok(Ok(Guard {
+                        moved,
+                        folder: member.folder.clone(),
+                    }));
+                }
+                Ok(Err(moved_answer(moved)))
             }
             Role::Thread => {
                 if ORCHESTRATORS_ONLY.contains(&tool) {
                     return block(thread_refusal(tool));
                 }
                 let member = project.member(session).expect("a member");
-                match worktrees::moved_input(member, tool, input) {
-                    Some(input) => Ok(json!({"input": input})),
-                    None => Ok(json!({})),
-                }
+                Ok(Err(moved_answer(worktrees::moved_input(
+                    member, tool, input,
+                ))))
             }
         }
-    })
+    })?;
+    // The file is looked at without the project's lock.
+    let Guard { moved, folder } = match decided {
+        Ok(guard) => guard,
+        Err(answer) => return Ok(answer),
+    };
+    let path = moved.as_ref().unwrap_or(input)["path"].as_str();
+    if path.is_some_and(|path| in_copy(&folder, path)) {
+        return Ok(json!({"block": OWN_COPY}));
+    }
+    Ok(moved_answer(moved))
+}
+
+/// `check`'s answer for arguments that are `moved`, or go as they are.
+fn moved_answer(moved: Option<Value>) -> Value {
+    match moved {
+        Some(input) => json!({"input": input}),
+        None => json!({}),
+    }
+}
+
+/// Whether `path`, as a file tool of a session working in `folder` reads it,
+/// is in the person's copy of a repository ([`worktrees::in_persons_copy`]).
+fn in_copy(folder: &str, path: &str) -> bool {
+    let home = || dirs::home_dir().unwrap_or_default();
+    let path = if path == "~" {
+        home()
+    } else if let Some(rest) = path.strip_prefix("~/") {
+        home().join(rest)
+    } else {
+        Path::new(folder).join(path)
+    };
+    worktrees::in_persons_copy(&path)
 }
 
 /// Why a thread may not use an orchestrator's tool.
@@ -668,12 +718,16 @@ fn start_thread(server: &Arc<Server>, session: &str, input: &Value) -> Result<St
         return Err("projects: `model` is `provider/id`".into());
     }
     let asked = input["machine"].as_str();
-    let machine = with(server, session, |inner, at| {
+    let (machine, main_file) = with(server, session, |inner, at| {
         if let Some(why) = why_not(server, inner, at, asked) {
             return Err(why);
         }
-        Ok(machine_meant(server, inner, at, asked))
+        let main_file = inner.projects[at].orchestrator.file.clone();
+        Ok((machine_meant(server, inner, at, asked), main_file))
     })?;
+    // What it isn't given it takes from its orchestrator as it is now, as the
+    // original copies it: read once, and not while the project is locked.
+    let (main_model, effort) = remote::model_and_effort_in(main_file.as_deref());
     // Another machine's server must be there, and able to run it.
     if machine != MACHINE {
         remote::ready(server, &machine)?;
@@ -697,11 +751,8 @@ fn start_thread(server: &Arc<Server>, session: &str, input: &Value) -> Result<St
         }
         let folder = folder.unwrap_or_else(|| start_folder(inner, at, &machine));
         let mut member = Member::new(&thread, &folder, &machine, &name, now());
-        // What it isn't given it takes from its orchestrator as it is now, as
-        // the original copies it.
-        let main_file = inner.projects[at].orchestrator.file.clone();
-        member.model = model.or_else(|| remote::model_in(main_file.as_deref()));
-        member.effort = remote::effort_in(main_file.as_deref());
+        member.model = model.or(main_model);
+        member.effort = effort;
         member.model_due = true;
         // It knows the project as it stands now, when it is started, however
         // long its agent takes to ask: what changes later reaches it as news,

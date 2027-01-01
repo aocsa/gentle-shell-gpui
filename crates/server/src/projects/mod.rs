@@ -171,6 +171,11 @@ pub(crate) struct Live {
     /// the agent reads them one after another, answering each, yet what came
     /// while one run went on makes one run, as in the original.
     pub batch: usize,
+    /// The person picked [`gentle_core::projects::prompt::CHANGE_MY_COPY`]
+    /// in a question of this orchestrator's: its `edit` and `write` may
+    /// change their copy until its run ends. Never saved: after a restart it
+    /// asks again.
+    pub own_copy: bool,
 }
 
 impl Inner {

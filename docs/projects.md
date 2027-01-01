@@ -40,7 +40,7 @@ Request: `{"v":1,"op":"…","args":{…}}`. Answer, as the dialog's `value`: `{"
 | `hello` | `session_start` | `{}` | `{role:"orchestrator"\|"thread", tools:[names], off:[patterns of tools to switch off]}` |
 | `begin` | `before_agent_start` | `{fresh}`: no section is in the conversation's head since a compaction or a new branch | `{section, news?}`: the frozen text to add to the system prompt |
 | `news` | before the person's message is added, and on each `tool_result` | `{at:"message"\|"tool"}` | `{text?}`: absent when nothing changed |
-| `check` | `tool_call` | `{tool, input}` | `{block?: reason, input?}`: `input` has the arguments to change, such as a command put into the thread's worktree |
+| `check` | `tool_call` | `{tool, input}` | `{block?: reason, input?}`: `input` has the arguments to change, such as a command put into the agent's worktree; `block` also keeps an orchestrator's `edit` and `write` out of the person's copy |
 | `ran` | `tool_result` of `bash`, threads only | `{command, output}` | `{}` |
 | `tool` | a project tool is called | `{tool, input, call}` | `{text}` |
 | `delivered` | a delivery is in the conversation | `{id}` | `{}` |
@@ -81,7 +81,13 @@ All are registered by the extension; `hello` says which a role gets.
 
 `wait` exists only to be refused with the reason, as in the original. Gentle Shell's subagent and `orchestrator_*` tools are off for an orchestrator, since they compete with threads, and its `ask_user_question` and `ask_user_choice` are off for both.
 
-The orchestrator's text has one line of ours: that these rules come before Gentle Shell's own on working inline, so every change, build, test and piece of research goes to a thread and the person's copy is never changed, unless they ask for it.
+The wording agents get is the original's, with a few lines of ours beside the sentences they bear on (`crates/core/src/projects/prompt.rs`):
+
+- For the orchestrator, that these rules come before Gentle Shell's own on working inline, and when it does a task itself: only one short task it understands (a few files, no long build or test, no wide research), while no thread works and nothing else waits. Anything else goes to threads, several independent pieces at once; a task that turns out longer than thought is handed to a thread, so the person's messages never wait long.
+- That it never changes the person's own copy of a repository unless they ask: it makes a worktree of its own, works and commits there, and says where the result is (see "Worktrees").
+- For small tasks: a brief that is short but complete (aim, limits, files, what to report), a thread's report of a few sentences (outcome, branch, what is open), no review assessment of Gentle Shell's and no note that says nothing new in such a thread, and an orchestrator that passes a clear report on in its own words and checks only the claims that matter.
+
+Gentle Shell's verification reminder (`lib/verifier-settle-reminder.ts` of gentle-pi) comes when a run's final message declares `Risk: item N` and no verifier was started; it then asks the agent to start one. It has no switch for one session: it is off only for delegated children (`GENTLE_PI_AGENTS_CHILD=1`), which changes much more than this. A change of no high risk is declared `Risk: none` and gets no reminder; a thread is never told to leave out a risk it found.
 
 ## Questions
 
@@ -107,6 +113,12 @@ A run goes from an agent's start to `agent_settled`. For each run of a thread th
 Under `~/.gentle-shell-projects/<repository folder>/<branch with / as ->`, numbered from `-2` when taken. Clones go to `~/.gentle-shell-projects/.clones/<owner>-<name>`. A marker file `gentle-shell-projects` in the worktree's git dir says that we made it. Removal follows the plan's rules, and the branch always stays.
 
 A session keeps its process folder when it gets a worktree, so `check` puts each later call of that thread there: `bash` starts in the worktree, and a relative path of `read`, `edit`, `write`, `grep`, `find` and `ls` means one in it. The tool's answer names the folder and the panel shows it. Once a call was moved this way, calls are refused rather than run elsewhere while the engine can't answer.
+
+The answer says at once what a thread would otherwise look up: `{folder, base, commit, fresh, copy?, uncommitted?, more?, note}`. `commit` is where the worktree starts; for a repository named by its folder, `copy` is that repository's own folder and `uncommitted` the first ten of its uncommitted changes as `git status` names them (`more`: how many besides), none of which the worktree holds, as `note` says in a sentence. A repository named by its GitHub address has no `copy`. Git is asked without the locks it would otherwise take in the person's copy.
+
+**The orchestrator's own.** An orchestrator that does a short task in a repository makes a worktree as a thread does, and its calls move there the same way. The worktree counts until that run ends (`agent_settled`) or it removes it: the next run, a plain question about the project or a further task, starts in its own folder again, and a further task gets a branch and a worktree of its own. Words that join a run while it goes on are part of it, so for a new task in the same run it makes another worktree, which replaces the first. After a crash the run goes on in it. It can still reach an earlier worktree by its full path. While a thread works, or has work come in that it hasn't started on, the orchestrator's `project_make_worktree` is refused with a sentence that says to start a thread.
+
+**What the engine guards.** An orchestrator's `edit` and `write` whose file is in a git repository outside a worktree marked as ours (the person's copy, or one made by hand) are refused with one sentence: make a worktree, or start a thread, or, when the person asked for it, ask them with `project_ask` and offer the choice "Yes, change my copy". The person's pick of exactly that choice, which an agent can't make, lets the orchestrator's `edit` and `write` into any repository until the run the answer comes into ends; it isn't saved, so after a restart it asks again. The person's own words in a message don't count: the engine can't tell a request from a mention. A path that doesn't exist yet counts where it would be made, links are followed, and files in no repository (documents, pages) stay allowed. If the engine can't answer, the extension refuses an orchestrator's `edit` and `write` too. Threads' calls are not guarded this way: their prompt and their worktree keep them out. `bash` is not guarded at all: a command can change any file in ways no check before it can see, so the prompt alone keeps the orchestrator's commands out of the person's copy.
 
 ## Artifacts
 
@@ -136,7 +148,7 @@ A project lives on one computer, its **home**. A thread on another machine is a 
 
 The machine saves its **journal** before it sends an entry, and keeps it until the home says it has it (`after`). So a run that ends while the link is down is told once it is back, once and in order. It keeps at most 10,000 entries. An agent's call made while the link is down waits up to 25 seconds for it, less than the extension's own limit, then fails with words the agent can read.
 
-Worktrees are made where the thread is: the guest's server runs `make` and `remove` itself and tells the home the folder. `moved_input` runs there too. Pull requests are followed from the home with the home's `gh`, as in the original.
+Worktrees are made where the thread is: the guest's server runs `make` and `remove` itself, answers what the worktree starts from as at home, and tells the home the folder. `moved_input` runs there too. An orchestrator always runs at home. Pull requests are followed from the home with the home's `gh`, as in the original.
 
 A machine whose link is down shows so on its threads' rows. Their last known state stays. A thread moved to another machine starts a new conversation there, and can't be moved while it works.
 

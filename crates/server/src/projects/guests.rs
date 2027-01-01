@@ -891,7 +891,7 @@ fn worktree(
     let (text, now) = if tool == "project_make_worktree" {
         let (repo, branch) = worktrees::asked(input)?;
         let made = worktrees::make_at(&home, &cwd, &repo, &branch)?;
-        let text = json!({"folder": made.folder, "base": made.base, "fresh": made.fresh});
+        let text = worktrees::made_answer(&home, &cwd, &repo, &made);
         (text.to_string(), made.folder)
     } else {
         let asked = input["folder"]

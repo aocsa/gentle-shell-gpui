@@ -8,7 +8,10 @@
 //!
 //! [`make`] and [`remove`] are the tools'. A thread's record keeps the folder
 //! it works in ([`Member::worktree`]); since its session keeps its process
-//! folder, `check` answers [`moved_input`] for each of its later calls.
+//! folder, `check` answers [`moved_input`] for each of its later calls. The
+//! orchestrator's is kept the same way, until its run ends (S10): it does a
+//! short task itself only in a worktree, and [`in_persons_copy`] says where
+//! its `edit` and `write` would change the person's own copy.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -17,7 +20,9 @@ use gentle_core::projects::{WORKTREE_MARK, WORKTREES_FOLDER};
 use pi_rpc::remote::relay::Exec;
 use serde_json::{Value, json};
 
-use super::store::Member;
+use gentle_core::projects::prompt::THREAD_AT_WORK;
+
+use super::store::{Member, Run};
 use crate::host::Server;
 
 /// The longest branch.
@@ -118,6 +123,18 @@ git -c status.showUntrackedFiles=all worktree remove "$folder" >&2
 rmdir "$(dirname "$folder")" 2>/dev/null || true
 dirname "$common""#;
 
+/// `$1` a new worktree's folder, `$2` the repository as the tool named it.
+/// Prints the commit the worktree starts from; for a folder, also the top of
+/// that repository and its first ten uncommitted changes, as `git status`
+/// shows them, then how many there are. Reads only: no lock git could take
+/// is taken in the person's copy. Ours.
+const START: &str = r#"set -e
+git -C "$1" rev-parse HEAD
+case "$2" in https://github.com/*|git@github.com:*) exit 0 ;; esac
+own=$(git -C "$2" rev-parse --show-toplevel)
+printf '%s\n' "$own"
+git --no-optional-locks -C "$own" status --porcelain --untracked-files=normal | awk 'NR <= 10 { print } END { print NR }'"#;
+
 /// `script` with this build's folder and mark.
 fn script(script: &str) -> String {
     script
@@ -139,6 +156,87 @@ pub fn make_at(home: &Path, cwd: &Path, repo: &str, branch: &str) -> Result<Made
         }),
         _ => Err("projects: git answered no folder".into()),
     }
+}
+
+/// What `project_make_worktree` answers of `made`, of repository `repo` as
+/// the tool named it (from `cwd` when relative): its folder, the branch and
+/// commit it starts from, and, for a folder, the uncommitted changes of that
+/// repository, of which the worktree holds none, so that an agent doesn't
+/// spend a turn comparing them (S10). What git can't tell is left out.
+pub fn made_answer(home: &Path, cwd: &Path, repo: &str, made: &Made) -> Value {
+    let mut answer = json!({"folder": made.folder, "base": made.base, "fresh": made.fresh});
+    let Ok(printed) = run(home, cwd, START, &[&made.folder, repo]) else {
+        return answer;
+    };
+    let lines: Vec<&str> = printed.lines().collect();
+    let Some((commit, rest)) = lines.split_first() else {
+        return answer;
+    };
+    answer["commit"] = json!(commit);
+    let short: String = commit.chars().take(12).collect();
+    let mut note = format!("It starts clean from {} at {short}", made.base);
+    match rest.split_first() {
+        Some((own, [changes @ .., count])) => {
+            let names: Vec<&str> = changes
+                .iter()
+                .map(|line| line.get(3..).unwrap_or(line))
+                .collect();
+            let total = count.parse().unwrap_or(names.len()).max(names.len());
+            answer["copy"] = json!(own);
+            answer["uncommitted"] = json!(names);
+            if total == 0 {
+                note.push_str(&format!("; {own} has no uncommitted changes."));
+            } else {
+                let mut list = names.join(", ");
+                if total > names.len() {
+                    answer["more"] = json!(total - names.len());
+                    list.push_str(&format!(", and {} more", total - names.len()));
+                }
+                note.push_str(&format!(
+                    ": it holds none of the {total} uncommitted changes in {own} ({list})."
+                ));
+            }
+        }
+        _ => note.push('.'),
+    }
+    answer["note"] = json!(note);
+    answer
+}
+
+/// Whether `path` is in a git repository outside a worktree made here: the
+/// person's own copy, or one made by hand. A path not there yet counts where
+/// it would be made, and links are followed. One in no repository is not.
+pub fn in_persons_copy(path: &Path) -> bool {
+    let mut there = path.to_path_buf();
+    while !there.exists() {
+        if !there.pop() {
+            return false;
+        }
+    }
+    let Ok(real) = there.canonicalize() else {
+        return false;
+    };
+    for folder in real.ancestors() {
+        let git = folder.join(".git");
+        let Ok(meta) = std::fs::metadata(&git) else {
+            continue;
+        };
+        // A folder git wouldn't take for a repository's, without a `HEAD`,
+        // is none.
+        if meta.is_dir() {
+            if git.join("HEAD").is_file() {
+                return true;
+            }
+            continue;
+        }
+        // A worktree, or a submodule: its own git folder says whose it is.
+        let text = std::fs::read_to_string(&git).unwrap_or_default();
+        return match text.trim().strip_prefix("gitdir:") {
+            Some(own) => !folder.join(own.trim()).join(WORKTREE_MARK).is_file(),
+            None => true,
+        };
+    }
+    false
 }
 
 /// Removes the worktree at `folder` (from `cwd` when relative); its branch
@@ -252,24 +350,45 @@ pub(crate) fn home() -> Result<PathBuf, String> {
     dirs::home_dir().ok_or_else(|| "projects: this machine has no home folder".into())
 }
 
-/// Where session `session` works now: its worktree while it is there, else
-/// its own folder; and whether it is a thread.
-fn working(server: &Server, session: &str) -> Result<(PathBuf, bool), String> {
-    let (folder, worktree, thread) = {
+/// Where a session of a project works now, and who it is.
+struct Working {
+    /// Its worktree while it is there, else its own folder.
+    cwd: PathBuf,
+    /// Its own folder, where its process runs.
+    own: String,
+    thread: bool,
+    /// A thread of its project works, or has work come in to start on.
+    threads_at_work: bool,
+}
+
+/// Where session `session` works now.
+fn working(server: &Server, session: &str) -> Result<Working, String> {
+    let (own, worktree, thread, threads_at_work) = {
         let inner = server.projects.inner.lock().unwrap();
         let at = inner.of(session).ok_or(super::calls::NOT_OURS)?;
-        let member = inner.projects[at].member(session).expect("a member");
+        let project = &inner.projects[at];
+        let member = project.member(session).expect("a member");
+        let at_work = project
+            .threads
+            .iter()
+            .any(|one| !one.archived && (one.run == Run::Busy || !one.inputs.is_empty()));
         (
             member.folder.clone(),
             member.worktree.clone(),
             inner.is_thread(session),
+            at_work,
         )
     };
     let worktree = worktree.map(PathBuf::from).filter(|path| path.is_dir());
-    Ok((worktree.unwrap_or_else(|| PathBuf::from(folder)), thread))
+    Ok(Working {
+        cwd: worktree.unwrap_or_else(|| PathBuf::from(&own)),
+        own,
+        thread,
+        threads_at_work,
+    })
 }
 
-/// Thread `session` works in `folder` from its next call on: its record
+/// Session `session` works in `folder` from its next call on: its record
 /// keeps it, unless it is its own folder, and the panel shows it.
 pub(crate) fn move_to(server: &Arc<Server>, session: &str, folder: &str) {
     let id = {
@@ -285,29 +404,36 @@ pub(crate) fn move_to(server: &Arc<Server>, session: &str, folder: &str) {
     super::engine::changed(server, &id);
 }
 
-/// `project_make_worktree` for session `session`: `{folder, base, fresh}`. A
-/// thread works in it from its next call on.
+/// `project_make_worktree` for session `session`: [`made_answer`]. It works
+/// in it from its next call on: a thread until it removes it, the
+/// orchestrator also until its run ends. The orchestrator makes none while a
+/// thread works: that is no short task with nothing else going on.
 pub fn make(server: &Arc<Server>, session: &str, input: &Value) -> Result<Value, String> {
     let (repo, branch) = asked(input)?;
-    let (cwd, thread) = working(server, session)?;
-    let made = make_at(&home()?, &cwd, &repo, &branch)?;
-    if thread {
-        move_to(server, session, &made.folder);
+    let now = working(server, session)?;
+    if !now.thread && now.threads_at_work {
+        return Err(THREAD_AT_WORK.into());
     }
-    Ok(json!({"folder": made.folder, "base": made.base, "fresh": made.fresh}))
+    let home = home()?;
+    let made = make_at(&home, &now.cwd, &repo, &branch)?;
+    move_to(server, session, &made.folder);
+    Ok(made_answer(&home, &now.cwd, &repo, &made))
 }
 
 /// `project_remove_worktree` for session `session`. A thread works in the
-/// repository's own folder from its next call on.
+/// repository's own folder from its next call on; the orchestrator, when it
+/// removed the one it works in, in its own, which is never the person's copy.
 pub fn remove(server: &Arc<Server>, session: &str, input: &Value) -> Result<(), String> {
     let folder = input["folder"]
         .as_str()
         .filter(|folder| !folder.is_empty())
         .ok_or("projects: `folder` is the worktree's folder")?;
-    let (cwd, thread) = working(server, session)?;
-    let repo = remove_at(&home()?, &cwd, folder)?;
-    if thread {
+    let now = working(server, session)?;
+    let repo = remove_at(&home()?, &now.cwd, folder)?;
+    if now.thread {
         move_to(server, session, &repo);
+    } else if !now.cwd.is_dir() {
+        move_to(server, session, &now.own);
     }
     Ok(())
 }

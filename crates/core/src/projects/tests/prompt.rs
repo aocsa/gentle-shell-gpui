@@ -429,25 +429,140 @@ fn names_each_tool_as_installed_and_the_mark_of_news() {
     assert!(NO_WAITING.starts_with("projects: an orchestrator never waits for a thread"));
 }
 
+/// The line of `prompt` that begins with `start`.
+#[track_caller]
+fn line_of<'a>(prompt: &'a str, start: &str) -> &'a str {
+    prompt
+        .lines()
+        .find(|line| line.starts_with(start))
+        .unwrap_or_else(|| panic!("a line {start:?} in:\n{prompt}"))
+}
+
 /// Ours, not the original's: the host tells its agents to do small work
-/// themselves, and a real orchestrator did: it wrote code in the person's own
-/// copy, and answered a research question without a thread.
+/// themselves, and a real orchestrator did it in the person's own copy; a
+/// thread for every small task cost it about a minute more each (S10).
 #[test]
-fn tells_the_orchestrator_alone_that_all_work_goes_to_a_thread_whatever_the_host_says() {
+fn tells_the_orchestrator_alone_to_do_one_short_task_itself_only_when_nothing_else_goes_on() {
     let orchestrator = prompt_of(Role::Orchestrator, &nothing(), &tools());
     let rule = "These rules come before what Gentle Shell says elsewhere about when to work inline";
-    let (before, after) = orchestrator.split_once(rule).expect("the rule");
+    let (before, _) = orchestrator.split_once(rule).expect("the rule");
     assert!(before.contains("threads do the work"), "stands at the top");
-    let line = after.lines().next().unwrap();
+    let line = line_of(&orchestrator, rule);
     for words in [
-        "any change to the person's files, any build or test, and any research or reading of several files",
-        "goes to a thread, however small or quick",
-        "never change the person's own copy",
-        "unless the person asks you to do it yourself",
+        "Do a task yourself only when it is one short task you understand (a few files, no long build or test, no wide research), no thread is working and nothing else waits",
+        "pieces that don't depend on each other always go to threads, all in the same turn",
+        "keep to short tasks: when one turns out longer than you thought, hand the rest to a thread",
     ] {
         assert!(line.contains(words), "{words}: {line}");
     }
+    assert!(
+        !orchestrator.contains("however small or quick"),
+        "every task to a thread no more"
+    );
     assert!(!prompt_of(Role::Thread, &nothing(), &tools()).contains(rule));
+}
+
+#[test]
+fn tells_the_orchestrator_to_change_a_repository_only_in_a_worktree_of_its_own() {
+    let orchestrator = prompt_of(Role::Orchestrator, &nothing(), &tools());
+    let line = line_of(
+        &orchestrator,
+        "You never change the person's own copy of a repository unless they ask for it.",
+    );
+    for words in [
+        "first call make with a branch of your own, work in the folder it answers, commit there and say where the result is",
+        "each task gets a branch and a worktree of its own",
+        "Projects refuses your `edit` and `write` in a repository outside such a worktree, and a worktree of yours while a thread works",
+        "Documents and pages you make for the person outside any repository need none.",
+    ] {
+        assert!(line.contains(words), "{words}: {line}");
+    }
+    let lines: Vec<&str> = orchestrator.lines().collect();
+    let at = lines.iter().position(|one| *one == line).unwrap();
+    assert!(
+        lines[at - 1].starts_with("These rules come before"),
+        "beside the rule it follows from"
+    );
+    assert!(!prompt_of(Role::Thread, &nothing(), &tools()).contains(line));
+}
+
+#[test]
+fn tells_the_orchestrator_to_brief_a_small_task_short_and_to_pass_a_clear_report_on_briefly() {
+    let orchestrator = prompt_of(Role::Orchestrator, &nothing(), &tools());
+    let lines: Vec<&str> = orchestrator.lines().collect();
+    let after = |original: &str| {
+        let at = lines
+            .iter()
+            .position(|line| line.starts_with(original))
+            .unwrap_or_else(|| panic!("{original}"));
+        lines[at + 1]
+    };
+    assert_eq!(
+        after("- Give a thread everything it needs in its task"),
+        "- For a small task, keep the task short but complete: the aim, the limits, the files and what to report, and nothing the thread finds in the repository by itself."
+    );
+    assert_eq!(
+        after("- When a thread reports, tell the person"),
+        "- When a report is clear, pass it on in a few sentences of your own, and check only the claims that matter, without doing the thread's work again."
+    );
+    let thread = prompt_of(Role::Thread, &nothing(), &tools());
+    assert!(!thread.contains("- For a small task, keep the task short"));
+    assert!(!thread.contains("- When a report is clear"));
+}
+
+#[test]
+fn tells_a_thread_alone_to_report_a_small_task_in_a_few_sentences_and_skip_the_review_assessment() {
+    let thread = prompt_of(Role::Thread, &nothing(), &tools());
+    let lines: Vec<&str> = thread.lines().collect();
+    let at = lines
+        .iter()
+        .position(|line| line.starts_with("- Your final answer, each time you end your turn"))
+        .unwrap();
+    assert_eq!(
+        lines[at + 1],
+        "- For a small task, your report is a few sentences: the outcome, your branch and what is still open. Don't run Gentle Shell's review assessment for it, and set your line with note only when it says something new."
+    );
+    assert!(!prompt_of(Role::Orchestrator, &nothing(), &tools()).contains("your report is a few"));
+}
+
+/// S10 contradicts none of them: each stays as it was, ours beside it.
+#[test]
+fn keeps_the_originals_sentences_beside_ours_word_for_word() {
+    let orchestrator = prompt_of(Role::Orchestrator, &nothing(), &tools());
+    for line in [
+        "- Do yourself only what takes a few seconds: an answer you know, one short lookup. Research, reading docs or code, checking a machine, installing, building and testing all go to threads, also when you only want to know enough to plan. If you must look something up before you can split the work, make that the first thread.",
+        "- Give a thread everything it needs in its task: the aim, the limits, the relevant files and what to report back. A thread doesn't see this conversation.",
+        "- When a thread reports, tell the person what changed and what it means for the project, in a few sentences. Do not repeat the report. Check claims that matter before you pass them on.",
+        "- Stay free to talk. While you work, the person's messages wait in a queue, so keep your turns short: decide who does what, start the threads, say in a sentence or two what you started, and end your turn. Threads go on without you, and their reports start a new turn for you.",
+    ] {
+        assert!(orchestrator.lines().any(|one| one == line), "{line}");
+    }
+    let thread = prompt_of(Role::Thread, &nothing(), &tools());
+    for line in [
+        "- Keep your line in that list current with note: one short plain sentence saying where the work stands. Set it when you start, when the state changes in a way a person would care about, and when you finish. Give it `status: \"ready\"` when there is a result to look at, or `status: \"waiting\"` when you stop to wait for another thread or something outside, and `pull_request` when there is one.",
+        "- Your final answer, each time you end your turn, is a report that reaches the main agent by itself: the outcome first, then what is still open. When nothing came of it, a sentence is enough.",
+    ] {
+        assert!(thread.lines().any(|one| one == line), "{line}");
+    }
+}
+
+/// Each refusal of ours is one sentence that says what to do.
+#[test]
+fn refuses_a_change_of_the_persons_copy_and_a_worktree_beside_working_threads_in_one_sentence() {
+    for refusal in [OWN_COPY, THREAD_AT_WORK] {
+        assert!(refusal.starts_with("projects: "), "{refusal}");
+        assert!(refusal.ends_with('.'), "{refusal}");
+        assert!(
+            !refusal[..refusal.len() - 1].contains(". "),
+            "one sentence: {refusal}"
+        );
+        assert!(refusal.contains("start a thread"), "{refusal}");
+    }
+    assert!(OWN_COPY.contains("call project_make_worktree and work there"));
+    assert!(OWN_COPY.contains(&format!(
+        "ask them with project_ask and offer the choice \"{CHANGE_MY_COPY}\""
+    )));
+    assert_eq!(CHANGE_MY_COPY, "Yes, change my copy");
 }
 
 #[test]
