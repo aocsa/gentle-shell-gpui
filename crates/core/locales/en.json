@@ -6301,6 +6301,7 @@
   "projects.start.tools_text": "Look at the tools and skills you have here, then suggest a few useful things they could do for this project.",
   "projects.offline": "Offline",
   "projects.thread_menu": "Thread options",
+  "projects.you_declined": "You declined to answer.",
   "projects.your_answer": "Your answer",
   "projects.add_file": "Add a file or folder of this computer…",
   "projects.ask_agent": "Ask the orchestrator",

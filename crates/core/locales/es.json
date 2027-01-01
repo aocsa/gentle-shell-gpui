@@ -6301,6 +6301,7 @@
   "projects.start.tools_text": "Mira las herramientas y habilidades que tienes aquí y luego sugiere algunas cosas útiles que podrían hacer por este proyecto.",
   "projects.offline": "Sin conexión",
   "projects.thread_menu": "Opciones del hilo",
+  "projects.you_declined": "Decidiste no responder.",
   "projects.your_answer": "Tu respuesta",
   "projects.add_file": "Añadir un archivo o carpeta de este equipo…",
   "projects.ask_agent": "Pedírselo al orquestador",
