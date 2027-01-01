@@ -589,6 +589,7 @@ mod tests {
             env: vec![("HOME".to_string(), "/install/home".into())],
             launcher: scratch.0.join("gentle-shell"),
             bundled: bundled.then(|| pi_rpc::BundledInstall {
+                in_backend: false,
                 node: node.clone(),
                 package: gentle.clone(),
                 managed: false,

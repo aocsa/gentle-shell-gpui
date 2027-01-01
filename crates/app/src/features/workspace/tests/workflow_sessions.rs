@@ -127,6 +127,7 @@ fn a_restored_workflow_session_keeps_its_run_and_closing_it_stops_nothing(cx: &m
     let asked = serve(&root);
     let restore = |run: &str, cx: &mut VisualTestContext| {
         let pane = SavedPane {
+            agent: None,
             kind: PaneKind::Workflow,
             cwd: root.clone(),
             path: None,
@@ -156,6 +157,7 @@ fn a_restored_workflow_session_keeps_its_run_and_closing_it_stops_nothing(cx: &m
     let untitled = cx.update(|window, cx| {
         workspace.update(cx, |ws, cx| {
             let pane = SavedPane {
+                agent: None,
                 kind: PaneKind::Workflow,
                 cwd: root.clone(),
                 path: None,
@@ -249,6 +251,7 @@ fn a_remote_session_is_restored_on_its_machine_and_never_here(cx: &mut TestAppCo
         Err(Error::Remote(Failure::Unreachable("timed out".into())))
     });
     let pane = SavedPane {
+        agent: None,
         kind: PaneKind::Workflow,
         cwd: root.clone(),
         path: None,
@@ -318,6 +321,7 @@ fn splitting_a_workflow_pane_stays_on_its_machine(cx: &mut TestAppContext) {
         })
     };
     let mut pane = SavedPane {
+        agent: None,
         kind: PaneKind::Workflow,
         cwd: root.clone(),
         path: None,
@@ -465,6 +469,7 @@ fn another_machines_waiting_run_marks_its_row_not_this_workspace(cx: &mut TestAp
         })
     });
     let pane = SavedPane {
+        agent: None,
         kind: PaneKind::Workflow,
         cwd: root.clone(),
         path: None,
@@ -487,9 +492,9 @@ fn another_machines_waiting_run_marks_its_row_not_this_workspace(cx: &mut TestAp
     settle(&mut cx);
     // The window's next title poll.
     cx.update(|_, cx| workspace.update(cx, |ws, cx| ws.refresh_titles(cx)));
-    workspace.read_with(&cx, |ws, _| {
+    workspace.read_with(&cx, |ws, cx| {
         assert_eq!(ws.workflow_tone(id), Some(Tone::Waiting));
-        assert_eq!(ws.space_activity(&ws.spaces[0]).needs_you, 0);
+        assert_eq!(ws.space_activity(&ws.spaces[0], cx).needs_you, 0);
     });
 }
 
@@ -530,6 +535,7 @@ fn workflow_tab(
     cx: &mut VisualTestContext,
 ) -> PaneId {
     let pane = SavedPane {
+        agent: None,
         kind: PaneKind::Workflow,
         cwd: root.to_owned(),
         path: None,

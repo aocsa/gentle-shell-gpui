@@ -1,5 +1,6 @@
 //! Title bar chrome, tabs, pane tree and pane rendering.
 
+use super::all_sessions::{saved_failed, saved_needs_you};
 use super::badge::{Mark, workspace_avatar};
 use super::menu::WorkspaceMenuSource;
 use super::tab_panel::TabMenu;
@@ -35,13 +36,28 @@ impl Workspace {
             .is_some_and(|session| session.read(cx).listed_asleep(cx))
     }
 
-    /// A pane's session is listed stopped, failing, on its own machine.
+    /// A pane's session failed: its agent, or its last turn.
     pub(super) fn pane_failed(&self, id: PaneId, cx: &App) -> bool {
         self.panes
             .get(&id)
             .and_then(|pane| pane.session.as_ref())
-            .is_some_and(|session| session.read(cx).listed_failed(cx))
+            .is_some_and(|session| session.read(cx).failed(cx))
             || self.panes.get(&id).is_some_and(|pane| pane.stopped)
+    }
+
+    /// A session of `tab` failed; of one not built yet, as its server lists
+    /// it.
+    pub(super) fn tab_failed(&self, tab: &Tab, cx: &App) -> bool {
+        match &tab.state {
+            TabState::Built { tree, .. } => {
+                let mut panes = tree.leaves().into_iter();
+                panes.any(|id| self.pane_failed(id, cx))
+            }
+            TabState::Unbuilt(saved) => {
+                let panes = saved.layout.leaves();
+                panes.iter().any(|pane| saved_failed(pane, cx))
+            }
+        }
     }
 
     /// The sleep mark shared by horizontal tabs and the workspace navigator.
@@ -70,14 +86,32 @@ impl Workspace {
         tab_status(pane.needs_you, pane.running, pane.done_unseen)
     }
 
+    /// What the panes of `tab` do. Those of a tab not built yet only say
+    /// that their session, as its server lists it, waits for the user.
+    /// `everywhere` counts workflows of other machines too, which have rows
+    /// of their own there.
+    fn tab_statuses(&self, tab: &Tab, everywhere: bool, cx: &App) -> Vec<TabStatus> {
+        match &tab.state {
+            TabState::Built { tree, .. } => tree
+                .leaves()
+                .into_iter()
+                .filter(|id| everywhere || !self.panes.get(id).is_some_and(|pane| pane.elsewhere))
+                .filter_map(|id| self.pane_status(id))
+                .collect(),
+            TabState::Unbuilt(saved) => saved
+                .layout
+                .leaves()
+                .iter()
+                .filter(|pane| saved_needs_you(pane, cx))
+                .map(|_| TabStatus::NeedsYou)
+                .collect(),
+        }
+    }
+
     /// The status the horizontal strip draws for `tab`: the strongest of its
     /// panes'.
-    pub(super) fn strip_status(&self, tab: &Tab) -> Option<TabStatus> {
-        let panes: Vec<_> = tab
-            .leaves()
-            .into_iter()
-            .filter_map(|id| self.pane_status(id))
-            .collect();
+    pub(super) fn strip_status(&self, tab: &Tab, cx: &App) -> Option<TabStatus> {
+        let panes = self.tab_statuses(tab, true, cx);
         let any = |status| panes.contains(&status);
         tab_status(
             any(TabStatus::NeedsYou),
@@ -86,42 +120,46 @@ impl Workspace {
         )
     }
 
-    /// What the agents of `space` do. A tab not built yet has no
-    /// panes, so it counts as idle.
-    pub(super) fn space_activity(&self, space: &Space) -> Activity {
+    /// What the agents of `space` do.
+    pub(super) fn space_activity(&self, space: &Space, cx: &App) -> Activity {
         let mut activity = Activity::default();
-        for id in space.tabs.iter().flat_map(|tab| tab.leaves()) {
-            // Another machine's workflow counts on that machine's rows.
-            if self.panes.get(&id).is_some_and(|pane| pane.elsewhere) {
-                continue;
-            }
-            match self.pane_status(id) {
-                Some(TabStatus::NeedsYou) => activity.needs_you += 1,
-                Some(TabStatus::Running) => activity.working += 1,
-                Some(TabStatus::DoneUnseen) => activity.done += 1,
-                None => {}
+        for status in space
+            .tabs
+            .iter()
+            .flat_map(|tab| self.tab_statuses(tab, false, cx))
+        {
+            match status {
+                TabStatus::NeedsYou => activity.needs_you += 1,
+                TabStatus::Running => activity.working += 1,
+                TabStatus::DoneUnseen => activity.done += 1,
             }
         }
         activity
     }
 
-    /// The pane on screen right now: the focused pane of the shown tab while
-    /// the window is active and no screen covers it. Seeing it clears its
-    /// "done, unseen" mark (issue #586).
-    pub(super) fn seen_pane(&self, window: &Window) -> Option<PaneId> {
+    /// The pane on screen right now: the focused pane of the shown tab, or the
+    /// one read in the Command center, while the window is active and no screen
+    /// covers it. Seeing it clears its "done, unseen" mark (issue #586).
+    pub(super) fn seen_pane(&self, window: &Window, cx: &App) -> Option<PaneId> {
         if !window.is_window_active() || self.overlay.is_some() {
             return None;
         }
-        let space = self.space()?;
-        space.tabs.get(space.active)?.focused()
+        if self.home.is_some() {
+            let (view, _) = self.command_center.as_ref()?;
+            return match view.read(cx).reading(window, cx)? {
+                SessionKey::Pane(pane) => Some(pane),
+                _ => None,
+            };
+        }
+        self.focused_pane()
     }
 
     /// What the agents of the other workspaces do, for the workspace chip.
-    fn elsewhere_activity(&self) -> Activity {
+    fn elsewhere_activity(&self, cx: &App) -> Activity {
         let mut total = Activity::default();
         for (index, space) in self.spaces.iter().enumerate() {
             if index != self.current {
-                let activity = self.space_activity(space);
+                let activity = self.space_activity(space, cx);
                 total.working += activity.working;
                 total.needs_you += activity.needs_you;
                 total.done += activity.done;
@@ -145,7 +183,7 @@ impl Workspace {
             |space| space.name.clone(),
         );
         // Agents in the other workspaces: a dot here, details in the switcher.
-        let elsewhere = self.elsewhere_activity();
+        let elsewhere = self.elsewhere_activity(cx);
         let (tip, dot) = if elsewhere.needs_you > 0 {
             (
                 language::text(cx, "workspace.chip.needs_you"),
@@ -265,6 +303,8 @@ impl Workspace {
         let (tabs, shown) = self
             .space()
             .map_or((&[][..], 0), |space| (&space.tabs[..], space.active));
+        // The Command center is the selection while it shows.
+        let shown = self.home.is_none().then_some(shown);
         let weak = cx.entity().downgrade();
         // Drawn in the chosen order; `i` stays the tab's own position, which
         // clicks, drops and closing act on.
@@ -283,12 +323,9 @@ impl Workspace {
                     .into_iter()
                     .filter_map(|i| tabs.get(i).map(|tab| (i, tab)))
                     .map(|(i, tab)| {
-                        let active = i == shown;
-                        let status = self.strip_status(tab);
-                        let stopped = tab
-                            .leaves()
-                            .into_iter()
-                            .any(|id| self.panes.get(&id).is_some_and(|pane| pane.stopped));
+                        let active = Some(i) == shown;
+                        let status = self.strip_status(tab, cx);
+                        let failed = self.tab_failed(tab, cx);
                         let asleep = self.tab_asleep(tab, cx);
                         let focused = tab.focused();
                         let saved = tab.state.saved_focused();
@@ -304,7 +341,11 @@ impl Workspace {
                             (None, Some(saved)) => sidebars::saved_title(saved, cx),
                             _ => SharedString::default(),
                         };
-                        let icon_color = if active { ui::petal() } else { ui::faint() };
+                        let icon_color = if active {
+                            ui::accent_icon()
+                        } else {
+                            ui::faint()
+                        };
                         let is_tab_selected = self.is_tab_selected(self.current, tab.id);
                         let drag = TabDrag {
                             tab: tab.id,
@@ -419,22 +460,27 @@ impl Workspace {
                                                 .bg(ui::accent()),
                                         )
                                         .into_any_element(),
+                                        // It outranks a success, as in a row
+                                        // of the sidebar.
+                                        Some(TabStatus::DoneUnseen) | None if failed => div()
+                                            .debug_selector(|| "tab-failed".into())
+                                            .size(rems(7. / 16.))
+                                            .rounded_full()
+                                            .bg(ui::danger())
+                                            .into_any_element(),
                                         Some(TabStatus::DoneUnseen) => div()
                                             .size(rems(7. / 16.))
                                             .rounded_full()
                                             .bg(ui::success())
                                             .into_any_element(),
-                                        // A workflow run that stopped.
-                                        None if stopped => div()
-                                            .debug_selector(move || format!("tab-stopped-{i}"))
-                                            .size(rems(7. / 16.))
-                                            .rounded_full()
-                                            .bg(ui::danger())
-                                            .into_any_element(),
                                         None if kind == PaneKind::Agent => div()
                                             .text_size(rems(13. / 16.))
                                             .line_height(relative(1.))
-                                            .text_color(icon_color)
+                                            .text_color(if active {
+                                                ui::petal()
+                                            } else {
+                                                ui::faint()
+                                            })
                                             .child("❀")
                                             .into_any_element(),
                                         None => Icon::new(kind.icon())
@@ -1186,7 +1232,31 @@ impl Workspace {
         .into_any_element()
     }
 
+    /// No workspace yet: the explorer chooses the first one.
+    pub(super) fn no_workspace(&self, cx: &mut Context<Self>) -> Div {
+        v_flex()
+            .items_center()
+            .justify_center()
+            .gap_3()
+            .text_sm()
+            .text_color(ui::muted())
+            .child(language::text(cx, "workspace.empty.no_workspace"))
+            .child(
+                ActionButton::new("empty-open-folder")
+                    .primary()
+                    .small()
+                    .icon(Icon::new(IconName::FolderOpen))
+                    .label(language::text(cx, "workspace.open_folder"))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.on_open_explorer(&OpenExplorer, window, cx)
+                    })),
+            )
+    }
+
     pub(super) fn render_body(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        if self.home.is_some() {
+            return self.render_command_center(cx);
+        }
         match self.tab() {
             Some(tab) => match tab.built_tree() {
                 Some(tree) => {
@@ -1199,26 +1269,7 @@ impl Workspace {
                 // `activate` builds the shown tab before it is drawn.
                 None => div().into_any_element(),
             },
-            // No workspace yet: the explorer chooses the first one.
-            None if self.spaces.is_empty() => v_flex()
-                .size_full()
-                .items_center()
-                .justify_center()
-                .gap_3()
-                .text_sm()
-                .text_color(ui::muted())
-                .child(language::text(cx, "workspace.empty.no_workspace"))
-                .child(
-                    ActionButton::new("empty-open-folder")
-                        .primary()
-                        .small()
-                        .icon(Icon::new(IconName::FolderOpen))
-                        .label(language::text(cx, "workspace.open_folder"))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.on_open_explorer(&OpenExplorer, window, cx)
-                        })),
-                )
-                .into_any_element(),
+            None if self.spaces.is_empty() => self.no_workspace(cx).size_full().into_any_element(),
             None => v_flex()
                 .size_full()
                 .items_center()
@@ -1369,7 +1420,7 @@ pub(super) fn menu_row(
                 .border_1()
                 .border_color(ui::border_strong())
                 .bg(ui::well())
-                .text_color(ui::petal())
+                .text_color(ui::accent_icon())
                 .child(Icon::new(icon).small()),
         )
         .child(
@@ -1457,6 +1508,12 @@ pub(super) mod tests {
                     next_id: 0,
                     tab_stamps: HashMap::new(),
                     last_stamp: 0,
+                    home: None,
+                    welcomed: Default::default(),
+                    default_model_read: None,
+                    checking_setup: false,
+                    rails_motion: Default::default(),
+                    command_center: None,
                     overlay: None,
                     floating_terminal: None,
                     web_shown: Default::default(),
@@ -1511,6 +1568,7 @@ pub(super) mod tests {
                     selected_machine: None,
                     tab_remote_roots: HashMap::new(),
                     remote_closed: Default::default(),
+                    resuming_there: Vec::new(),
                     which_key: None,
                     tab_list: crate::features::workspace::sidebars::TabList::new(cx),
                     closed: Vec::new(),
@@ -1632,6 +1690,39 @@ pub(super) mod tests {
         assert_eq!(wrong, [], "(what, in one batch) counted as finished");
     }
 
+    /// A run that ends while the Command center shows stays unseen: its pane
+    /// is behind it. Coming back to the pane clears the mark.
+    #[gpui::test]
+    fn a_run_that_ends_behind_the_command_center_stays_unseen(cx: &mut TestAppContext) {
+        if isolated(
+            "features::workspace::view::tests::a_run_that_ends_behind_the_command_center_stays_unseen",
+        ) {
+            return;
+        }
+        let (workspace, mut cx, agent, session) = covered_agent(cx);
+        cx.update(|window, cx| {
+            window.activate_window();
+            workspace.update(cx, |ws, cx| {
+                ws.reveal_pane(agent, window, cx);
+                ws.show_command_center(window, cx);
+            })
+        });
+        cx.run_until_parked();
+        feed(&session, [started()], &mut cx);
+        feed(&session, [settled(false)], &mut cx);
+        cx.update(|window, cx| {
+            let _ = window.draw(cx);
+            assert_eq!(workspace.read(cx).seen_pane(window, cx), None);
+        });
+        assert!(workspace.read_with(&cx, |ws, _| ws.panes[&agent].done_unseen));
+        cx.update(|window, cx| {
+            workspace.update(cx, |ws, cx| ws.reveal_pane(agent, window, cx));
+            let _ = window.draw(cx);
+        });
+        cx.run_until_parked();
+        assert!(!workspace.read_with(&cx, |ws, _| ws.panes[&agent].done_unseen));
+    }
+
     /// Issue #586 (review): an agent with a process of its own that finished
     /// unseen shows no success once that process stopped, failing, or
     /// couldn't start again: neither its tab, its row nor its workspace,
@@ -1716,16 +1807,16 @@ pub(super) mod tests {
                     let tab = space.tabs.iter().find(|tab| tab.focused() == Some(agent));
                     let rows = ws.sidebar_tabs(0, cx);
                     let row = rows.iter().find(|row| row.pane == Some(agent)).unwrap();
-                    assert!(!row.failed, "no red dot of its own");
-                    [
-                        ws.strip_status(tab.unwrap()) == Some(TabStatus::DoneUnseen),
+                    let done = [
+                        ws.strip_status(tab.unwrap(), cx) == Some(TabStatus::DoneUnseen),
                         row.done_unseen,
-                        ws.space_activity(space).done == 1,
+                        ws.space_activity(space, cx).done == 1,
                         drawn,
-                    ]
+                    ];
+                    (done, row.failed)
                 })
             };
-            assert_eq!(shown(&mut cx), [true; 4], "{what}: finished unseen");
+            assert_eq!(shown(&mut cx), ([true; 4], false), "{what}: finished");
 
             if let Some(event) = event {
                 feed(&session, [event], &mut cx);
@@ -1745,11 +1836,16 @@ pub(super) mod tests {
                 }
             }
             let is = shown(&mut cx);
-            if is != [served || what == "exited 0"; 4] {
+            let fine = served || what == "exited 0";
+            if is != ([fine; 4], !fine) {
                 wrong.push((what, is));
             }
         }
-        assert_eq!(wrong, [], "[strip, row, workspace, drawn] finished");
+        assert_eq!(
+            wrong,
+            [],
+            "([strip, row, workspace, drawn] finished, red row)"
+        );
     }
 
     /// Issue #586 (review): a tab saved with a session of this machine's
@@ -1815,6 +1911,7 @@ done
                     machine: None,
                     repository: None,
                     draft: None,
+                    agent: None,
                 }),
                 pinned: false,
                 focused: 0,
@@ -1889,8 +1986,8 @@ done
                 let row = rows.iter().find(|row| row.pane == Some(agent)).unwrap();
                 (
                     [
-                        ws.strip_status(&space.tabs[0]) == Some(TabStatus::DoneUnseen),
-                        ws.space_activity(space).done == 1,
+                        ws.strip_status(&space.tabs[0], cx) == Some(TabStatus::DoneUnseen),
+                        ws.space_activity(space, cx).done == 1,
                         drawn,
                     ],
                     row.failed,
@@ -1912,7 +2009,7 @@ done
         list(Listed::Idle, &mut cx);
         session.update(&mut cx, |session, cx| session.rename("crash".into(), cx));
         wait("alive", &mut cx, &|session| !up(session), &session);
-        check("its process crashed", unmarked, &mut cx);
+        check("its process crashed", ([false; 3], true), &mut cx);
         session.update_in(&mut cx, |session, window, cx| {
             session.restart_for_update(window, cx)
         });
@@ -2049,7 +2146,8 @@ done
 
         /// It answers `get_state` with `state` and a switch with `switch`
         /// (refused without that file) once `go` is there, or `once` for one
-        /// switch, and the switch after that with `then`, if any.
+        /// switch, and the switch after that with `then`, if any. It stops waiting when
+        /// the test's folder goes, or the test itself: a killed one leaves it.
         const BACKEND: &str = r#"PATH=/usr/bin:/bin
 while IFS= read -r line; do
   id=$(printf '%s' "$line" | sed -n 's/.*"id":"\([^"]*\)".*/\1/p')
@@ -2058,7 +2156,7 @@ while IFS= read -r line; do
     *'"get_state"'*) data=$(cat "$1/state") ;;
     *'"get_fork_messages"'*) data='{"messages":[{"entryId":"e","text":"hello"}]}' ;;
     *'"new_session"'*|*'"switch_session"'*|*'"fork"'*)
-      while [ ! -e "$1/go" ] && ! mv "$1/once" "$1/used" 2>/dev/null; do sleep 0.01; done
+      while kill -0 $PPID 2>/dev/null && [ -d "$1" ] && [ ! -e "$1/go" ] && ! mv "$1/once" "$1/used" 2>/dev/null; do sleep 0.01; done
       data=$(cat "$1/switch" 2>/dev/null) || { ok=false; data='{}'; }
       [ ! -e "$1/then" ] || mv "$1/then" "$1/switch" ;;
   esac
@@ -2515,7 +2613,7 @@ done"#;
         cx.run_until_parked();
         workspace.read_with(&cx, |ws, cx| {
             assert!(ws.panes[&agent].done_unseen, "the run ended unseen");
-            assert_eq!(ws.space_activity(&ws.spaces[0]).done, 1);
+            assert_eq!(ws.space_activity(&ws.spaces[0], cx).done, 1);
             let tabs = ws.sidebar_tabs(0, cx);
             let entry = tabs.iter().find(|t| t.pane == Some(agent)).unwrap();
             assert!(entry.done_unseen, "the tab carries the mark");
@@ -2530,9 +2628,9 @@ done"#;
         cx.update(|window, cx| {
             let _ = window.draw(cx);
         });
-        workspace.read_with(&cx, |ws, _| {
+        workspace.read_with(&cx, |ws, cx| {
             assert!(!ws.panes[&agent].done_unseen, "seen: the mark goes");
-            assert_eq!(ws.space_activity(&ws.spaces[0]).done, 0);
+            assert_eq!(ws.space_activity(&ws.spaces[0], cx).done, 0);
         });
     }
 
@@ -2570,9 +2668,9 @@ done"#;
         cx.update(|window, cx| {
             let _ = window.draw(cx);
         });
-        workspace.read_with(&cx, |ws, _| {
+        workspace.read_with(&cx, |ws, cx| {
             assert!(!ws.panes[&agent].done_unseen, "the pane was seen");
-            assert_eq!(ws.space_activity(&ws.spaces[0]).done, 0);
+            assert_eq!(ws.space_activity(&ws.spaces[0], cx).done, 0);
         });
     }
 
@@ -2872,6 +2970,7 @@ done"#;
                         needs_you,
                         stopped: false,
                         elsewhere: false,
+                        asked: needs_you,
                         done_unseen,
                         seen_run: 0,
                         todo: None,
@@ -2888,7 +2987,7 @@ done"#;
                     },
                 });
             }
-            let activity = ws.space_activity(&ws.spaces[0]);
+            let activity = ws.space_activity(&ws.spaces[0], cx);
             assert_eq!(activity.needs_you, 1);
             assert_eq!(activity.working, 1);
             assert_eq!(activity.done, 1);
@@ -3104,6 +3203,7 @@ exec /bin/cat >/dev/null
                             machine: None,
                             repository: None,
                             draft: None,
+                            agent: None,
                         }),
                         pinned: false,
                         focused: 0,
@@ -3216,6 +3316,86 @@ exec /bin/cat >/dev/null
         let status = command.status().expect("run isolated menu test");
         assert!(status.success(), "isolated menu test failed: {status}");
         true
+    }
+
+    /// The shown tab is restored while the window is still being built: the
+    /// notice of a folder that's gone must wait for the window's root, or the
+    /// app closes at every launch (#1476).
+    #[gpui::test]
+    fn a_launch_restores_a_terminal_whose_folder_is_gone(cx: &mut TestAppContext) {
+        use crate::features::workspaces::{SavedPane, SavedState, SavedTab, SavedWorkspace, save};
+        use gpui_kit::component::WindowExt as _;
+
+        if isolated(
+            "features::workspace::view::tests::a_launch_restores_a_terminal_whose_folder_is_gone",
+        ) {
+            return;
+        }
+        let root = std::env::temp_dir();
+        crate::features::setup::mark_done();
+        save(&SavedState {
+            workspaces: vec![SavedWorkspace {
+                name: "shop".into(),
+                root: root.clone(),
+                tabs: vec![SavedTab {
+                    layout: PaneTree::Leaf(SavedPane {
+                        run: None,
+                        machine: None,
+                        repository: None,
+                        draft: None,
+                        kind: PaneKind::Terminal,
+                        cwd: root.join("deleted"),
+                        path: None,
+                        session: None,
+                        agent: None,
+                        title: None,
+                        served: None,
+                    }),
+                    pinned: false,
+                    focused: 0,
+                    stamps: Default::default(),
+                }],
+                active_tab: 0,
+                last_active: 0,
+                badge: Default::default(),
+                sidebar_expanded: true,
+                project_group: None,
+            }],
+            ..Default::default()
+        })
+        .unwrap();
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::shared::themes::init(cx);
+            crate::shared::backdrop::init(cx);
+            crate::features::browser::init(cx);
+            crate::features::app_update::init(cx);
+            crate::features::hydration::init(cx);
+            cx.set_global(PaneFactories {
+                terminal: Some(Rc::new(|_, _, cx| PaneItem {
+                    kind: PaneKind::Terminal,
+                    view: cx.new(|_| Invisible).into(),
+                    focus: cx.focus_handle(),
+                    title: Rc::new(|_| "Terminal".into()),
+                    unsaved: None,
+                })),
+                ..Default::default()
+            });
+        });
+        // Opened with its folder: a plain launch shows the Command center.
+        let opening = cx.update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                cx.new(|cx| Workspace::new(Some(root), None, None, window, cx))
+            })
+        });
+        let (handle, workspace) = cx.foreground_executor().block_test(opening).unwrap();
+        cx.update(|cx| {
+            handle.update(cx, |_, window, cx| {
+                assert_eq!(workspace.read(cx).panes.len(), 1);
+                assert_eq!(window.notifications(cx).len(), 1);
+            })
+        })
+        .unwrap();
     }
 
     #[cfg(unix)]
@@ -3525,7 +3705,72 @@ exec /bin/cat >/dev/null
         });
     }
 
+    /// An agent in a turn it has not told of yet has a message queued that
+    /// goes with it: closing its tab or quitting asks first, as in one seen.
     #[cfg(unix)]
+    #[gpui::test]
+    fn an_agent_in_a_turn_not_seen_yet_is_asked_about(cx: &mut TestAppContext) {
+        if isolated_with_shell(
+            "features::workspace::view::tests::an_agent_in_a_turn_not_seen_yet_is_asked_about",
+            true,
+        ) {
+            return;
+        }
+        use crate::features::session::InertTestBackend;
+        use std::time::{Duration, Instant};
+        let script = r#"while IFS= read -r line; do
+  id=${line##*'"id":"'}
+  id=${id%%'"'*}
+  case "$line" in
+    *'"message":"go"'*)
+      printf '{"type":"queue_update","steering":["go"],"followUp":[]}\n'
+      data='{"disposition":"queued"}' ;;
+    *) data='{"isStreaming":true}' ;;
+  esac
+  printf '{"type":"response","id":"%s","success":true,"data":%s}\n' "$id" "$data"
+done"#;
+        let spec = pi_rpc::LaunchSpec {
+            program: "/bin/sh".into(),
+            args: vec!["-c".into(), script.into()],
+            cwd: std::env::temp_dir(),
+            env: Vec::new(),
+            launcher: "/bin/sh".into(),
+            bundled: None,
+        };
+        cx.executor().allow_parking();
+        let (ws, mut cx) = workspace_window(cx);
+        let session = cx.update(|window, cx| {
+            cx.set_global(InertTestBackend(Default::default()));
+            ws.update(cx, |ws, cx| {
+                let root = std::env::temp_dir();
+                ws.open_tab(PaneKind::Agent, root, None, None, window, cx);
+                ws.active_session().expect("the agent's tab")
+            })
+        });
+        session.update_in(&mut cx, |view, window, cx| {
+            view.start_stand_in(&spec, window, cx);
+            assert!(!view.in_turn());
+            view.send_message("go", window, cx).unwrap();
+        });
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !session.read_with(&cx, |view, _| view.in_turn()) {
+            assert!(Instant::now() < deadline, "the message was never queued");
+            cx.run_until_parked();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        cx.update(|window, cx| {
+            ws.update(cx, |ws, cx| {
+                let agent = ws.active_session();
+                let pane = ws.panes.iter().find(|(_, pane)| pane.session == agent);
+                let pane = *pane.unwrap().0;
+                assert!(!ws.panes[&pane].running, "nothing says it works yet");
+                assert_eq!(ws.busy_titles([pane], cx).len(), 1);
+                assert!(!ws.may_close(window, cx));
+            });
+        });
+        session.update(&mut cx, |view, _| view.shutdown_backend());
+    }
+
     pub(crate) fn settings_capture_window(
         cx: &mut TestAppContext,
     ) -> (
@@ -3547,6 +3792,190 @@ exec /bin/cat >/dev/null
             })
         });
         (settings, cx)
+    }
+
+    #[cfg(unix)]
+    #[gpui::test]
+    fn agents_of_two_machines_are_linked_from_their_row(cx: &mut TestAppContext) {
+        use gentle_core::remote_machines::{SshAddress, THIS_MACHINE};
+        use gpui_kit::{Modifiers, VisualTestContext, px, size};
+        use pi_rpc::remote::intercom::{Ask, Link, LinkState, State};
+        use pi_rpc::remote::{Connection, Stream};
+        use serde_json::json;
+        use std::{
+            os::unix::net::UnixStream,
+            time::{Duration, Instant},
+        };
+
+        use crate::features::remote;
+
+        fn relay_pair() -> (Connection, Connection) {
+            let (desktop, relay) = UnixStream::pair().unwrap();
+            (
+                Connection::plain(Stream::Unix(desktop), "desktop".into()).unwrap(),
+                Connection::plain(Stream::Unix(relay), "relay".into()).unwrap(),
+            )
+        }
+
+        /// Answer both servers' asks until `selector` shows.
+        fn until(
+            cx: &mut VisualTestContext,
+            servers: &mut [(Connection, State); 2],
+            selector: &'static str,
+        ) {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                for (relay, state) in servers.iter_mut() {
+                    let incoming = relay.incoming();
+                    while let Ok(message) = incoming.try_recv() {
+                        let Ok(ask) = Ask::parse(&message) else {
+                            continue;
+                        };
+                        let link = |state| move |address| Link { address, state };
+                        match ask {
+                            Ask::Finish { address } => {
+                                state.links = vec![link(LinkState::On)(address)]
+                            }
+                            Ask::Stop { .. } => state.links.clear(),
+                            _ => {}
+                        }
+                        let mut answer = state.message();
+                        answer["id"] = message["id"].clone();
+                        if message["do"] == "invite" {
+                            answer["token"] = json!("gss_x");
+                            answer["fingerprint"] = json!("abc");
+                        }
+                        relay.send(&answer).unwrap();
+                    }
+                }
+                cx.run_until_parked();
+                cx.update(|window, cx| {
+                    let _ = window.draw(cx);
+                });
+                if cx.debug_bounds(selector).is_some() {
+                    return;
+                }
+                assert!(Instant::now() < deadline, "no {selector}");
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        }
+
+        let press_space = |cx: &mut VisualTestContext| {
+            let keystroke = gpui_kit::Keystroke::parse("space").unwrap();
+            cx.simulate_keystrokes("space");
+            cx.simulate_event(gpui_kit::KeyUpEvent { keystroke });
+        };
+        const OFF: &str = "remote-agents:ssh://me@studio:false:";
+        const ON: &str = "remote-agents:ssh://me@studio:true:";
+        let click = |selector: &'static str, cx: &mut VisualTestContext| {
+            // Into view first: the body clips what it scrolls.
+            let body = cx.debug_bounds("settings-body").expect("settings body");
+            let at = cx.debug_bounds(selector).expect(selector).center();
+            if !body.contains(&at) {
+                cx.simulate_event(gpui_kit::ScrollEvent {
+                    position: body.center(),
+                    delta: gpui_kit::ScrollDelta::Pixels(gpui_kit::point(
+                        px(0.),
+                        body.center().y - at.y,
+                    )),
+                    ..Default::default()
+                });
+                cx.update(|window, cx| {
+                    let _ = window.draw(cx);
+                });
+            }
+            let at = cx.debug_bounds(selector).expect(selector).center();
+            cx.simulate_click(at, Modifiers::none());
+        };
+
+        let (settings, mut cx) = settings_capture_window(cx);
+        let studio = remote::SavedMachine::over_ssh(&SshAddress::parse("me@studio").unwrap());
+        let hello = json!({"type": "hello", "version": 1, "exec": true, "intercom": true});
+        let (here, here_relay) = relay_pair();
+        let (there, there_relay) = relay_pair();
+        let dir = crate::TestDir::new();
+        cx.update(|_, cx| {
+            remote::load(None, Some(dir.0.join("remote")), false, cx);
+            remote::set_this_machine(remote::MachineState::Connecting, cx);
+            remote::reconnect(THIS_MACHINE, Some(here), &hello, cx);
+            let (placeholder, _peer) = relay_pair();
+            remote::serve_machine(studio.clone(), placeholder, &hello, Vec::new(), cx);
+            remote::reconnect(&studio.fingerprint, Some(there), &hello, cx);
+            settings.update(cx, |settings, cx| settings.show_remote_access(cx));
+        });
+        // Narrow: the switch and the question still fit.
+        cx.simulate_resize(size(px(560.), px(900.)));
+        let state = |last: u8, by_hand: bool| State {
+            address: Some([100, 64, 0, last].into()),
+            port: 47473,
+            name: format!("m{last}"),
+            receives: true,
+            by_hand,
+            ..State::default()
+        };
+        let mut servers = [(here_relay, state(1, false)), (there_relay, state(2, true))];
+        until(&mut cx, &mut servers, OFF);
+        // Asked in place before the first time; no answer changes nothing.
+        click(OFF, &mut cx);
+        until(&mut cx, &mut servers, "remote-agents-question");
+        let cancel = cx.debug_bounds("remote-agents-cancel").unwrap();
+        assert!(cancel.right() <= px(560.), "{cancel:?}");
+        click("remote-agents-cancel", &mut cx);
+        until(&mut cx, &mut servers, OFF);
+        assert!(cx.debug_bounds("remote-agents-question").is_none());
+        // By keyboard, from the switch the click leaves focused: asked, taken
+        // back, asked again.
+        click(OFF, &mut cx);
+        until(&mut cx, &mut servers, "remote-agents-question");
+        press_space(&mut cx);
+        until(&mut cx, &mut servers, OFF);
+        assert!(cx.debug_bounds("remote-agents-question").is_none());
+        press_space(&mut cx);
+        until(&mut cx, &mut servers, "remote-agents-question");
+        click("remote-agents-turn-on", &mut cx);
+        cx.run_until_parked();
+        until(&mut cx, &mut servers, ON);
+        assert!(cx.debug_bounds("remote-agents-question").is_none());
+        // Its intercom stopped there: said under it, with what to do.
+        servers[1].1.failed = Some("not_running".into());
+        servers[1].0.send(&servers[1].1.message()).unwrap();
+        until(&mut cx, &mut servers, "remote-agents-again");
+        servers[1].1.failed = None;
+        click("remote-agents-again", &mut cx);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while cx.debug_bounds("remote-agents-again").is_some() {
+            assert!(Instant::now() < deadline, "the notice stays");
+            until(&mut cx, &mut servers, ON);
+        }
+        // Off at once, and on again without the question.
+        click(ON, &mut cx);
+        until(&mut cx, &mut servers, OFF);
+        click(OFF, &mut cx);
+        until(&mut cx, &mut servers, ON);
+        // What it says of a port is the one its server has.
+        servers[1].1.port = 50123;
+        servers[1].1.failed = Some("firewall".into());
+        servers[1].0.send(&servers[1].1.message()).unwrap();
+        const BLOCKED: &str = "remote-agents-trouble:A firewall on studio blocks port 50123. \
+                               Allow it, then try again.";
+        until(&mut cx, &mut servers, BLOCKED);
+        // Removed while this computer's server can't undo its side: it is said
+        // there until it can.
+        cx.update(|_, cx| {
+            remote::reconnect(THIS_MACHINE, None, &hello, cx);
+            remote::remove_machine(&studio.fingerprint, cx);
+        });
+        const ALLOWED: &str = "remote-agents-still-allowed";
+        until(&mut cx, &mut servers, ALLOWED);
+        let (here, here_relay) = relay_pair();
+        servers[0].0 = here_relay;
+        cx.update(|_, cx| remote::reconnect(THIS_MACHINE, Some(here), &hello, cx));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while cx.debug_bounds(ALLOWED).is_some() {
+            assert!(Instant::now() < deadline, "the notice stays");
+            until(&mut cx, &mut servers, "settings-body");
+        }
+        assert!(servers[0].1.links.is_empty());
     }
 
     #[cfg(unix)]
@@ -3594,12 +4023,15 @@ exec /bin/cat >/dev/null
             }
         }
 
-        fn request(cx: &mut VisualTestContext, relay: &Connection) -> Value {
+        fn request_of(cx: &mut VisualTestContext, relay: &Connection, kind: &str) -> Value {
             let incoming = relay.incoming();
-            until(cx, "idle_timeout request", |_| {
-                std::iter::from_fn(|| incoming.try_recv().ok())
-                    .find(|msg| msg["type"] == "idle_timeout")
+            until(cx, kind, |_| {
+                std::iter::from_fn(|| incoming.try_recv().ok()).find(|msg| msg["type"] == kind)
             })
+        }
+
+        fn request(cx: &mut VisualTestContext, relay: &Connection) -> Value {
+            request_of(cx, relay, "idle_timeout")
         }
 
         let (settings, mut cx) = settings_capture_window(cx);
@@ -3609,13 +4041,15 @@ exec /bin/cat >/dev/null
         let (remote, remote_relay) = relay_pair();
         let (old_remote, old_relay) = relay_pair();
         let old_hello = json!({"type":"hello", "version":1});
+        // This computer's server is from before the second setting.
         let hello = json!({"type":"hello", "version":1,"idleTimeout":true});
+        let newer = json!({"type":"hello", "version":1,"idleTimeout":true,"closeAsleep":true});
         cx.update(|_, cx| {
             remote::load(None, None, false, cx);
             remote::set_this_machine(remote::MachineState::Connecting, cx);
             remote::reconnect(THIS_MACHINE, Some(local), &hello, cx);
             for (saved, desktop, hello) in
-                [(&old, old_remote, &old_hello), (&owner, remote, &hello)]
+                [(&old, old_remote, &old_hello), (&owner, remote, &newer)]
             {
                 let (placeholder, _peer) = relay_pair();
                 remote::serve_machine(saved.clone(), placeholder, &old_hello, Vec::new(), cx);
@@ -3638,6 +4072,19 @@ exec /bin/cat >/dev/null
             cx.debug_bounds("idle-timeout:ssh://me@old").is_none(),
             "a relay that doesn't advertise the owner capability has no control"
         );
+        assert!(
+            cx.debug_bounds("close-asleep:ssh://me@studio").is_some(),
+            "a server that closes sleeping sessions offers when"
+        );
+        for older in [
+            "close-asleep:local://this-machine",
+            "close-asleep:ssh://me@old",
+        ] {
+            assert!(
+                cx.debug_bounds(older).is_none(),
+                "an older server offers {older}"
+            );
+        }
 
         for (relay, seconds) in [(&local_relay, 61), (&remote_relay, 1800)] {
             let get = request(&mut cx, relay);
@@ -3646,6 +4093,50 @@ exec /bin/cat >/dev/null
                 .send(&json!({"type":"idle_timeout", "id":get["id"], "seconds":seconds}))
                 .unwrap();
         }
+        // Off until the server says otherwise; a choice shows once it is saved.
+        let get = request_of(&mut cx, &remote_relay, "close_asleep");
+        assert_eq!(get, json!({"type":"close_asleep", "id":get["id"]}));
+        remote_relay
+            .send(&json!({"type":"close_asleep", "id":get["id"], "seconds":0}))
+            .unwrap();
+        let off = "close-asleep:ssh://me@studio:Never";
+        let picker = until(&mut cx, off, |cx| cx.debug_bounds(off));
+        let body = cx.debug_bounds("settings-body").expect("settings body");
+        cx.simulate_event(ScrollEvent {
+            position: body.center(),
+            delta: ScrollDelta::Pixels(point(px(0.), body.center().y - picker.center().y)),
+            ..Default::default()
+        });
+        draw(&mut cx);
+        let picker = cx.debug_bounds(off).unwrap();
+        assert!(body.contains(&picker.center()), "the picker is in view");
+        cx.simulate_click(picker.center(), Modifiers::none());
+        draw(&mut cx);
+        for preset in [
+            "close-asleep-choice:0",
+            "close-asleep-choice:3600",
+            "close-asleep-choice:14400",
+            "close-asleep-choice:28800",
+            "close-asleep-choice:86400",
+            "close-asleep-choice:259200",
+            "close-asleep-choice:604800",
+        ] {
+            assert!(cx.debug_bounds(preset).is_some(), "missing preset {preset}");
+        }
+        let day = cx.debug_bounds("close-asleep-choice:86400").unwrap();
+        cx.simulate_click(day.center(), Modifiers::none());
+        let set = request_of(&mut cx, &remote_relay, "close_asleep");
+        assert_eq!(
+            set,
+            json!({"type":"close_asleep", "id":set["id"], "seconds":86400})
+        );
+        assert!(cx.debug_bounds(off).is_some(), "shown before it was saved");
+        remote_relay
+            .send(&json!({"type":"close_asleep", "id":set["id"], "seconds":86400}))
+            .unwrap();
+        let day = "close-asleep:ssh://me@studio:After 24 hours";
+        until(&mut cx, day, |cx| cx.debug_bounds(day));
+
         let custom = "idle-timeout:local://this-machine:After 61 seconds";
         until(&mut cx, custom, |cx| cx.debug_bounds(custom));
         let previous = "idle-timeout:ssh://me@studio:After 30 minutes";
@@ -4024,6 +4515,12 @@ exec /bin/cat >/dev/null
                         next_id: 1,
                         tab_stamps: HashMap::new(),
                         last_stamp: 0,
+                        home: None,
+                        welcomed: Default::default(),
+                        default_model_read: None,
+                        checking_setup: false,
+                        rails_motion: Default::default(),
+                        command_center: None,
                         overlay: None,
                         floating_terminal: None,
                         web_shown: Default::default(),
@@ -4079,6 +4576,7 @@ exec /bin/cat >/dev/null
                         selected_machine: None,
                         tab_remote_roots: HashMap::new(),
                         remote_closed: Default::default(),
+                        resuming_there: Vec::new(),
                         which_key: None,
                         tab_list: crate::features::workspace::sidebars::TabList::new(cx),
                         recent_folders: Vec::new(),
@@ -4108,6 +4606,7 @@ exec /bin/cat >/dev/null
                             needs_you: false,
                             stopped: false,
                             elsewhere: false,
+                            asked: false,
                             done_unseen: false,
                             seen_run: 0,
                             todo: None,

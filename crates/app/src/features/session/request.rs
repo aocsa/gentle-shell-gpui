@@ -163,12 +163,13 @@ impl SessionView {
 
     /// The first message, sent once the agent is up.
     pub fn set_first_request(&mut self, text: String) {
-        self.backend.pending_prompt = Some(text);
+        self.backend.pending_prompt = Some(text.into());
     }
 
     /// The request this chat has not sent yet.
     pub fn pending_request(&self) -> Option<&str> {
-        self.backend.pending_prompt.as_deref()
+        let held = self.backend.pending_prompt.as_ref();
+        held.map(|held| held.text.as_str())
     }
 
     /// Whether a request not sent yet is another one than `message`: a second
@@ -202,7 +203,9 @@ impl SessionView {
             self.run_text(text, cx);
             return true;
         }
-        self.backend.pending_prompt.get_or_insert(text);
+        self.backend
+            .pending_prompt
+            .get_or_insert_with(|| text.into());
         if matches!(self.backend.status, BackendStatus::FolderMissing) {
             self.retry_start(window, cx);
         } else if self.cannot_start() {
@@ -231,7 +234,7 @@ impl SessionView {
     pub fn took_request(&mut self, cx: &mut Context<Self>) -> Option<String> {
         cx.notify();
         let request = self.backend.pending_prompt.take()?;
-        Some(self.with_added(&request).0)
+        Some(self.with_added(&request.text).0)
     }
 }
 

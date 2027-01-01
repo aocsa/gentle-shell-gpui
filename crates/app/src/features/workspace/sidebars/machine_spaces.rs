@@ -27,6 +27,7 @@ use crate::features::terminal::INITIAL_GRID;
 use crate::features::workspaces::{
     Badge, MachineItem, SavedMachinePin, SavedMachineWorkspace, unique_name,
 };
+use gentle_core::command_center::Site;
 use gentle_core::paths;
 use gentle_core::remote_machines::{self as machines, Pin, Placement};
 use gentle_core::workspaces::reorder_workspaces;
@@ -540,10 +541,17 @@ impl Workspace {
     }
 
     /// Follow Remote access: machines removed from the list, to forget their
-    /// workspaces, and the agents the servers list as failed.
+    /// workspaces, one found to be this computer, and the agents the servers list as failed.
     pub(in super::super) fn follow_machines(cx: &mut Context<Self>) -> Subscription {
         cx.observe_global::<remote::Remote>(|this, cx| {
             this.forget_removed_machine_spaces(cx);
+            // Found to be this computer, it isn't there to be selected.
+            if (this.selected_machine.as_deref())
+                .is_some_and(|machine| remote::is_this_computer(machine, cx))
+            {
+                this.selected_machine = None;
+                cx.notify();
+            }
             this.sync_marks(cx);
         })
     }
@@ -838,6 +846,42 @@ impl Workspace {
             })
             .collect();
         (rows, flat.matching(found))
+    }
+
+    /// What `machine`'s section lists its session `info` under: the workspace
+    /// that has it, else its folder; `None` when its server didn't say where
+    /// it runs.
+    pub(in super::super) fn machine_session_place(
+        &self,
+        machine: &remote::Machine,
+        info: &pi_rpc::remote::relay::SessionInfo,
+        cx: &App,
+    ) -> Option<Site> {
+        let owner = machine.saved.fingerprint.as_str();
+        let list = self.machine_spaces.list.iter();
+        let spaces: Vec<_> = list
+            .filter(|space| space.machine == owner)
+            .cloned()
+            .collect();
+        let session = ListedSession {
+            id: info.id.clone(),
+            title: info.title.clone(),
+            status: None,
+            cwd: info.cwd.clone(),
+        };
+        match self.place_in_machine_spaces(owner, &spaces, &[session], cx)[..] {
+            [Placement::Workspace(index)] => {
+                let SavedMachineWorkspace { root, name, .. } = &spaces[index];
+                Some(Site::folder(format!("space:{root}"), name.clone(), root))
+            }
+            _ => machines::group_by_folder(vec![(info.cwd.clone(), ())], machine.ignore_case())
+                .0
+                .pop()
+                .map(|group| {
+                    let machines::Folder { path, key, name } = group.folder;
+                    Site::folder(format!("folder:{key}"), name, &path)
+                }),
+        }
     }
 
     /// Where each of `machine`'s `sessions` lists among its workspaces
@@ -2307,6 +2351,28 @@ mod tests {
         draw(cx);
         cx.simulate_keystrokes(keys);
         draw(cx);
+    }
+
+    /// Issue #1235: a right click on a machine opens it in Remote access
+    /// alone, without the sidebar's empty-area menu over it.
+    #[gpui_kit::test]
+    fn a_right_click_on_a_machine_opens_no_menu(cx: &mut TestAppContext) {
+        let (workspace, mut cx, _saved, _scratch, _received) = served(cx, "machine-right", vec![]);
+        draw(&mut cx);
+        let row = cx.debug_bounds("sidebar-machine-0").unwrap().center();
+        cx.simulate_mouse_down(
+            row,
+            gpui_kit::MouseButton::Right,
+            gpui_kit::Modifiers::none(),
+        );
+        draw(&mut cx);
+        workspace.read_with(&cx, |ws, _| {
+            assert!(matches!(
+                ws.overlay,
+                Some((super::super::super::Overlay::Settings(_), _))
+            ));
+            assert!(!ws.popups_open(), "a menu opened over Remote access");
+        });
     }
 
     /// A machine workspace's right-click menu is a local workspace's, with
@@ -3811,6 +3877,7 @@ mod tests {
             "{names:?}"
         );
         let pane = SavedPane {
+            agent: None,
             kind: PaneKind::Workflow,
             cwd: scratch.0.clone(),
             path: None,
@@ -4031,6 +4098,7 @@ mod tests {
         std::fs::create_dir_all(here.join("chosen")).unwrap();
         let (played, _) = git::tests::connection_at(&there, &here);
         let pane = SavedPane {
+            agent: None,
             kind: PaneKind::Workflow,
             cwd: scratch.0.clone(),
             path: None,
@@ -4174,6 +4242,7 @@ mod tests {
         assert_eq!(shown(&mut cx), (Some(why), None));
 
         let pane = SavedPane {
+            agent: None,
             kind: PaneKind::Workflow,
             cwd: scratch.0.clone(),
             path: None,
@@ -4362,6 +4431,7 @@ mod tests {
         title: Option<&str>,
     ) -> super::super::super::SavedPane {
         super::super::super::SavedPane {
+            agent: None,
             kind: super::super::super::PaneKind::Workflow,
             cwd: "/nowhere/here".into(),
             path: None,
