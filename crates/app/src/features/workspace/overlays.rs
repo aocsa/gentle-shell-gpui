@@ -25,6 +25,23 @@ struct KeymapToast;
 impl Workspace {
     // ── Screens ─────────────────────────────────────────────────────────────
 
+    pub(super) fn open_workflows(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let workspace = self
+            .space()
+            .and_then(|s| s.root.to_str())
+            .unwrap_or_default()
+            .to_owned();
+        let view = cx.new(|cx| WorkflowsView::new(workspace, window, cx));
+        let subscription = cx.subscribe_in(
+            &view,
+            window,
+            |this, _, _: &crate::features::workflows::Close, window, cx| {
+                this.close_overlay(window, cx);
+            },
+        );
+        self.show_overlay(Overlay::Workflows(view), subscription, window, cx);
+    }
+
     /// Show `overlay` and take the keyboard from the pane beneath it, so Esc
     /// (and typing) reach the screen and the workspace's CloseOverlay, never
     /// an agent's Abort or a terminal. `close_overlay` gives it back.
@@ -263,10 +280,21 @@ impl Workspace {
             PaletteAction::Providers => self.open_providers(window, cx),
             PaletteAction::Sessions => self.open_sessions(window, cx),
             PaletteAction::Profiles => self.open_profiles(window, cx),
+            PaletteAction::Workflows => self.open_workflows(window, cx),
             PaletteAction::Usage => self.open_usage(window, cx),
             PaletteAction::Memory => self.open_memory(None, Default::default(), window, cx),
             PaletteAction::Docs => self.open_docs(window, cx),
             PaletteAction::History => {
+                // Another machine's workflow: its history is there.
+                if self.focused_workflow_there(cx).is_some() {
+                    match self.focused_remote_git(cx) {
+                        Some(Ok(folder)) => self.show_git_history(folder, window, cx),
+                        _ => {
+                            self.refuse_for_remote(None, window, cx);
+                        }
+                    }
+                    return;
+                }
                 let cwd = self.active_cwd(cx);
                 self.open_history(cwd, window, cx)
             }
@@ -378,7 +406,14 @@ impl Workspace {
                     tab.update(cx, |s, cx| s.run_prompt(format!("/{name}"), cx));
                 }
             }
-            PaletteAction::Screen(screen) => self.open_screen(screen, tab, window, cx),
+            PaletteAction::Screen(screen) => {
+                // No other tab's agent stands in for another machine's
+                // workflow: its changes would be read as that workflow's.
+                let tab = tab.filter(|_| {
+                    !matches!(screen, Screen::Changes) || self.focused_workflow_there(cx).is_none()
+                });
+                self.open_screen(screen, tab, window, cx)
+            }
             PaletteAction::GoToTab(id) => self.go_to_tab(id, window, cx),
             PaletteAction::SwitchWorkspace(index) => self.switch_workspace(index, window, cx),
             PaletteAction::RenameWorkspace { id, name } => {
@@ -1751,6 +1786,10 @@ impl Workspace {
                     window.push_notification(Notification::info(reason), cx);
                     return;
                 }
+                Some(Some(Err(reason))) if self.focused_workflow_there(cx).is_some() => {
+                    window.push_notification(Notification::info(reason), cx);
+                    return;
+                }
                 _ => crate::features::git::Folder::here(
                     source.map_or_else(|| self.active_cwd(cx), |s| s.read(cx).cwd().clone()),
                 ),
@@ -2550,6 +2589,10 @@ mod tests {
             session: None,
             title: None,
             served: None,
+            run: None,
+            machine: None,
+            repository: None,
+            draft: None,
             agent: None,
         };
         let space = Space::new("A".into(), root.clone());
@@ -3166,6 +3209,10 @@ mod tests {
                         session: None,
                         title: None,
                         served: None,
+                        run: None,
+                        machine: None,
+                        repository: None,
+                        draft: None,
                         agent: None,
                     };
                     let pane = ws.restore_pane_in_space(0, &saved, window, cx).unwrap();
@@ -3237,6 +3284,10 @@ mod tests {
                         session: None,
                         title: None,
                         served: None,
+                        run: None,
+                        machine: None,
+                        repository: None,
+                        draft: None,
                         agent: None,
                     };
                     let pane = ws.restore_pane_in_space(0, &saved, window, cx).unwrap();

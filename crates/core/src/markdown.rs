@@ -28,21 +28,26 @@ pub(crate) fn to_mdast(source: &str, options: &ParseOptions) -> Option<Node> {
     .ok()
 }
 
-/// A fenced ` ```mermaid ` block.
+/// A fenced block of one language.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MermaidBlock {
+pub struct FencedBlock {
     /// The whole block, fences included (line ends after the closing fence).
     pub range: Range<usize>,
-    /// The diagram's source, between the fences.
+    /// What is between the fences.
     pub source: Range<usize>,
 }
 
-/// Every closed Mermaid block in `text`, in order. A fence is up to three
-/// spaces of indent and three or more backticks or tildes with the info
-/// string `mermaid`; it closes at the first line of the same character, at
+/// Every closed ` ```mermaid ` block in `text`.
+pub fn mermaid_blocks(text: &str) -> Vec<FencedBlock> {
+    fenced_blocks(text, "mermaid")
+}
+
+/// Every closed block of `language` in `text`, in order. A fence is up to
+/// three spaces of indent and three or more backticks or tildes with the info
+/// string `language`; it closes at the first line of the same character, at
 /// least as long, with nothing after it. An unclosed block is left alone
 /// (it is still being typed).
-pub fn mermaid_blocks(text: &str) -> Vec<MermaidBlock> {
+pub fn fenced_blocks(text: &str, language: &str) -> Vec<FencedBlock> {
     let mut blocks = Vec::new();
     let mut lines = line_spans(text);
     while let Some((start, line)) = lines.next() {
@@ -53,10 +58,10 @@ pub fn mermaid_blocks(text: &str) -> Vec<MermaidBlock> {
             fence_run(l)
                 .is_some_and(|(c, n, rest)| c == fence && n >= count && rest.trim().is_empty())
         };
-        let is_mermaid = info.split_whitespace().next() == Some("mermaid");
+        let wanted = info.split_whitespace().next() == Some(language);
         let source_start = start + line.len();
         // Skip to this fence's end whatever its language, so a ```` ```mermaid ```` shown
-        // inside a longer fence isn't taken for a diagram.
+        // inside a longer fence isn't taken for a block of its own.
         let mut end = None;
         for (at, l) in lines.by_ref() {
             if closes(l) {
@@ -64,14 +69,58 @@ pub fn mermaid_blocks(text: &str) -> Vec<MermaidBlock> {
                 break;
             }
         }
-        if let (true, Some((source_end, block_end))) = (is_mermaid, end) {
-            blocks.push(MermaidBlock {
+        if let (true, Some((source_end, block_end))) = (wanted, end) {
+            blocks.push(FencedBlock {
                 range: start..block_end,
                 source: source_start..source_end,
             });
         }
     }
     blocks
+}
+
+/// A line of text without the backticks of its code spans, and where those
+/// spans are in it. A backtick nothing closes stays.
+pub fn code_spans(text: &str) -> (String, Vec<Range<usize>>) {
+    let mut plain = String::with_capacity(text.len());
+    let mut spans = Vec::new();
+    let mut rest = text;
+    while let Some(at) = rest.find('`') {
+        let ticks = rest[at..].bytes().take_while(|b| *b == b'`').count();
+        let inside = &rest[at + ticks..];
+        let mut from = 0;
+        let end = loop {
+            let Some(next) = inside[from..].find('`').map(|next| from + next) else {
+                break None;
+            };
+            let run = inside[next..].bytes().take_while(|b| *b == b'`').count();
+            if run == ticks {
+                break Some(next);
+            }
+            from = next + run;
+        };
+        let Some(end) = end else {
+            plain.push_str(&rest[..at + ticks]);
+            rest = inside;
+            continue;
+        };
+        plain.push_str(&rest[..at]);
+        let start = plain.len();
+        let code = &inside[..end];
+        // One space around code that starts or ends with a backtick.
+        let padded = code.len() > 2 && code.starts_with(' ') && code.ends_with(' ');
+        plain.push_str(if padded {
+            &code[1..code.len() - 1]
+        } else {
+            code
+        });
+        if plain.len() > start {
+            spans.push(start..plain.len());
+        }
+        rest = &inside[end + ticks..];
+    }
+    plain.push_str(rest);
+    (plain, spans)
 }
 
 /// `(offset, line)` with each line's ending included.
@@ -113,6 +162,27 @@ mod tests {
             .into_iter()
             .map(|b| &text[b.source])
             .collect()
+    }
+
+    #[test]
+    fn code_spans_lose_their_backticks_and_are_found() {
+        let of = |text| {
+            let (plain, spans) = code_spans(text);
+            let spans: Vec<_> = spans.into_iter().map(|s| plain[s].to_owned()).collect();
+            (plain, spans)
+        };
+        assert_eq!(
+            of("As `file` and ``a`b``, é"),
+            (
+                "As file and a`b, é".into(),
+                vec!["file".into(), "a`b".into()]
+            )
+        );
+        for plain in ["none", "it`s", "``open `x", ""] {
+            let (said, spans) = of(plain);
+            assert_eq!(said, plain);
+            assert!(spans.is_empty(), "{plain}");
+        }
     }
 
     #[test]

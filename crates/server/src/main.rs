@@ -63,6 +63,7 @@ mod terminal;
 mod theme;
 mod uploads;
 mod web;
+mod workflows;
 
 use std::process::ExitCode;
 

@@ -353,7 +353,9 @@ impl Workspace {
                     .cursor_pointer()
                     .hover(|d| d.bg(ui::surface_hover()))
                     .when(!self.popups_open(), |d| {
-                        d.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                        d.tooltip(move |window, cx| {
+                            ui::title_tooltip(tip.clone()).build(window, cx)
+                        })
                     })
                     .on_click(cx.listener(move |this, _, _, cx| this.toggle_bot(&open, cx)))
                     .on_mouse_down(
@@ -598,7 +600,7 @@ impl Workspace {
             .when(shown, |d| d.bg(ui::raised()))
             .when(!shown, |d| d.hover(|d| d.bg(ui::surface_hover())))
             .when(!self.popups_open(), |d| {
-                d.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                d.tooltip(move |window, cx| ui::title_tooltip(tip.clone()).build(window, cx))
             })
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.activate_assignment(&click, &id, window, cx)
@@ -1222,13 +1224,16 @@ impl Workspace {
 
     /// The folder the shown tab works in, when that tab works on machine
     /// `target`.
-    fn shown_folder_on(&self, target: &str, cx: &App) -> Option<String> {
+    pub(super) fn shown_folder_on(&self, target: &str, cx: &App) -> Option<String> {
         let pane = self.panes.get(&self.focused_pane()?)?;
         match self.focused_machine(cx) {
             None if target == THIS_MACHINE => {
                 Some(self.pane_cwd(pane, cx).to_string_lossy().into_owned())
             }
             Some(machine) if machine == target => {
+                if let Some((_, folder)) = self.focused_workflow_there(cx) {
+                    return Some(folder).filter(|folder| !folder.is_empty());
+                }
                 let at = pane.session.as_ref()?.read(cx).remote_session()?.clone();
                 remote::session_cwd(&at, cx)
                     .map(|folder| crate::features::explorer::remote_path(&folder))
@@ -2497,6 +2502,10 @@ mod tests {
         );
         let gone = std::env::temp_dir().join(format!("gentle-bots-gone-{}", std::process::id()));
         let saved = SavedPane {
+            run: None,
+            machine: None,
+            repository: None,
+            draft: None,
             agent: None,
             kind: PaneKind::Agent,
             cwd: gone,

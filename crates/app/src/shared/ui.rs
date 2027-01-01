@@ -5,11 +5,12 @@
 //!
 //! Views use these instead of ad-hoc colors so every screen looks alike.
 
-use crate::shared::button::ActionButton;
+use crate::shared::{button::ActionButton, copy};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{OnceLock, RwLock};
 use std::time::Duration;
 
+use gentle_core::transcript::NoticeLevel;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::kbd::Kbd;
@@ -18,9 +19,9 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    Animation, AnimationElement, AnimationExt as _, App, AsKeystroke as _, BoxShadow, Div,
-    ElementId, EntityId, FontWeight, Hsla, InteractiveElement as _, IntoElement, KeyContext,
-    ParentElement as _, Pixels, Rems, Role, SharedString, Stateful,
+    Animation, AnimationElement, AnimationExt as _, App, AsKeystroke as _, BoxShadow,
+    ClipboardItem, Div, ElementId, EntityId, FontWeight, Hsla, InteractiveElement as _,
+    IntoElement, KeyContext, ParentElement as _, Pixels, Rems, Role, SharedString, Stateful,
     StatefulInteractiveElement as _, Styled, TestSupportExt as _, Window, canvas, div,
     ease_out_quint, point, px, rems, rgb,
 };
@@ -711,6 +712,11 @@ pub fn well_box() -> Div {
 
 /// Small pill: language, model, status.
 pub fn chip(text: impl Into<SharedString>, color: Hsla) -> Div {
+    chip_frame(color).child(text.into())
+}
+
+/// [`chip`] without its words.
+pub fn chip_frame(color: Hsla) -> Div {
     div()
         .px_1p5()
         .py(px(1.))
@@ -720,7 +726,134 @@ pub fn chip(text: impl Into<SharedString>, color: Hsla) -> Div {
         .bg(color.opacity(0.12))
         .border_1()
         .border_color(color.opacity(0.22))
-        .child(text.into())
+}
+
+/// A checkbox drawn inside a row that takes the press and carries its
+/// state: agent questions, the composer and workflow choices.
+pub fn checkbox_box(checked: bool) -> Div {
+    div()
+        .size(rems(1.))
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_md()
+        .border_1()
+        .debug_selector(move || {
+            let state = if checked { "on" } else { "off" };
+            format!("checkbox-{state}")
+        })
+        .map(|this| {
+            if checked {
+                this.bg(accent())
+                    .border_color(accent())
+                    .child(Icon::new(IconName::Check).xsmall().text_color(well()))
+            } else {
+                this.border_color(border_strong()).bg(well())
+            }
+        })
+}
+
+/// [`checkbox_box`] for a choice made for some of the things it stands for.
+pub fn checkbox_mixed() -> Div {
+    div()
+        .size(rems(1.))
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_md()
+        .border_1()
+        .debug_selector(|| "checkbox-mixed".into())
+        .bg(accent())
+        .border_color(accent())
+        .child(Icon::new(IconName::Minus).xsmall().text_color(well()))
+}
+
+/// A notice in the flow: its severity's icon beside the words, edged in the
+/// severity's color when it is a warning or an error.
+pub fn notice_card(level: NoticeLevel, text: &str) -> Div {
+    notice_of(level, text.to_string())
+}
+
+/// [`notice_card`] around words drawn by the caller.
+pub fn notice_of(level: NoticeLevel, words: impl IntoElement) -> Div {
+    let (icon, color) = match level {
+        NoticeLevel::Info => (IconName::Info, muted()),
+        NoticeLevel::Warning => (IconName::TriangleAlert, warning()),
+        NoticeLevel::Error => (IconName::CircleX, danger()),
+    };
+    card()
+        .flex_row()
+        .w_full()
+        .items_start()
+        .gap_2()
+        .px_3()
+        .py_2()
+        .when(level != NoticeLevel::Info, |this| {
+            this.border_color(color.opacity(0.35))
+        })
+        .child(
+            div()
+                .pt(px(2.))
+                .debug_selector(move || {
+                    let level = match level {
+                        NoticeLevel::Info => "info",
+                        NoticeLevel::Warning => "warning",
+                        NoticeLevel::Error => "error",
+                    };
+                    format!("notice-icon-{level}")
+                })
+                .child(Icon::new(icon).xsmall().text_color(color)),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_size(rems(12. / 16.))
+                .text_color(if level == NoticeLevel::Info {
+                    muted()
+                } else {
+                    color
+                })
+                .whitespace_normal()
+                .child(words),
+        )
+}
+
+/// A fenced code block's header: its language, and Copy, which puts the
+/// block's code on the clipboard and says so. Give it to a `TextView`'s
+/// `code_block_actions`; [`prose_style`] leaves it room.
+pub fn native_code_header(block: &gpui_kit::base::text::CodeBlock, cx: &App) -> Div {
+    use gpui_kit::component::WindowExt as _;
+    let code = block.code();
+    h_flex()
+        .gap_3()
+        .px_1()
+        .font_family(cx.theme().font_family.clone())
+        .text_size(rems(12. / 16.))
+        .text_color(muted())
+        .children(block.lang().filter(|lang| !lang.is_empty()))
+        .child(
+            div()
+                .id("copy")
+                .debug_selector(|| "code-copy".into())
+                .role(Role::Button)
+                .aria_label(crate::shared::language::text(cx, "session.view.copy"))
+                .cursor_pointer()
+                .hover(|s| s.text_color(fg()))
+                .child(crate::shared::language::text(cx, "session.view.copy"))
+                .on_click(move |_, window, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(code.to_string()));
+                    window.push_notification(
+                        gpui_kit::component::notification::Notification::success(
+                            crate::shared::language::text(cx, "session.view.copied"),
+                        ),
+                        cx,
+                    );
+                })
+                .test_support(),
+        )
 }
 
 /// The scroll thumb's width: the conversation's rail and [`scrollbar`].
@@ -1063,11 +1196,15 @@ pub fn hint_row(hints: impl IntoIterator<Item = impl IntoElement>) -> Div {
 
 /// Uppercase micro heading for sections.
 pub fn section_label(text: impl Into<SharedString>) -> Div {
+    section_frame().child(text.into().to_uppercase())
+}
+
+/// [`section_label`] without its words.
+pub fn section_frame() -> Div {
     div()
         .text_size(rems(10. / 16.))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(faint())
-        .child(text.into().to_uppercase())
 }
 
 /// The full-window screen chrome every overlay shares: dimmed backdrop,
@@ -1155,6 +1292,12 @@ pub fn island(cx: &App) -> Div {
             spread_radius: px(2.),
             inset: false,
         }])
+}
+
+/// The tooltip of a tab or a sidebar row: a name can be as long as a goal or
+/// a path, so it wraps at a readable width.
+pub fn title_tooltip(text: impl Into<SharedString>) -> Tooltip {
+    Tooltip::new(text.into()).max_w(rems(420. / 16.))
 }
 
 /// A tooltip that stands off the UI behind it: the stock tooltip with the
@@ -1440,7 +1583,42 @@ pub fn segmented(
         labels.iter().map(|label| (None, label.clone().into())),
         selected,
         on_select,
+        false,
     )
+}
+
+/// [`segmented`] for a choice the keyboard changes: Tab reaches it
+/// ([`tab_stop`]), and ← / → choose the option before or after the chosen
+/// one, as a click does. Each option has Copy on right-click.
+pub fn segmented_keys(
+    id: &'static str,
+    label: impl Into<SharedString>,
+    labels: &[impl Into<SharedString> + Clone],
+    selected: Option<usize>,
+    on_select: impl Fn(&usize, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    use gpui_kit::InteractiveElement as _;
+    let on_select = std::rc::Rc::new(on_select);
+    let clicked = on_select.clone();
+    let chosen = selected.unwrap_or(0);
+    let last = labels.len().saturating_sub(1);
+    tab_stop(segmented_options(
+        id,
+        label,
+        labels.iter().map(|label| (None, label.clone().into())),
+        selected,
+        move |i, window, cx| clicked(i, window, cx),
+        true,
+    ))
+    .on_key_down(move |event: &gpui_kit::KeyDownEvent, window, cx| {
+        let to = match event.keystroke.key.as_str() {
+            "left" => chosen.saturating_sub(1),
+            "right" => (chosen + 1).min(last),
+            _ => return,
+        };
+        on_select(&to, window, cx);
+        cx.stop_propagation();
+    })
 }
 
 /// [`segmented`] with an icon before each label ("📁 This project",
@@ -1461,6 +1639,7 @@ pub fn segmented_icons(
             .map(|(icon, label)| (Some(*icon), label.clone().into())),
         selected,
         on_select,
+        false,
     )
 }
 
@@ -1470,6 +1649,7 @@ fn segmented_options(
     options: impl Iterator<Item = (Option<IconName>, SharedString)>,
     selected: Option<usize>,
     on_select: impl Fn(&usize, &mut gpui_kit::Window, &mut App) + 'static,
+    copyable: bool,
 ) -> Stateful<Div> {
     use gpui_kit::{InteractiveElement as _, StatefulInteractiveElement as _};
     let on_select = std::rc::Rc::new(on_select);
@@ -1490,7 +1670,7 @@ fn segmented_options(
         .children(options.enumerate().map(|(i, (icon, label))| {
             let active = Some(i) == selected;
             let on_select = on_select.clone();
-            div()
+            let option = div()
                 .id((id, i))
                 .role(Role::Tab)
                 .aria_label(label.clone())
@@ -1534,8 +1714,15 @@ fn segmented_options(
                         faint()
                     }))
                 })
-                .child(label)
-                .test_support()
+                .child(label.clone())
+                .test_support();
+            match copyable {
+                true => {
+                    let own = copy::of(label);
+                    copy::menu(option, own.clone(), own, None).into_any_element()
+                }
+                false => option.into_any_element(),
+            }
         }))
 }
 
@@ -1970,11 +2157,7 @@ pub fn brand_mark(brand: gentle_core::provider_brand::Brand, size: Rems) -> gpui
 pub fn prose_style() -> gpui_kit::component::text::TextViewStyle {
     gpui_kit::component::text::TextViewStyle::default()
         .paragraph_gap(rems(1.))
-        .inline_code(gpui_kit::HighlightStyle {
-            color: Some(code_tint()),
-            background_color: Some(code_backing()),
-            ..Default::default()
-        })
+        .inline_code(inline_code())
         .code_block(prose_code_block())
         .table_cell(prose_table_cell())
 }
@@ -1987,6 +2170,15 @@ pub fn prose_style() -> gpui_kit::component::text::TextViewStyle {
 /// scale, so rounding takes none either.
 pub fn prose_table_cell() -> gpui_kit::StyleRefinement {
     gpui_kit::StyleRefinement::default().px(px(12.))
+}
+
+/// How a code span looks in a text, wherever it is.
+pub fn inline_code() -> gpui_kit::HighlightStyle {
+    gpui_kit::HighlightStyle {
+        color: Some(code_tint()),
+        background_color: Some(code_backing()),
+        ..Default::default()
+    }
 }
 
 /// The solid backing of the agent's code spans (see [`prose_style`]),

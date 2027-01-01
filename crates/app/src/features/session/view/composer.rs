@@ -20,8 +20,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::activity::{ChipPopoverOptions, chip_popover};
-use super::attach::{attach_strip, attach_token, token_chip};
-use super::dialogs::checkbox_box;
+use super::attach::{attach_strip, attach_token, remove_button, token_chip};
 use super::session_details::{DetailsText, context_metrics, render_session_details};
 use super::{COMPOSER_MAX, NARROW, TINY};
 use crate::features::session::submit::SKILL_TOKEN_ID;
@@ -33,6 +32,48 @@ use gentle_core::input_style::InputStyle;
 use gentle_core::transcript::format_tokens;
 
 impl SessionView {
+    /// What the app adds to the next message: named, and the person may take
+    /// it off.
+    fn render_added(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let remove = language::text(cx, "session.composer.remove");
+        self.added().map(|added| {
+            let label = added.label.clone();
+            h_flex()
+                .id("composer-added")
+                .debug_selector(|| "composer-added".into())
+                .relative()
+                .min_w_0()
+                .gap_2()
+                .py_1()
+                .pl_2()
+                .pr(rems(30. / 16.))
+                .rounded_lg()
+                .border_1()
+                .border_color(ui::border_strong())
+                .bg(ui::surface())
+                .text_size(rems(12. / 16.))
+                .tooltip(|window, cx| {
+                    let tip = language::text(cx, "session.composer.added_tip");
+                    ui::tooltip(tip).build(window, cx)
+                })
+                .child(
+                    Icon::new(IconName::Workflow)
+                        .xsmall()
+                        .text_color(ui::muted()),
+                )
+                .child(div().min_w_0().truncate().child(label.clone()))
+                .child(
+                    remove_button(
+                        "added-remove",
+                        cx.listener(|this, _, _, cx| this.decline_added(cx)),
+                    )
+                    .debug_selector(|| "added-remove".into())
+                    .aria_label(format!("{remove} {label}"))
+                    .test_support(),
+                )
+        })
+    }
+
     /// While the agent works a light runs round the composer's action
     /// button (stop, or send while you steer), just outside it, on the live
     /// overlay. Round buttons get a round lap (the orbit's corner radius
@@ -313,7 +354,7 @@ impl SessionView {
                     .text_size(rems(12. / 16.))
                     .text_color(ui::fg())
                     .when(auto.is_none() || !ready, |d| d.opacity(0.5))
-                    .child(checkbox_box(auto.unwrap_or(false)))
+                    .child(ui::checkbox_box(auto.unwrap_or(false)))
                     .child(auto_compact)
                     .when_some(auto.filter(|_| ready), |d, enabled| {
                         d.on_click(move |_, _, cx| {
@@ -727,6 +768,13 @@ impl SessionView {
             })),
             cx,
         );
+        let attachments = match self.render_added(cx) {
+            Some(added) => {
+                let row = || h_flex().w_full().flex_wrap().gap_2();
+                Some(attachments.unwrap_or_else(row).child(added))
+            }
+            None => attachments,
+        };
         let text = self.render_text_field(ready, cx);
         let pad = |d: Div| if narrow { d.px_3() } else { d.px_4() };
 

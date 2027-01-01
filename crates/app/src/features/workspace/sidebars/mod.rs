@@ -286,6 +286,7 @@ pub(super) fn pane_kind_name(kind: PaneKind, cx: &App) -> String {
         PaneKind::Canvas => "workspace.pane_kind.canvas",
         PaneKind::Tower => "workspace.pane_kind.tower",
         PaneKind::Browser => "workspace.pane_kind.browser",
+        PaneKind::Workflow => "workspace.pane_kind.workflow",
     };
     language::text(cx, key)
 }
@@ -300,6 +301,16 @@ pub(super) fn saved_title(pane: &SavedPane, cx: &App) -> SharedString {
     };
     if let Some(title) = &pane.title {
         return title.clone().into();
+    }
+    // A machine's workflow is named as it will be once built: its `cwd` is a
+    // folder here, not the repository it is about.
+    if pane.kind == PaneKind::Workflow && pane.machine.is_some() {
+        let key = if pane.run.is_some() {
+            "workflows.session.title"
+        } else {
+            "workflows.session.new"
+        };
+        return crate::shared::language::text(cx, key).into();
     }
     if let Some(path) = &pane.path {
         return name(path).into();
@@ -428,7 +439,7 @@ impl Workspace {
             .hover(|d| d.bg(ui::surface_hover()))
             .when(!self.popups_open(), |d| {
                 let title = title.clone();
-                d.tooltip(move |window, cx| Tooltip::new(title.clone()).build(window, cx))
+                d.tooltip(move |window, cx| ui::title_tooltip(title.clone()).build(window, cx))
             })
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.toggle_sidebar_project(toggle_name.as_ref(), cx);

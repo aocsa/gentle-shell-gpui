@@ -38,6 +38,7 @@ use crate::features::settings::{SettingsEvent, SettingsView};
 use crate::features::tower::TowerView;
 use crate::features::usage::{UsageEvent, UsageView};
 use crate::features::welcome::{WelcomeEvent, WelcomeView};
+use crate::features::workflows::{Changed, Happened, Standing, WorkflowsView};
 use crate::features::workspaces::{
     self, Badge, LayoutPreset, LayoutProfiles, LayoutTool, SavedMessage, SavedPane, SavedRecipient,
     SavedState, SavedTab, SavedWorkspace, TabLayout, ToolPlacement,
@@ -76,6 +77,7 @@ pub(crate) mod remote_close;
 mod render;
 mod responsive;
 mod right_sidebar;
+mod run_chats;
 mod shell_watch;
 mod side_panels;
 mod sidebar_motion;
@@ -93,6 +95,9 @@ pub(crate) use all_sessions::SessionKey;
 pub(crate) use tab_panel::keyed_menu_item;
 #[cfg(test)]
 pub(crate) use view::tests::isolated as isolate_test_homes;
+#[cfg(test)]
+#[path = "tests/workflow_sessions.rs"]
+mod workflow_session_tests;
 #[cfg(all(test, unix))]
 pub(crate) use view::tests::isolated_with_shell;
 #[cfg(test)]
@@ -212,6 +217,7 @@ enum Overlay {
     Docs(Entity<DocsView>),
     Settings(Entity<SettingsView>),
     Profiles(Entity<ProfilesView>),
+    Workflows(Entity<WorkflowsView>),
     Review(Entity<ReviewView>),
     Onboarding(Entity<OnboardingView>),
     Welcome(Entity<WelcomeView>),
@@ -240,6 +246,10 @@ struct Pane {
     running: bool,
     /// An agent waits on a dialog only you can answer.
     needs_you: bool,
+    /// Its workflow run stopped with a reason.
+    stopped: bool,
+    /// Its workflow is another machine's: not this workspace's activity.
+    elsewhere: bool,
     /// The same as last known, also while its session is out of reach.
     asked: bool,
     /// The agent's last finished run is of the conversation shown and isn't
@@ -255,6 +265,12 @@ struct Pane {
 }
 
 impl Pane {
+    fn workflow_view(&self) -> Option<Entity<WorkflowsView>> {
+        (self.item.kind == PaneKind::Workflow)
+            .then(|| self.item.view.clone().downcast().ok())
+            .flatten()
+    }
+
     fn terminal_view(&self) -> Option<Entity<crate::features::terminal::TerminalView>> {
         (self.item.kind == PaneKind::Terminal)
             .then(|| self.item.view.clone().downcast().ok())
@@ -292,21 +308,32 @@ impl Pane {
     /// Re-read the title and activity; whether any changed.
     fn sync_chrome(&mut self, cx: &App) -> bool {
         let title = (self.item.title)(cx);
-        let (running, needs_you, todo) = self.session.as_ref().map_or((false, false, None), |s| {
-            let s = s.read(cx);
-            let reached = !s.out_of_reach(cx);
-            if reached {
-                self.asked = s.needs_you();
-            }
-            (s.is_running(), s.needs_you() && reached, s.todo_brief(cx))
-        });
+        let (mut running, mut needs_you, todo) =
+            self.session.as_ref().map_or((false, false, None), |s| {
+                let s = s.read(cx);
+                let reached = !s.out_of_reach(cx);
+                if reached {
+                    self.asked = s.needs_you();
+                }
+                (s.is_running(), s.needs_you() && reached, s.todo_brief(cx))
+            });
+        let (mut stopped, mut elsewhere) = (false, false);
+        if let Some(workflow) = self.workflow_view() {
+            let workflow = workflow.read(cx);
+            (running, needs_you) = workflow.session_state();
+            stopped = workflow.standing() == Standing::Stopped;
+            elsewhere = workflow.machine().is_some();
+        }
         let changed = title != self.title
             || running != self.running
             || needs_you != self.needs_you
+            || stopped != self.stopped
             || todo != self.todo;
         self.title = title;
         self.running = running;
         self.needs_you = needs_you;
+        self.stopped = stopped;
+        self.elsewhere = elsewhere;
         self.todo = todo;
         changed
     }
@@ -330,6 +357,8 @@ impl Pane {
 
 /// A tab is either restored but not yet built (it holds its saved layout
 /// until first shown), or has live panes.
+// Few are ever held, and only until shown.
+#[allow(clippy::large_enum_variant)]
 pub(super) enum TabState {
     Unbuilt(SavedTab),
     Built {
@@ -881,6 +910,8 @@ impl Workspace {
         let devices = cx.new(DevicePanel::new);
         let mut lifecycle = vec![
             cx.on_app_quit(|this, cx| {
+                // No ssh to another machine's workflow service outlives the app.
+                crate::platform::workflows::close_bridges();
                 this.music.read(cx).shutdown();
                 this.save_now(cx);
                 // The app exits before any tab is released: ask every backend

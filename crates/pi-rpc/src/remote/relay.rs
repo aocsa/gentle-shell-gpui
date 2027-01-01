@@ -183,6 +183,21 @@
 //!   [`LOGIN_HELPERS_LIMIT`] per client, one per `id`; one that hears
 //!   nothing from its client for [`LOGIN_IDLE_MS`] is stopped, and so is
 //!   every one of a client whose connection closes.
+//! - To a server whose `hello` says `"workflows": true`
+//!   ([`super::plain::runs_workflows`]: a Linux or macOS one), from the same
+//!   clients `exec` is for, refused alike: that machine's own
+//!   `gentle-workflows bridge`, its lines relayed unchanged and never read
+//!   ([`super::Workflows`] is the client end).
+//!   `{"type":"workflows_open","id":"…"}` starts it, one at a time for each
+//!   connection, answered `workflows_opened`;
+//!   `{"type":"workflows_input","id":"…","line":"…"}` writes a line to it (at
+//!   most [`WORKFLOWS_LINE_LIMIT`] bytes, without its new line), answered
+//!   `workflows_taken` once the bridge's input took it: of the lines not yet
+//!   taken a client may have [`WORKFLOWS_WINDOW_LINES`] and
+//!   [`WORKFLOWS_WINDOW`] bytes (one line always);
+//!   `{"type":"workflows_close","id":"…"}` stops it. It is stopped too when
+//!   the client's connection closes (it left, or was revoked) and when the
+//!   server stops.
 //! - To a server, from a client on its own machine only, its pairing host
 //!   (paired devices, a phone's way in): `{"type":"host"}` asks how it
 //!   stands and `{"type":"host","enabled":true,"address":"0.0.0.0","port":47470}`
@@ -344,6 +359,14 @@
 //!   a line longer than [`LOGIN_LINE_LIMIT`] isn't relayed);
 //!   `{"type":"login_closed","id":"…"}` once it ended (closed, idle, or
 //!   it exited). Read with [`parse_login_reply`].
+//! - `{"type":"workflows_opened","id":"…"}`: the workflow bridge `id` runs;
+//!   `{"type":"workflows_output","id":"…","line":"…"}` is a line it wrote,
+//!   without its new line; `{"type":"workflows_taken","id":"…","bytes":n}`
+//!   says its input took the oldest line not yet taken;
+//!   `{"type":"workflows_closed","id":"…","reason":"…"}`, last, why the
+//!   stream ended ([`WorkflowsClosed`]), with `"stderr":["…"]` (the last
+//!   lines it wrote there, cleaned) when it ended by itself and
+//!   `"notInstalled":true` when the engine isn't there.
 //! - `{"type":"error","message":"…"}`, with the `session` and `id` of the
 //!   message it refuses when it has them; nothing changed. An `attach`
 //!   refused because its backend stopped may also carry the same optional
@@ -420,6 +443,18 @@ pub const LOGIN_LINE_LIMIT: usize = 1024 * 1024;
 /// The longest answer (`response`'s `value`: a key, a code, a URL) a client
 /// may give a sign-in helper.
 pub const LOGIN_VALUE_LIMIT: usize = 64 * 1024;
+
+/// The longest line a client may give a workflow bridge
+/// (`workflows_input`), its new line excluded: the largest request the
+/// workflow service takes, in its envelope.
+pub const WORKFLOWS_LINE_LIMIT: usize = 513 * 1024;
+
+/// How many bytes of lines a workflow bridge has not taken yet a client
+/// may have on the server; one line may always be sent.
+pub const WORKFLOWS_WINDOW: usize = 1024 * 1024;
+
+/// How many lines a workflow bridge has not taken yet a client may have.
+pub const WORKFLOWS_WINDOW_LINES: usize = 64;
 
 /// How long a server waits for its Engram to answer an `engram` read.
 pub const ENGRAM_TIMEOUT_MS: u64 = 8_000;
@@ -903,6 +938,19 @@ pub enum DeviceMessage {
     LoginClose {
         id: String,
     },
+    /// Start the server's machine's workflow bridge, as stream `id`.
+    WorkflowsOpen {
+        id: String,
+    },
+    /// Write `line` to workflow bridge `id`.
+    WorkflowsInput {
+        id: String,
+        line: String,
+    },
+    /// Stop workflow bridge `id`.
+    WorkflowsClose {
+        id: String,
+    },
 }
 
 const BOT_NAME_LIMIT: usize = 128;
@@ -1324,6 +1372,93 @@ pub fn login_message(id: &str, message: &Value) -> Value {
 /// `login_closed`: sign-in helper `id` ended.
 pub fn login_closed(id: &str) -> Value {
     json!({"type": "login_closed", "id": id})
+}
+
+/// Whether a client with `lines` lines of `bytes` bytes that its workflow
+/// bridge has not taken may send one of `next` bytes more.
+pub fn workflows_fits(lines: usize, bytes: usize, next: usize) -> bool {
+    lines == 0 || (lines < WORKFLOWS_WINDOW_LINES && bytes + next <= WORKFLOWS_WINDOW)
+}
+
+/// Why a workflow stream ended (`workflows_closed`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WorkflowsClosed {
+    /// In plain words.
+    pub reason: String,
+    /// The last lines the bridge wrote to stderr, when it ended by itself.
+    pub stderr: Vec<String>,
+    /// gentle-workflows isn't installed on that machine.
+    pub not_installed: bool,
+}
+
+impl WorkflowsClosed {
+    pub fn new(reason: impl Into<String>) -> Self {
+        Self {
+            reason: reason.into(),
+            ..Self::default()
+        }
+    }
+
+    /// What `workflows_closed` `message` says.
+    pub fn parse(message: &Value) -> Self {
+        let stderr = message["stderr"].as_array().into_iter().flatten();
+        Self {
+            reason: message["reason"]
+                .as_str()
+                .unwrap_or("the server gave no reason")
+                .to_string(),
+            stderr: stderr
+                .filter_map(|line| line.as_str().map(str::to_string))
+                .collect(),
+            not_installed: message["notInstalled"] == true,
+        }
+    }
+}
+
+/// `workflows_open`, to a server: start its workflow bridge as stream `id`.
+pub fn workflows_open(id: &str) -> Value {
+    json!({"type": "workflows_open", "id": id})
+}
+
+/// `workflows_input`, to a server: write `line` to workflow bridge `id`.
+pub fn workflows_input(id: &str, line: &str) -> Value {
+    json!({"type": "workflows_input", "id": id, "line": line})
+}
+
+/// `workflows_close`, to a server: stop its workflow bridge `id`.
+pub fn workflows_close(id: &str) -> Value {
+    json!({"type": "workflows_close", "id": id})
+}
+
+/// `workflows_opened`: workflow bridge `id` runs.
+pub fn workflows_opened(id: &str) -> Value {
+    json!({"type": "workflows_opened", "id": id})
+}
+
+/// `workflows_output`: workflow bridge `id` wrote `line`; `None` when the
+/// message would be longer than a connection takes ([`super::LINE_LIMIT`]).
+pub fn workflows_output(id: &str, line: String) -> Option<Value> {
+    let mut message = json!({"type": "workflows_output", "id": id});
+    message["line"] = Value::String(line);
+    compact_len(&message, super::LINE_LIMIT).map(|_| message)
+}
+
+/// `workflows_taken`: the input of workflow bridge `id` took a line of
+/// `bytes` bytes.
+pub fn workflows_taken(id: &str, bytes: usize) -> Value {
+    json!({"type": "workflows_taken", "id": id, "bytes": bytes})
+}
+
+/// `workflows_closed`: workflow stream `id` ended.
+pub fn workflows_closed(id: &str, closed: &WorkflowsClosed) -> Value {
+    let mut message = json!({"type": "workflows_closed", "id": id, "reason": closed.reason});
+    if !closed.stderr.is_empty() {
+        message["stderr"] = json!(closed.stderr);
+    }
+    if closed.not_installed {
+        message["notInstalled"] = json!(true);
+    }
+    message
 }
 
 /// What a server said of a sign-in helper ([`parse_login_reply`]).
@@ -2553,6 +2688,25 @@ impl DeviceMessage {
                 request: login_request(&message["request"])?,
             },
             "login_close" => Self::LoginClose {
+                id: id(message, "id")?,
+            },
+            "workflows_open" => Self::WorkflowsOpen {
+                id: id(message, "id")?,
+            },
+            "workflows_input" => Self::WorkflowsInput {
+                id: id(message, "id")?,
+                line: match message["line"].as_str() {
+                    Some(line) if line.len() <= WORKFLOWS_LINE_LIMIT && !line.contains('\n') => {
+                        line.to_string()
+                    }
+                    _ => {
+                        return Err(format!(
+                            "line must be text of up to {WORKFLOWS_LINE_LIMIT} bytes without a new line"
+                        ));
+                    }
+                },
+            },
+            "workflows_close" => Self::WorkflowsClose {
                 id: id(message, "id")?,
             },
             other => return Err(format!("unknown message type {other:?}")),

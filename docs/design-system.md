@@ -382,6 +382,12 @@ Surface order, back to front: window (`window_bg`) → `panel` → `card` (`surf
 | `section_label(text)` | 10 px `SEMIBOLD` in `faint`, uppercase | Heading of a group. |
 | `field()` | 34 px row, `well`, `border_strong` border | Frame for `Input::new(..).appearance(false)`, with an optional icon on the left. |
 | `segmented(id, labels, selected, on_select)` | Text options inside a `well` | Two- or three-option toggles ("This project / All projects"). |
+| `segmented_keys(id, label, labels, selected, on_select)` | `segmented` that Tab reaches (`tab_stop`), ← / → choosing the option before or after the chosen one | A choice the keyboard changes: a workflow session's New / Resume and a Planning topic's level. Plain `segmented` takes no keys. |
+| `checkbox_box(checked)` | 16 px `rounded_md` box: empty on `well` with a `border_strong` border, or filled `accent` with a check | The mark inside a row that takes the press and carries the state: an agent's multi-select question, the composer's auto-compaction, a workflow session's choices. |
+| `notice_card(level, text)` | A card with the severity's icon (`Info`, `TriangleAlert`, `CircleX`) beside 12 px words; warnings and errors are edged and written in their color | A notice in the flow: conversation notices and answer errors; a workflow session's lost connection, refused folder and access warning. |
+| `native_code_header(block, cx)` | A fenced block's language and Copy (copies the block's code, then says "Copied") | A `TextView`'s `code_block_actions` under `prose_style()`, which leaves it room: conversations and a workflow session's documents. Inside a row that is pressed, wrap it so the click stops there. |
+| `scrollbar(handle)` | The conversation's thumb, shown while the mouse is over the area | Laid over the area it scrolls (`absolute().inset_0()` in a `relative()` parent): chip cards, activity lists, the workflow sidebar. |
+| `spinner(size, color)` | The `Loader` icon turning on the app's shared clock | Work that can stay on screen: helpers and jobs, a workflow session reading its run. |
 | `island(cx)` | Opaque floating card, radius 18, `border_strong().opacity(0.8)` border, shadow with `backdrop()` | Composer menus, chip cards, task island, onboarding groups. |
 | `screen(width)` + `screen_header()` | Veil + centered panel; header row | Every overlay screen (see Patterns). |
 
@@ -664,6 +670,21 @@ Where screen readers hear it: GPUI 0.3 hands the tree to each system's own adapt
 | Empty | `v_flex().items_center().py_8().gap_2()`, icon in `faint` (`Inbox`, `Layers`) and a `text_sm muted` sentence that says what to do ("No profiles left. Create one with New."). |
 | Error | `text_sm` text in `danger` with a `ghost` "Retry" button; or a `card` with `border_color(ui::danger().opacity(0.35))`, `CircleAlert` icon, `section_label` and the message; technical output, if any, goes in a `well_box`. |
 | Action result | `text_xs` line with an `xsmall` icon: `muted` + `Info`, `success` + `CircleCheck`, `danger` + `CircleAlert` (Profiles footer). |
+
+### Copying text
+
+On a screen where every text can be taken away (the workflow tabs and the Workflows screen), draw text with `shared::copy`, not as a bare `.child("…")`:
+
+| For | Use |
+| --- | --- |
+| Text that does nothing when clicked | `copy::text(id, words)`: selected with the mouse (⌘C / Ctrl+C), Copy on right-click. `id` is unique in its view. |
+| Text inside a row, card head or button that is pressed | `copy::text(id, words).pressed()`: Copy on right-click, which presses nothing. A button's label: `ActionButton::copyable()`. |
+| What is copied differs from what is drawn (a cut commit, a shortened line, an uppercase label) | `.copies(copy::of(written))`, or `copy::label`, `copy::chip`, `copy::notice`. |
+| A block around it | `.all(Some(source))`: the menu's Copy all. |
+| A message, answer, document, error, code or command block | `copy::hover(id, block, source, cx)`: the conversations' Copy button, over the block, taking no room. |
+| A document, field or other element that is not a plain text | `copy::menu(element, drawn, own, all)`. |
+
+A source is read only when asked for (`copy::of`, or `copy::later` for what is long or changes), so nothing is kept per frame. `copy::write` puts it on the clipboard as `literal` shows it, with its line breaks and tabs. Keep a selection inside its part with `contain_text_selection` (the thread, the dock, the sidebar, each document). A diff row keeps its sign apart from its text, so a selection has none; Copy all takes the patch. `session/copy_tests.rs` walks the workflow screens and fails for a text that has neither a selection nor Copy.
 
 ## Do and don't
 

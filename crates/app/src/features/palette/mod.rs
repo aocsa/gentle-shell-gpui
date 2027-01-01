@@ -33,6 +33,7 @@ use sources::{Branch, list_branches};
 pub enum PaletteAction {
     Providers,
     Profiles,
+    Workflows,
     Sessions,
     Usage,
     Memory,

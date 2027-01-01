@@ -992,6 +992,10 @@ pub(super) mod tests {
                     session: None,
                     title: None,
                     served: None,
+                    run: None,
+                    machine: None,
+                    repository: None,
+                    draft: None,
                     agent: None,
                 }),
                 pinned,
@@ -1534,7 +1538,7 @@ pub(super) mod tests {
                 assert!(ws.panes.contains_key(&pane));
                 ws.switch_workspace(1, window, cx);
                 assert_eq!(ws.focused_pane(), Some(pane));
-                ws.close_tab_now(0, window, cx);
+                ws.close_tab_now_in_space(ws.current, 0, window, cx);
                 assert!(ws.space().unwrap().tabs.is_empty());
                 assert!(!ws.panes.contains_key(&pane));
             },
@@ -1652,6 +1656,8 @@ pub(super) mod tests {
                     title: "notes.md".into(),
                     running: false,
                     needs_you: false,
+                    stopped: false,
+                    elsewhere: false,
                     asked: false,
                     done_unseen: false,
                     seen_run: 0,
@@ -1680,6 +1686,10 @@ pub(super) mod tests {
                     session: None,
                     served: None,
                     title: None,
+                    run: None,
+                    machine: None,
+                    repository: None,
+                    draft: None,
                     agent: None,
                 }),
                 pinned: false,

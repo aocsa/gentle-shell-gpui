@@ -42,6 +42,7 @@ impl Workspace {
             .get(&id)
             .and_then(|pane| pane.session.as_ref())
             .is_some_and(|session| session.read(cx).failed(cx))
+            || self.panes.get(&id).is_some_and(|pane| pane.stopped)
     }
 
     /// A session of `tab` failed; of one not built yet, as its server lists
@@ -87,11 +88,14 @@ impl Workspace {
 
     /// What the panes of `tab` do. Those of a tab not built yet only say
     /// that their session, as its server lists it, waits for the user.
-    fn tab_statuses(&self, tab: &Tab, cx: &App) -> Vec<TabStatus> {
+    /// `everywhere` counts workflows of other machines too, which have rows
+    /// of their own there.
+    fn tab_statuses(&self, tab: &Tab, everywhere: bool, cx: &App) -> Vec<TabStatus> {
         match &tab.state {
             TabState::Built { tree, .. } => tree
                 .leaves()
                 .into_iter()
+                .filter(|id| everywhere || !self.panes.get(id).is_some_and(|pane| pane.elsewhere))
                 .filter_map(|id| self.pane_status(id))
                 .collect(),
             TabState::Unbuilt(saved) => saved
@@ -107,7 +111,7 @@ impl Workspace {
     /// The status the horizontal strip draws for `tab`: the strongest of its
     /// panes'.
     pub(super) fn strip_status(&self, tab: &Tab, cx: &App) -> Option<TabStatus> {
-        let panes = self.tab_statuses(tab, cx);
+        let panes = self.tab_statuses(tab, true, cx);
         let any = |status| panes.contains(&status);
         tab_status(
             any(TabStatus::NeedsYou),
@@ -119,7 +123,11 @@ impl Workspace {
     /// What the agents of `space` do.
     pub(super) fn space_activity(&self, space: &Space, cx: &App) -> Activity {
         let mut activity = Activity::default();
-        for status in space.tabs.iter().flat_map(|tab| self.tab_statuses(tab, cx)) {
+        for status in space
+            .tabs
+            .iter()
+            .flat_map(|tab| self.tab_statuses(tab, false, cx))
+        {
             match status {
                 TabStatus::NeedsYou => activity.needs_you += 1,
                 TabStatus::Running => activity.working += 1,
@@ -511,7 +519,8 @@ impl Workspace {
                                             .when(!self.popups_open(), |d| {
                                                 let title = title.clone();
                                                 d.tooltip(move |window, cx| {
-                                                    Tooltip::new(title.clone()).build(window, cx)
+                                                    ui::title_tooltip(title.clone())
+                                                        .build(window, cx)
                                                 })
                                             })
                                             .child(title)
@@ -835,6 +844,7 @@ impl Workspace {
             Some((
                 Overlay::Settings(_)
                     | Overlay::Profiles(_)
+                    | Overlay::Workflows(_)
                     | Overlay::Memory(_)
                     | Overlay::Sessions(_)
                     | Overlay::Providers(_),
@@ -881,6 +891,13 @@ impl Workspace {
                                 language::text(cx, "workspace.screens.profiles_why"),
                                 None,
                                 |this, window, cx| this.open_profiles(window, cx),
+                            ))
+                            .item(entry(
+                                IconName::Workflow,
+                                language::text(cx, "workflows.title"),
+                                language::text(cx, "workflows.about"),
+                                None,
+                                |this, window, cx| this.open_workflows(window, cx),
                             ))
                             .item(entry(
                                 IconName::Brain,
@@ -1299,7 +1316,8 @@ pub(super) fn new_tab_menu(
             menu_row(icon, label.clone(), detail.clone(), keys.clone())
         })
     };
-    let (agent, terminal, canvas, tower) = (weak.clone(), weak.clone(), weak.clone(), weak);
+    let (agent, terminal, canvas, tower) = (weak.clone(), weak.clone(), weak.clone(), weak.clone());
+    let (workflow, resumed) = (weak.clone(), weak);
     menu.min_w(rems(260. / 16.).to_pixels(window.rem_size()))
         .item(
             item(
@@ -1347,6 +1365,30 @@ pub(super) fn new_tab_menu(
             )
             .on_click(move |_, window, cx| {
                 let _ = tower.update(cx, |this, cx| this.open_tower(window, cx));
+            }),
+        )
+        .separator()
+        .label(language::text(cx, "workspace.menu.workflow_sessions"))
+        .item(
+            item(
+                PaneKind::Workflow.icon(),
+                language::text(cx, "workflows.session.new"),
+                language::text(cx, "workspace.new_tab.workflow_why"),
+                None,
+            )
+            .on_click(move |_, window, cx| {
+                let _ = workflow.update(cx, |this, cx| this.open_workflow_here(false, window, cx));
+            }),
+        )
+        .item(
+            item(
+                IconName::RotateCcwClock,
+                language::text(cx, "workflows.session.resume"),
+                language::text(cx, "workspace.new_tab.resume_workflow_why"),
+                None,
+            )
+            .on_click(move |_, window, cx| {
+                let _ = resumed.update(cx, |this, cx| this.open_workflow_here(true, window, cx));
             }),
         )
 }
@@ -1865,6 +1907,10 @@ done
                     session: None,
                     title: Some("kept".into()),
                     served: Some("kept".into()),
+                    run: None,
+                    machine: None,
+                    repository: None,
+                    draft: None,
                     agent: None,
                 }),
                 pinned: false,
@@ -2922,6 +2968,8 @@ done"#;
                         title: "Pane".into(),
                         running,
                         needs_you,
+                        stopped: false,
+                        elsewhere: false,
                         asked: needs_you,
                         done_unseen,
                         seen_run: 0,
@@ -3151,6 +3199,10 @@ exec /bin/cat >/dev/null
                             session: None,
                             title: None,
                             served: None,
+                            run: None,
+                            machine: None,
+                            repository: None,
+                            draft: None,
                             agent: None,
                         }),
                         pinned: false,
@@ -3287,6 +3339,10 @@ exec /bin/cat >/dev/null
                 root: root.clone(),
                 tabs: vec![SavedTab {
                     layout: PaneTree::Leaf(SavedPane {
+                        run: None,
+                        machine: None,
+                        repository: None,
+                        draft: None,
                         kind: PaneKind::Terminal,
                         cwd: root.join("deleted"),
                         path: None,
@@ -4548,6 +4604,8 @@ done"#;
                             title: "Terminal".into(),
                             running: false,
                             needs_you: false,
+                            stopped: false,
+                            elsewhere: false,
                             asked: false,
                             done_unseen: false,
                             seen_run: 0,

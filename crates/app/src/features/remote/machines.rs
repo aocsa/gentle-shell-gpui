@@ -50,6 +50,7 @@ use pi_rpc::remote::{Connection, Execs, Identity, PairingLink, RemoteSession, pl
 use serde_json::{Value, json};
 
 use super::{Remote, Runner, SessionRef, TerminalInfo};
+use crate::platform::workflows::{ServerRoute, offer_server_route};
 use crate::shared::language;
 
 /// The machine list, in the host's directory.
@@ -886,9 +887,16 @@ impl Machine {
                         let connection = Arc::new(connection);
                         let incoming = connection.incoming();
                         let source = Arc::downgrade(&connection);
-                        let execs =
-                            cx.update(|cx| attached(&target.fingerprint, connection, &hello, cx));
-                        serve(&target.fingerprint, &source, incoming, &execs, cx).await
+                        let workflows = workflow_route(&target.fingerprint, &connection, &hello);
+                        let execs = cx.update(|cx| {
+                            let execs = attached(&target.fingerprint, connection, &hello, cx);
+                            if workflows.is_some() {
+                                crate::features::workflows::prepare(&target.fingerprint, cx);
+                            }
+                            execs
+                        });
+                        let id = &target.fingerprint;
+                        serve(id, &source, incoming, &execs, workflows, cx).await
                     }
                     Err(error) => failure(&error, &target, false),
                 };
@@ -2174,8 +2182,21 @@ fn set_state(fingerprint: &str, state: State, cx: &mut App) {
     }
 }
 
+/// The way of a machine's workflows over `connection`, where its server says
+/// it relays them. Never this computer's own server.
+fn workflow_route(
+    fingerprint: &str,
+    connection: &Arc<Connection>,
+    hello: &Value,
+) -> Option<ServerRoute> {
+    (fingerprint != remote_machines::THIS_MACHINE && plain::runs_workflows(hello))
+        .then(|| offer_server_route(fingerprint, connection))
+        .flatten()
+}
+
 /// Read the machine's connection until it ends: each message from
-/// `incoming` goes to the exec waiting for it through `execs`, else to whom
+/// `incoming` goes to the exec waiting for it through `execs`, to the
+/// workflow stream of `workflows` it is about, else to whom
 /// it is for; then its execs still waiting fail at once and its tabs show
 /// they reconnect. What the machine shows next: refused, or connecting.
 async fn serve(
@@ -2183,12 +2204,13 @@ async fn serve(
     source: &Weak<Connection>,
     incoming: async_channel::Receiver<Value>,
     execs: &Execs,
+    workflows: Option<ServerRoute>,
     cx: &mut AsyncApp,
 ) -> State {
     let mut refused = None;
     while let Ok(message) = incoming.recv().await {
         // An exec's answer goes to the run waiting for it.
-        if execs.deliver(&message) {
+        if execs.deliver(&message) || workflows.as_ref().is_some_and(|w| w.deliver(&message)) {
             continue;
         }
         // After `hello`: the host can't serve it now.
@@ -2243,6 +2265,7 @@ async fn serve(
         }
     }
     execs.lost();
+    drop(workflows);
     cx.update(|cx| {
         if is_current_connection(fingerprint, source, cx) {
             lost(fingerprint, cx);
@@ -3008,12 +3031,6 @@ pub(crate) fn retry_first_host(cx: &mut App) {
     }
 }
 
-/// Take `message` as the machine whose key is `fingerprint` sends it.
-#[cfg(test)]
-pub(crate) fn hear(fingerprint: &str, message: &Value, cx: &mut App) {
-    route(fingerprint, message, cx);
-}
-
 /// The agent the machine whose key is `fingerprint` lists `session` with:
 /// none when it doesn't list it, else Gentle Shell (`None`) or another.
 pub fn session_agent(fingerprint: &str, session: &str, cx: &App) -> Option<Option<Agent>> {
@@ -3099,6 +3116,51 @@ fn ask_open<'a>(
     }
     connection.send(&open).map_err(|err| format!("{err:#}"))?;
     Ok(Some((id, machine)))
+}
+
+/// Why no chat can be opened on the machine whose key is `fingerprint`, as a
+/// catalog key: only a connected `gentle-shell-server` can be asked for one.
+pub fn chat_refusal(fingerprint: &str, cx: &App) -> Option<&'static str> {
+    let machine = cx.try_global::<Remote>().and_then(|remote| {
+        let mut list = remote.machines.list.iter();
+        list.find(|machine| machine.saved.fingerprint == fingerprint)
+    });
+    match machine {
+        Some(machine) if !machine.saved.is_server() => Some("workflows.next.noServer"),
+        Some(machine) if machine.connection.is_some() => None,
+        _ => Some("workflows.next.notConnected"),
+    }
+}
+
+/// [`open_session`] for a caller that takes the answer itself instead of
+/// getting a tab: the new session's id, or why not. The channel closes if the
+/// connection is lost first.
+pub fn open_chat(
+    fingerprint: &str,
+    folder: &str,
+    cx: &mut App,
+) -> Result<async_channel::Receiver<Result<String, String>>, &'static str> {
+    if let Some(refused) = chat_refusal(fingerprint, cx) {
+        return Err(refused);
+    }
+    let machines = &mut cx.global_mut::<Remote>().machines;
+    machines.opens += 1;
+    let id = format!("open-{}", machines.opens);
+    let machine = machines
+        .list
+        .iter_mut()
+        .find(|machine| machine.saved.fingerprint == fingerprint)
+        .ok_or("workflows.next.notConnected")?;
+    let connection = machine
+        .connection
+        .as_ref()
+        .ok_or("workflows.next.notConnected")?;
+    connection
+        .send(&pi_rpc::remote::relay::open(&id, folder))
+        .map_err(|_| "workflows.next.notConnected")?;
+    let (answer, answered) = async_channel::bounded(1);
+    machine.starting.insert(id, answer);
+    Ok(answered)
 }
 
 /// Whether the machine whose key is `fingerprint` last listed session
@@ -3682,6 +3744,39 @@ pub fn terminal_folder(
     (!cwd.is_empty()).then(|| crate::features::backend::Folder::on(machine.runner.clone(), cwd))
 }
 
+/// The folder `path` of the machine whose key is `fingerprint`, while it is
+/// in the list; `None` for no folder, or a machine no longer there.
+pub fn machine_folder(
+    fingerprint: &str,
+    path: &str,
+    cx: &App,
+) -> Option<crate::features::backend::Folder> {
+    let machine = cx
+        .try_global::<Remote>()?
+        .machines
+        .list
+        .iter()
+        .find(|machine| machine.saved.fingerprint == fingerprint)?;
+    (!path.is_empty()).then(|| crate::features::backend::Folder::on(machine.runner.clone(), path))
+}
+
+/// The name of the machine whose key is `fingerprint`; the key itself once
+/// it is no longer in the list.
+pub fn machine_name(fingerprint: &str, cx: &App) -> String {
+    cx.try_global::<Remote>()
+        .and_then(|remote| {
+            remote
+                .machines
+                .list
+                .iter()
+                .find(|machine| machine.saved.fingerprint == fingerprint)
+        })
+        .map_or_else(
+            || fingerprint.to_owned(),
+            |machine| machine.saved.name.clone(),
+        )
+}
+
 /// What `can` says of the machine `runner` reaches while it is still in
 /// the list, that same machine; `None` once it was removed.
 fn offers(runner: &Runner, can: impl Fn(&Machine) -> bool, cx: &App) -> Option<bool> {
@@ -3796,6 +3891,12 @@ pub(crate) fn serve_machine(
     cx.global_mut::<Remote>().machines.list.push(machine);
 }
 
+/// The machine whose key is `fingerprint` said `message` (tests).
+#[cfg(test)]
+pub(crate) fn hear(fingerprint: &str, message: &Value, cx: &mut App) {
+    route(fingerprint, message, cx);
+}
+
 /// The machine whose key is `fingerprint` shows as `state`, whatever its
 /// connection does.
 #[cfg(all(test, unix))]
@@ -3828,10 +3929,11 @@ pub(crate) fn reconnect(
         let connection = Arc::new(connection);
         let incoming = connection.incoming();
         let source = Arc::downgrade(&connection);
+        let workflows = workflow_route(fingerprint, &connection, hello);
         let execs = attached(fingerprint, connection, hello, cx);
         let target = fingerprint.to_string();
         let reading = cx.spawn(async move |cx| {
-            serve(&target, &source, incoming, &execs, cx).await;
+            serve(&target, &source, incoming, &execs, workflows, cx).await;
         });
         if let Some(machine) = machine(fingerprint, cx) {
             machine._follow = reading;

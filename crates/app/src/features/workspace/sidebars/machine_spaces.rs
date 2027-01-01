@@ -33,21 +33,46 @@ use gentle_core::remote_machines::{self as machines, Pin, Placement};
 use gentle_core::workspaces::reorder_workspaces;
 
 /// What Machines lists of a machine: its sessions, its shells open in a
-/// pane (and their titles), and those open in none.
+/// pane (and their titles), those open in none, and its workflow tabs.
 #[derive(Clone, Default)]
 pub(super) struct MachineList {
     pub sessions: Vec<ListedSession>,
     pub open: Vec<(PaneId, SharedString)>,
     pub detached: Vec<TerminalInfo>,
+    pub workflows: Vec<WorkflowTab>,
+}
+
+/// Where a workflow session of another machine is held.
+#[derive(Clone, Copy)]
+pub(super) enum WorkflowSlot {
+    /// In a live pane.
+    Open(PaneId),
+    /// In a restored tab not built yet: its id, and the saved pane's place
+    /// among the tab's.
+    Restored { tab: usize, leaf: usize },
+}
+
+/// A workflow session of another machine in a tab.
+#[derive(Clone)]
+pub(super) struct WorkflowTab {
+    pub slot: WorkflowSlot,
+    pub title: SharedString,
+    /// The folder there it is about; empty while none is chosen.
+    pub folder: String,
+    /// The repository of the pull request it reviews, once its run says it.
+    pub pull: Option<String>,
 }
 
 impl MachineList {
-    /// The rows `found` matches: a session by its title or folder, a shell
-    /// by its title, or by its folder or id while it has none.
+    /// The rows `found` matches: a session or workflow by its title or
+    /// folder, a shell by its title, or by its folder or id while it has
+    /// none.
     pub fn matching(mut self, found: impl Fn(&str) -> bool) -> Self {
         self.sessions
             .retain(|info| found(&info.title) || info.cwd.as_deref().is_some_and(&found));
         self.open.retain(|(_, title)| found(title));
+        self.workflows
+            .retain(|tab| found(&tab.title) || found(&tab.folder));
         self.detached
             .retain(|info| found(&info.cwd) || found(&info.terminal));
         self
@@ -55,7 +80,7 @@ impl MachineList {
 
     /// How many rows it lists.
     pub fn len(&self) -> usize {
-        self.sessions.len() + self.open.len() + self.detached.len()
+        self.sessions.len() + self.open.len() + self.detached.len() + self.workflows.len()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -78,8 +103,9 @@ pub(in super::super) struct MachineSpaces {
     /// the one it last listed, kept while that list is gone (the machine
     /// away).
     opened_in: HashMap<(String, String), String>,
-    /// The workspace (machine and root) whose `+` menu was opened last.
-    add_menu: Option<(String, String)>,
+    /// The workspace or folder (machine and root) whose `+` menu was opened
+    /// last.
+    pub(super) add_menu: Option<(String, String)>,
 }
 
 /// The inline name field of a machine workspace being renamed.
@@ -451,8 +477,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let start = self.shown_folder_on(&machine, cx);
         let view =
-            cx.new(|cx| ExplorerView::remote(machine.clone(), name, None, window, cx).picking());
+            cx.new(|cx| ExplorerView::remote(machine.clone(), name, start, window, cx).picking());
         let subscription = cx.subscribe_in(
             &view,
             window,
@@ -757,6 +784,16 @@ impl Workspace {
         let placed = self.place_in_machine_spaces(machine, &spaces, &listing.sessions, cx);
         let (open_placed, detached_placed) =
             self.place_shells_in_machine_spaces(machine, &spaces, &listing, cx);
+        let workflows_placed = {
+            let shown: Vec<(&str, Option<&str>)> = listing
+                .workflows
+                .iter()
+                .map(|tab| ("", Some(tab.folder.as_str()).filter(|at| !at.is_empty())))
+                .collect();
+            let roots: Vec<&str> = spaces.iter().map(|space| space.root.as_str()).collect();
+            let ignore_case = listed_machine(machine, cx).is_some_and(|entry| entry.ignore_case());
+            machines::place_sessions(&shown, &[], &roots, ignore_case)
+        };
         let mut nested: Vec<MachineList> = std::iter::repeat_with(MachineList::default)
             .take(spaces.len())
             .collect();
@@ -777,6 +814,12 @@ impl Workspace {
             match placement {
                 Placement::Workspace(index) => nested[index].detached.push(shell),
                 _ => flat.detached.push(shell),
+            }
+        }
+        for (tab, placement) in listing.workflows.into_iter().zip(workflows_placed) {
+            match placement {
+                Placement::Workspace(index) => nested[index].workflows.push(tab),
+                _ => flat.workflows.push(tab),
             }
         }
         let connected = *connection == MachineState::Connected;
@@ -968,11 +1011,16 @@ impl Workspace {
         let tip: SharedString = format!("{} · {}", space.name, space.root).into();
         let fold_label =
             language::text(cx, "workspace.machines.toggle_sessions").replace("{}", &space.name);
+        let flows = inside.workflows.iter().filter_map(|tab| match tab.slot {
+            WorkflowSlot::Open(pane) => self.workflow_tone(pane),
+            WorkflowSlot::Restored { .. } => None,
+        });
         let tone = machines::folder_tone(
             inside
                 .sessions
                 .iter()
-                .filter_map(|session| session.status.as_ref().map(|status| status.tone)),
+                .filter_map(|session| session.status.as_ref().map(|status| status.tone))
+                .chain(flows),
         );
         // Folded, its sessions' most urgent state stays visible on the row.
         let tone = tone.filter(|_| !open);
@@ -995,7 +1043,7 @@ impl Workspace {
             .cursor_pointer()
             .hover(|d| d.bg(ui::surface_hover()))
             .when(!self.popups_open(), |d| {
-                d.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                d.tooltip(move |window, cx| ui::title_tooltip(tip.clone()).build(window, cx))
             })
             .when(!renaming, |d| {
                 let (machine, root) = (machine.clone(), root.clone());
@@ -1055,50 +1103,25 @@ impl Workspace {
                     .font_family(ui::mono())
                     .text_size(ui::code_rems(ui::SIDEBAR_METADATA_SIZE))
                     .text_color(ui::faint())
+                    .debug_selector({
+                        let count = inside.len();
+                        move || format!("machine-workspace-{ix}-{w}-holds-{count}")
+                    })
                     .child(inside.len().to_string()),
             )
             .when(connected, |d| {
-                let new_label = language::text(cx, "workspace.sidebar.new_agent_or_terminal");
-                let tip = new_label.clone();
                 let menu_open = self.menu_open(ADD_MENU)
                     && self.machine_spaces.add_menu.as_ref()
                         == Some(&(machine.clone(), root.clone()));
                 let (machine, root) = (machine.clone(), root.clone());
+                let id = format!("machine-workspace-new-session-{ix}-{w}");
+                let open =
+                    move |this: &mut Self, at, window: &mut Window, cx: &mut Context<Self>| {
+                        this.open_machine_space_add_menu(&machine, &root, at, window, cx)
+                    };
                 d.child(
-                    h_flex()
-                        .id(SharedString::from(format!(
-                            "machine-workspace-new-session-{ix}-{w}"
-                        )))
-                        .role(Role::Button)
-                        .aria_label(new_label)
-                        .aria_expanded(menu_open)
+                    self.row_add_button(id.into(), menu_open, open, cx)
                         .debug_selector(move || format!("machine-workspace-new-session-{ix}-{w}"))
-                        .flex_none()
-                        .size(rems(22. / 16.))
-                        .justify_center()
-                        .rounded_md()
-                        .cursor_pointer()
-                        .hover(|d| d.bg(ui::surface_hover()))
-                        .when(!self.popups_open(), |d| {
-                            d.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-                        })
-                        // As a local workspace's +: the menu opens on the
-                        // mouse down; a screen reader's click presses it.
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |this, event: &MouseDownEvent, window, cx| {
-                                cx.stop_propagation();
-                                this.open_machine_space_add_menu(
-                                    &machine,
-                                    &root,
-                                    event.position,
-                                    window,
-                                    cx,
-                                );
-                            }),
-                        )
-                        .on_click(|_, _, cx| cx.stop_propagation())
-                        .child(Icon::new(IconName::Plus).xsmall().text_color(ui::muted()))
                         .test_support(),
                 )
             })
@@ -1143,6 +1166,7 @@ impl Workspace {
                 sessions,
                 open: open_shells,
                 detached,
+                workflows,
             } = inside;
             for (n, session) in sessions.into_iter().enumerate() {
                 let at = session.at(saved);
@@ -1153,6 +1177,9 @@ impl Workspace {
                     None,
                     cx,
                 ));
+            }
+            for tab in workflows {
+                guide = guide.child(self.workflow_row(tab.slot, tab.title, cx));
             }
             let mut shells: Vec<AnyElement> = Vec::new();
             for (pane, title) in open_shells {
@@ -1173,15 +1200,66 @@ impl Workspace {
         v_flex().gap_px().child(row).child(guide).into_any_element()
     }
 
-    /// The `+` menu of the machine workspace at `root` on `machine`, a
-    /// local workspace's: New agent starts a session in its folder there;
-    /// New terminal, offered while the machine offers terminals, opens one
-    /// there in that folder; Continue last session attaches to the latest
-    /// session listed under it, and is greyed while none is.
+    /// A row's 22 px `+`. As a local workspace's: the menu opens on the
+    /// mouse down; a screen reader's click presses it.
+    pub(super) fn row_add_button(
+        &self,
+        id: SharedString,
+        menu_open: bool,
+        open: impl Fn(&mut Self, Point<Pixels>, &mut Window, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let new_label = language::text(cx, "workspace.sidebar.new_agent_or_terminal");
+        let tip = new_label.clone();
+        h_flex()
+            .id(id)
+            .role(Role::Button)
+            .aria_label(new_label)
+            .aria_expanded(menu_open)
+            .flex_none()
+            .size(rems(22. / 16.))
+            .justify_center()
+            .rounded_md()
+            .cursor_pointer()
+            .hover(|d| d.bg(ui::surface_hover()))
+            .when(!self.popups_open(), |d| {
+                d.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+            })
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    open(this, event.position, window, cx);
+                }),
+            )
+            .on_click(|_, _, cx| cx.stop_propagation())
+            .child(Icon::new(IconName::Plus).xsmall().text_color(ui::muted()))
+    }
+
+    /// The `+` menu of the machine workspace at `root` on `machine`, whose
+    /// Continue last session attaches to the latest session listed under it.
     fn open_machine_space_add_menu(
         &mut self,
         machine: &str,
         root: &str,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let last = self.last_machine_space_session(machine, root, cx);
+        self.open_machine_add_menu(ADD_MENU, (machine, root), last, position, window, cx);
+    }
+
+    /// A local workspace's `+` menu, acting on `machine` in its folder
+    /// `root`: New agent starts a session there; New terminal, offered while
+    /// the machine offers terminals, opens one there; Continue last session
+    /// attaches to `last`, and is greyed without one; New and Resume
+    /// workflow open that folder's.
+    pub(super) fn open_machine_add_menu(
+        &mut self,
+        key: &'static str,
+        (machine, root): (&str, &str),
+        last: Option<SessionRef>,
         position: Point<Pixels>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -1206,19 +1284,40 @@ impl Workspace {
                 this.open_relay_terminal(&terminal_at.0, start, None, window, cx);
             })
         });
-        let resume =
-            self.last_machine_space_session(machine, root, cx)
-                .map(|at| -> AddMenuAction {
-                    let open = remote::OpenSession(at);
-                    Rc::new(move |this, window, cx| this.on_open_remote_session(&open, window, cx))
-                });
+        let resume = last.map(|at| -> AddMenuAction {
+            let open = remote::OpenSession(at);
+            Rc::new(move |this, window, cx| this.on_open_remote_session(&open, window, cx))
+        });
+        let workflow = |existing: bool| -> AddMenuAction {
+            let (machine, root) = (machine.to_owned(), root.to_owned());
+            Rc::new(move |this, window, cx| {
+                this.open_machine_workflow(&machine, &root, existing, window, cx)
+            })
+        };
         let actions = AddMenu {
             agent,
             terminal,
             resume,
+            workflows: Some([workflow(false), workflow(true)]),
         };
-        self.open_add_menu(ADD_MENU, position, actions, window, cx);
+        self.open_add_menu(key, position, actions, window, cx);
         self.machine_spaces.add_menu = Some((machine.to_owned(), root.to_owned()));
+    }
+
+    /// An agent in `folder` on `machine`; with no folder yet, that machine's
+    /// explorer asks for one.
+    pub(in super::super) fn start_machine_agent(
+        &mut self,
+        machine: &str,
+        folder: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if folder.is_empty() {
+            self.open_remote_explorer(machine.to_owned(), None, window, cx);
+        } else {
+            start_agent(machine, folder, window, cx);
+        }
     }
 
     /// Of `machine`'s sessions listed under its workspace at `root`, the
@@ -1252,12 +1351,28 @@ impl Workspace {
             })
             .collect();
         let placed = self.place_in_machine_spaces(machine, &spaces, &sessions, cx);
+        let under: Vec<String> = sessions
+            .into_iter()
+            .zip(placed)
+            .filter(|(_, placement)| *placement == here)
+            .map(|(session, _)| session.id)
+            .collect();
+        self.latest_session(machine, &under, cx)
+    }
+
+    /// Of `machine`'s sessions `ids`, the one whose activity began last;
+    /// without times, the last listed.
+    pub(super) fn latest_session(
+        &self,
+        machine: &str,
+        ids: &[String],
+        cx: &App,
+    ) -> Option<SessionRef> {
+        let entry = listed_machine(machine, cx)?;
         let (_, info) = entry
             .sessions
             .iter()
-            .zip(placed)
-            .filter(|(_, placement)| *placement == here)
-            .map(|(info, _)| info)
+            .filter(|info| ids.contains(&info.id))
             .enumerate()
             .max_by_key(|(n, info)| (info.since, *n))?;
         Some(SessionRef {
@@ -2102,7 +2217,7 @@ mod tests {
     }
 
     /// With no session inside the workspace, Continue last session can't
-    /// be picked: the last item that can is New agent.
+    /// be picked: the item after New chat is New workflow.
     #[gpui_kit::test]
     fn continue_last_session_is_unavailable_with_none_inside(cx: &mut TestAppContext) {
         let sessions = vec![listed("outside", Some("/srv/other"))];
@@ -2112,10 +2227,62 @@ mod tests {
                 ws.add_machine_space(&saved.fingerprint, "/srv/app", cx)
             })
         });
-        pick_from_plus(&workspace, "up enter", &mut cx);
-        let (open, before) = sent(&received, "open");
-        assert_eq!(open["cwd"], "/srv/app");
+        pick_from_plus(&workspace, "down down enter", &mut cx);
+        assert_eq!(
+            workflow_tab(&workspace, &cx),
+            (
+                Some("ssh://me@box".into()),
+                Some("/srv/app".into()),
+                "New workflow".into()
+            )
+        );
+        let before = sent_until_now(&saved.fingerprint, &received, &mut cx);
         assert!(before.iter().all(|message| message["type"] != "attach"));
+    }
+
+    /// The last tab of the shown workspace: the machine and repository it is
+    /// saved with, and its title.
+    fn workflow_tab(
+        workspace: &Entity<Workspace>,
+        cx: &VisualTestContext,
+    ) -> (Option<String>, Option<String>, String) {
+        workspace.read_with(cx, |ws, cx| {
+            let pane = ws.spaces[0].tabs.last().unwrap().leaves()[0];
+            let saved = ws.saved_pane(pane, cx).unwrap();
+            assert_eq!(saved.kind, super::super::super::PaneKind::Workflow);
+            (
+                saved.machine,
+                saved.repository,
+                ws.panes[&pane].title.to_string(),
+            )
+        })
+    }
+
+    /// Resume workflow is the last item: it opens a session of that
+    /// repository on the machine, listed under it and not under the local
+    /// workspace holding the tab.
+    #[gpui_kit::test]
+    fn a_machine_workspace_plus_resumes_a_workflow_under_its_machine(cx: &mut TestAppContext) {
+        let (workspace, mut cx, saved, _scratch, _received) = served(cx, "resume", Vec::new());
+        cx.update(|_, cx| {
+            workspace.update(cx, |ws, cx| {
+                ws.add_machine_space(&saved.fingerprint, "/srv/app", cx)
+            })
+        });
+        pick_from_plus(&workspace, "up enter", &mut cx);
+        assert_eq!(
+            workflow_tab(&workspace, &cx),
+            (
+                Some("ssh://me@box".into()),
+                Some("/srv/app".into()),
+                "Resume workflow".into()
+            )
+        );
+        assert!(cx.debug_bounds("open-machine-workflow").is_some());
+        assert!(
+            cx.debug_bounds("sidebar-tab-0-0").is_none(),
+            "a machine's workflow listed under this computer's workspace"
+        );
     }
 
     /// A local workspace's `+` menu still offers New agent, New terminal
@@ -3632,6 +3799,934 @@ mod tests {
         let at = cx.debug_bounds(selector).expect(selector).center();
         cx.simulate_click(at, gpui_kit::Modifiers::none());
         draw(cx);
+    }
+
+    /// The requests a played workflow service heard, as "method id".
+    type Heard = std::rc::Rc<std::cell::RefCell<Vec<String>>>;
+
+    /// A workflow service on `box` with run "a" of the repository `root`.
+    fn play_workflows(root: &str) -> Heard {
+        play_run(root, |_| {})
+    }
+
+    /// [`play_workflows`], with run "a" as `change` leaves it.
+    fn play_run(root: &str, change: fn(&mut serde_json::Value)) -> Heard {
+        use crate::platform::workflows::{Error, fake};
+        let heard = Heard::default();
+        for destination in ["me@box", "ssh://me@box"] {
+            let heard = heard.clone();
+            let template = serde_json::json!({"entry":"gate","limits":{"maxAttemptsPerNode":3},
+                "nodes":[{"id":"gate","type":"agent","next":{"success":"end"}},{"id":"end"}]});
+            let mut run = serde_json::json!({"id":"a","seq":3,"attempts":{},"artifacts":{},
+                "attempt":"x","run":{"goal":"Goal a","status":"running","node":"gate",
+                    "template":template,
+                    "repository":{"root":root,"head":"a","branch":"topic"}}});
+            change(&mut run);
+            fake::set_at(destination, move |method, params| {
+                let id = params["id"].as_str().unwrap_or_default();
+                heard.borrow_mut().push(format!("{method} {id}"));
+                Ok(match method {
+                    "templates.catalog" => serde_json::json!([]),
+                    "templates.get" => template.clone(),
+                    "runs.list" => {
+                        serde_json::json!([{"id":"a","goal":"Goal a","status":"running"}])
+                    }
+                    "runs.get" if params["id"] == "a" => run.clone(),
+                    "runs.events" => serde_json::json!([]),
+                    _ => return Err(Error::Invalid),
+                })
+            });
+        }
+        heard
+    }
+
+    /// The names screen readers hear.
+    fn heard_names(cx: &mut VisualTestContext) -> Vec<String> {
+        cx.simulate_accessibility_activation();
+        cx.update(|window, _| window.refresh());
+        draw(cx);
+        let tree: serde_json::Value = cx
+            .update(|window, _| window.debug_a11y_tree_json())
+            .and_then(|json| serde_json::from_str(&json).ok())
+            .expect("an accessibility tree");
+        let nodes = tree["nodes"].as_object().unwrap().values();
+        nodes
+            .filter_map(|node| node["aria"]["label"].as_str())
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// A pull request review lists under the repository it reviews, never under
+    /// the engine's copy of it, also before its run says which one that is.
+    #[gpui_kit::test]
+    fn a_remote_pull_request_review_lists_under_its_repository(cx: &mut TestAppContext) {
+        use super::super::super::{PaneKind, SavedPane};
+        const STORE: &str = "/var/gw/pr-bdeae438-0fa0-4dfb-a99d-f1fa20dac784";
+
+        cx.executor().allow_parking();
+        play_run(STORE, |run| {
+            run["run"]["template"]["repository"] = "pull-request".into();
+            run["pullRequest"] = serde_json::json!({"repo":"aocsa/btree_project","number":13});
+        });
+        let (workspace, mut cx, saved, scratch, _received) = served(cx, "pr", Vec::new());
+        open_workflow(&workspace, &saved.fingerprint, STORE, &mut cx);
+        let names = heard_names(&mut cx);
+        assert!(names.iter().any(|name| name == "PR review"), "{names:?}");
+        assert!(
+            !names.iter().any(|name| name.starts_with("pr-")),
+            "{names:?}"
+        );
+        let pane = SavedPane {
+            agent: None,
+            kind: PaneKind::Workflow,
+            cwd: scratch.0.clone(),
+            path: None,
+            session: None,
+            title: None,
+            served: None,
+            run: Some("a".into()),
+            machine: Some(saved.fingerprint.clone()),
+            repository: Some(STORE.into()),
+            draft: None,
+        };
+        cx.update(|window, cx| {
+            workspace.update(cx, |ws, cx| {
+                let id = ws.restore_pane_in_space(0, &pane, window, cx).unwrap();
+                ws.push_pane_tab(id, window, cx);
+                ws.focus_pane(id, window, cx);
+            })
+        });
+        settle(&mut cx);
+        let names = heard_names(&mut cx);
+        assert!(
+            names.iter().any(|name| name == "aocsa/btree_project"),
+            "{names:?}"
+        );
+        assert!(
+            !names.iter().any(|name| name.starts_with("pr-")),
+            "{names:?}"
+        );
+    }
+
+    /// Let the workflow sessions read, and draw.
+    fn settle(cx: &mut VisualTestContext) {
+        for _ in 0..3 {
+            cx.executor()
+                .advance_clock(std::time::Duration::from_secs(1));
+            draw(cx);
+        }
+    }
+
+    /// A workflow session of `repository` on `machine`, as a tab in focus.
+    fn open_workflow(
+        workspace: &Entity<Workspace>,
+        machine: &str,
+        repository: &str,
+        cx: &mut VisualTestContext,
+    ) -> usize {
+        let pane = cx.update(|window, cx| {
+            workspace.update(cx, |ws, cx| {
+                ws.open_machine_workflow(machine, repository, false, window, cx);
+                ws.focused_pane().unwrap()
+            })
+        });
+        draw(cx);
+        pane
+    }
+
+    /// The connections the next `n` shells of `box` are opened over, as
+    /// their relay's end.
+    fn terminal_relays(n: usize, cx: &mut VisualTestContext) -> Vec<Connection> {
+        let mut hello = pi_rpc::remote::plain::hello();
+        hello["terminalSessions"] = true.into();
+        let mut queue = remote::TestTerminalConnections::default();
+        let relays = (0..n)
+            .map(|_| {
+                let (desktop, relay) = relay_pair();
+                queue.0.push_back((desktop, hello.clone()));
+                relay
+            })
+            .collect();
+        cx.update(|_, cx| cx.set_global(queue));
+        relays
+    }
+
+    fn close(workspace: &Entity<Workspace>, pane: usize, cx: &mut VisualTestContext) {
+        cx.update(|window, cx| workspace.update(cx, |ws, cx| ws.close_pane(pane, window, cx)));
+        draw(cx);
+    }
+
+    /// The `+` of a folder's row, and its right-click menu, start an agent,
+    /// a terminal or a workflow in that folder of that machine, asking for
+    /// no folder.
+    #[gpui_kit::test]
+    fn a_machine_folder_plus_and_menu_start_in_that_folder(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        play_workflows("/srv/app");
+        let sessions = vec![listed("one", Some("/srv/app/"))];
+        let (workspace, mut cx, _saved, _scratch, received) =
+            served_with(cx, "folder-plus", sessions, true);
+        draw(&mut cx);
+        let pick = |keys: &str, right: bool, cx: &mut VisualTestContext| {
+            draw(cx);
+            if right {
+                let row = cx
+                    .debug_bounds("sidebar-remote-folder-0-0")
+                    .expect("no folder row")
+                    .center();
+                let button = gpui_kit::MouseButton::Right;
+                cx.simulate_mouse_down(row, button, gpui_kit::Modifiers::none());
+                draw(cx);
+                let away = gpui_kit::point(gpui_kit::px(1.), gpui_kit::px(1.));
+                cx.simulate_mouse_move(away, None, gpui_kit::Modifiers::none());
+                draw(cx);
+            } else {
+                click("sidebar-remote-folder-new-0-0", cx);
+            }
+            assert!(workspace.read_with(cx, |ws, _| ws.popups_open()), "no menu");
+            cx.simulate_keystrokes(keys);
+            draw(cx);
+            assert!(workspace.read_with(cx, |ws, _| ws.overlay.is_none()));
+        };
+        for right in [false, true] {
+            pick("down enter", right, &mut cx);
+            let (open, _) = sent(&received, "open");
+            assert_eq!(open["cwd"], "/srv/app", "right click: {right}");
+            let relays = terminal_relays(1, &mut cx);
+            pick("down down enter", right, &mut cx);
+            let open = next_record(&mut cx, &relays[0]);
+            assert_eq!(open["type"], "terminal_open");
+            assert_eq!(open["cwd"], "/srv/app", "right click: {right}");
+        }
+        for (keys, right, title) in [
+            ("up up enter", false, "New workflow"),
+            ("up enter", true, "Resume workflow"),
+        ] {
+            pick(keys, right, &mut cx);
+            assert_eq!(
+                workflow_tab(&workspace, &cx),
+                (
+                    Some("ssh://me@box".into()),
+                    Some("/srv/app".into()),
+                    title.into()
+                )
+            );
+        }
+    }
+
+    /// A machine's workflow tabs list inside their folder's group, or saved
+    /// workspace, and count there; a folder with only them has a group, and
+    /// one with no folder yet stays loose under the machine.
+    #[gpui_kit::test]
+    fn a_machines_workflow_tabs_list_in_their_folder(cx: &mut TestAppContext) {
+        play_workflows("/srv/app");
+        let sessions = vec![listed("one", Some("/srv/app"))];
+        let (workspace, mut cx, saved, _scratch, _received) = served(cx, "in-folder", sessions);
+        let machine = saved.fingerprint.as_str();
+        let row = "open-machine-workflow";
+        let fold = |selector: &'static str, cx: &mut VisualTestContext| {
+            click(selector, cx);
+            let shown = cx.debug_bounds(row).is_some();
+            click(selector, cx);
+            !shown
+        };
+        let below = |upper: &'static str, cx: &mut VisualTestContext| {
+            cx.debug_bounds(row).expect(row).origin.y > cx.debug_bounds(upper).unwrap().origin.y
+        };
+
+        // Beside a session of the same folder, however it is spelled.
+        let pane = open_workflow(&workspace, machine, "/srv/app/", &mut cx);
+        assert!(
+            cx.debug_bounds("sidebar-remote-folder-0-0-holds-2")
+                .is_some()
+        );
+        assert!(below("sidebar-remote-folder-0-0", &mut cx));
+        assert!(cx.debug_bounds("sidebar-remote-folder-0-1").is_none());
+        assert!(fold("sidebar-remote-folder-0-0", &mut cx));
+        close(&workspace, pane, &mut cx);
+
+        // A folder with only a workflow.
+        let pane = open_workflow(&workspace, machine, "/srv/solo", &mut cx);
+        assert!(
+            cx.debug_bounds("sidebar-remote-folder-0-1-holds-1")
+                .is_some()
+        );
+        assert!(below("sidebar-remote-folder-0-1", &mut cx));
+        assert!(!fold("sidebar-remote-folder-0-0", &mut cx));
+        assert!(fold("sidebar-remote-folder-0-1", &mut cx));
+        close(&workspace, pane, &mut cx);
+        assert!(cx.debug_bounds("sidebar-remote-folder-0-1").is_none());
+
+        // Inside a saved workspace.
+        cx.update(|_, cx| {
+            workspace.update(cx, |ws, cx| ws.add_machine_space(machine, "/srv/saved", cx))
+        });
+        let pane = open_workflow(&workspace, machine, "/srv/saved/sub", &mut cx);
+        assert!(cx.debug_bounds("machine-workspace-0-0-holds-1").is_some());
+        assert!(
+            cx.debug_bounds("machine-workspace-no-sessions-0-0")
+                .is_none()
+        );
+        assert!(below("machine-workspace-0-0", &mut cx));
+        assert!(fold("machine-workspace-0-0", &mut cx));
+        close(&workspace, pane, &mut cx);
+
+        // No folder yet: loose under the machine.
+        open_workflow(&workspace, machine, "", &mut cx);
+        assert!(cx.debug_bounds(row).is_some());
+        assert!(cx.debug_bounds("sidebar-remote-folder-0-1").is_none());
+        assert!(!fold("sidebar-remote-folder-0-0", &mut cx));
+        assert!(!fold("machine-workspace-0-0", &mut cx));
+    }
+
+    /// With another machine's workflow tab focused, Files, Git, history and
+    /// Memory follow that machine: the folder chosen, then the shown run's
+    /// repository once it is read.
+    #[gpui_kit::test]
+    fn a_remote_workflow_tabs_panel_follows_its_machine_and_folder(cx: &mut TestAppContext) {
+        use super::super::super::{PaneKind, SavedPane};
+        use crate::features::git;
+
+        cx.executor().allow_parking();
+        let there = std::path::PathBuf::from(format!("/gs-wf-panel-{}", std::process::id()));
+        let (repository, chosen) = (there.join("app"), there.join("chosen"));
+        play_workflows(repository.to_str().unwrap());
+        let (workspace, mut cx, saved, scratch, _received) =
+            served_offering(cx, "panel", Vec::new(), &["exec", "engram", "files"]);
+        let here = scratch.0.join("there");
+        std::fs::create_dir_all(here.join("app")).unwrap();
+        std::fs::create_dir_all(here.join("chosen")).unwrap();
+        let (played, _) = git::tests::connection_at(&there, &here);
+        let pane = SavedPane {
+            agent: None,
+            kind: PaneKind::Workflow,
+            cwd: scratch.0.clone(),
+            path: None,
+            session: None,
+            title: None,
+            served: None,
+            run: Some("a".into()),
+            machine: Some(saved.fingerprint.clone()),
+            repository: Some(chosen.to_str().unwrap().into()),
+            draft: None,
+        };
+        let followed = |folder: Option<crate::features::git::Folder>| {
+            let folder = folder.expect("no folder of the machine");
+            let machine = folder.machine().expect("this computer's folder");
+            assert_eq!(machine.fingerprint(), saved.fingerprint);
+            folder.path().to_path_buf()
+        };
+        let tree = cx.update(|window, cx| {
+            crate::features::files::init(cx);
+            remote::run_over(&saved.fingerprint, played, cx);
+            let tree = gpui_kit::AppContext::new(cx, |cx| {
+                crate::features::files::FileTreeView::new(scratch.0.clone(), window, cx)
+            });
+            workspace.update(cx, |ws, cx| {
+                ws.set_sidebar(tree.clone(), window, cx);
+                ws.sidebar_visible = true;
+                let id = ws.restore_pane_in_space(0, &pane, window, cx).unwrap();
+                ws.push_pane_tab(id, window, cx);
+                ws.focus_pane(id, window, cx);
+                assert_eq!(followed(ws.focused_remote_files(cx)), chosen);
+            });
+            tree
+        });
+        settle(&mut cx);
+        cx.update(|window, cx| {
+            workspace.update(cx, |ws, cx| {
+                assert_eq!(ws.focused_machine(cx), Some(saved.fingerprint.clone()));
+                assert_eq!(followed(ws.focused_remote_files(cx)), repository);
+                assert_eq!(followed(ws.focused_remote_memory(cx)), repository);
+                assert_eq!(followed(Some(ws.history_folder(cx))), repository);
+                ws.sync_sidebar_cwd(cx);
+                ws.ensure_sidebar_memory(window, cx);
+                ws.sync_docked(window, cx);
+                let memory = ws.sidebar_memory.as_ref().unwrap().0.read(cx);
+                assert_eq!(followed(Some(memory.folder().clone())), repository);
+                assert_eq!(memory.unavailable(), None);
+            });
+            let tree = tree.read(cx);
+            assert_eq!(followed(tree.files_there().cloned()), repository);
+            assert_eq!(followed(tree.remote_git().cloned()), repository);
+            assert_eq!(tree.unavailable(), None);
+            // The Files header browses that machine, never this computer.
+            workspace.update(cx, |ws, cx| ws.choose_root(window, cx));
+            assert!(matches!(
+                workspace.read(cx).overlay,
+                Some((super::super::super::Overlay::Explorer(_), _))
+            ));
+        });
+        assert!(
+            cx.debug_bounds("explorer-machine").is_some() || {
+                draw(&mut cx);
+                cx.debug_bounds("explorer-machine").is_some()
+            }
+        );
+    }
+
+    /// Without what the panel needs of the machine (not connected yet, no
+    /// folder chosen, the machine removed) it says so, never showing this
+    /// computer's, and fills in once the machine offers it.
+    #[gpui_kit::test]
+    fn a_remote_workflow_tabs_panel_says_why_and_never_reads_here(cx: &mut TestAppContext) {
+        use super::super::super::{PaletteAction, PaneKind, SavedPane};
+        use crate::features::git;
+        use gentle_core::commands::Screen;
+        use gpui_kit::component::WindowExt as _;
+
+        cx.executor().allow_parking();
+        play_workflows("/srv/app");
+        let (workspace, mut cx, saved, scratch, _received) = served(cx, "why", Vec::new());
+        let tree = cx.update(|window, cx| {
+            crate::features::files::init(cx);
+            let tree = gpui_kit::AppContext::new(cx, |cx| {
+                crate::features::files::FileTreeView::new(scratch.0.clone(), window, cx)
+            });
+            workspace.update(cx, |ws, cx| {
+                ws.set_sidebar(tree.clone(), window, cx);
+                ws.sidebar_visible = true;
+            });
+            tree
+        });
+        let shown = |cx: &mut VisualTestContext| {
+            draw(cx);
+            cx.update(|_, cx| {
+                let tree = tree.read(cx);
+                (
+                    tree.unavailable().map(str::to_owned),
+                    tree.files_there().cloned(),
+                )
+            })
+        };
+        open_workflow(&workspace, &saved.fingerprint, "/srv/app", &mut cx);
+        let why = cx.update(|_, _| remote::conversation_only(&saved.name));
+        assert_eq!(shown(&mut cx), (Some(why), None));
+        cx.update(|window, cx| {
+            workspace.update(cx, |ws, cx| {
+                for action in [
+                    PaletteAction::Memory,
+                    PaletteAction::Screen(Screen::Changes),
+                    PaletteAction::Screen(Screen::Tower),
+                    PaletteAction::History,
+                ] {
+                    let (panes, before) = (ws.panes.len(), window.notifications(cx).len());
+                    ws.run_palette_action(action, window, cx);
+                    assert!(ws.overlay.is_none());
+                    assert_eq!(ws.panes.len(), panes);
+                    assert_eq!(window.notifications(cx).len(), before + 1);
+                }
+            })
+        });
+
+        let mut hello = pi_rpc::remote::plain::hello();
+        for offer in ["exec", "files", "engram"] {
+            hello[offer] = true.into();
+        }
+        let (played, _) = git::tests::connection_at(std::path::Path::new("/srv"), &scratch.0);
+        cx.update(|_, cx| {
+            remote::reconnect(&saved.fingerprint, Some(played), &hello, cx);
+        });
+        let (reason, files) = shown(&mut cx);
+        assert_eq!(reason, None, "it fills in once connected");
+        assert_eq!(
+            files.map(|folder| folder.path().to_path_buf()),
+            Some("/srv/app".into())
+        );
+
+        open_workflow(&workspace, &saved.fingerprint, "", &mut cx);
+        let why = cx.update(|_, cx| {
+            crate::shared::language::text(cx, "remote.workflow_no_folder")
+                .replace("{}", &saved.name)
+        });
+        assert_eq!(shown(&mut cx), (Some(why), None));
+
+        let pane = SavedPane {
+            agent: None,
+            kind: PaneKind::Workflow,
+            cwd: scratch.0.clone(),
+            path: None,
+            session: None,
+            title: None,
+            served: None,
+            run: None,
+            machine: Some("ssh://me@gone".into()),
+            repository: Some("/srv/app".into()),
+            draft: None,
+        };
+        cx.update(|window, cx| {
+            workspace.update(cx, |ws, cx| {
+                let id = ws.restore_pane_in_space(0, &pane, window, cx).unwrap();
+                ws.push_pane_tab(id, window, cx);
+                ws.focus_pane(id, window, cx);
+            })
+        });
+        let why = cx.update(|_, _| remote::conversation_only("ssh://me@gone"));
+        assert_eq!(shown(&mut cx), (Some(why), None));
+        cx.update(|window, cx| {
+            workspace.update(cx, |ws, cx| {
+                ws.choose_root(window, cx);
+                assert!(ws.overlay.is_none(), "this computer's picker");
+            })
+        });
+    }
+
+    /// With another machine's workflow tab focused, New agent, New terminal
+    /// and New workflow start on that machine, in its folder; a workflow tab
+    /// of this computer starts them here as before.
+    #[gpui_kit::test]
+    fn a_remote_workflow_tab_starts_new_tabs_on_its_machine(cx: &mut TestAppContext) {
+        use super::super::super::{NewTab, NewTerminalTab};
+
+        cx.executor().allow_parking();
+        play_workflows("/srv/app");
+        cx.update(|cx| {
+            cx.set_global(crate::features::session::InertTestBackend(
+                Default::default(),
+            ))
+        });
+        let (workspace, mut cx, saved, _scratch, received) =
+            served_with(cx, "new-there", Vec::new(), true);
+        let tabs =
+            |cx: &mut VisualTestContext| workspace.read_with(cx, |ws, _| ws.spaces[0].tabs.len());
+        open_workflow(&workspace, &saved.fingerprint, "/srv/app", &mut cx);
+        cx.update(|window, cx| workspace.update(cx, |ws, cx| ws.on_new_tab(&NewTab, window, cx)));
+        draw(&mut cx);
+        assert_eq!(tabs(&mut cx), 1, "an agent of this computer");
+        let (open, _) = sent(&received, "open");
+        assert_eq!(open["cwd"], "/srv/app");
+        let relays = terminal_relays(1, &mut cx);
+        cx.update(|window, cx| {
+            workspace.update(cx, |ws, cx| {
+                ws.on_new_terminal_tab(&NewTerminalTab, window, cx)
+            })
+        });
+        let open = next_record(&mut cx, &relays[0]);
+        assert_eq!(open["type"], "terminal_open");
+        assert_eq!(open["cwd"], "/srv/app");
+        for (resume, title) in [(false, "New workflow"), (true, "Resume workflow")] {
+            cx.update(|window, cx| {
+                workspace.update(cx, |ws, cx| ws.open_workflow_here(resume, window, cx))
+            });
+            draw(&mut cx);
+            assert_eq!(
+                workflow_tab(&workspace, &cx),
+                (
+                    Some("ssh://me@box".into()),
+                    Some("/srv/app".into()),
+                    title.into()
+                )
+            );
+        }
+
+        cx.update(|window, cx| {
+            workspace.update(cx, |ws, cx| ws.open_workflow_session(0, false, window, cx))
+        });
+        draw(&mut cx);
+        let before = tabs(&mut cx);
+        cx.update(|window, cx| {
+            workspace.update(cx, |ws, cx| {
+                ws.open_workflow_here(false, window, cx);
+                assert_eq!(ws.focused_machine(cx), None);
+                ws.on_new_tab(&NewTab, window, cx);
+            })
+        });
+        draw(&mut cx);
+        assert_eq!(tabs(&mut cx), before + 2, "both here");
+        assert!(
+            sent_until_now(&saved.fingerprint, &received, &mut cx)
+                .iter()
+                .all(|message| message["type"] != "open")
+        );
+    }
+
+    /// Machines list the workflows of every workspace, so their × reaches
+    /// one whose tab is not in the workspace shown.
+    #[gpui_kit::test]
+    fn a_workflow_row_closes_a_tab_of_another_workspace(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        play_workflows("/srv/app");
+        let (workspace, mut cx, saved, scratch, _received) = served(cx, "close-far", Vec::new());
+        open_workflow(&workspace, &saved.fingerprint, "/srv/app", &mut cx);
+        let pane = workspace.read_with(&cx, |ws, _| ws.focused_pane().unwrap());
+        cx.update(|window, cx| {
+            workspace.update(cx, |ws, cx| {
+                let far = scratch.0.join("far");
+                std::fs::create_dir_all(&far).unwrap();
+                ws.spaces.push(Space::new("far".into(), far));
+                let last = ws.spaces.len() - 1;
+                ws.switch_workspace(last, window, cx);
+                ws.close_pane(pane, window, cx);
+            })
+        });
+        draw(&mut cx);
+        workspace.read_with(&cx, |ws, _| {
+            assert!(!ws.panes.contains_key(&pane));
+            assert!(ws.spaces[0].tabs.is_empty());
+        });
+    }
+
+    /// A chat of another machine is about its project too.
+    #[gpui_kit::test]
+    fn a_remote_agent_tab_starts_a_workflow_in_its_folder(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        play_workflows("/srv/app");
+        cx.update(|cx| {
+            cx.set_global(crate::features::session::InertTestBackend(
+                Default::default(),
+            ))
+        });
+        let sessions = vec![listed("chat", Some("/srv/app"))];
+        let (workspace, mut cx, saved, _scratch, _received) = served(cx, "chat-there", sessions);
+        let at = remote::SessionRef {
+            machine: saved.fingerprint.clone(),
+            machine_name: saved.name.clone(),
+            session: "chat".into(),
+            title: "chat".into(),
+        };
+        cx.update(|window, cx| {
+            workspace.update(cx, |ws, cx| {
+                ws.on_open_remote_session(&remote::OpenSession(at), window, cx);
+                ws.open_workflow_here(false, window, cx);
+            })
+        });
+        draw(&mut cx);
+        assert_eq!(
+            workflow_tab(&workspace, &cx),
+            (
+                Some("ssh://me@box".into()),
+                Some("/srv/app".into()),
+                "New workflow".into()
+            )
+        );
+    }
+
+    /// The machine's own `+` still asks for a folder, from the focused tab's
+    /// when that tab is on that machine.
+    #[gpui_kit::test]
+    fn a_machine_plus_asks_from_the_focused_tabs_folder(cx: &mut TestAppContext) {
+        play_workflows("/srv/app");
+        let (workspace, mut cx, saved, _scratch, received) =
+            served_offering(cx, "plus-from", Vec::new(), &["files"]);
+        let asked = |item: &'static str, cx: &mut VisualTestContext| {
+            click("machine-launcher", cx);
+            click(item, cx);
+            let (browse, _) = sent(&received, "browse");
+            cx.update(|window, cx| workspace.update(cx, |ws, cx| ws.close_overlay(window, cx)));
+            draw(cx);
+            browse["path"].as_str().unwrap().to_owned()
+        };
+        assert_eq!(asked("New workflow", &mut cx), "~");
+        open_workflow(&workspace, &saved.fingerprint, "/srv/app", &mut cx);
+        for item in ["Agent", "Add workspace…", "New workflow", "Resume workflow"] {
+            assert_eq!(asked(item, &mut cx), "/srv/app", "{item}");
+        }
+    }
+
+    /// A saved pane of a workflow of `repository` on `machine`.
+    fn saved_workflow(
+        machine: &str,
+        repository: &str,
+        run: Option<&str>,
+        title: Option<&str>,
+    ) -> super::super::super::SavedPane {
+        super::super::super::SavedPane {
+            agent: None,
+            kind: super::super::super::PaneKind::Workflow,
+            cwd: "/nowhere/here".into(),
+            path: None,
+            session: None,
+            title: title.map(str::to_owned),
+            served: None,
+            run: run.map(str::to_owned),
+            machine: Some(machine.to_owned()),
+            repository: Some(repository.to_owned()),
+            draft: None,
+        }
+    }
+
+    /// A restored tab of `panes`, side by side, not built; its id.
+    fn restored_tab(
+        workspace: &Entity<Workspace>,
+        panes: Vec<super::super::super::SavedPane>,
+        cx: &mut VisualTestContext,
+    ) -> usize {
+        use super::super::super::{PaneTree, SavedTab, Tab, TabState};
+        cx.update(|_, cx| {
+            workspace.update(cx, |ws, cx| {
+                let mut leaves = panes.into_iter().map(PaneTree::Leaf);
+                let first = leaves.next().unwrap();
+                let layout = leaves.fold(first, |first, second| PaneTree::Split {
+                    axis: crate::shared::pane::SplitAxis::Horizontal,
+                    ratio: 0.5,
+                    first: Box::new(first),
+                    second: Box::new(second),
+                });
+                let id = ws.alloc_id();
+                ws.spaces[0].tabs.push(Tab {
+                    id,
+                    pinned: false,
+                    state: TabState::Unbuilt(SavedTab {
+                        layout,
+                        pinned: false,
+                        focused: 0,
+                        stamps: Default::default(),
+                    }),
+                });
+                cx.notify();
+                id
+            })
+        })
+    }
+
+    fn is_built(workspace: &Entity<Workspace>, tab: usize, cx: &VisualTestContext) -> bool {
+        workspace.read_with(cx, |ws, _| {
+            let tabs = &ws.spaces[0].tabs;
+            tabs.iter().find(|t| t.id == tab).unwrap().state.is_built()
+        })
+    }
+
+    fn search(workspace: &Entity<Workspace>, query: &'static str, cx: &mut VisualTestContext) {
+        cx.update(|window, cx| {
+            workspace.update(cx, |ws, cx| {
+                ws.tab_search
+                    .update(cx, |state, cx| state.set_value(query, window, cx));
+                cx.notify();
+            })
+        });
+        draw(cx);
+    }
+
+    const SAVED_ROW: &str = "open-saved-machine-workflow";
+
+    /// Click the `×` of the row of a tab not built yet.
+    fn close_saved_row(cx: &mut VisualTestContext) {
+        let row = cx.debug_bounds(SAVED_ROW).expect(SAVED_ROW);
+        let x = gpui_kit::point(row.right() - gpui_kit::px(17.), row.center().y);
+        cx.simulate_click(x, gpui_kit::Modifiers::none());
+        settle(cx);
+    }
+
+    /// A restored machine's workflow tab lists under its machine from the
+    /// start, without being built or asking the machine for its run: in its
+    /// folder, counted, found by its title or folder. A click builds and
+    /// shows it; its `×` closes it unbuilt.
+    #[gpui_kit::test]
+    fn a_split_tab_of_one_machine_lists_only_under_it(cx: &mut TestAppContext) {
+        let _heard = play_workflows("/srv/app");
+        let (workspace, mut cx, saved, _scratch, _received) = served(cx, "split", Vec::new());
+        let machine = saved.fingerprint.as_str();
+        let one = saved_workflow(machine, "/srv/app", Some("a"), Some("One"));
+        let two = saved_workflow(machine, "/srv/app", Some("b"), Some("Two"));
+        let split = restored_tab(&workspace, vec![one, two], &mut cx);
+        settle(&mut cx);
+        let listed = |cx: &VisualTestContext| {
+            workspace.read_with(cx, |ws, cx| ws.accordion_tab_count(0, cx))
+        };
+        assert!(!is_built(&workspace, split, &cx));
+        assert_eq!(listed(&cx), 0);
+        workspace.update_in(&mut cx, |ws, window, cx| {
+            let at = ws.spaces[0].tabs.iter().position(|tab| tab.id == split);
+            ws.activate(at.unwrap(), window, cx)
+        });
+        settle(&mut cx);
+        assert!(is_built(&workspace, split, &cx));
+        // Whichever of its panes has the focus.
+        let panes = workspace.read_with(&cx, |ws, _| ws.tab().unwrap().leaves());
+        assert_eq!(panes.len(), 2);
+        for pane in panes {
+            workspace.update_in(&mut cx, |ws, window, cx| ws.reveal_pane(pane, window, cx));
+            settle(&mut cx);
+            assert_eq!(listed(&cx), 0);
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_restored_workflow_tab_lists_under_its_machine_unbuilt(cx: &mut TestAppContext) {
+        let heard = play_workflows("/srv/app");
+        let (workspace, mut cx, saved, _scratch, _received) = served(cx, "restored", Vec::new());
+        let machine = saved.fingerprint.as_str();
+        let pane = saved_workflow(machine, "/srv/app", Some("a"), Some("Built goal"));
+        let built = restored_tab(&workspace, vec![pane], &mut cx);
+        let pane = saved_workflow(machine, "/srv/other", Some("b"), Some("Saved goal"));
+        let unbuilt = restored_tab(&workspace, vec![pane.clone()], &mut cx);
+        cx.update(|window, cx| workspace.update(cx, |ws, cx| ws.activate(0, window, cx)));
+        settle(&mut cx);
+        let asked_b = || heard.borrow().iter().any(|line| line == "runs.get b");
+
+        assert!(is_built(&workspace, built, &cx));
+        assert!(!is_built(&workspace, unbuilt, &cx), "built by being listed");
+        assert!(!asked_b(), "{:?}", heard.borrow());
+        for row in [
+            "sidebar-remote-folder-0-0-holds-1",
+            "sidebar-remote-folder-0-1-holds-1",
+            "open-machine-workflow",
+            SAVED_ROW,
+        ] {
+            assert!(cx.debug_bounds(row).is_some(), "{row}");
+        }
+        assert_eq!(
+            workspace.read_with(&cx, |ws, cx| ws.accordion_tab_count(0, cx)),
+            0
+        );
+        assert!(cx.debug_bounds("sidebar-tab-0-0").is_none());
+
+        for query in ["saved goal", "/srv/other"] {
+            search(&workspace, query, &mut cx);
+            assert!(cx.debug_bounds(SAVED_ROW).is_some(), "{query}");
+            assert!(
+                cx.debug_bounds("open-machine-workflow").is_none(),
+                "{query}"
+            );
+        }
+        search(&workspace, "", &mut cx);
+
+        click(SAVED_ROW, &mut cx);
+        settle(&mut cx);
+        assert!(is_built(&workspace, unbuilt, &cx));
+        assert!(asked_b());
+        workspace.read_with(&cx, |ws, cx| {
+            assert_eq!(ws.tab().unwrap().id, unbuilt);
+            assert_eq!(ws.accordion_tab_count(0, cx), 0);
+        });
+        assert!(cx.debug_bounds(SAVED_ROW).is_none());
+        assert!(
+            cx.debug_bounds("sidebar-remote-folder-0-1-holds-1")
+                .is_some()
+        );
+
+        let pane = saved_workflow(machine, "/srv/third", Some("c"), Some("Closed goal"));
+        let closed = restored_tab(&workspace, vec![pane], &mut cx);
+        settle(&mut cx);
+        close_saved_row(&mut cx);
+        workspace.read_with(&cx, |ws, _| {
+            assert_eq!(ws.tab().unwrap().id, unbuilt, "closing showed it");
+            assert!(ws.spaces[0].tabs.iter().all(|tab| tab.id != closed));
+        });
+        assert!(cx.debug_bounds(SAVED_ROW).is_none());
+        assert!(!heard.borrow().iter().any(|line| line == "runs.get c"));
+    }
+
+    /// Placeholders list as built tabs would: inside a saved workspace,
+    /// loose with no folder, a split tab keeping its local row, and a
+    /// removed machine's tab left local.
+    #[gpui_kit::test]
+    fn restored_workflow_tabs_list_where_built_ones_would(cx: &mut TestAppContext) {
+        use super::super::super::{PaneKind, SavedPane};
+
+        let heard = play_workflows("/srv/app");
+        let (workspace, mut cx, saved, _scratch, _received) = served(cx, "placed", Vec::new());
+        let machine = saved.fingerprint.as_str();
+        cx.update(|_, cx| {
+            workspace.update(cx, |ws, cx| ws.add_machine_space(machine, "/srv/saved", cx))
+        });
+        let count = |cx: &mut VisualTestContext| {
+            workspace.read_with(cx, |ws, cx| ws.accordion_tab_count(0, cx))
+        };
+        let titles = |cx: &mut VisualTestContext| {
+            workspace.read_with(cx, |ws, cx| {
+                ws.palette_tabs(cx)
+                    .into_iter()
+                    .map(|row| row.title)
+                    .collect::<Vec<_>>()
+            })
+        };
+
+        let pane = saved_workflow(machine, "/srv/saved/sub", None, None);
+        let inside = restored_tab(&workspace, vec![pane], &mut cx);
+        draw(&mut cx);
+        assert!(cx.debug_bounds("machine-workspace-0-0-holds-1").is_some());
+        assert!(cx.debug_bounds(SAVED_ROW).is_some());
+        assert_eq!(count(&mut cx), 0);
+        // Named as the tab is once built, never after a folder here.
+        assert_eq!(titles(&mut cx), ["New workflow"]);
+        close_saved_row(&mut cx);
+        assert!(!workspace.read_with(&cx, |ws, _| {
+            ws.spaces[0].tabs.iter().any(|t| t.id == inside)
+        }));
+
+        let pane = saved_workflow(machine, "", None, Some("Loose goal"));
+        restored_tab(&workspace, vec![pane], &mut cx);
+        draw(&mut cx);
+        assert!(cx.debug_bounds(SAVED_ROW).is_some());
+        assert!(cx.debug_bounds("sidebar-remote-folder-0-0").is_none());
+        assert_eq!(count(&mut cx), 0);
+        close_saved_row(&mut cx);
+
+        // Split: its own row stays here, its workflow also under the machine.
+        let here = SavedPane {
+            kind: PaneKind::Terminal,
+            title: Some("Here".into()),
+            machine: None,
+            repository: None,
+            ..saved_workflow(machine, "", None, None)
+        };
+        let pane = saved_workflow(machine, "/srv/app", Some("a"), Some("Split goal"));
+        let split = restored_tab(&workspace, vec![here, pane], &mut cx);
+        settle(&mut cx);
+        assert_eq!(count(&mut cx), 1);
+        assert!(
+            cx.debug_bounds("sidebar-remote-folder-0-0-holds-1")
+                .is_some()
+        );
+        assert!(!is_built(&workspace, split, &cx));
+        assert!(heard.borrow().is_empty(), "{:?}", heard.borrow());
+        click(SAVED_ROW, &mut cx);
+        settle(&mut cx);
+        workspace.read_with(&cx, |ws, cx| {
+            assert_eq!(ws.tab().unwrap().id, split);
+            assert!(ws.focused_workflow_there(cx).is_some(), "the workflow pane");
+        });
+
+        // Closed from another split tab's placeholder: only that pane goes.
+        let other = saved_workflow(machine, "/srv/kept", None, Some("Kept goal"));
+        let gone = saved_workflow(machine, "/srv/gone", None, Some("Gone goal"));
+        let two = restored_tab(&workspace, vec![other, gone], &mut cx);
+        search(&workspace, "gone goal", &mut cx);
+        close_saved_row(&mut cx);
+        search(&workspace, "", &mut cx);
+        workspace.read_with(&cx, |ws, cx| {
+            let tab = ws.spaces[0].tabs.iter().find(|t| t.id == two).unwrap();
+            let left: Vec<_> = tab
+                .leaves()
+                .into_iter()
+                .filter_map(|pane| ws.workflow_there(pane, cx))
+                .map(|(_, folder)| folder)
+                .collect();
+            assert_eq!(left, ["/srv/kept"]);
+            assert_eq!(ws.tab().unwrap().id, split, "closing showed it");
+        });
+
+        // The same from a workspace not shown.
+        let other = saved_workflow(machine, "/srv/kept", None, Some("Far kept"));
+        let gone = saved_workflow(machine, "/srv/gone", None, Some("Far gone"));
+        let far = restored_tab(&workspace, vec![other, gone], &mut cx);
+        cx.update(|_, cx| {
+            workspace.update(cx, |ws, _| {
+                let tab = ws.spaces[0].tabs.pop().unwrap();
+                let mut space = Space::new("far".into(), "/nowhere/far".into());
+                space.tabs.push(tab);
+                ws.spaces.push(space);
+            })
+        });
+        search(&workspace, "far gone", &mut cx);
+        close_saved_row(&mut cx);
+        search(&workspace, "", &mut cx);
+        workspace.read_with(&cx, |ws, _| {
+            let tab = &ws.spaces[1].tabs[0];
+            assert_eq!((tab.id, tab.leaves().len()), (far, 1));
+            assert_eq!(ws.current, 0, "closing showed it");
+        });
+
+        // A machine no longer listed: the tab stays here, as a built one's.
+        let pane = saved_workflow("ssh://me@gone", "/srv/app", None, Some("Gone machine"));
+        restored_tab(&workspace, vec![pane], &mut cx);
+        let before = count(&mut cx);
+        draw(&mut cx);
+        assert!(cx.debug_bounds(SAVED_ROW).is_none());
+        assert_eq!(count(&mut cx), before);
+        // The split tab, and the gone machine's.
+        assert_eq!(before, 2);
     }
 
     /// A machine folds to its row, which keeps the most urgent state in it;

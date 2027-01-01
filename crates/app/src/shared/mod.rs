@@ -5,6 +5,7 @@ pub mod backdrop;
 pub mod banner;
 pub mod button;
 pub mod command_key;
+pub mod copy;
 pub mod data_dir;
 #[cfg(test)]
 mod design_tokens;
@@ -16,6 +17,7 @@ pub mod http;
 pub mod keymap;
 pub mod kisses;
 pub mod language;
+pub mod model_menu;
 pub mod overlay;
 pub mod pane;
 pub mod panel_borders;

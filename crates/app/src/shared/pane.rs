@@ -67,6 +67,9 @@ pub enum PaneKind {
     Canvas,
     /// Gentle Tower ([`crate::features::tower::TowerView`]).
     Tower,
+    /// A workflow session ([`crate::features::workflows::WorkflowsView`]),
+    /// which drives one run of the local workflow service.
+    Workflow,
     /// A live browser stage; never part of a saved workspace.
     #[serde(skip)]
     Browser,
@@ -81,6 +84,7 @@ impl PaneKind {
             PaneKind::History => IconName::GitGraph,
             PaneKind::Canvas => IconName::PenTool,
             PaneKind::Tower => IconName::Building2,
+            PaneKind::Workflow => IconName::Workflow,
             PaneKind::Browser => IconName::Globe,
         }
     }

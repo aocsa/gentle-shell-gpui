@@ -1,7 +1,16 @@
 //! Pane creation, preview placement, focus, splits, closing and swapping.
 
 use super::*;
+use crate::features::workflows::{Host, Next, RunChats};
 use crate::shared::language;
+
+/// Where a workflow session works.
+pub(super) enum WorkflowAt {
+    /// This computer, in the pane's folder.
+    Here,
+    /// The machine listed as `id`, in the repository as it spells it.
+    Machine { id: String, repository: String },
+}
 
 impl Workspace {
     /// Puts a freshly built file, diff or history pane in the current tab: it
@@ -221,6 +230,8 @@ impl Workspace {
             title: SharedString::default(),
             running: false,
             needs_you: false,
+            stopped: false,
+            elsewhere: false,
             asked: false,
             done_unseen: false,
             seen_run,
@@ -466,6 +477,84 @@ impl Workspace {
         }
     }
 
+    /// A workflow session whose pane is in `cwd`, working where `at` says,
+    /// bound to `run` when it was saved with one. `resume` lists runs instead
+    /// of starting one.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn new_workflow_pane(
+        &mut self,
+        cwd: PathBuf,
+        at: WorkflowAt,
+        run: Option<String>,
+        title: Option<String>,
+        resume: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> PaneId {
+        let (host, root) = match at {
+            WorkflowAt::Here => (Host::local(), cwd.to_str().unwrap_or_default().to_owned()),
+            WorkflowAt::Machine { id, repository } => (Host::machine(&id), repository),
+        };
+        let view = cx.new(|cx| {
+            let mut view = WorkflowsView::session(host, root, run, resume, window, cx);
+            view.set_saved_title(title);
+            view
+        });
+        // The run it is bound to is saved as soon as the person picks it.
+        let bound = cx.subscribe(&view, |this, _, _: &Changed, cx| {
+            this.refresh_titles(cx);
+            this.schedule_save(cx);
+        });
+        let focus = view.focus_handle(cx);
+        let view_of_events = view.clone();
+        let title_view = view.clone();
+        let item = PaneItem {
+            kind: PaneKind::Workflow,
+            view: view.into(),
+            focus,
+            title: Rc::new(move |cx: &App| title_view.read(cx).session_title(cx).into()),
+            unsaved: None,
+        };
+        let id = self.register_built_pane(item, cwd, None, cx);
+        let happened = cx.subscribe_in(
+            &view_of_events,
+            window,
+            move |this, _, event, window, cx| this.workflow_happened(id, event, window, cx),
+        );
+        let next = cx.subscribe_in(
+            &view_of_events,
+            window,
+            move |this, view, next: &Next, window, cx| {
+                this.workflow_next(id, view, next, window, cx)
+            },
+        );
+        if let Some(pane) = self.panes.get_mut(&id) {
+            pane._subscriptions.extend([bound, happened, next]);
+        }
+        id
+    }
+
+    /// A workflow in pane `id` started to wait, stopped or finished: told
+    /// as a chat tells it, unless the person is looking at it.
+    fn workflow_happened(
+        &mut self,
+        id: PaneId,
+        event: &Happened,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let looking = self.seen_pane(window, cx) == Some(id);
+        if let Some(pane) = self.panes.get_mut(&id) {
+            pane.sync_chrome(cx);
+            // Its mark stays until the tab is seen.
+            pane.done_unseen = event.finished && !looking;
+        }
+        if !looking {
+            crate::features::alerts::fire(event.alert, window.is_window_active(), cx);
+        }
+        cx.notify();
+    }
+
     /// A terminal or history (`target` = folder), file (`target` = file) or
     /// canvas (`target` = its file, or a folder for a new one) pane from the
     /// registered factory; a notice when there is none.
@@ -495,7 +584,7 @@ impl Workspace {
             PaneKind::History => factories.history,
             PaneKind::Canvas => factories.canvas,
             PaneKind::Tower => factories.tower,
-            PaneKind::Agent | PaneKind::Browser => None,
+            PaneKind::Agent | PaneKind::Browser | PaneKind::Workflow => None,
         };
         let Some(factory) = factory else {
             window.push_notification(
@@ -577,6 +666,8 @@ impl Workspace {
             title: SharedString::default(),
             running: false,
             needs_you: false,
+            stopped: false,
+            elsewhere: false,
             asked: false,
             done_unseen: false,
             seen_run: 0,
@@ -664,6 +755,8 @@ impl Workspace {
             title: SharedString::default(),
             running: false,
             needs_you: false,
+            stopped: false,
+            elsewhere: false,
             asked: false,
             done_unseen: false,
             seen_run: 0,
@@ -864,6 +957,12 @@ impl Workspace {
         use crate::features::remote;
         let pane = self.panes.get(&id)?;
         let home = || "~".to_owned();
+        if let Some((machine, folder)) = self.workflow_there(id, cx) {
+            let name = remote::machine_name(&machine, cx);
+            let start = remote::terminal_machine(&machine, &name, cx)
+                .map(|_| if folder.is_empty() { home() } else { folder });
+            return Some(Some((machine, start)));
+        }
         if let Some(session) = &pane.session {
             let Some(at) = session.read(cx).remote_session() else {
                 return Some(None);
@@ -911,6 +1010,15 @@ impl Workspace {
             // starts shown agents after the new tab has been inserted.
             PaneKind::Agent => Some(self.new_agent_pane(target, prompt, resume, false, window, cx)),
             PaneKind::Browser => None, // Only an existing stage can become a browser pane.
+            PaneKind::Workflow => Some(self.new_workflow_pane(
+                target,
+                WorkflowAt::Here,
+                None,
+                None,
+                false,
+                window,
+                cx,
+            )),
             PaneKind::Terminal
             | PaneKind::File
             | PaneKind::History
@@ -965,6 +1073,27 @@ impl Workspace {
         };
         let id = match saved.kind {
             PaneKind::Browser => return None,
+            // Its machine, folder and run stay as saved: no other one
+            // stands in, and another machine's is never this computer's.
+            PaneKind::Workflow => {
+                let (run, title) = (saved.run.clone(), saved.title.clone());
+                let at = match &saved.machine {
+                    Some(id) => WorkflowAt::Machine {
+                        id: id.clone(),
+                        repository: saved.repository.clone().unwrap_or_default(),
+                    },
+                    None => WorkflowAt::Here,
+                };
+                let pane =
+                    self.new_workflow_pane(saved.cwd.clone(), at, run, title, false, window, cx);
+                // Its form's unsent goal comes back with it.
+                if let Some(draft) = saved.draft.clone()
+                    && let Some(view) = self.panes.get(&pane).and_then(|p| p.workflow_view())
+                {
+                    view.update(cx, |view, cx| view.set_draft(draft, window, cx));
+                }
+                return Some(pane);
+            }
             PaneKind::Agent => {
                 let resume = saved.session.clone().filter(|path| {
                     // WSL reports a distro path, not a path Windows can check.
@@ -982,6 +1111,10 @@ impl Workspace {
                         s.set_restored_title(title, cx);
                         s.follow_served(served);
                     });
+                    if let Some(run) = saved.run.clone() {
+                        let chats = cx.default_global::<RunChats>();
+                        chats.0.insert((String::new(), run), session.downgrade());
+                    }
                 }
                 if let Some(pane) = self.panes.get_mut(&id) {
                     pane.sync_chrome(cx);
@@ -1343,6 +1476,19 @@ impl Workspace {
             }
             return;
         };
+        // A workflow of another machine splits there: this computer's folder
+        // is not its repository, and nothing of it may run here.
+        let there = what
+            .is_none()
+            .then(|| self.panes[&focused].workflow_view())
+            .flatten()
+            .and_then(|view| {
+                let view = view.read(cx);
+                Some(WorkflowAt::Machine {
+                    id: view.machine()?.to_owned(),
+                    repository: view.repository()?,
+                })
+            });
         let (kind, target) = match what {
             Some(what) => what,
             None => {
@@ -1369,7 +1515,11 @@ impl Workspace {
                 (kind, target)
             }
         };
-        let Some(pane) = self.new_pane(kind, target, None, None, window, cx) else {
+        let pane = match there {
+            Some(at) => Some(self.new_workflow_pane(target, at, None, None, false, window, cx)),
+            None => self.new_pane(kind, target, None, None, window, cx),
+        };
+        let Some(pane) = pane else {
             return;
         };
         let room = self
@@ -1536,6 +1686,16 @@ impl Workspace {
         source: Option<&Entity<SessionView>>,
         cx: &App,
     ) -> Option<String> {
+        // Another machine's workflow, with no agent asking: as its own tab.
+        if source.is_none() && self.focused_workflow_there(cx).is_some() {
+            return Some(match self.focused_remote_git(cx)? {
+                Ok(folder) => {
+                    let machine = folder.machine().map_or("", |machine| machine.name());
+                    crate::features::remote::here_only(machine, cx)
+                }
+                Err(reason) => reason,
+            });
+        }
         let at = self.remote_at(source, cx)?;
         // Its machine may run its Git, which none of these screens is.
         Some(match crate::features::remote::session_folder(&at, cx) {
@@ -1861,6 +2021,8 @@ impl Workspace {
                 let session = p.session.as_ref();
                 p.running || p.needs_you || session.is_some_and(|s| s.read(cx).in_turn())
             })
+            // Closing a workflow session never stops its run.
+            .filter(|p| p.item.kind != PaneKind::Workflow)
             .filter(|p| {
                 p.session
                     .as_ref()
@@ -1980,16 +2142,8 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let space = self.current;
-        let Some(index) = self
-            .space()
-            .and_then(|s| s.tabs.iter().position(|t| t.state.contains(&pane)))
-        else {
-            return;
-        };
-        if self.spaces[space].tabs[index].state.len() == 1 {
-            self.close_tab_now(index, window, cx);
-        } else {
+        // Machines list the panes of every workspace.
+        if let Some((space, index)) = self.pane_location(pane) {
             self.close_panes_now_in_tab(space, index, &[pane], window, cx);
         }
     }
@@ -2205,6 +2359,7 @@ impl Workspace {
         self.spaces[space].tabs.remove(index);
     }
 
+    #[cfg(test)]
     pub(super) fn close_tab_now(
         &mut self,
         index: usize,
@@ -2214,7 +2369,7 @@ impl Workspace {
         self.close_tab_now_in_space(self.current, index, window, cx);
     }
 
-    fn close_tab_now_in_space(
+    pub(super) fn close_tab_now_in_space(
         &mut self,
         space: usize,
         index: usize,
@@ -2740,6 +2895,10 @@ mod tests {
                     session: None,
                     title: None,
                     served: None,
+                    run: None,
+                    machine: None,
+                    repository: None,
+                    draft: None,
                     agent: None,
                 }),
                 pinned: false,
@@ -3004,6 +3163,10 @@ mod tests {
             session: Some(conversation),
             title: Some("Saved conversation".into()),
             served: None,
+            run: None,
+            machine: None,
+            repository: None,
+            draft: None,
             agent: None,
         };
         let space = Space::new("shop".into(), std::env::temp_dir());
@@ -3032,6 +3195,10 @@ mod tests {
             session: Some(conversation),
             served: None,
             title: None,
+            run: None,
+            machine: None,
+            repository: None,
+            draft: None,
             agent: None,
         };
         let space = Space::new("shop".into(), root.clone());

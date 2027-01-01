@@ -135,7 +135,7 @@ impl Workspace {
                 .hover(|d| d.bg(ui::surface_hover()))
                 .cursor_pointer()
                 .when(!self.popups_open(), |d| {
-                    d.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                    d.tooltip(move |window, cx| ui::title_tooltip(tip.clone()).build(window, cx))
                 })
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.toggle_sidebar_space(index, cx);
@@ -270,7 +270,7 @@ impl Workspace {
                                 .hover(|d| d.bg(ui::surface_hover()))
                                 .when(!self.popups_open(), |d| {
                                     d.tooltip(move |window, cx| {
-                                        Tooltip::new(tip.clone()).build(window, cx)
+                                        ui::title_tooltip(tip.clone()).build(window, cx)
                                     })
                                 })
                                 .child(Icon::new(kind.icon()).xsmall().text_color(color))
@@ -327,7 +327,9 @@ impl Workspace {
                     .when(tab.shown, |d| d.bg(ui::raised()))
                     .hover(|d| d.bg(ui::surface_hover()))
                     .when(!self.popups_open(), |d| {
-                        d.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                        d.tooltip(move |window, cx| {
+                            ui::title_tooltip(tip.clone()).build(window, cx)
+                        })
                     })
                     .child(Icon::new(tab.kind.icon()).xsmall().text_color(tab.tone()))
                     .child(

@@ -357,6 +357,75 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Open a workflow session of a specific workspace, beside its chats:
+    /// a new one, or one that lists that folder's runs to resume.
+    pub(super) fn open_workflow_session(
+        &mut self,
+        index: usize,
+        resume: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(space) = self.spaces.get_mut(index) else {
+            return;
+        };
+        space.sidebar_expanded = true;
+        let root = space.root.clone();
+        if index != self.current {
+            self.switch_workspace(index, window, cx);
+        }
+        let at = super::panes::WorkflowAt::Here;
+        let pane = self.new_workflow_pane(root, at, None, None, resume, window, cx);
+        self.push_pane_tab(pane, window, cx);
+        self.schedule_save(cx);
+        cx.notify();
+    }
+
+    /// [`Self::open_workflow_session`] of the workspace shown, which the
+    /// launch folder becomes while none is open; with another machine's
+    /// workflow or agent focused, one there in its folder.
+    pub(super) fn open_workflow_here(
+        &mut self,
+        resume: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some((machine, folder)) = self.focused_project_there(cx) {
+            if folder.is_empty() {
+                let name = crate::features::remote::machine_name(&machine, cx);
+                self.pick_machine_workflow(&machine, &name, resume, window, cx);
+            } else {
+                self.open_machine_workflow(&machine, &folder, resume, window, cx);
+            }
+            return;
+        }
+        if self.spaces.is_empty() {
+            self.show_folder(self.root(), window, cx);
+        }
+        self.open_workflow_session(self.current, resume, window, cx);
+    }
+
+    /// A workflow session of `repository` on `machine`, as a tab of the
+    /// workspace shown, listed under that machine in the sidebar.
+    pub(super) fn open_machine_workflow(
+        &mut self,
+        machine: &str,
+        repository: &str,
+        resume: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let at = super::panes::WorkflowAt::Machine {
+            id: machine.to_owned(),
+            repository: repository.to_owned(),
+        };
+        let pane = self.new_workflow_pane(self.root(), at, None, None, resume, window, cx);
+        self.machine_spaces.folded.remove(machine);
+        self.push_pane_tab(pane, window, cx);
+        self.schedule_save(cx);
+        cx.notify();
+    }
+
     /// Point the shown workspace at another folder: the sidebar re-roots on
     /// [`WorkspaceEvent::RootChanged`] and new tabs open there. Open tabs
     /// keep their own folders.
@@ -387,6 +456,11 @@ impl Workspace {
     pub fn choose_root(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(fingerprint) = self.focused_machine(cx) {
             self.browse_focused_machine(fingerprint, window, cx);
+            return;
+        }
+        // A workflow of a machine no longer listed: this computer's folders
+        // aren't its.
+        if self.focused_workflow_there(cx).is_some() {
             return;
         }
         let paths = cx.prompt_for_paths(PathPromptOptions {
@@ -1182,6 +1256,10 @@ mod tests {
             session: None,
             title: None,
             served: None,
+            run: None,
+            machine: None,
+            repository: None,
+            draft: None,
             agent: None,
         };
         let tab = |id, layout: PaneTree<SavedPane>, focused| Tab {

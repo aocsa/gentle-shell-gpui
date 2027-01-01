@@ -200,6 +200,10 @@ fn a_session_its_tab_does_not_follow_works(cx: &mut TestAppContext) {
     act(&home.workspace, &mut home.cx, |ws, _, cx| {
         let pane = |title: &str, served: &str| {
             Box::new(PaneTree::Leaf(SavedPane {
+                run: None,
+                machine: None,
+                repository: None,
+                draft: None,
                 kind: PaneKind::Agent,
                 cwd: std::env::temp_dir(),
                 path: None,

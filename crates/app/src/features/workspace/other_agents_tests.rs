@@ -94,6 +94,10 @@ fn the_new_tab_menu_has_one_agent_tab(cx: &mut TestAppContext) {
 fn only_a_conversation_keeps_its_agent(cx: &mut TestAppContext) {
     let (workspace, mut cx, dir, _server) = served(cx);
     let saved = SavedPane {
+        run: None,
+        machine: None,
+        repository: None,
+        draft: None,
         kind: PaneKind::Agent,
         cwd: dir.0.clone(),
         path: None,

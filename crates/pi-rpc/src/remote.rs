@@ -57,6 +57,7 @@ pub mod tailnet;
 #[cfg(test)]
 mod tests;
 mod tls;
+mod workflows;
 pub mod wsl;
 
 pub use client::{Unreachable, connect, pair};
@@ -70,6 +71,7 @@ pub use session::{
     AGENT_REPLACED, RECONNECTING, RECORD_DROPPED, RESOLVED, RemoteSession, RequestTooLarge,
     SNAPSHOT,
 };
+pub use workflows::{NotSent, WorkflowStream, Workflows};
 
 use std::io::Write as _;
 use std::path::Path;

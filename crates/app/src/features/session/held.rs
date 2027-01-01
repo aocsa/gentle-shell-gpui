@@ -10,6 +10,9 @@
 
 use anyhow::Result;
 use gentle_core::attachments::is_sent;
+use gentle_core::workflows::next::{as_words, as_written};
+
+use super::request::Added;
 use gentle_core::message_queue::{QueuedMessage, parse};
 use gentle_core::transcript::Item;
 use gpui_kit::component::notification::Notification;
@@ -35,8 +38,9 @@ pub(super) struct HeldDraft {
     id: u64,
     /// As it was written.
     draft: Message,
-    /// The message as sent.
+    /// The message as sent, but for what the app `added` to it.
     message: String,
+    added: Option<Added>,
     sent_to: WeakLink,
     conversation: u64,
     /// How many equal messages the conversation may show without this one;
@@ -47,6 +51,14 @@ pub(super) struct HeldDraft {
     queued: bool,
     /// The connection was lost before the answer.
     lost: bool,
+}
+
+/// Whether the message `shown`, with its images, is `sent`, with `images`,
+/// whatever the app added to either.
+fn says(shown: &str, shown_images: usize, sent: &str, images: usize) -> bool {
+    let (told, words) = (as_written(shown), as_written(sent));
+    is_sent(&told, shown_images, &words, images)
+        || (told.len() != shown.len() && is_sent(&told, shown_images, &as_words(&words), images))
 }
 
 /// Whether `error` is a request sent whose answer can no longer come.
@@ -62,6 +74,13 @@ impl SessionView {
         self.hold_as(message, draft, false)
     }
 
+    /// What the app `added` to the message held as `id`: it comes back too.
+    pub(super) fn hold_added(&mut self, id: u64, added: Option<&Added>) {
+        if let Some(held) = self.held.iter_mut().find(|held| held.id == id) {
+            held.added = added.cloned();
+        }
+    }
+
     /// Keep each of `rows`, the agent's queue as shown, until the agent
     /// answers the `clear_queue` about to be sent: once out of the queue they
     /// are nowhere else. One that an earlier `clear_queue` on its way already
@@ -74,7 +93,11 @@ impl SessionView {
             if let Some(at) = kept.iter().position(|kept| kept == row.text.trim()) {
                 kept.swap_remove(at);
             } else {
-                ids.push(self.hold_as(&row.text, Message::only_words(&row.text), true));
+                ids.push(self.hold_as(
+                    &row.text,
+                    Message::only_words(&as_written(&row.text)),
+                    true,
+                ));
             }
         }
         ids
@@ -88,6 +111,7 @@ impl SessionView {
                 id: self.held_seq,
                 draft,
                 message: message.trim().to_string(),
+                added: None,
                 sent_to: link.downgrade(),
                 conversation: self.conversation(),
                 before,
@@ -262,7 +286,7 @@ impl SessionView {
         // Queued meanwhile, from another client or this one: out of the queue
         // too, they are nowhere else.
         for other in returned {
-            let id = self.hold(&other.text, Message::only_words(&other.text));
+            let id = self.hold(&other.text, Message::only_words(&as_written(&other.text)));
             taken.extend(self.held.extract_if(.., |held| held.id == id));
         }
         if after_a_gap {
@@ -293,7 +317,7 @@ impl SessionView {
     pub(super) fn times_shown(&self, text: &str) -> usize {
         let equal = |item: &&Item| {
             matches!(item, Item::User { text: shown, images }
-                if is_sent(shown, images.len(), text, images.len()))
+                if says(shown, images.len(), text, images.len()))
         };
         self.transcript.items.iter().filter(equal).count()
     }
@@ -305,7 +329,11 @@ impl SessionView {
         }
         for held in &held {
             self.drop_pending(&held.message);
+            self.untold(&held.message);
         }
+        // What went with the last of them goes with the next message.
+        let added = held.iter().rev().find_map(|held| held.added.clone());
+        self.not_told(added);
         self.in_window(cx, move |this, window, cx| {
             // Each goes ahead of what is there: the last one first.
             for held in held.into_iter().rev() {
@@ -318,7 +346,7 @@ impl SessionView {
     /// Stop showing `message` as pending.
     pub(super) fn drop_pending(&mut self, message: &str) {
         let shown = self.live.pending.as_ref();
-        if shown.is_some_and(|pending| pending.text == message.trim()) {
+        if shown.is_some_and(|pending| pending.text == as_written(message).trim()) {
             self.live.reply_failed();
         }
     }
@@ -334,7 +362,7 @@ impl SessionView {
     fn equal_shown(&self, message: &str, count: usize) -> usize {
         let equal = |item: &&Item| {
             matches!(item, Item::User { text, images }
-                if is_sent(text, images.len(), message, count))
+                if says(text, images.len(), message, count))
         };
         self.transcript.items.iter().filter(equal).count()
     }
@@ -347,7 +375,7 @@ impl SessionView {
         if !self.conversation_known() || !self.conversation_read || self.history.is_detached() {
             return None;
         }
-        let equal = |text: &str| text.trim() == message.trim();
+        let equal = |text: &str| says(text, 0, message, 0);
         let queue: &[_] = if queued { &[] } else { &self.activity.queue };
         let accepted = self.live.accepted_unseen(&self.transcript.items);
         Some(

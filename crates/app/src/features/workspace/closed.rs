@@ -472,6 +472,10 @@ mod tests {
                 session: None,
                 title: None,
                 served: None,
+                run: None,
+                machine: None,
+                repository: None,
+                draft: None,
                 agent: None,
             }),
             pinned: false,
@@ -665,6 +669,8 @@ mod tests {
             title: "Pane".into(),
             running: false,
             needs_you: false,
+            stopped: false,
+            elsewhere: false,
             asked: false,
             done_unseen: false,
             seen_run: 0,
@@ -725,6 +731,10 @@ mod tests {
                 session: None,
                 served: None,
                 title: None,
+                run: None,
+                machine: None,
+                repository: None,
+                draft: None,
                 agent: None,
             };
             ws.closed.push(Closed {
@@ -853,6 +863,10 @@ mod tests {
             served: None,
             session: None,
             title: None,
+            run: None,
+            machine: None,
+            repository: None,
+            draft: None,
             agent: None,
         }
     }

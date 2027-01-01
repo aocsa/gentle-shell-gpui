@@ -16,6 +16,10 @@ fn sample() -> SavedState {
         session: Some(PathBuf::from("/tmp/sessions/a.jsonl")),
         title: None,
         served: None,
+        run: None,
+        machine: None,
+        repository: None,
+        draft: None,
         agent: None,
     };
     let terminal = SavedPane {
@@ -25,6 +29,10 @@ fn sample() -> SavedState {
         session: None,
         title: None,
         served: None,
+        run: None,
+        machine: None,
+        repository: None,
+        draft: None,
         agent: None,
     };
     let file = SavedPane {
@@ -34,6 +42,10 @@ fn sample() -> SavedState {
         session: None,
         title: None,
         served: None,
+        run: None,
+        machine: None,
+        repository: None,
+        draft: None,
         agent: None,
     };
     SavedState {
@@ -569,6 +581,41 @@ fn tab_stamps_round_trip_and_are_optional() {
     let back: SavedState = serde_json::from_value(json).unwrap();
     assert_eq!(back.workspaces, state.workspaces);
     assert!(back.workspaces[1].tabs[0].stamps.is_unset());
+}
+
+#[test]
+fn a_workflow_session_pane_keeps_its_run_and_older_panes_still_read() {
+    let older: SavedPane = serde_json::from_str(r#"{"kind":"agent","cwd":"/a"}"#).unwrap();
+    assert_eq!(older.run, None);
+    assert!(!serde_json::to_string(&older).unwrap().contains("run"));
+    let session: SavedPane =
+        serde_json::from_str(r#"{"kind":"workflow","cwd":"/a","run":"r1"}"#).unwrap();
+    assert_eq!(
+        (session.kind, session.run.as_deref()),
+        (PaneKind::Workflow, Some("r1"))
+    );
+    let written = serde_json::to_value(&session).unwrap();
+    assert_eq!(
+        written,
+        serde_json::json!({"kind":"workflow","cwd":"/a","run":"r1"})
+    );
+}
+
+/// A file saved before workflows ran on other machines still loads, and a
+/// remote session keeps its machine and that machine's spelling of the folder.
+#[test]
+fn a_remote_workflow_pane_keeps_its_machine_and_repository() {
+    let old: SavedPane =
+        serde_json::from_str(r#"{"kind":"workflow","cwd":"/a","run":"r1"}"#).unwrap();
+    assert_eq!((old.machine, old.repository), (None, None));
+    let text = r#"{"kind":"workflow","cwd":"/a","run":"r1","machine":"ssh://me@zeno","repository":"/srv/s"}"#;
+    let pane: SavedPane = serde_json::from_str(text).unwrap();
+    assert_eq!(pane.machine.as_deref(), Some("ssh://me@zeno"));
+    assert_eq!(pane.repository.as_deref(), Some("/srv/s"));
+    assert_eq!(
+        serde_json::to_value(&pane).unwrap(),
+        serde_json::from_str::<serde_json::Value>(text).unwrap()
+    );
 }
 
 /// What is written in the Command center round-trips. A file from before it

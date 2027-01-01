@@ -25,6 +25,10 @@ impl Home {
         act(&self.workspace, &mut self.cx, |ws, _, cx| {
             let pane = |title: &str| {
                 Box::new(PaneTree::Leaf(SavedPane {
+                    run: None,
+                    machine: None,
+                    repository: None,
+                    draft: None,
                     kind: PaneKind::Agent,
                     cwd: std::env::temp_dir(),
                     path: None,

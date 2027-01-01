@@ -485,7 +485,7 @@ impl TranscriptList {
     }
 
     /// Items `items` changed height (a fold toggled, a run of steps grew).
-    pub(super) fn remeasure_items(&mut self, items: Range<usize>) {
+    pub(in crate::features::session) fn remeasure_items(&mut self, items: Range<usize>) {
         let rows = (items.start + 1)..(items.end + 1).min(self.shape.len());
         if rows.is_empty() {
             return;

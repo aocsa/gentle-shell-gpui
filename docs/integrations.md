@@ -724,6 +724,12 @@ The same for native windows. Unlike `gentle-browser`, the command does the work 
 - **Covered Electron and Chromium apps**: Chromium stops drawing a window that others cover completely, so an input's effect shows only at the next one (in pictures, `elements` and `changes`). Launched with `--disable-backgrounding-occluded-windows --disable-renderer-backgrounding` it keeps up; the tool's description says so.
 - **Timings**: before and after on macOS in [`spikes/faster-screen-actions.md`](spikes/faster-screen-actions.md).
 
+## Side questions
+
+"Ask on the side" (`features/side_question/`, prompt in `gentle_core::side_question`) answers a question about a workflow without touching it: one run of the bundled Pi CLI with the bundled Node, never the `gentle-shell` launcher, so only a self-contained or managed install has it (`pi_rpc::installed_backend`). It runs in an empty temporary directory with `--print --offline --no-session --no-tools --no-extensions --no-mcp --no-skills --no-prompt-templates --no-context-files --no-themes --no-approve --thinking off` (plus `--model`), context and question on stdin, `PI_CODING_AGENT_DIR` set to this computer's Gentle Shell home, and without the variables of a hosting agent session (`pi_rpc::run_once`). The context goes to this computer's model provider, also for a run on another machine. Providers registered by extensions are not available to it. A workflow run's own chat is not a side question: it is an ordinary agent tab (`features/session`), described under Workflow sessions. A finished run offers only that chat.
+
+A workflow session asks with **Quick answer**, on the line under its dock's decision (`features/workflows/session/side.rs`), with no `--model`: the home's default, since the pane has no model of its own. Each question is one model call, and the field's help says so. The context is what the session shows, most relevant first: workflow, step and what is asked, options, current outputs or offer, goal, answers and notes, sidebar facts; never diffs or run details. `gentle_core::side_question::context` bounds each part, writes paths inside the run's repository as relative, and replaces other paths (also quoted ones with spaces, and those behind `@`, an arrow or a colon) and what looks like a credential, after its name, a colon or a command's flag (a best effort by shape, not a guarantee). The last five exchanges stay in the pane's memory, never on disk. An answer reaches a run only if the person presses "Use in my note", which adds it to a change request or send-back draft and sends nothing.
+
 ## Extension UI requests
 
 `UiRequest { id, timeout, method: UiMethod }` (`crates/pi-rpc/src/record.rs`). Unknown methods decode as `UiMethod::Unknown` and are ignored. `UiMethod::is_dialog()` identifies the ones that block the extension.
@@ -848,6 +854,445 @@ App paths: `dirs::data_dir()/gentle-shell-gpui/` (on macOS, `~/Library/Applicati
 
 `<agent>` and `<config>` are `pi_rpc::resolve_homes()`. When writing a Gentle Shell file, its exact schema is respected (e.g. `permission-mode.json` rejects extra keys) and it is written atomically (temp file + `rename`), as `pi_rpc::permission_mode` and `profiles/files.rs` do.
 
+## Local workflows
+
+New to workflows? [Workflows in real projects](workflow-guide.html) shows each one with a
+diagram, what to type and what to ask its chat next. Open the file in a browser. This page
+describes how they work.
+
+On macOS or Linux, start `gentle-workflows serve` separately and open **Workflows**
+from Commands or the screens menu. Both processes use the same private (0700)
+`GENTLE_WORKFLOWS_HOME` (default `~/.gentle-workflows`) and `workflow.sock` (v1).
+Start pins a template revision and goal without invoking a model. Each Run next
+step requests one potentially billable model turn for text drafts, not repository
+edits. Review the artifact before deciding. Closing the overlay or app stops
+polling, not the service or its runs.
+
+Starting a run whose first step is an agent's, sending the answers to an agent's
+questions, or confirming its topics, goes on
+by itself: where the run that comes back offers **Continue until it needs me**,
+the app sends one `runs.continue` with its `seq` and a new key to the same
+service, and the line above the buttons says so before the press. Nothing else
+does this: no other decision, a resend with **Retry**, a poll, a restored tab or
+a reconnect; and nothing follows an answer that failed or may not have arrived,
+a run no longer shown, or one that offers no Continue. A refused or lost
+continue shows as any failed action and is not tried again. This holds for the
+Workflows screen and for workflow sessions, which send the same way.
+
+A workflow tab alerts (the app's sound and notification) when a poll finds its
+run newly waiting, stopped or finished, unless the person is looking at it.
+Known limit: a restored tab nobody has shown yet stays silent and its sidebar
+row claims no state, so that no connection is opened to a machine nobody asked
+for.
+
+What is written and not sent (answers, notes, a new form's goal, what is typed
+under a run or after it for its chat) is kept in
+`workflow-drafts.json` in the app's folder, readable by its user only, at most
+200 entries and 256 KiB.
+
+For **Push & open PR**, select the repository's absolute worktree root and
+check the base branch and draft setting. Start pins committed changes; check
+the resolved Git directory before requesting a turn. If review runs out of
+rounds, request more model turns or explicitly accept the outstanding issues.
+Select **Review publication** in the fixed action bar to show the publication
+card. Inspect the repository, branch, commits, title and body. Confirm the
+destination with **Publish to GitHub**. A changed snapshot requires a new review. All commits in the range become visible
+to repository readers. Neither cancellation nor this tool can undo a push.
+If publication pauses, **Check GitHub and continue** checks existing effects
+and can finish the push and pull request. A confirmed push alone is not a PR.
+
+### What a poll asks
+
+One update sends what needs no earlier answer together
+(`platform::workflows::call_all`, 16 at most, on the local socket and the ssh
+bridge alike), then what depends on those answers. A run's events and a later
+snapshot are never mixed: events past the snapshot's `seq` are dropped, and
+ones answered before its last change are asked again.
+
+- **What the service supports** (the `implementation.diff`, `optimization.diff`
+  and keyless create probes) is asked once per connection for each machine, and
+  again when the ssh bridge is replaced, the service was unreachable or
+  incompatible, or after 60 s.
+- **The catalog and templates** are read while **New workflow** is on screen (on
+  the Workflows screen: when its launcher shows), after publishing, and for a
+  Local review or fix run, which offer what the catalog holds.
+- **A new form opens at once.** What **New workflow** last offered on each other
+  machine is kept while the app runs, and shown before it is read again; it is
+  first read when the machine's server connection comes up
+  (`features::workflows::prepare`). What is sent is still checked by the
+  service, so an offer that changed meanwhile is refused, never run.
+- **The run list** is read where it is shown. A run's tab reads it once, for the
+  run's name, and again when the run waits for something new.
+- **Events** are asked after the last one held; another run, or one whose `seq`
+  went back, from the start.
+
+Once settled, an open run's tab sends `runs.get` and `runs.events` for Planning,
+Local review, pull request review and Push & open PR; Implementation adds
+`implementation.records`, and a benchmark optimization `optimization.records`
+and one `implementation.records` for each change run. The Workflows screen adds
+`runs.list`, and `templates.catalog` while its launcher shows. To time an update
+against a real machine, run `measure_an_update` (ignored;
+`features/workflows/updates_tests.rs` says how).
+
+### When a machine says what changed
+
+A bridge whose greeting has `"watch":1` is asked once for each connection,
+before anything else, with `runs.watch`; while any view of that machine is open
+it then sends `{"id":N,"event":{"run","seq","kind"}}` lines, which carry no
+content. This computer's service is not watched.
+
+- **Every view of the machine hears every note** and reads only what it shows: a
+  run's tab its own run, a list any run's. `activity` reads `runs.get` alone
+  (and events only if the run moved on); `state`, whatever its `seq`, reads what
+  a poll does. Notes that come while reading cause one more read.
+- **While watched**, a view asks by itself every 20 s instead of every second.
+  One that is not on screen reads what it was told about every ten seconds, or
+  once it is shown. A view opened later reads at once.
+- **It falls back** to asking every second, with the same back-off, when the
+  bridge does not offer the watch, answers it with an error (until the
+  connection is replaced), says that the service is not running or `ended`
+  (watched again once a request succeeds), or the connection is lost.
+- **A note is no sign of life.** A request with no answer still replaces the
+  connection. A watched one is not closed for being idle while a view listens,
+  and is closed as any other once none does.
+
+On a real machine, `measure_a_note` (ignored; `features/workflows/watch_tests.rs`)
+prints whether the watch is on and the time from a note to the new state.
+
+### Workflow sessions
+
+A workflow session is a pane of a local workspace that drives one run as a
+conversation, beside the workspace's chats. The workspace's **+** menu (and its
+right-click menu) offers **New chat**, and under **Workflow Sessions**
+**New workflow** and **Resume workflow**; the title bar's **+** offers both for
+the workspace shown. The run is on this computer, or on a registered SSH machine
+(below). The Workflows screen is always this computer's. Splitting a session of a
+machine opens a new one of that machine and repository, never one of this
+computer.
+
+- **New workflow** shows the same launcher as the Workflows screen, without
+  **Edit template**: templates are edited on that screen, which asks before it
+  drops a draft. A picked workflow is marked at once and says it is loading;
+  **Start** waits for its page. It starts runs only in the workspace's folder; a launcher
+  naming another repository is refused with a note. The tab opens with the
+  keyboard in the goal.
+- **The launcher** asks what you want to do and shows one card for each
+  workflow, the text-only ones last and quieter. Under them, the steps that will
+  happen, those that wait for you marked. Then the goal (with an example of what
+  the chosen workflow takes), the folder as one row with **Change**, what only
+  that workflow needs, and **Start**. `gentle_core::workflows::kinds` is the one
+  table of names, lines, icons and steps; a slug it does not know, or one whose
+  steps differ, shows the template's own name and steps. Tab leaves the text
+  boxes of the launcher, so the keyboard reaches every card and field. **Start**
+  runs every workflow until it needs the person. The check commands of the last
+  accepted start, and what a benchmark needs (its commands, protected files,
+  unit, runs and noise), are filled in again for the same machine and folder
+  (`workflows/checks.rs`).
+- **Protected files** (Benchmark optimization). The service lets no change touch
+  a file that the benchmark or the same-output command names. The form names
+  these files as they are typed (`optimization::named_files`), and a step where
+  every idea was refused for that reason says so, with what to do: name a script
+  that runs the program instead.
+- **Plan to build** (Implementation) lists the finished Planning runs, whose
+  list is read as soon as Implementation is chosen; **Build this plan** shows
+  its plan as chosen at once.
+- **Resume workflow** lists the runs whose pinned repository root is the
+  workspace folder (compared canonically). `runs.list` names no repository, so
+  each listed run is read once with `runs.get`; one that can't be read is not
+  offered. Runs that name no repository are behind **Runs without a
+  repository**. Runs of other folders are never listed.
+- **Binding.** A session is bound only by starting or choosing a run (or by
+  opening or creating a follow-up run from it). Polls never attach one, and an
+  unreadable run stays bound and shows the error with Retry: there is no
+  fallback to another run. The run ID is saved with the pane (`run` in
+  `workspaces.json`), so a restored or reopened tab shows the same run.
+- **Header.** The run's title; under it the workflow, named as its card on New
+  workflow, and the repository folder it runs in; its state in words (**Ready for the next step** while a running
+  run waits to be told to go on, **Running** while anything works on it); **Progress**; and a **•••** menu with Pause,
+  Resume and **Cancel run…**, as far as the run offers them. A cancel chosen
+  there is only asked: the dock shows **Confirm cancellation** and **Keep
+  run**, the same two presses as on the Workflows screen.
+- **Thread** (`session/thread.rs`). When the run goes on to another step or
+  gate, the thread starts at that step's top (room is left under a short one);
+  a poll of the same step leaves the scroll where it is. A step the template
+  gives no label is named by its id as words ("Diagram second pass"). Above the current step, one closed line says
+  what came before, from the run alone: the goal, the answers, notes, research
+  notes and outputs, or with nothing to count the finished steps. **Show** opens
+  the goal's row (with the answers and notes) and one row for each finished step,
+  which opens on its own; rows count the parallel tasks of that step and the
+  outputs the run ties to it (named after it or, in Planning, files of the
+  `research` and `design` groups and `architecture.md`). At the first step there
+  is only the goal, shown as itself. Outputs tied to no finished step are under
+  **Results**, outside that line, open when the run has ended or a waiting gate
+  names no output. The current step stays open: its name, the output the gate
+  reads (`input`; a loop's, its body's), a Planning proposal, and its forms and
+  cards; warnings and anything to act on are here. An ended run of agent
+  steps opens on its **Result** (`Snapshot::result`): the last text written or,
+  after a review, the text that review read; the rest follows folded. One that
+  made nothing says how it ended. An ended run with no other
+  result leads with its last step's outputs. Lines are at most 48 rem. Opening
+  and folding sends nothing, and polls and resizes leave them as set. A
+  one-line goal is the pane's title: with no answers, notes or finished steps it
+  is not repeated in the thread, and **Run details** holds it. Where an approval
+  gate shows what is decided (its `input`; for a Planning proposal, its
+  sections), and at the end of a run that shows its result, the step comes right
+  under that line and what no step made waits inside it, counted, in a closed
+  **Results** row, instead of the open group outside it. A gate that publishes
+  keeps its own card. An output with nothing in it (blank, `{}`, `[]`, `null`
+  or a files object without files) is not listed or counted, and results are
+  named in words, as steps without a label are ("Architecture"). A benchmark run
+  groups its measurement facts, its baseline and the findings its proposals cite
+  once the baseline is measured; an Implementation groups the approved phases
+  and, once all are merged, this phase's tasks. What a decision rests on stays
+  outside that line: units whose baseline is too noisy or has no number (or no
+  baseline at all) as a warning that names them, one line with each unit's
+  result, a proposal's findings that are not confirmed, and failed reviewers.
+- **Choosing** (`session/option.rs`). Proposals, Planning topics, reviewers,
+  files for reviewers and comments to fix are one card each (a topic is one row:
+  its checkbox, its name to edit, and Simple or Complex): a checkbox and
+  title that toggle it (Tab, then Space or Enter), what it does, the value to
+  compare by, and labelled facts that stack in a narrow pane. Folds, fields and
+  links never toggle it; a ticked card has a heavier border as well as its tick.
+  What an option does not say is left out. A proposal's bar reads "Must be at
+  least n% faster" for a duration where lower is better, else "Must improve by at
+  least n%". **Select all** stays at the right of its row and shows where every
+  option can be picked together (topics up to the step's limit, reviewers up to
+  16, comments up to 512; not files). Unticking a topic leaves it out of the
+  confirmation. The requests are the Workflows screen's. The main button names
+  the count and waits, with its reason, while nothing is ticked. A benchmark
+  run's notice that commands run with your access is in the dock until it ends.
+- **Kinds of code** (`review/kinds.rs`, both review screens). `review.catalog`
+  also lists `files:[{path, oldPath?, kind, lines}]`, `kind` being `production`,
+  `tests` or `benchmark` as the engine tells it from the path. When the files in
+  scope (those listed without the excluded ones, where an old name or a folder
+  excludes too) are of two or more kinds, a row **In scope** over the reviewers
+  shows each kind with its lines, share and files, and a checkbox that changes it
+  for every reviewer, also those ticked later (a third state while they differ);
+  each ticked reviewer has its own boxes, and keeps at least one kind. Every
+  reviewer reads every kind by default, and only one that reads less than what is
+  in scope is sent with `kinds`, in `review.preview` and `review.launch`. A
+  reviewer the plan lists in `idle` says that it has nothing to read; sections and
+  files name their kinds. `review.coverage` answers `unread:[{path, kind}]`, shown
+  as **Not given to any reviewer** (also in a Local review's copied report).
+  Without `files` (an older engine) none of this shows.
+- **The reviewers' models** (`review/models.rs`, the menu shared with Profiles in
+  `shared/model_menu.rs`). A ticked reviewer's model is a button that opens a
+  searchable list grouped by provider, with **Type a model** last; **One model for
+  all** sets it for every ticked one. The list is `models.list`, asked from the
+  machine that runs the run, once for each opened page and only when a name or a
+  menu needs it. A listed model offers the efforts it takes, and choosing one that
+  does not take the chosen effort lowers it to the nearest it takes; a typed or
+  unknown model offers all. When the list cannot be read (an older engine answers
+  "unknown method") the model is typed as before, with one line saying why.
+- **Questions with options** (`gentle_core::workflows::options`). An agent's
+  question that holds two or more options in order from a, as "(a) … (b) …" or
+  "a) …" at the start of lines, shows the question, one card each (the choice
+  card above; **Recommended** when the text says so) and the question as sent
+  behind **Full question**. Picking a card only writes its text in the answer
+  field, which stays editable and is what gets sent. Anything doubtful (out of
+  order, repeated, only mentioned, inside code or parentheses, or with text
+  after the last one) shows as written.
+- **Agent prose** (`session/document.rs`). Outputs, Planning files, proposal
+  sections and phases, questions, Implementation's split problem, question and
+  findings, Benchmark optimization's proposals, reasons, findings and question,
+  review comments and why one was not fixed render as Markdown where they have
+  its marks (`gentle_core::workflows::document`), with the conversations'
+  renderer, at their natural height, headings under the step's. Control and bidi
+  characters are replaced, also those written as numeric references; HTML and
+  images show as written (an image as its whole source text), so nothing is
+  loaded. Only `http`, `https` and `mailto` links open, and a click first shows
+  the whole address and the host, then opens on confirmation; any other link
+  does nothing. Before it is rendered, the text is parsed with the renderer's
+  options on a thread of its own (`gentle_core::workflows::nesting`): what
+  nests more than 32 levels deep (the view's parser overflows a worker's 512 KiB
+  stack from 108), is over 256 KiB, makes the parser panic or is not read
+  within ten seconds shows as written, and is not read again. The window waits
+  one second at most, once: what a busy computer reads later shows as written
+  until it is ready, and as a document then. The view is never
+  given a text that starts with the one it shows, which it would read only from
+  its last block. Selected text copies.
+  Past 200 lines or 16,000 bytes, **Show all** says how many lines are
+  left. Data, command output and short facts keep their form. What is approved for
+  publication or posting (a pull request's description, the review preview) is
+  shown formatted, with **Formatted** and **Exact text** to switch; the exact text
+  is what gets published, and a description's header (title, base, draft) is
+  shown as facts instead.
+- **Results at a glance.** Titles are plain text (`read::plain_title`). A finding
+  is a card with its severity and place; findings that must be fixed come first
+  and further notes wait behind one line, and reviewers who found nothing share
+  one line. Checks take one row until one fails. The change to approve is read
+  file by file (`workflows/diff.rs`, `core/workflows/patch.rs`). A benchmark run
+  puts its results first, one block for each change. A review without comments
+  says why: nothing found, all removed, or a reviewer that gave no complete
+  answer (never called clean).
+- **Decision dock** (`session/dock.rs`), fixed under the thread: the question,
+  what the main answer does where the template or the step says so, one main
+  button and the others. **Request changes**, **Send back** and **Another
+  round** first open the note field in the dock; the question then asks about
+  the note and sending it is the main action. Picking changes with none ticked
+  keeps the main button off and says so. Its buttons are the Workflows screen's
+  own, so requests, `seq` and offer checks, confirmations and the two-step
+  publication are the same; large forms (answers, topics, proposals, reviewers,
+  the review preview) stay in the thread. A text whose reviewer asked for changes
+  offers **Fix these points** (one press, no note) and **Add a note**. A held
+  agent step offers **Try again** while the step has tries left, else it says that
+  it has none; once the step passes, the run goes on by itself, with one
+  `runs.continue` that is never sent for a lost, resent or restored retry, nor
+  after a read that failed or once the run moved past that step. No changes are
+  asked for where the step they go back to has used its tries; the dock says so.
+  An
+  answer the service could not read is said in those words, its reason after.
+  Where the service offers it (`review.back`), **Back to the comments** undoes
+  **More reviewers**. With nothing to decide it says so and,
+  where reported, what comes next. No keyboard shortcut runs the main button.
+  Nothing typed outside a step's own field reaches the run: the line under the
+  decision goes to the run's chat (next point). For answers and topics the line above the buttons says that sending them
+  continues the run until it needs you (see **Local workflows** above). In a small pane the dock's words scroll under a scrollbar that stays in
+  sight and its buttons stay inside the pane; the thread keeps a few lines
+  until the pane is too short for both.
+- **The run's chat** (`session/next.rs`, `session/propose.rs`,
+  `workspace/run_chats.rs`). Each run has one ordinary agent tab in the run's
+  folder, on its machine, opened beside the run by the line under the decision
+  (Enter or **Open a chat**; **Quick answer** is the side question instead) or
+  by one of the step's suggestions, such as **Suggest answers**. The next message
+  also carries the run's facts and the step, only when the step changed: a tile
+  above the composer that can be removed (it then stays off for that step), kept
+  current until it is sent, with a step's offered patch or review comments only
+  once those were read, folded in the transcript as **With the
+  workflow's state** (`core/workflows/next.rs`; up to 12 KB of facts and 48 KB of
+  the step). While a step waits (`Snapshot::waiting_step`), the chat is told how
+  to end its reply with a fenced `run-answer` block that names the step
+  (`Step::guide`). While the run's pane is open the app hides that block and
+  shows a card, **Proposed for this step**, whose button sends it through the
+  step's own request, once and only while that step still waits, or **Edit
+  first** puts it in the step's fields; with no run pane the block reads as
+  Markdown. A review's step is named by its comments' revisions too, so a card
+  made for other ones is over. A card says it was sent only once the service took
+  it; after a refusal or a lost answer it keeps the changes that were not made,
+  and nothing is sent again by itself. The
+  card can answer questions, set topics, approve or send back a plan or a text,
+  send a note, pick ideas, tick reviewers and edit draft comments. It can not
+  approve code, start reviewers, publish or post: those stay beside it, where the
+  person reads what they are about. A card of a step that is over says so. At the
+  end of a run **What next?** offers the same chat (words typed under the working
+  run go on in its input), with what fits the result
+  (**Build this plan**, **Review it**, **Open a pull request**, **Merge into my
+  branch**). A branch or commit name goes into those messages only when it is
+  letters, digits and `. _ / - + @ = , #`, not starting with `-` or `#`.
+- **Live work.** While an agent works the thread shows the latest reads,
+  listings and searches it reported (path or pattern), and the service's
+  `progress` text. No times or percentages.
+- **Unreachable service.** The last state received stays on screen, the header
+  says **Offline**, and the dock says so and offers only **Retry**, which reads
+  again. No decision or menu control can be sent until it answers.
+- **Sidebar.** Read-only: the run is answered in the dock. From the service's
+  state (`gentle_core::workflows::sidebar`, `workflows/sidebar.rs`):
+  - *Steps.* Every step once, marked done ✓, current ●, upcoming ○ or skipped –.
+    The current mark has the state's colour: waiting for you, or at work.
+    Implementation lists earlier phases, this phase's stages and later phases;
+    Benchmark optimization lists its stages under the round. Stages that are not
+    happening are worded as to come. Under the list: how to read the steps to
+    come, and the other routes out of this one. A run that ended says nothing
+    more follows; an unknown state or stage claims nothing.
+  - *Working now.* The running agents, only when the service names them.
+  - *From you.* One line: what is awaited, or nothing.
+  - *Results.* Artifacts (named by their step when that names one), approved
+    phases, changes, branch, offered commit, review comments, fix rounds,
+    publication and your answers, only as reported. **Open** shows it in the
+    thread, opening what holds it. An entry with nothing to read, or one that
+    only repeats another result (a Planning proposal listed as its sections, a
+    pull request's `publish`), is left out. A Planning entry opens the files its
+    step wrote, the proposal's diagrams, or else itself as an output.
+  - *Run details* (`session/about.rs`), closed until asked for: folder, the
+    branch and commit it started from, Git directory, workflow and version,
+    attempts and rounds, parallel tasks, and the history as step and result (an
+    event no step matches shows its kind). **Copy details** copies exactly what
+    is listed.
+
+  A session leaves out an optimization line whose facts the run does not have.
+  No cost, metric or "not reported" row is shown; agent turns, where the service
+  counts them, are a line of the run's card. **Progress** in the header opens and
+  closes the sidebar at every width. Until pressed, it is open beside the
+  conversation from 46 rem of pane width and closed below that; the choice then
+  holds through polls, resizes and zoom while the pane lives. Narrower, it opens
+  above the conversation, taking at most half the height. Keys: Tab reaches the
+  **•••** menu (when there is one), then **Progress** (Enter or Space presses
+  it), the next Tab reaches the sidebar, where ↑/↓, Page Up/Down, Home and End
+  scroll, the following ones its results, Run details and the thread's rows,
+  Shift+Tab goes
+  back and Esc closes it and returns to **Progress**. When a resize hides a
+  focused sidebar, focus moves to **Progress**.
+- **Closing** the tab or pane stops polling only, never the run, and asks
+  nothing.
+
+#### Workflows on another machine
+
+A session holds one immutable target, this computer or a machine
+(`features/workflows/place.rs`), and every request names it:
+`platform::workflows::call_on` is the only way to a service, and nothing falls
+back to this computer.
+
+- **Start and resume.** A machine row's **+** (shown while its Gentle Shell
+  server is connected) asks for the repository with that machine's folder
+  explorer, from the focused tab's folder when that tab is on the machine; a
+  machine workspace's **+** and a folder row's use their folder. None needs an
+  ordinary session there. A paired or tailnet machine's **+** opens the tab at
+  once, with no explorer: the launcher takes the folder typed, and **Resume**
+  lists every run under **Runs of other folders**. The tab is one of the shown
+  local workspace's, listed under the machine in the vertical sidebar; its
+  subtitle reads "Planning in sirius on zeno-01" and **Run details** names the
+  machine and its address.
+- **Its folder.** While such a tab is focused, Files, Git, history and Memory
+  follow that machine as for a remote agent's tab, on the shown run's
+  repository, else the folder chosen; without one, or while the server doesn't
+  offer what reads it, they say why and never show this computer's. **New
+  agent**, **New terminal** and the title bar's workflow entries start there
+  too (the workflow entries also with a remote agent's tab focused). It lists under its folder in the sidebar (`workspace/persistence.rs`
+  `workflow_there`).
+- **Transport.** `gentle-workflows bridge` (protocol 1) and newline-delimited
+  JSON both ways (`core/workflows/bridge.rs`, `platform/workflows/bridge.rs`),
+  one link per machine, shared by all its requests. Where the app is connected
+  to the machine's server and its `hello` says `"workflows": true`, the link is
+  a workflow stream over that connection (`pi_rpc::remote::Workflows`; see Its
+  workflow bridge below), offered by `features/remote` while the connection
+  lasts and never for this computer's own server. Otherwise, and when that
+  stream fails before the bridge's greeting (not installed, refused, or no
+  greeting in 5 s), a machine registered by SSH address is reached with the
+  system `ssh` (`BatchMode`, no prompts, no forwarding). A paired or tailnet
+  machine has only its server. The choice is made when a link opens: a link in
+  use is never moved, and a request that may have been sent is never sent again
+  on the other path. A link ends after a minute unused, is replaced when it
+  stays silent for a request's whole wait, and ends for good when the app
+  quits. Connecting counts in a request's wait (15 s; 190 s for creations that
+  read a repository).
+- **Saved.** `workspaces.json` keeps, beside `run`, the machine's key in
+  `machines.json` (`machine`) and the repository as that machine spells it
+  (`repository`); both are optional, so older files load as local. A removed
+  machine's session stays, says so and calls nothing.
+- **Folders** are compared as the machine spells them (only a trailing `/` is
+  ignored), never resolved here. **Resume** lists the chosen folder's runs;
+  **Runs of other folders** shows the rest, so any run can be found. Launch
+  forms take the machine's absolute path and have no local folder picker.
+  "Run checks on" names the machine instead of this computer.
+- **Availability**, in words with Retry, before anything else: a paired or
+  tailnet machine whose server isn't connected or relays no workflows, an
+  address the app won't pass to `ssh`, removed,
+  can't connect, `gentle-workflows` not installed, service not running, another
+  protocol version. Nothing is installed or set up from the app.
+- **Disconnects.** The last state stays, marked **Offline**, with deciding off.
+  Polls (one at a time per session) come with a growing delay, up to 30 s, and
+  **Retry** reads at once; a session nobody sees polls every 10 s. Quitting or
+  losing the connection never stops a run. A lost answer to an action says it
+  may have been done, reads the run again and offers no resend. A lost creation
+  keeps **Retry**, which sends the same request key.
+
+**Edit template** opens the latest revision. Fork a read-only built-in under
+a unique slug, or edit a custom template directly. The JSON draft already
+increments `version`. **Validate** checks it without saving. **Publish** selects
+the new revision for future runs; existing runs keep their snapshots. After
+a lost reply, retry with unchanged JSON. On conflict, copy your edits before
+discarding and reopening the latest revision.
+
 ## Other integrations
 
 ### Provider sign-in (`crates/pi-rpc/src/login.rs`)
@@ -923,7 +1368,7 @@ This machine's server as a host other devices reach, also while the app is close
 
 - **Who hosts.** `gentle-shell-server` (`crates/server/src/pairing.rs`, `pi_rpc::remote::Host`): its identity and devices in `<server state>/host/`, the setting in `<server state>/host.json`, which it reads at start and listens by. The app never listens: it tells the setting to this machine's server over its local connection (`machines::tell_this_machine`) when that connection comes up (`remote::this_machine_connected`, which also asks for `devices`) and whenever the setting changes (`remote::set`), and shows what the server answers (`remote::heard_from_this_machine`). Listening status, its error and the title bar's Listening chip follow the server's `hosting`. While the server isn't connected the page says "this machine's gentle-shell-server isn't connected"; when listening it says "Listening on {address}. Paired devices can connect, also after you quit the app."
 - **Listening.** A setting that is on makes the server listen on `address:port`; a new address or port stops the listener and listens there; Off stops it. The same setting again while listening keeps the listener and its connected devices. A failure (the port is taken, an address this machine doesn't have) comes back in `hosting`'s `error` and nothing listens; no other port or address is tried. Nothing assumes a network: any address that reaches the machine works (a LAN, a VPN such as Tailscale, a forwarded public port).
-- **What a paired device can do.** It is served the same session relay as any other client of the server: `list`, `attach`, `detach`, `request`, `desktop`, `answer`, `open`, `close`, `browse`, `exec`, `engram`, `fs_list` and `fs_read` (the owner paired and confirmed it; below). It can't manage pairing, can't send `launch` or `resume` with `open`/`restart` ("only a client on this machine may choose how an agent starts"; `restart` takes a `resume` that is the conversation the session has, in its folder, while it is idle), and its `stop_server` is ignored: only this machine's local clients stop the server. The messages are `pi_rpc::remote::relay`'s, part of protocol version 1 (the `hello` version): one JSON object per line, as below. The session's own records (Pi's events, UI requests and responses) are forwarded as they are; only ids are translated.
+- **What a paired device can do.** It is served the same session relay as any other client of the server: `list`, `attach`, `detach`, `request`, `desktop`, `answer`, `open`, `close`, `browse`, `exec`, `engram`, `fs_list`, `fs_read` and `workflows_open`/`workflows_input`/`workflows_close` (the owner paired and confirmed it; below). It can't manage pairing, can't send `launch` or `resume` with `open`/`restart` ("only a client on this machine may choose how an agent starts"; `restart` takes a `resume` that is the conversation the session has, in its folder, while it is idle), and its `stop_server` is ignored: only this machine's local clients stop the server. The messages are `pi_rpc::remote::relay`'s, part of protocol version 1 (the `hello` version): one JSON object per line, as below. The session's own records (Pi's events, UI requests and responses) are forwarded as they are; only ids are translated.
 - **Managing it.** Only a client at the server's local endpoint may (others get `error` "only a client on this machine may change how devices pair"): `{"type":"host"}` asks and `{"type":"host","enabled":true,"address":"0.0.0.0","port":47470}` sets (`relay::HostSetting`), both answered `{"type":"hosting","enabled","address","port","listening":"ip:port"|null,"error":string|null}`; `{"type":"pair","id":"…","reach":"<host name>"}` is answered `{"type":"pairing","id":"…","link":"gentle-shell://pair?…"}` (or `error` with the id, when not listening); `{"type":"devices"}` and `{"type":"revoke","key":"…"}` are answered `{"type":"devices","devices":[{"name","key","added"}]}`; `{"type":"confirm","key":"…"}` admits the device asking to pair and `{"type":"deny","key":"…"}` refuses it (an `error` "no device is asking to pair with that key" when none with that key waits). `hosting` also carries `"request":{"name","key","code"}|null`, the device asking to pair while it waits for an answer, and `"tailnet":"tailscale://<MagicDNS name>:<port>"|null`, where the server's `--tailnet` listener is reached (`tailscale status`'s `Self.DNSName`; null without `--tailnet` or MagicDNS). The server sends `hosting` and `devices` to every local client when they change (a device asks to pair or its request ends, a device pairs or connects, a revoke, a new setting).
 
 | Device sends | Example | Host answers |
@@ -945,6 +1390,9 @@ This machine's server as a host other devices reach, also while the app is close
 | `exec` | `{"type":"exec","id":"e1","cwd":"/home/me/app","argv":["git","status","--short"],"env":{"GIT_PAGER":"cat"},"timeoutMs":30000}` (`env` and `timeoutMs` optional; a server whose `hello` says `"exec": true`, from the machine's owner only) | `exec_result` or `exec_error` with the device's `id` (Running a program below) |
 | `intercom` | `{"type":"intercom","id":"i1","do":"state"}` (`start`, `invite`, `accept`, `finish`, `stop`: [remote.md](remote.md#agents-of-two-machines-writing-to-each-other-intercom)); a server whose `hello` says `"intercom": true`, from the machine's owner only. The server owns `<server state>/intercom.json`; the links themselves are Gentle Shell's, changed only through `gentle-shell intercom` | `intercom` with the device's `id`: how its links stand, or `failed` and `detail` |
 | `engram` | `{"type":"engram","id":"m1","read":{"kind":"recent","project":"shop","limit":61}}` (a server whose `hello` says `"engram": true`, from the machine's owner only) | `engram_result`, or `error` with the device's `id` (Reading its Engram below) |
+| `workflows_open` | `{"type":"workflows_open","id":"w1"}` (a server whose `hello` says `"workflows": true`, from the machine's owner only) | `workflows_opened`, then `workflows_output` per line and `workflows_closed` last; `error` with the device's `id` (Its workflow bridge below) |
+| `workflows_input` | `{"type":"workflows_input","id":"w1","line":"{\"id\":1,\"request\":{…}}"}` | `workflows_taken`, or `error` with the device's `id` |
+| `workflows_close` | `{"type":"workflows_close","id":"w1"}` | `workflows_closed`, or `error` with the device's `id` |
 
 | Host sends | Example | When |
 | --- | --- | --- |
@@ -961,6 +1409,10 @@ This machine's server as a host other devices reach, also while the app is close
 | `exec_result` | `{"type":"exec_result","id":"e1","code":0,"stdout":"…","stderr":"…","truncated":false}` | The program of `exec` `id` ended: its exit code (`null` when a signal ended it) and what it printed |
 | `exec_error` | `{"type":"exec_error","id":"e1","error":"program not found: gti"}` | The program of `exec` `id` didn't run or didn't finish, and why |
 | `engram_result` | `{"type":"engram_result","id":"m1","status":200,"body":[…]}` | What the machine's Engram answered `engram` `id`: its HTTP status and JSON body (no `body` when it wasn't JSON) |
+| `workflows_opened` | `{"type":"workflows_opened","id":"w1"}` | The bridge of `workflows_open` `id` runs |
+| `workflows_output` | `{"type":"workflows_output","id":"w1","line":"{\"bridge\":1,\"engine\":\"…\",\"running\":true}"}` | One line the bridge wrote, without its new line |
+| `workflows_taken` | `{"type":"workflows_taken","id":"w1","bytes":42}` | The bridge's input took the oldest line not yet taken, of that many bytes |
+| `workflows_closed` | `{"type":"workflows_closed","id":"w1","reason":"the workflow bridge ended with exit code 3","stderr":["…"]}`; `"notInstalled":true` when the engine isn't there | The stream ended; nothing more comes for it |
 | `error` | `{"type":"error","message":"…","session":"…","id":"…"}` | A message refused (malformed, unknown, or not possible now); nothing changed. It carries the refused message's `session` and `id` when they are text. An `attach` refused because the session's agent stopped may also carry the same optional `exitCode` and `stderr`, under the same rule |
 
 - **Folders as sent.** The folder of `open`, `restart`, `browse`, `exec` and `terminal_open` is used exactly as sent, `~` being the home (`relay::resolve_folder`) in all but `exec`, which takes only an absolute one: spaces are part of a folder's name and are never trimmed (`/srv/app ` is not `/srv/app`), so a blank one, or one with a space before its `/` or `~`, isn't absolute and is refused; only a `browse` with an empty `path` lists the home. A server from before trims it, so there a folder whose name begins or ends with a space is taken as its namesake without the space (or not found); the protocol is the same either way.
@@ -1010,6 +1462,7 @@ This machine's server as a host other devices reach, also while the app is close
 - **Refused from clients.** A `request` whose command is `extension_ui_response` is refused: answers go through `answer`, so the first one wins and everyone sees it resolved. A `request` whose `message` is a `/gentle:desktop` prompt is refused too: Desktop requests go in `desktop` (below). This applies to any command with a `message` (`prompt`, `steer`, `follow_up`), in any letter case, after any leading whitespace or byte order mark, and with any suffix (`/gentle:desktop:2`); the command type is matched the same way, and a `message` that is not text is refused. A `/gentle-ui:event` prompt is tagged per attachment (`relay::UI_EVENT_COMMAND`), so its outcome reaches only the client that sent it.
 - **Desktop requests.** The Desktop channel correlates its answers by `requestId`, and every client of a session numbers its own from `desktop-1`. So a client sends the request's JSON document as `desktop`'s `payload` (an object of at most `MAX_REQUEST_BYTES`, 64 KiB, with a `requestId` of 1 to 64 bytes), and the server prefixes that id with the attachment, `relay-<attachment>-` (`relay::desktop_command`), before writing the `/gentle:desktop` prompt. The widget record that answers it (`setWidget` `gentle-desktop-rpc` with that `requestId`) is forwarded only to that attachment, with the id it sent (`relay::desktop_record`); an answer for anyone else (another attachment, or a `null` `requestId`) is not forwarded, and events (no `requestId`) reach everyone. A host from before `desktop` answers it with `error` "unknown message type", and the client's tab says that host needs updating.
 - **Running a program (`exec`).** A server whose `hello` says `"exec": true` (its pairing host's too) (`plain::runs_exec`; one from before answers `error` "unknown message type") runs one program for the machine's owner and answers how it ended. Who may: clients at its local endpoint (this machine's programs, and SSH, which comes in through `stdio` as the account sshd logged in), paired devices (the owner paired and confirmed each one), and the machine's owner over the tailnet; someone let in only by `--tailnet-allow-identified` gets `exec_error` "only this machine's owner may run commands on it" and nothing runs. Phone access has no way to it: its HTTP API (`web.rs`) and the hub (`hub.rs`) send only the messages they name. The message (`relay::Exec`) is checked before anything runs, else `error` with its `id`: `id` text of 1 to 64 bytes, `cwd` an absolute folder of 1 to 4096 bytes (no `~`), `argv` 1 to 4096 texts with the program first and not empty, `env` an object of up to 256 text variables (names without `=`), `timeoutMs` 1 to 600000 (default 30000); no text may hold NUL. The server (`crates/server/src/exec.rs`) then checks the folder (`relay::resolve_folder`: "<cwd> is not a folder", or the system's reason), finds `argv[0]` on the login PATH it starts agents with (`pi_rpc::find_program`; a path is taken from `cwd` when relative; "program not found: <program>"), and runs it directly, never through a shell (on Windows a `.cmd` or `.bat` it resolves to runs through `cmd.exe`, as Rust starts batch files, with its arguments escaped for it), with the rest as its arguments, in that folder, its stdin empty, `PATH` the login PATH (`pi_rpc::child_path`) and `env` added on top. Each exec runs on a thread of its own, so several may be in flight and the connection's other messages (sessions, events, Desktop requests) go on meanwhile; its answer waits its turn: a client's exec answers go one at a time, each once the client has at most 1 MiB unread (`WINDOW`), as a forwarder's does, so answers ending together never pile up past the connection's 64 MiB bound and close it. Past its time it is stopped with everything it started that stayed in its process group (Unix: SIGTERM to the group, then SIGKILL to what is left once the program exits or after 2 s, `STOP_GRACE`, through `pi_rpc::stop_tree`, so a `git commit` stopped mid-way can remove its `index.lock`) or killed with its job (Windows), answered `exec_error` "<program> took longer than <ms> ms and was stopped". It is stopped the same way when the client's connection closes (the client left, or its device was revoked), and nothing is answered. Its output is read as UTF-8, invalid bytes replaced, and each stream is cut at 8 MiB as sent (JSON-escaped; `relay::EXEC_OUTPUT_LIMIT`). Processes it leaves running in the background aren't waited for past 200 ms after it ends. `truncated` says the output isn't all the program printed: a stream was cut at the limit, a read of it failed, or such a process still held it open. In `pi-rpc`, `remote::Execs` is the client end: `run(&connection, &exec)` sends it under an id of its own and waits, blocking, up to its time plus 30 s for the answer, the reader of the machine's connection handing it every message first (`deliver`) and saying when the connection ended (`lost`): a run waiting then, and any later one, fails at once with "the connection to the machine was lost". A remote tab's Git uses it (Git there, below).
+- **Its workflow bridge (`workflows_open`, `workflows_input`, `workflows_close`).** A server whose `hello` says `"workflows": true` (its pairing host's too; Linux and macOS servers) (`plain::runs_workflows`; one from before, or on Windows, answers `error` "unknown message type") relays its machine's own `gentle-workflows bridge` to the same clients `exec` is for (`Via::runs_programs`); anyone else gets `error` "only this machine's owner may run its workflows" and nothing starts. Phone access has no way to it. There is no second workflow protocol: the lines are the bridge's (Local workflows, below), passed on unchanged both ways and never read. The client gives no program, path, argument or variable: the server (`crates/server/src/workflows.rs`) runs `$HOME/.local/share/gentle-workflows/current/bin/gentle-workflows bridge` directly (no shell) in `$HOME`, as the app's `ssh` command does (`gentle_core::workflows::bridge::BRIDGE_COMMAND`): `GENTLE_WORKFLOWS_HOME=$HOME/.gentle-workflows`, `GENTLE_WORKFLOWS_HOST` unset, `NODE_NO_WARNINGS=1`, and `current/node/bin` before the login PATH it starts agents with. `id` is text of 1 to 256 bytes; a connection has one stream at a time (else `error` "a workflow stream is already open"), and `workflows_input` or `workflows_close` for a stream it doesn't have gets `error` "there is no such workflow stream" (for one on its way out they are dropped). Limits and back-pressure: a `line` is at most 513 KiB (`relay::WORKFLOWS_LINE_LIMIT`) with no new line, else `error`; of the lines the bridge has not taken (`workflows_taken` says when it takes one) a client may have 64 lines and 1 MiB, one line always (`relay::workflows_fits`), and one that sends more has its stream closed. The bridge's output is read only while the client has at most 1 MiB unread, so a slow client holds back its bridge, never anyone else; a line that wouldn't fit the connection's 32 MiB line as `workflows_output`, or that isn't UTF-8, closes the stream, not the connection. Every end is `workflows_closed` with `reason`: the client closed it, left or was revoked, the server stopped (each stops the bridge's whole process group, asked with SIGTERM and killed 2 s later, which affects no workflow run), the bridge ended by itself (with the last 12 lines of its stderr, each at most 240 characters, control and direction characters replaced), it isn't installed (`"notInstalled": true`) or couldn't start. In `pi-rpc`, `remote::Workflows` is the client end: `open(&connection)` waits, blocking, up to 30 s for `workflows_opened` and gives a `WorkflowStream` to share between a sender and a reader: `send(line)` blocks while the bridge is behind and `Err` (`NotSent`) means the line was not sent, `Ok` that it may have been, whatever follows; `recv()` gives the next line, then why it closed (`WorkflowsClosed`); `close()` or dropping it stops the bridge and ends both waits. The connection's reader hands it every message (`deliver`) and says when the connection ended (`lost`). It keeps at most 64 MiB of lines not read, past which it closes the stream. The app's remote workflows use it where the server offers it (Workflows on another machine, Transport).
 - **Reading its Engram (`engram`).** A server whose `hello` says `"engram": true` (its pairing host's too) (`plain::runs_engram`; one from before answers `error` "unknown message type") reads its machine's Engram for the same clients `exec` is for (`Via::runs_programs`); anyone else gets `error` "only this machine's owner may read its memory" and Engram isn't asked. Phone access has no way to it (no route, no Desktop method). `read` (`relay::EngramRead`) is one of the five reads the app's Memory makes, and nothing else: `{"kind":"project","cwd":"…"}` (`GET /project/current?cwd=`), `{"kind":"recent","project":"…","limit":n}` (`GET /observations/recent`), `{"kind":"search","q":"…","project":"…","limit":n}` (`GET /search`), with `project` left out for every project (`all_projects=true`), `{"kind":"observation","id":n}` (`GET /observations/{id}`) and `{"kind":"projects"}` (`GET /projects`, every project with its memory count); `EngramRead::path` builds the path for the app and the server alike, values percent-encoded. Checked before Engram is asked, else `error` with its `id`: `cwd`, `q` and `project` text of 1 to 4096 bytes (Engram names a project after its folder or repository), no NUL, `limit` 1 to 10000, `id` above 0; any other `kind`, or a `read` that isn't an object, is refused. The server (`crates/server/src/engram.rs`) asks its own Engram as the app asks its own (`ENGRAM_URL` trimmed, else `http://127.0.0.1:${ENGRAM_PORT:-7437}`, `ENGRAM_HTTP_TOKEN` as `Authorization: Bearer`, no proxy from the environment, the platform's root certificates, 8 s, no redirects), from the server's environment, on a thread of its own whose answer waits its turn as an exec's does, and answers `engram_result` with Engram's status and body (left out when it isn't JSON; at most 8 MiB, `relay::EXEC_OUTPUT_LIMIT`, else `error` "Engram's answer is larger than 8 MiB"), or `error` saying why it couldn't ask: "Engram is not running on this machine" (connection refused), "Engram didn't answer in 8 s", "ENGRAM_URL on this machine is not an address Engram can be reached at", "could not make a secure (TLS) connection to Engram on this machine", else "could not reach Engram on this machine", the cause written to the server's log (`engram read failed: …`, never `ENGRAM_URL`'s text). `Execs::read_engram` is the client end, over the same pending answers as `run` (8 s plus 30 s at most). A remote tab's Memory uses it (Memory there, below).
 - **Pairing.** While the server listens, Create a pairing code sends `pair` with Reached at; the server mints one (`Host::pairing_link(reach, <listening port>, now)`) and the page shows the link as a QR code (`shared/qr.rs`: `qrcode` for the module matrix, drawn as black modules on white with a four-module quiet zone in every theme) and as text with Copy link. A code is valid 10 minutes and works once; a new one replaces it. The device that presents it spends it and gets `{"type":"confirming","code":"123 456"}` (six random digits, `pi_rpc::remote::Host`), which it shows; the server's `hosting` names it (`request`), and the page shows its name and that code with **Confirm** and **Deny** (`remote::decide`, which sends `confirm` or `deny`). Confirmed, it is added and admitted (`paired`); denied, unanswered within 2 minutes (`CONFIRM_LIFETIME`), or still waiting when the host's setting changes, it gets `refused` with why and nothing is saved. A device already paired that presents a code is admitted without asking. Every setting the server receives retires any code minted before (`Pairing::retire_code`: the host has no way to cancel a code, so a new one that is never shown replaces it), and the page clears the code on screen; the listener and its connections keep running when address and port didn't change.
 - **Devices.** The paired devices the server reports: name, when it was added, the first 12 characters of its key. Revoke sends `revoke`; the server's `Host::revoke` also closes that device's live connections. Nothing is sent to a session on its behalf: work it already started keeps going until it ends or is stopped from a tab; processes it started that detach from the agent outlive it (see `docs/security.md`). The list shows while the server's host files exist, even with the host off.
@@ -1028,7 +1481,7 @@ The other direction: this computer as a device of other machines' servers. Confi
 - **Live state.** While the app is open each machine is kept connected (`pi_rpc::remote::connect`, with its pinned fingerprint): Connecting, Connected, Unreachable or Refused. Unreachable means the name could not be resolved or the TCP connection failed. If the machine answered but its protocol version or reply is unexpected, the app shows that cause instead. A connection that drops, fails or is refused is tried again every 5 seconds (`RETRY`), a refusal after `hello` too (the host's relay sends `refused` when it can't check its device list). A host that revoked this computer refuses it with "this device is not paired with this host", and a host whose key changed is refused by this computer.
 - **Rename and remove.** Rename changes only the name saved here. Remove forgets the machine here and closes its connection; the host still lists this computer until it revokes it there. The list is read again before each change, and a file that can't be read is never overwritten: the error shows over the list.
 - **Itself.** A link from this machine's own server works like any other: the app pairs with it as a device and the server serves that connection.
-- **Sessions.** A connected machine is asked for its sessions (`list`) and its list follows the host's `sessions` messages; the sidebar's Machines (under Workspaces, `workspace/sidebars/machines.rs`), the palette's Workspaces category (`palette/rows.rs` `machine_rows`), the workspace menu with horizontal tabs and Configuration list them under the machine; all but Configuration leave this computer out, by whichever address (`Remote::other_machines`), and the sidebar draws no Machines without another machine. Opening one (the `remote::OpenSession` action) shows the tab already following it, else adds a tab to the shown workspace titled "<session> · <machine>", whose agent is the host's: the tab follows the session through the machine's connection (`pi_rpc::remote::RemoteSession`) instead of starting a backend, and lists under its machine in the sidebar. Attaching gives the host's `snapshot`, which replaces the conversation, model and name and brings its open questions; then each `event` is applied as the backend's own record. The tab's requests go as `request` (the composer, model and thinking changes, stats, commands…) and come back by id; an answer goes as `answer`, so the first answer wins there, and `resolved` removes the question from the tab whoever answered. Its Desktop channel goes as `desktop` (Desktop requests above), so Profiles, the permission mode, agents and jobs and review mode are the remote machine's; the Agent UI mode and chat titles are not asked of a remote session, and its Git status is read on its machine only when that server runs `exec` (Git there, below). Closing the tab (×, ⌘W, the tab menu; `SessionView::close_agent` from `Workspace::drop_pane`) on a server sends `close` with `"undo":300` (`relay::UNDO_CLOSE_SECS`), then `detach`: the agent runs on there, hidden (listed `closed`, which the app keeps in `Machine::closed` and lists nowhere), and stops when the 5 minutes end; ⌥⌘T (`ReopenClosed`, `closed.rs` `Slot::Remote`) opens a tab following the same session, whose `attach` undoes the close. Past the 5 minutes the reopened tab is refused ("there is no such session") and shows it stopped. The tab menu's **Leave running in background** (`Workspace::leave_tab_running`) only detaches, as does deleting a workspace (`Workspace::delete_workspace`) for its tabs. A server that has another client attached to the session takes a `close` with `undo` as the closing client's `detach`. A paired machine's tab closes the same way: the `hello` its pairing host answers over TLS carries what the server does (`pi_rpc::remote::Host::answer_hello_with`, given the server's `host::hello`: `server`, `os`, `closeUndo`, `exec`, `engram`, `files`), which `pi_rpc::remote::pair` and `connect` return with the connection as `ssh::connect` does; a pairing host from before says none of it, and its tab only detaches. Closing doesn't ask first, even while the agent works. A session's × in the sidebar sends `close` (`remote::close_session`): the agent stops there at once.
+- **Sessions.** A connected machine is asked for its sessions (`list`) and its list follows the host's `sessions` messages; the sidebar's Machines (under Workspaces, `workspace/sidebars/machines.rs`), the palette's Workspaces category (`palette/rows.rs` `machine_rows`), the workspace menu with horizontal tabs and Configuration list them under the machine; all but Configuration leave this computer out, by whichever address (`Remote::other_machines`), and the sidebar draws no Machines without another machine. Opening one (the `remote::OpenSession` action) shows the tab already following it, else adds a tab to the shown workspace titled "<session> · <machine>", whose agent is the host's: the tab follows the session through the machine's connection (`pi_rpc::remote::RemoteSession`) instead of starting a backend, and lists under its machine in the sidebar. Attaching gives the host's `snapshot`, which replaces the conversation, model and name and brings its open questions; then each `event` is applied as the backend's own record. The tab's requests go as `request` (the composer, model and thinking changes, stats, commands…) and come back by id; an answer goes as `answer`, so the first answer wins there, and `resolved` removes the question from the tab whoever answered. Its Desktop channel goes as `desktop` (Desktop requests above), so Profiles, the permission mode, agents and jobs and review mode are the remote machine's; the Agent UI mode and chat titles are not asked of a remote session, and its Git status is read on its machine only when that server runs `exec` (Git there, below). Closing the tab (×, ⌘W, the tab menu; `SessionView::close_agent` from `Workspace::drop_pane`) on a server sends `close` with `"undo":300` (`relay::UNDO_CLOSE_SECS`), then `detach`: the agent runs on there, hidden (listed `closed`, which the app keeps in `Machine::closed` and lists nowhere), and stops when the 5 minutes end; ⌥⌘T (`ReopenClosed`, `closed.rs` `Slot::Remote`) opens a tab following the same session, whose `attach` undoes the close. Past the 5 minutes the reopened tab is refused ("there is no such session") and shows it stopped. The tab menu's **Leave running in background** (`Workspace::leave_tab_running`) only detaches, as does deleting a workspace (`Workspace::delete_workspace`) for its tabs. A server that has another client attached to the session takes a `close` with `undo` as the closing client's `detach`. A paired machine's tab closes the same way: the `hello` its pairing host answers over TLS carries what the server does (`pi_rpc::remote::Host::answer_hello_with`, given the server's `host::hello`: `server`, `os`, `closeUndo`, `exec`, `engram`, `files`, `workflows`), which `pi_rpc::remote::pair` and `connect` return with the connection as `ssh::connect` does; a pairing host from before says none of it, and its tab only detaches. Closing doesn't ask first, even while the agent works. A session's × in the sidebar sends `close` (`remote::close_session`): the agent stops there at once.
 - **Reconnecting.** When the machine's connection drops (or the host stops, which sends `detached` and closes it), its tabs say "Reconnecting to <machine>…" and their requests fail; once the machine connects again they attach again and get a fresh snapshot. Its sessions stay listed as last seen (`Machine::last_seen`, set at the first loss and cleared on reconnecting): their status reads "last seen <time>", and the tooltip what each was doing then ("was working"), never as going on. A `detached` while connected (its tab closed there, or its agent stopped) is followed by one attach at once: a session that is gone is refused, and the tab shows why as a stopped agent; Restart attaches again. Requests still pending on the old attachment fail rather than being replayed. Removing the machine stops its tabs. One session opens in one tab at a time.
 - **Activity.** A server's sessions say what their agent does (`gentle_core::remote_machines::session_status`): the sidebar shows a spinner while it works, an amber dot while it waits for an answer and a red dot once it stopped failing, with the detail ("waiting for you since 4:03 p.m.") in the row's tooltip; the palette shows it beside the session and the workspace menu after its name; Configuration beside each session.
 - **Slow tabs.** A tab queues up to 4096 of its session's records (`TAB_BACKLOG`), many updates' worth, so a long turn's burst of tool events reaches it in full and in order. Only a tab that stopped drawing gets that far behind: it then drops what it has queued, detaches and attaches again, and the fresh snapshot brings it up to date (no "Reconnecting", no stop; its requests in flight fail, and a prompt among them goes by that snapshot, as on a lost connection). Until that snapshot comes nothing more is queued, so one resync is in flight at a time. If the detach or attach can't go out (the connection is going), the tab shows "Reconnecting" and the machine's next connection attaches it, as on a lost connection; a tab nobody reads any more (its queue full and closed) stops following instead. A snapshot that continues the conversation the tab shows (the same session, starting with the previous snapshot's messages) replaces its items without resetting the view: the scroll (at the bottom stays at the bottom), the cards and code opened, and the draft stay, and whether a turn runs comes from the snapshot's state. Any other snapshot (compacted, or another session) starts the view over. Other tabs keep receiving updates.
@@ -1048,7 +1501,7 @@ The other direction: this computer as a device of other machines' servers. Confi
 
 Like Rex's server, `gentle-shell-server` runs agent sessions on a machine with no desktop (a build box, a cloud VM) and keeps them running while no client is connected; the app reaches it over SSH. One binary per account, no GPUI.
 
-- **Server.** `gentle-shell-server run` listens at its local endpoint (`local.rs`): on Unix `<server state>/server.sock`, a socket in a 0700 folder, so only its account connects; on Windows, with no Unix socket to rely on, `127.0.0.1` on a free port, whose number and a random 256-bit token go in `<server state>/server.port` (in the account's `%LOCALAPPDATA%`), and a client's first line must be `{"type":"local","token":"…"}` with that token (compared in constant time) or it is dropped unserved. Then it serves the relay in plain text: `hello` in version 1 both ways (the server's adds `"server": "<version>"`, `"os"` (Rust's `std::env::consts::OS`: `macos`, `linux`, `windows`), `"host"` (whether it keeps the machine list) with `"hostMoved"` (where the host moved, once it stepped down, else null), `"exec": true`, saying it runs `exec` for the machine's owner (Running a program, above), `"engram": true`, saying it reads its Engram for the same clients (Reading its Engram, above), `"restartIfIdle": true`, saying it honors `ifIdle` in `restart` (refused with `error`, on `hibernate`'s rule and for a folder or conversation the session doesn't have, before anything stops), and `"closeUndo": true`, saying it takes `close`'s `undo` below; its pairing host answers paired devices with the same `hello` without `restartIfIdle` (for the phone's host, which never connects as one) and without `host`, `hostMoved` and `instance`, the machine list's, which a paired device may not read; the app closes a tab's session with `undo` only on a server that says so, and on one that doesn't, closing the tab only detaches), then the messages in Remote access above, including `open` (`{"type":"open","id":"…","cwd":"…"}`: start `gentle-shell --mode rpc` in that folder, `~` being the account's home, answered `opened` with the id and the new session after a `sessions` that lists it; a folder that isn't one gets `error`) and `close` (stop that session's agent; attached clients get `detached`; with `"undo":<seconds>`, 1 to 600, the agent first runs on that long, listed `"closed": true` and out of `sessions.json`, and a client's `attach` meanwhile undoes the close, so a later restart brings it back again). `hibernate` stops an idle session's agent and keeps the session, listed asleep, until a client attaches to it or writes to it (Hibernation above). With Remote access on it also listens for paired devices (`pairing.rs`, Remote access above) and serves them the same relay. The server is the only reader of each agent: it keeps the dialogs the agent waits on (the first fitting `answer` wins; one past its `timeout` is resolved for every client, and an aborted run, `agent_settled` with `aborted`, ends them all) and writes the agent's stderr to its log. It also follows what each agent does, for `sessions`: `waiting` while a dialog is open, else `working` from `agent_start` to `agent_settled`, else `idle`, with `since` when that began. A session ends when a client closes it or its agent exits with 0; when the server stops, its agent stops and the session comes back with the next run (Restoring sessions); an agent that exits otherwise (a code, a signal, its output ending) leaves its session listed as `error`, with why, so it can be seen: attaching to it is refused, and `close` unlists it — except the agent a hibernate stopped, whose session stays listed, asleep, as Hibernation above says. A client 256 records behind is dropped without slowing the others.
+- **Server.** `gentle-shell-server run` listens at its local endpoint (`local.rs`): on Unix `<server state>/server.sock`, a socket in a 0700 folder, so only its account connects; on Windows, with no Unix socket to rely on, `127.0.0.1` on a free port, whose number and a random 256-bit token go in `<server state>/server.port` (in the account's `%LOCALAPPDATA%`), and a client's first line must be `{"type":"local","token":"…"}` with that token (compared in constant time) or it is dropped unserved. Then it serves the relay in plain text: `hello` in version 1 both ways (the server's adds `"server": "<version>"`, `"os"` (Rust's `std::env::consts::OS`: `macos`, `linux`, `windows`), `"host"` (whether it keeps the machine list) with `"hostMoved"` (where the host moved, once it stepped down, else null), `"exec": true`, saying it runs `exec` for the machine's owner (Running a program, above), `"engram": true`, saying it reads its Engram for the same clients (Reading its Engram, above), on Linux and macOS `"workflows": true`, saying it relays its workflow bridge to them (Its workflow bridge, above), `"restartIfIdle": true`, saying it honors `ifIdle` in `restart` (refused with `error`, on `hibernate`'s rule and for a folder or conversation the session doesn't have, before anything stops), and `"closeUndo": true`, saying it takes `close`'s `undo` below; its pairing host answers paired devices with the same `hello` without `restartIfIdle` (for the phone's host, which never connects as one) and without `host`, `hostMoved` and `instance`, the machine list's, which a paired device may not read; the app closes a tab's session with `undo` only on a server that says so, and on one that doesn't, closing the tab only detaches), then the messages in Remote access above, including `open` (`{"type":"open","id":"…","cwd":"…"}`: start `gentle-shell --mode rpc` in that folder, `~` being the account's home, answered `opened` with the id and the new session after a `sessions` that lists it; a folder that isn't one gets `error`) and `close` (stop that session's agent; attached clients get `detached`; with `"undo":<seconds>`, 1 to 600, the agent first runs on that long, listed `"closed": true` and out of `sessions.json`, and a client's `attach` meanwhile undoes the close, so a later restart brings it back again). `hibernate` stops an idle session's agent and keeps the session, listed asleep, until a client attaches to it or writes to it (Hibernation above). With Remote access on it also listens for paired devices (`pairing.rs`, Remote access above) and serves them the same relay. The server is the only reader of each agent: it keeps the dialogs the agent waits on (the first fitting `answer` wins; one past its `timeout` is resolved for every client, and an aborted run, `agent_settled` with `aborted`, ends them all) and writes the agent's stderr to its log. It also follows what each agent does, for `sessions`: `waiting` while a dialog is open, else `working` from `agent_start` to `agent_settled`, else `idle`, with `since` when that began. A session ends when a client closes it or its agent exits with 0; when the server stops, its agent stops and the session comes back with the next run (Restoring sessions); an agent that exits otherwise (a code, a signal, its output ending) leaves its session listed as `error`, with why, so it can be seen: attaching to it is refused, and `close` unlists it — except the agent a hibernate stopped, whose session stays listed, asleep, as Hibernation above says. A client 256 records behind is dropped without slowing the others.
 - **Private bot definitions.** The server owns the definitions on its machine. Only the local account (including SSH through `stdio`) or the machine's Tailscale owner gets `"botDefinitions": true` in `hello` and may create or list them. Paired devices and Tailscale callers admitted only as identified users can still use the session relay but receive a correlated refusal for either bot operation. This restriction applies to the bot RPC, not filesystem access: a trusted machine client already allowed to read files or run commands as the server account can still access that account's files. The bot RPC grants no new permissions.
   - `{"type":"bot_create","id":"…","bot":{"name":"Notes","instructions":"Summarize notes.","cwd":"/path/to/workspace"}}` → `{"type":"bot_created","id":"…","bot":{"id":"…","name":"Notes","instructions":"Summarize notes.","cwd":"/path/to/workspace"}}`. The server checks that `cwd` is an existing absolute folder on its own machine (`~` expands to the server account's home) and stores the resolved path. The definition's id is issued by the server, not taken from the request id.
   - `{"type":"bot_list","id":"…"}` → `{"type":"bots","id":"…","bots":[…]}`, in creation order, empty on a machine that has no definitions. The request id is 1–256 UTF-8 bytes; the name is nonblank, up to 128 bytes and without control characters; instructions are nonblank, up to 8192 bytes and can be multiline; `cwd` is up to 4096 bytes. Neither instructions nor `cwd` may contain NUL. The body contains only these three fields.

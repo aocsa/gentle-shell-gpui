@@ -61,6 +61,10 @@ impl Workspace {
         if self.ask_for_workspace(window, cx) {
             return;
         }
+        if let Some((machine, folder)) = self.focused_workflow_there(cx) {
+            self.start_machine_agent(&machine, &folder, window, cx);
+            return;
+        }
         let cwd = self.active_cwd(cx);
         self.open_tab(PaneKind::Agent, cwd, None, None, window, cx);
     }
@@ -879,6 +883,10 @@ impl Workspace {
     fn dismiss_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let busy = match &self.overlay {
             None => return,
+            Some((Overlay::Workflows(view), _)) => {
+                view.update(cx, |view, cx| view.leave(true, cx));
+                return;
+            }
             Some((Overlay::Onboarding(view), _)) => view.read(cx).busy(),
             Some((Overlay::Welcome(view), _)) => view.read(cx).busy(cx),
             Some(_) => false,
@@ -1285,6 +1293,10 @@ mod tests {
             session: None,
             title: None,
             served: None,
+            run: None,
+            machine: None,
+            repository: None,
+            draft: None,
             agent: None,
         };
         let space = Space::new("A".into(), std::env::temp_dir());

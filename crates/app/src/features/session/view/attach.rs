@@ -165,7 +165,7 @@ pub(crate) fn drop_veil(cx: &App) -> Div {
 }
 
 /// The × in an attachment's top-right corner.
-fn remove_button(
+pub(super) fn remove_button(
     id: impl Into<ElementId>,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {

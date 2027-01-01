@@ -200,6 +200,10 @@ fn one_of_an_unbuilt_split_waits_until_it_is_loaded(cx: &mut TestAppContext) {
     act(&home.workspace, &mut home.cx, |ws, _, cx| {
         let pane = |title: &str| {
             Box::new(PaneTree::Leaf(SavedPane {
+                run: None,
+                machine: None,
+                repository: None,
+                draft: None,
                 kind: PaneKind::Agent,
                 cwd: std::env::temp_dir(),
                 path: None,

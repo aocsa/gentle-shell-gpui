@@ -322,6 +322,12 @@ mod tests {
     use super::*;
 
     #[test]
+    fn text_the_parser_panics_on_is_kept_as_written() {
+        let source = "+ <!--\n2. ";
+        assert_eq!(literal_html(source), source);
+    }
+
+    #[test]
     fn html_block_makes_embedded_fence_literal() {
         let source = "<div>\n```\n<span>\n```\n</div>";
         assert_eq!(

@@ -225,7 +225,7 @@ impl SessionView {
                             .aria_selected(checkbox.map_or(is_current, |(checked, _)| checked))
                             .when(selected, |this| this.aria_active_descendant())
                             .when_some(checkbox, |this, (checked, _)| {
-                                this.child(checkbox_box(checked))
+                                this.child(ui::checkbox_box(checked))
                             })
                             .child(div().flex_1().min_w_0().child(label))
                             .when(is_current, |this| {
@@ -516,26 +516,6 @@ impl SessionView {
     }
 }
 
-pub(crate) fn checkbox_box(checked: bool) -> Div {
-    div()
-        .size(rems(1.))
-        .flex_shrink_0()
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded_md()
-        .border_1()
-        .map(|this| {
-            if checked {
-                this.bg(ui::accent())
-                    .border_color(ui::accent())
-                    .child(Icon::new(IconName::Check).xsmall().text_color(ui::well()))
-            } else {
-                this.border_color(ui::border_strong()).bg(ui::well())
-            }
-        })
-}
-
 /// `ask_user_question` multi-select rows: `[x] label` / `[ ] label`.
 pub(crate) fn checkbox_option(option: &str) -> Option<(bool, &str)> {
     [
@@ -711,9 +691,66 @@ fn trust_labels(
 #[cfg(test)]
 mod tests {
     use super::{
-        checkbox_option, language, option_matches, review_labels, split_current, trust_labels,
+        checkbox_option, language, option_matches, review_labels, split_current, trust_labels, ui,
     };
-    use gpui_kit::TestAppContext;
+    use crate::features::session::SessionView;
+    use crate::shared::ui::checkbox_box;
+    use gpui_kit::{Styled as _, TestAppContext, px, rems};
+    use pi_rpc::{UiMethod, UiRequest};
+
+    /// The checkbox an agent question and the composer's auto-compaction
+    /// share: a 16 px box on the well, filled with the accent once checked.
+    #[test]
+    fn the_checkbox_keeps_its_look() {
+        for (checked, background, border) in [
+            (false, ui::well(), ui::border_strong()),
+            (true, ui::accent(), ui::accent()),
+        ] {
+            let mut boxed = checkbox_box(checked);
+            let style = boxed.style();
+            assert_eq!(style.size.width, Some(rems(1.).into()));
+            assert_eq!(style.size.height, Some(rems(1.).into()));
+            assert_eq!(style.background, Some(background.into()));
+            assert_eq!(style.border_color, Some(border));
+        }
+    }
+
+    #[gpui::test]
+    fn a_multi_select_question_draws_a_checkbox_on_each_choice_only(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_reduce_motion(true);
+        });
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            let mut view = SessionView::new(std::env::temp_dir(), None, window, cx, false);
+            view.backend.started = true;
+            view
+        });
+        view.update_in(cx, |view, window, cx| {
+            let options = ["[x] Rust", "[ ] Go", "Done"].map(String::from).into();
+            let request = UiRequest {
+                id: "pick".into(),
+                timeout: None,
+                method: UiMethod::Select {
+                    title: "Languages".into(),
+                    options,
+                },
+            };
+            view.handle_batch(vec![pi_rpc::Incoming::Ui(request)], window, cx);
+        });
+        cx.run_until_parked();
+        for (row, mark) in [
+            ("dialog-option-0", "checkbox-on"),
+            ("dialog-option-1", "checkbox-off"),
+        ] {
+            let row = cx.debug_bounds(row).expect("the choice");
+            let mark = cx.debug_bounds(mark).expect("its checkbox");
+            assert!(row.contains(&mark.center()), "{row:?} {mark:?}");
+            assert_eq!(mark.size, gpui_kit::size(px(16.), px(16.)));
+        }
+        // `Done` is an action, not a row with a box.
+        assert!(cx.debug_bounds("dialog-option-2").is_none());
+    }
 
     #[gpui::test]
     fn rdd_picker_uses_the_live_language_for_both_states(cx: &mut TestAppContext) {

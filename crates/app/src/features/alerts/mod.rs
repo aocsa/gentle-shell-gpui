@@ -87,6 +87,8 @@ static GATE: Mutex<Gate> = Mutex::new(Gate::new());
 /// Play/attend per the user's Gentle Shell notifications.json policy.
 /// `window_active` = the app window is frontmost and focused.
 pub fn fire(alert: Alert, window_active: bool, cx: &mut gpui_kit::App) {
+    #[cfg(test)]
+    fired::FIRED.with_borrow_mut(|all| all.push(alert));
     let policy = policy();
     if !policy.plays(alert) {
         return;
@@ -110,5 +112,17 @@ pub fn fire(alert: Alert, window_active: bool, cx: &mut gpui_kit::App) {
                 let _ = window.update(cx, |_, window, _| window.request_attention());
             }
         });
+    }
+}
+
+/// What tests find was asked to be played.
+#[cfg(test)]
+pub mod fired {
+    use super::Alert;
+
+    thread_local!(pub(super) static FIRED: std::cell::RefCell<Vec<Alert>> = Default::default());
+
+    pub fn take() -> Vec<Alert> {
+        FIRED.take()
     }
 }

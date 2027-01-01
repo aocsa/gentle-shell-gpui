@@ -9407,7 +9407,7 @@ fn a_device_pairs_with_the_server_and_only_this_machine_manages_pairing() {
     // not the machine list's role, which a paired device may not read.
     let paired_hello = json!({"type": "hello", "version": 1,
         "server": env!("CARGO_PKG_VERSION"), "closeUndo": true, "exec": true,
-        "answerListed": true, "engram": true, "files": true, "login": true, "theme": true,
+        "answerListed": true, "engram": true, "files": true, "login": true, "workflows": true, "theme": true,
         "holdsAsleep": true, "agents": true,
         "terminalSessions": true, "intercom": true, "os": std::env::consts::OS});
     assert_eq!(hello, paired_hello);
@@ -17760,6 +17760,486 @@ fn phone_private_bot_create_is_owner_only_and_forwards_to_the_relay() {
     assert_eq!(listed.len(), unchanged.len() + 1, "{listed:?}");
     assert!(listed.contains(&json!(id)), "{listed:?}");
     assert!(listed.contains(&existing), "{listed:?}");
+}
+
+/// A stand-in for the installed `gentle-workflows`: run as `bridge`, it
+/// notes its pid, what it started with and a process of its own, says
+/// hello, then echoes its input, after what `$HOME/mode` asks of it first:
+/// `deaf` reads nothing until `$HOME/go` exists, `dies` writes to stderr and
+/// exits with 3, `flood` writes 300 lines of 100 KB counting them in
+/// `$HOME/wrote`, `huge` writes a line of 20 MiB and one of 32 MiB.
+const FAKE_WORKFLOWS: &str = r#"#!/bin/sh
+dir=$HOME
+echo "$$" >> "$dir/bridge.pids"
+printf '%s\n' "$*" "$GENTLE_WORKFLOWS_HOME" "${GENTLE_WORKFLOWS_HOST-unset}" "$NODE_NO_WARNINGS" "${PATH%%:*}" "$PWD" > "$dir/bridge.env"
+sleep 60 &
+echo "$!" >> "$dir/bridge.started"
+mode=$(cat "$dir/mode" 2>/dev/null)
+printf '{"bridge":1}\n'
+case "$mode" in
+  deaf) while [ ! -f "$dir/go" ]; do sleep 0.05; done ;;
+  dies) i=0; while [ $i -lt 30 ]; do echo "noise $i" >&2; i=$((i+1)); done
+        printf '\033[31mred\033[0m \342\200\256reversed\n' >&2
+        head -c 100000 /dev/zero | tr '\0' x >&2; echo >&2
+        printf 'last words\n'; exit 3 ;;
+  flood) body=$(head -c 100000 /dev/zero | tr '\0' a); i=0
+         while [ $i -lt 300 ]; do printf '%s %s\n' "$i" "$body"; i=$((i+1)); echo $i > "$dir/wrote"; done ;;
+  huge) head -c 20971520 /dev/zero | tr '\0' a; echo
+        head -c 33554432 /dev/zero | tr '\0' a; echo ;;
+esac
+exec cat
+"#;
+
+/// A server whose machine's home is `home` in the scratch folder, a client
+/// of it past `hello`, and that home.
+fn workflows_client(scratch: &Scratch) -> (Connection, Value, PathBuf) {
+    let home = scratch.0.join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let home = std::fs::canonicalize(home).unwrap();
+    let mut stdio = scratch.command("stdio");
+    stdio
+        .env("HOME", &home)
+        .env("GENTLE_WORKFLOWS_HOST", "elsewhere")
+        .env("GENTLE_WORKFLOWS_HOME", "/elsewhere");
+    let (client, hello) = Scratch::greet(stdio);
+    (client, hello, home)
+}
+
+/// Install [`FAKE_WORKFLOWS`] where the engine installs itself under `home`,
+/// to behave as `mode`.
+fn install_workflows(home: &Path, mode: &str) {
+    use std::os::unix::fs::PermissionsExt as _;
+    let bin = home.join(".local/share/gentle-workflows/current/bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let program = bin.join("gentle-workflows");
+    std::fs::write(&program, FAKE_WORKFLOWS).unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::write(home.join("mode"), mode).unwrap();
+}
+
+/// The next message about a workflow stream (`workflows_…` or `error`).
+fn workflows_reply(connection: &Connection) -> Value {
+    loop {
+        let message = plain::first_message(connection, Duration::from_secs(20))
+            .unwrap_or_else(|| panic!("no answer about the workflow stream came"));
+        let kind = message["type"].as_str().unwrap_or_default();
+        if kind.starts_with("workflows_") || kind == "error" {
+            return message;
+        }
+    }
+}
+
+fn workflows_open(id: &str) -> Value {
+    json!({"type": "workflows_open", "id": id})
+}
+
+fn workflows_input(id: &str, line: &str) -> Value {
+    json!({"type": "workflows_input", "id": id, "line": line})
+}
+
+fn workflows_output(id: &str, line: &str) -> Value {
+    json!({"type": "workflows_output", "id": id, "line": line})
+}
+
+/// Open workflow stream `id` and take its greeting.
+fn open_workflows(client: &Connection, id: &str) {
+    client.send(&workflows_open(id)).unwrap();
+    assert_eq!(
+        workflows_reply(client),
+        json!({"type": "workflows_opened", "id": id})
+    );
+    assert_eq!(
+        workflows_reply(client),
+        workflows_output(id, r#"{"bridge":1}"#)
+    );
+}
+
+/// Send `line` on stream `id` and take what the echoing bridge says: that it
+/// took it, and the same line back, in either order.
+fn echoed(client: &Connection, id: &str, line: &str) {
+    client.send(&workflows_input(id, line)).unwrap();
+    let mut said = [workflows_reply(client), workflows_reply(client)];
+    said.sort_by_key(|message| message["type"].as_str().unwrap_or_default().to_string());
+    assert!(
+        said[0] == workflows_output(id, line),
+        "the line came back changed: {:.200}",
+        said[0].to_string()
+    );
+    assert_eq!(
+        said[1],
+        json!({"type": "workflows_taken", "id": id, "bytes": line.len()})
+    );
+}
+
+/// The pids `file` lists, once it lists `count`.
+fn pids(file: &Path, count: usize) -> Vec<String> {
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let pids: Vec<String> = std::fs::read_to_string(file)
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_string)
+            .collect();
+        if pids.len() >= count {
+            return pids;
+        }
+        assert!(std::time::Instant::now() < deadline, "{}", file.display());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Bridge number `n` (from 0) and the process it started stop running.
+fn bridge_stopped(home: &Path, n: usize) {
+    for file in ["bridge.pids", "bridge.started"] {
+        let pid = &pids(&home.join(file), n + 1)[n];
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while running(pid) {
+            assert!(std::time::Instant::now() < deadline, "{file} {pid} runs");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
+#[test]
+fn a_client_talks_to_the_servers_machines_workflow_bridge() {
+    let scratch = Scratch::new("wf");
+    let (client, hello, home) = workflows_client(&scratch);
+    assert_eq!(hello["workflows"], true, "{hello}");
+    install_workflows(&home, "");
+
+    open_workflows(&client, "w1");
+    // Started as the app's ssh starts it: `bridge`, the account's workflow
+    // home, no other host, the engine's node first on the PATH.
+    let started = std::fs::read_to_string(home.join("bridge.env")).unwrap();
+    let home_text = home.display();
+    assert_eq!(
+        started.lines().collect::<Vec<_>>(),
+        [
+            "bridge".to_string(),
+            format!("{home_text}/.gentle-workflows"),
+            "unset".into(),
+            "1".into(),
+            format!("{home_text}/.local/share/gentle-workflows/current/node/bin"),
+            home_text.to_string(),
+        ]
+    );
+    for line in [
+        r#"{"id":1,"request":{"method":"runs.list","params":{"q":"año \"x\""}}}"#,
+        "not json at all\t\\ \r",
+        "",
+    ] {
+        echoed(&client, "w1", line);
+    }
+
+    // One for each connection.
+    client.send(&workflows_open("w2")).unwrap();
+    assert_eq!(
+        workflows_reply(&client),
+        json!({"type": "error", "id": "w2", "message": "a workflow stream is already open"})
+    );
+    client
+        .send(&json!({"type": "workflows_close", "id": "w1"}))
+        .unwrap();
+    assert_eq!(
+        workflows_reply(&client),
+        json!({"type": "workflows_closed", "id": "w1", "reason": "closed by the client"})
+    );
+    bridge_stopped(&home, 0);
+    for gone in [
+        workflows_input("w1", "late"),
+        json!({"type": "workflows_close", "id": "w1"}),
+    ] {
+        client.send(&gone).unwrap();
+        assert_eq!(
+            workflows_reply(&client),
+            json!({"type": "error", "id": "w1", "message": "there is no such workflow stream"})
+        );
+    }
+    open_workflows(&client, "w3");
+    echoed(&client, "w3", "again");
+}
+
+#[test]
+fn two_clients_each_have_a_workflow_bridge_of_their_own() {
+    let scratch = Scratch::new("wftwo");
+    let (first, _, home) = workflows_client(&scratch);
+    install_workflows(&home, "");
+    let second = scratch.client();
+    // The same id on both: each connection's own.
+    open_workflows(&first, "w1");
+    open_workflows(&second, "w1");
+    echoed(&first, "w1", "from the first");
+    echoed(&second, "w1", "from the second");
+    drop(first);
+    bridge_stopped(&home, 0);
+    echoed(&second, "w1", "still here");
+}
+
+#[test]
+fn a_client_leaving_with_lines_in_flight_ends_its_bridge_and_what_it_started() {
+    let scratch = Scratch::new("wfgone");
+    let (client, _, home) = workflows_client(&scratch);
+    install_workflows(&home, "deaf");
+    open_workflows(&client, "w1");
+    let line = "x".repeat(200_000);
+    for _ in 0..4 {
+        client.send(&workflows_input("w1", &line)).unwrap();
+    }
+    let other = scratch.client();
+    drop(client);
+    bridge_stopped(&home, 0);
+    other.send(&json!({"type": "list"})).unwrap();
+    assert_eq!(next(&other, "sessions")["sessions"], json!([]));
+}
+
+#[test]
+fn stopping_the_server_ends_every_workflow_bridge() {
+    let scratch = Scratch::new("wfstop");
+    let (first, _, home) = workflows_client(&scratch);
+    install_workflows(&home, "");
+    let second = scratch.client();
+    open_workflows(&first, "w1");
+    open_workflows(&second, "w1");
+    assert!(scratch.command("stop").status().unwrap().success());
+    bridge_stopped(&home, 0);
+    bridge_stopped(&home, 1);
+}
+
+/// Why stream `id` closed: the `workflows_closed` that follows what the
+/// bridge still said.
+fn workflows_closed(client: &Connection, id: &str) -> (Vec<String>, Value) {
+    let mut said = Vec::new();
+    loop {
+        let message = workflows_reply(client);
+        assert_eq!(message["id"], id, "{message}");
+        match message["type"].as_str().unwrap() {
+            "workflows_closed" => return (said, message),
+            "workflows_output" => said.push(message["line"].as_str().unwrap().to_string()),
+            "workflows_taken" => {}
+            _ => panic!("{message}"),
+        }
+    }
+}
+
+#[test]
+fn a_missing_or_dying_bridge_closes_its_stream_saying_why() {
+    let scratch = Scratch::new("wfdies");
+    let (client, _, home) = workflows_client(&scratch);
+    let missing = |id: &str| {
+        json!({"type": "workflows_closed", "id": id, "notInstalled": true,
+            "reason": "gentle-workflows is not installed on this machine"})
+    };
+    client.send(&workflows_open("w1")).unwrap();
+    assert_eq!(workflows_reply(&client), missing("w1"));
+    // There, but not a program that runs.
+    install_workflows(&home, "dies");
+    let program = home.join(".local/share/gentle-workflows/current/bin/gentle-workflows");
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o644)).unwrap();
+    client.send(&workflows_open("w2")).unwrap();
+    assert_eq!(workflows_reply(&client), missing("w2"));
+
+    install_workflows(&home, "dies");
+    client.send(&workflows_open("w3")).unwrap();
+    assert_eq!(workflows_reply(&client)["type"], "workflows_opened");
+    // Everything it said first, though what it started still holds its
+    // output open.
+    let (said, closed) = workflows_closed(&client, "w3");
+    assert_eq!(said, [r#"{"bridge":1}"#, "last words"]);
+    assert_eq!(
+        closed["reason"],
+        "the workflow bridge ended with exit code 3"
+    );
+    assert!(closed.get("notInstalled").is_none(), "{closed}");
+    let stderr: Vec<&str> = closed["stderr"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|line| line.as_str().unwrap())
+        .collect();
+    assert_eq!(stderr.len(), 12, "{stderr:?}");
+    assert_eq!(stderr[0], "noise 20");
+    assert_eq!(stderr[10], " [31mred [0m  reversed");
+    assert_eq!(stderr[11].chars().count(), 240);
+    bridge_stopped(&home, 0);
+
+    // Killed from outside, with a line on its way.
+    std::fs::write(home.join("mode"), "deaf").unwrap();
+    open_workflows(&client, "w4");
+    client
+        .send(&workflows_input("w4", &"y".repeat(400_000)))
+        .unwrap();
+    let pid = pids(&home.join("bridge.pids"), 2)[1].clone();
+    assert!(
+        Command::new("kill")
+            .args(["-9", &pid])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let (_, closed) = workflows_closed(&client, "w4");
+    assert_eq!(
+        closed["reason"],
+        "the workflow bridge was ended by a signal"
+    );
+    bridge_stopped(&home, 1);
+}
+
+#[test]
+fn a_workflow_line_is_bounded_each_way() {
+    let scratch = Scratch::new("wflimit");
+    let (client, _, home) = workflows_client(&scratch);
+    install_workflows(&home, "");
+    open_workflows(&client, "w1");
+    echoed(&client, "w1", &"z".repeat(513 * 1024));
+    // One byte more never reaches the bridge, nor does a second line.
+    for (line, why) in [
+        (
+            "z".repeat(513 * 1024 + 1),
+            "line must be text of up to 525312 bytes without a new line",
+        ),
+        (
+            "two\nlines".to_string(),
+            "line must be text of up to 525312 bytes without a new line",
+        ),
+    ] {
+        client.send(&workflows_input("w1", &line)).unwrap();
+        assert_eq!(
+            workflows_reply(&client),
+            json!({"type": "error", "id": "w1", "message": why})
+        );
+    }
+    echoed(&client, "w1", "next");
+    client
+        .send(&json!({"type": "workflows_close", "id": "w1"}))
+        .unwrap();
+    workflows_closed(&client, "w1");
+
+    // From the bridge: what fits the connection's line arrives whole, a
+    // longer one closes the stream and not the connection.
+    std::fs::write(home.join("mode"), "huge").unwrap();
+    open_workflows(&client, "w2");
+    let (said, closed) = workflows_closed(&client, "w2");
+    assert_eq!(said.iter().map(String::len).collect::<Vec<_>>(), [20 << 20]);
+    assert_eq!(
+        closed["reason"],
+        "the workflow bridge wrote a line too long to pass on"
+    );
+    bridge_stopped(&home, 1);
+    client.send(&json!({"type": "list"})).unwrap();
+    assert_eq!(next(&client, "sessions")["sessions"], json!([]));
+}
+
+/// A client may have 1 MiB of lines the bridge hasn't taken (more only as
+/// one line): past it, the stream closes and the lines are not kept.
+#[test]
+fn lines_a_deaf_bridge_has_not_taken_are_bounded() {
+    let scratch = Scratch::new("wfdeaf");
+    let (client, _, home) = workflows_client(&scratch);
+    install_workflows(&home, "deaf");
+    open_workflows(&client, "w1");
+    let line = "x".repeat(500_000);
+    for _ in 0..8 {
+        client.send(&workflows_input("w1", &line)).unwrap();
+    }
+    let (_, closed) = workflows_closed(&client, "w1");
+    assert_eq!(
+        closed["reason"],
+        "the client sent more than the workflow bridge had taken"
+    );
+    bridge_stopped(&home, 0);
+}
+
+#[test]
+fn a_client_that_stops_reading_holds_its_bridge_back() {
+    let scratch = Scratch::new("wfslow");
+    let (slow, _, home) = workflows_client(&scratch);
+    install_workflows(&home, "flood");
+    let other = scratch.client();
+    slow.send(&workflows_open("w1")).unwrap();
+    let wrote = || {
+        std::fs::read_to_string(home.join("wrote"))
+            .ok()
+            .and_then(|wrote| wrote.trim().parse::<usize>().ok())
+            .unwrap_or(0)
+    };
+    // The bridge gets no further than the buffers on the way.
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    let mut last = 0;
+    loop {
+        std::thread::sleep(Duration::from_secs(1));
+        let now = wrote();
+        if now > 0 && now == last {
+            break;
+        }
+        last = now;
+        assert!(std::time::Instant::now() < deadline, "{now} lines");
+    }
+    assert!(last < 200, "{last} of 300 lines went unread");
+    // Nobody else waits for it.
+    other.send(&json!({"type": "list"})).unwrap();
+    assert_eq!(next(&other, "sessions")["sessions"], json!([]));
+    // Read again, every line arrives, in order.
+    assert_eq!(workflows_reply(&slow)["type"], "workflows_opened");
+    assert_eq!(workflows_reply(&slow)["line"], r#"{"bridge":1}"#);
+    for n in 0..300 {
+        let line = workflows_reply(&slow)["line"].as_str().unwrap().to_string();
+        assert!(
+            line.starts_with(&format!("{n} ")) && line.len() > 100_000,
+            "line {n}: {:.40}",
+            line
+        );
+    }
+}
+
+/// The client end the app uses (`pi_rpc::remote::Workflows`), against a
+/// bridge that reads nothing for a while: sends wait instead of piling up,
+/// the connection goes on answering, and every line then arrives in order.
+#[test]
+fn a_send_waits_for_a_deaf_bridge_and_loses_nothing() {
+    let scratch = Scratch::new("wfpipe");
+    let (client, hello, home) = workflows_client(&scratch);
+    assert!(plain::runs_workflows(&hello), "{hello}");
+    install_workflows(&home, "deaf");
+    let client = std::sync::Arc::new(client);
+    let workflows = std::sync::Arc::new(pi_rpc::remote::Workflows::default());
+    let (incoming, reading) = (client.incoming(), workflows.clone());
+    let (other, others) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        while let Ok(message) = incoming.recv_blocking() {
+            if !reading.deliver(&message) {
+                let _ = other.send(message);
+            }
+        }
+        reading.lost();
+    });
+    let stream = std::sync::Arc::new(workflows.open(&client).unwrap());
+    let line = |n: usize| format!("{n} {}", "x".repeat(200_000));
+    let (sent, told) = std::sync::mpsc::channel();
+    let sending = stream.clone();
+    std::thread::spawn(move || {
+        for n in 0..20 {
+            sending.send(&line(n)).unwrap();
+            sent.send(n).unwrap();
+        }
+    });
+    // Five lines of 200 KB fit in 1 MiB; the sixth waits.
+    let wait = Duration::from_secs(10);
+    for n in 0..5 {
+        assert_eq!(told.recv_timeout(wait), Ok(n));
+    }
+    assert!(told.recv_timeout(Duration::from_millis(500)).is_err());
+    client.send(&json!({"type": "list"})).unwrap();
+    assert_eq!(others.recv_timeout(wait).unwrap()["type"], "sessions");
+
+    std::fs::write(home.join("go"), "").unwrap();
+    assert_eq!(stream.recv(), Ok(r#"{"bridge":1}"#.to_string()));
+    for n in 0..20 {
+        let came = stream.recv().unwrap();
+        assert!(came == line(n), "line {n}: {came:.40}");
+    }
+    stream.close();
+    bridge_stopped(&home, 0);
 }
 
 /// A session on Claude or Antigravity: `open` names it.

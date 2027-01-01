@@ -21,7 +21,7 @@ use super::state::BackendStatus;
 use super::{CONTEXT, SessionView};
 use crate::shared::language;
 use crate::shared::overlay::LiveSlots;
-use crate::shared::ui;
+use crate::shared::ui::{self, native_code_header, notice_card};
 use gentle_core::agent_help::Need;
 use gentle_core::input_style::InputStyle;
 use gentle_core::todo_view::{RAIL_GUTTER, TodoStyle};
@@ -56,9 +56,10 @@ mod transcript_list;
 mod voice;
 pub(crate) use voice::voice_confirm_card;
 
+pub(crate) use crate::shared::ui::checkbox_box;
 pub(super) use activity::parse_rate_limit;
 pub(super) use cards::{custom_markdown, markdown_custom};
-pub(crate) use dialogs::{checkbox_box, checkbox_option, select_labels};
+pub(crate) use dialogs::{checkbox_option, select_labels};
 use live::{ConfirmedSkill, Relay, Span, TICK, label_stamp, ticker_needed, track};
 pub(super) use live::{Live, RateLimit};
 pub(super) use path_menu::PathMenu;
@@ -399,7 +400,7 @@ impl SessionView {
 
     /// Bring the rendered Markdown up to date for items `from..` (earlier
     /// items have not changed since the last sync).
-    fn sync_markdown(&mut self, from: usize, cx: &mut Context<Self>) {
+    pub(super) fn sync_markdown(&mut self, from: usize, cx: &mut Context<Self>) {
         if self.markdown.is_empty() {
             return;
         }
@@ -412,7 +413,7 @@ impl SessionView {
                     .iter()
                     .enumerate()
                     .filter_map(|(ix, block)| match block {
-                        Block::Text(text) => Some((ix, text.as_str().into())),
+                        Block::Text(text) => Some((ix, self.reply_text(text))),
                         _ => None,
                     })
                     .collect(),
@@ -443,7 +444,8 @@ impl SessionView {
                     if let Block::Text(text) = block
                         && !self.markdown.contains_key(&(ix, block_ix))
                     {
-                        let shown = shown_markdown(&self.diagrams, &env, text, &mut jobs);
+                        let text = self.reply_text(text);
+                        let shown = shown_markdown(&self.diagrams, &env, &text, &mut jobs);
                         ensure_markdown_block(
                             &mut self.markdown,
                             (ix, block_ix),
@@ -1534,7 +1536,7 @@ impl SessionView {
                                         .text_color(ui::fg())
                                         .child(self.markdown_view(
                                             state,
-                                            text,
+                                            &self.reply_text(text),
                                             ("mermaid-install", ix * 64 + block_ix),
                                             (ix, block_ix),
                                             cx,
@@ -1576,6 +1578,7 @@ impl SessionView {
                     column = column.child(hint);
                 }
                 if !*streaming && has_text {
+                    column = column.children(self.proposal_card(ix, cx));
                     column = column
                         .group("assistant")
                         .child(self.render_answer_actions(ix, cx));
@@ -2577,10 +2580,13 @@ impl SessionView {
         let skill = shown.skill.as_ref()?;
         let key = skill_key(ix);
         let open = self.expanded.contains(&key);
+        let label = match skill.name.is_empty() {
+            true => language::text(cx, "session.view.run_context"),
+            false => skill.name.to_string(),
+        };
         Some((
             open,
-            self.fold_toggle(key, skill.name.to_string(), open, cx)
-                .aria_expanded(open),
+            self.fold_toggle(key, label, open, cx).aria_expanded(open),
         ))
     }
 
@@ -3463,6 +3469,7 @@ pub(super) struct BubbleText {
 /// A skill's expansion in a sent message: shown as its name, with the loaded
 /// content behind a fold.
 struct SkillText {
+    /// Empty for what the app added to the message.
     name: SharedString,
     /// The loaded content, as Markdown that shows it as written.
     body: SharedString,
@@ -3480,6 +3487,15 @@ impl BubbleText {
             body: gentle_core::markdown::sent_message(block.body).into(),
         });
         let text = block.map_or(text, |block| block.args.unwrap_or_default());
+        // What the app told a chat beside a run folds the same way.
+        let (text, skill) = match gentle_core::workflows::next::without_context(text) {
+            Some((words, added)) if skill.is_none() => {
+                let name = SharedString::default();
+                let body = gentle_core::markdown::sent_message(added).into();
+                (words, Some(SkillText { name, body }))
+            }
+            _ => (text, skill),
+        };
         let (body, files) = attachments::split_files(text);
         let markdown = gentle_core::markdown::sent_message(&attachments::chip_text(body));
         let lines = line_count(&markdown);
@@ -4206,43 +4222,6 @@ fn folder_missing_action(
         .child(style(ActionButton::new(id).small()))
 }
 
-fn notice_card(level: NoticeLevel, text: &str) -> Div {
-    let (icon, color) = match level {
-        NoticeLevel::Info => (IconName::Info, ui::muted()),
-        NoticeLevel::Warning => (IconName::TriangleAlert, ui::warning()),
-        NoticeLevel::Error => (IconName::CircleX, ui::danger()),
-    };
-    ui::card()
-        .flex_row()
-        .w_full()
-        .items_start()
-        .gap_2()
-        .px_3()
-        .py_2()
-        .when(level != NoticeLevel::Info, |this| {
-            this.border_color(color.opacity(0.35))
-        })
-        .child(
-            div()
-                .pt(px(2.))
-                .child(Icon::new(icon).xsmall().text_color(color)),
-        )
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .text_size(rems(12. / 16.))
-                .text_color(if level == NoticeLevel::Info {
-                    ui::muted()
-                } else {
-                    color
-                })
-                .whitespace_normal()
-                .child(text.to_string()),
-        )
-}
-
-/// The original native header remains in nested blocks and fallback views.
 /// What a session said, as Markdown: its links and the copy button of its code
 /// do the same wherever it is drawn. The link's menu is
 /// [`SessionView::render_link_menu`].
@@ -4253,38 +4232,6 @@ pub(crate) fn prose(view: WeakEntity<SessionView>, state: &Entity<TextViewState>
         .style(ui::prose_style())
         .list_style(ui::prose_list_style())
         .code_block_actions(|block, _, cx| native_code_header(block, cx))
-}
-
-fn native_code_header(block: &gpui_kit::base::text::CodeBlock, cx: &App) -> Div {
-    use gpui_kit::component::WindowExt as _;
-    let code = block.code();
-    h_flex()
-        .gap_3()
-        .px_1()
-        .font_family(cx.theme().font_family.clone())
-        .text_size(rems(12. / 16.))
-        .text_color(ui::muted())
-        .children(block.lang().filter(|lang| !lang.is_empty()))
-        .child(
-            div()
-                .id("copy")
-                .role(Role::Button)
-                .aria_label(language::text(cx, "session.view.copy"))
-                .cursor_pointer()
-                .hover(|s| s.text_color(ui::fg()))
-                .child(language::text(cx, "session.view.copy"))
-                .on_click(move |_, window, cx| {
-                    cx.write_to_clipboard(ClipboardItem::new_string(code.to_string()));
-                    window.push_notification(
-                        gpui_kit::component::notification::Notification::success(language::text(
-                            cx,
-                            "session.view.copied",
-                        )),
-                        cx,
-                    );
-                })
-                .test_support(),
-        )
 }
 
 /// A display-only Markdown block with the first twelve logical code lines and
@@ -5309,5 +5256,84 @@ mod tests {
             .expect("widget card open");
         assert_eq!(card.size.width, gpui_kit::px(360.));
         assert_eq!(card.right(), chip.right());
+    }
+}
+
+/// The pieces conversations share with other screens: how they look and act
+/// here.
+#[cfg(test)]
+mod shared_piece_tests {
+    use super::{SessionView, notice_card};
+    use crate::shared::ui;
+    use gentle_core::transcript::{Block, Item, NoticeLevel};
+    use gpui_kit::{AppContext as _, Modifiers, Styled as _, TestAppContext, VisualTestContext};
+
+    fn conversation(cx: &mut TestAppContext, items: Vec<Item>) -> &mut VisualTestContext {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_reduce_motion(true);
+        });
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| {
+                let mut view = SessionView::new(std::env::temp_dir(), None, window, cx, false);
+                view.backend.started = true;
+                view.transcript.items = items;
+                view.sync_view(cx);
+                view
+            });
+            gpui_kit::base::Root::new(view, window, cx)
+        });
+        cx.run_until_parked();
+        cx
+    }
+
+    #[test]
+    fn a_notice_is_edged_by_its_severity() {
+        let mut plain = ui::card();
+        let plain = plain.style().border_color;
+        for (level, border) in [
+            (NoticeLevel::Info, plain),
+            (NoticeLevel::Warning, Some(ui::warning().opacity(0.35))),
+            (NoticeLevel::Error, Some(ui::danger().opacity(0.35))),
+        ] {
+            let mut card = notice_card(level, "Words");
+            assert_eq!(card.style().border_color, border, "{level:?}");
+        }
+    }
+
+    #[gpui::test]
+    fn a_conversation_notice_shows_the_icon_of_its_severity(cx: &mut TestAppContext) {
+        let notices = [NoticeLevel::Info, NoticeLevel::Warning, NoticeLevel::Error]
+            .map(|level| Item::Notice {
+                level,
+                text: "Words".into(),
+            })
+            .into();
+        let cx = conversation(cx, notices);
+        for icon in [
+            "notice-icon-info",
+            "notice-icon-warning",
+            "notice-icon-error",
+        ] {
+            assert!(cx.debug_bounds(icon).is_some(), "missing {icon}");
+        }
+    }
+
+    #[gpui::test]
+    fn a_nested_code_block_keeps_the_header_that_copies_it(cx: &mut TestAppContext) {
+        let text = "1. Step\n\n   ```rust\n   let a = 1;\n   ```\n";
+        let cx = conversation(
+            cx,
+            vec![Item::Assistant {
+                blocks: vec![Block::Text(text.into())],
+                streaming: false,
+                error: None,
+            }],
+        );
+        let copy = cx.debug_bounds("code-copy").expect("the header");
+        cx.simulate_click(copy.center(), Modifiers::none());
+        cx.run_until_parked();
+        let copied = cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()));
+        assert_eq!(copied.as_deref(), Some("let a = 1;"));
     }
 }

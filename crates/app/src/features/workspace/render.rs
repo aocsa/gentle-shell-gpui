@@ -1148,6 +1148,7 @@ impl Render for Workspace {
                     Overlay::Docs(view) => (view.clone().into_any_element(), false),
                     Overlay::Settings(view) => (view.clone().into_any_element(), false),
                     Overlay::Profiles(view) => (view.clone().into_any_element(), false),
+                    Overlay::Workflows(view) => (view.clone().into_any_element(), false),
                     Overlay::Review(view) => (view.clone().into_any_element(), false),
                     // It dims the rails too, but leaves the window's buttons.
                     Overlay::Onboarding(view) => {
@@ -1366,6 +1367,10 @@ pub(super) mod tests {
                         session: None,
                         title: Some(format!("A terminal tab with a long title {id}")),
                         served: None,
+                        run: None,
+                        machine: None,
+                        repository: None,
+                        draft: None,
                         agent: None,
                     }),
                     pinned: false,

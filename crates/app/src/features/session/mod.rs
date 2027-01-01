@@ -53,6 +53,7 @@ impl Global for InertTestBackend {}
 
 pub(crate) mod message;
 mod reads;
+mod request;
 mod rpc;
 mod sleep;
 mod state;
@@ -71,6 +72,7 @@ pub(crate) use agents::now_ms;
 pub use agents::{AgentsPanel, AgentsTab};
 pub(crate) use fork::{ForkEvent, ForkView};
 pub(crate) use reads::READ_DECIDE_WAIT;
+pub use request::Added;
 pub(crate) use state::desktop::reads::{
     ReadFailure, ReadOutcome, ReadRequest, ReadSupport, ReadTicket,
 };
@@ -396,6 +398,8 @@ pub struct SessionView {
     /// Long pastes waiting to go with the next prompt, each sent in place
     /// of its `[Pasted text #N]` token: the N-th is `pasted[N - 1]`.
     pasted: Vec<attachments::PastedText>,
+    /// What another part of the app gives this chat (see `request`).
+    beside: request::Beside,
     /// Decoded conversation images, by data hash.
     image_cache: attachments::ImageCache,
     extension: state::ExtensionUi,
@@ -741,6 +745,7 @@ impl SessionView {
             checking_files: false,
             uploading: Vec::new(),
             pasted: Vec::new(),
+            beside: Default::default(),
             image_cache: attachments::ImageCache::default(),
             extension: state::ExtensionUi::default(),
             dialog_input,

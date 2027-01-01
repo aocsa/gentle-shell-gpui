@@ -1,0 +1,403 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Workflow sessions: architecture and remote machines</title>
+<style>
+:root{--bg:#f7f8f6;--card:#fff;--ink:#1c2321;--soft:#5b6663;--line:#d5dbd8;--accent:#2b5c8a;--accent-bg:#e6eef5;--mac:#e9f0f6;--far:#eef3e8;--far-line:#7d9a5b;--warn:#8a5a00;--warn-bg:#fbf1dc;--code:#edf1ef}
+@media (prefers-color-scheme:dark){:root{--bg:#151a19;--card:#1c2322;--ink:#e6ebe9;--soft:#a3aeab;--line:#36403e;--accent:#8ab8e0;--accent-bg:#1f2e3a;--mac:#1d2832;--far:#222b1d;--far-line:#93b56c;--warn:#e6bd6a;--warn-bg:#332a17;--code:#252e2c}}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth;scroll-padding-top:16px}
+@media (prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 system-ui,-apple-system,"Segoe UI",sans-serif}
+.page{display:grid;grid-template-columns:230px minmax(0,1fr);gap:40px;max-width:1240px;margin:0 auto;padding:32px 24px 80px}
+nav{position:sticky;top:24px;align-self:start;font-size:14px;max-height:calc(100vh - 48px);overflow:auto}
+nav b{display:block;margin-bottom:8px}
+nav a{display:block;color:var(--soft);text-decoration:none;padding:4px 0}
+nav a:hover,nav a:focus-visible{color:var(--accent);text-decoration:underline}
+a{color:var(--accent)}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:3px}
+h1{font-size:32px;line-height:1.2;margin:0 0 12px}
+h2{font-size:23px;line-height:1.3;margin:56px 0 12px;padding-top:20px;border-top:1px solid var(--line)}
+h3{font-size:17px;margin:28px 0 8px}
+p,ul,ol{max-width:76ch}
+.lead{font-size:18px;color:var(--soft);max-width:68ch;margin-top:0}
+li{margin:4px 0}
+code{font:0.88em/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;background:var(--code);padding:1px 5px;border-radius:4px;overflow-wrap:anywhere}
+pre{background:var(--code);border:1px solid var(--line);border-radius:8px;padding:14px 16px;overflow-x:auto;font:13px/1.6 ui-monospace,SFMono-Regular,Menlo,monospace}
+pre code{background:none;padding:0;font:inherit;overflow-wrap:normal}
+.scroll{overflow-x:auto;margin:16px 0}
+table{border-collapse:collapse;width:100%;font-size:14.5px;background:var(--card);border:1px solid var(--line)}
+th,td{text-align:left;vertical-align:top;padding:9px 12px;border-bottom:1px solid var(--line)}
+th{font-size:13px;color:var(--soft);background:var(--code)}
+tr:last-child td{border-bottom:0}
+td:first-child{font-weight:600}
+figure{margin:20px 0;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:16px;overflow-x:auto}
+figure svg{display:block;width:100%;min-width:760px;height:auto}
+figcaption{font-size:14px;color:var(--soft);margin-top:10px}
+.note{background:var(--accent-bg);border-radius:8px;padding:12px 16px;margin:16px 0;max-width:80ch}
+.warn{background:var(--warn-bg)}
+.note p{margin:0}
+details{background:var(--card);border:1px solid var(--line);border-radius:8px;margin:10px 0;padding:0 16px}
+summary{cursor:pointer;font-weight:600;padding:12px 0}
+details[open]{padding-bottom:8px}
+svg text{fill:var(--ink);font:14px system-ui,-apple-system,"Segoe UI",sans-serif}
+svg .s{fill:var(--soft);font-size:12px}
+svg .b{font-weight:600}
+svg .box{fill:var(--card);stroke:var(--line);stroke-width:1.5}
+svg .mac{fill:var(--mac);stroke:var(--accent)}
+svg .far{fill:var(--far);stroke:var(--far-line)}
+svg .ln{stroke:var(--accent);stroke-width:1.8;fill:none;marker-end:url(#a)}
+svg .back{stroke-dasharray:5 4}
+svg .life{stroke:var(--line);stroke-width:1.5;stroke-dasharray:3 5}
+svg marker path{fill:var(--accent)}
+@media (max-width:860px){.page{grid-template-columns:minmax(0,1fr);gap:8px;padding:20px 16px 60px}nav{position:static;max-height:none;border-bottom:1px solid var(--line);padding-bottom:12px}h1{font-size:27px}}
+@media print{nav{display:none}.page{display:block}details>*{display:block}}
+</style>
+</head>
+<body>
+<div class="page">
+<nav aria-label="Contents">
+<b>Contents</b>
+<a href="#minute">In one minute</a>
+<a href="#picture">The whole picture</a>
+<a href="#parts">Parts and rules</a>
+<a href="#click">What a click does</a>
+<a href="#remote">The link to a machine</a>
+<a href="#fail">When the link fails</a>
+<a href="#fresh">Staying up to date</a>
+<a href="#state">Where things are saved</a>
+<a href="#six">The six workflows</a>
+<a href="#screen">The screen</a>
+<a href="#rules">Rules to keep</a>
+<a href="#extend">How to extend it</a>
+<a href="#proof">Prove where a run runs</a>
+<a href="#dev">Develop and test</a>
+<a href="#limits">Known limits</a>
+</nav>
+<main>
+<h1>Workflow sessions: architecture and remote machines</h1>
+<p class="lead">How Gentle Shell shows a workflow as a conversation, and how the same screen drives a run on another machine such as <code>zeno-01</code>. Use it to find the right place for a change, and the rules that change must keep.</p>
+
+<h2 id="minute">In one minute</h2>
+<ul>
+<li><strong>The app is a remote control.</strong> It shows a run and sends your decisions. It never runs a workflow agent itself.</li>
+<li><strong>The engine does the work.</strong> A service called Gentle Workflows owns the runs, starts the agents and saves everything, on the machine where it is installed.</li>
+<li><strong>Local and remote use the same requests.</strong> Locally they go through a private socket. For another machine they go to a small program there, the bridge, which passes them to that machine's socket. The app reaches the bridge through its connection to the machine's <code>gentle-shell-server</code> where that server offers it, else through one <code>ssh</code> process.</li>
+<li><strong>A tab belongs to one machine for good.</strong> If that machine can't be reached, the tab says so. It never uses this computer instead.</li>
+<li><strong>Closing the app doesn't stop a run.</strong> The engine carries on until the run needs a person.</li>
+</ul>
+
+<h2 id="picture">The whole picture</h2>
+<figure>
+<svg viewBox="0 0 980 560" role="img" aria-labelledby="t1 d1">
+<title id="t1">Components on this computer and on the remote machine</title>
+<desc id="d1">On this computer, the workflow tab calls one client, which reaches either the local service through a socket or a remote bridge through the machine's server or ssh. On the remote machine, the bridge passes requests to the service, which stores runs, starts agents and reads the repository. Agents ask the model provider, and the service talks to GitHub.</desc>
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z"/></marker></defs>
+<rect class="mac" x="10" y="10" width="400" height="480" rx="12"/>
+<text class="b" x="28" y="38">This computer</text>
+<rect class="box" x="36" y="56" width="348" height="74" rx="8"/><text class="b" x="52" y="82">Workflow tab</text><text class="s" x="52" y="104">thread, decision box, progress sidebar</text><text class="s" x="52" y="120">features/workflows</text>
+<rect class="box" x="36" y="172" width="348" height="74" rx="8"/><text class="b" x="52" y="198">One client: call_on(target, request)</text><text class="s" x="52" y="220">the only way to reach any service</text><text class="s" x="52" y="236">platform/workflows.rs</text>
+<rect class="box" x="36" y="296" width="160" height="78" rx="8"/><text class="b" x="50" y="322">Local socket</text><text class="s" x="50" y="342">one connection</text><text class="s" x="50" y="358">per request</text>
+<rect class="box" x="224" y="296" width="160" height="78" rx="8"/><text class="b" x="238" y="322">Server or ssh</text><text class="s" x="238" y="342">one link per machine</text><text class="s" x="238" y="358">platform/…/bridge.rs</text>
+<rect class="box" x="36" y="416" width="160" height="56" rx="8"/><text class="b" x="50" y="440">Local service</text><text class="s" x="50" y="458">same engine, if installed</text>
+<rect class="box" x="224" y="416" width="160" height="56" rx="8"/><text class="b" x="238" y="440">Ask on the side</text><text class="s" x="238" y="458">always here, no tools</text>
+<rect class="far" x="500" y="10" width="470" height="480" rx="12"/>
+<text class="b" x="518" y="38">Remote machine, for example zeno-01</text>
+<rect class="box" x="526" y="296" width="160" height="78" rx="8"/><text class="b" x="540" y="322">Bridge</text><text class="s" x="540" y="342">gentle-workflows bridge</text><text class="s" x="540" y="358">lives as long as the link</text>
+<rect class="box" x="526" y="172" width="418" height="74" rx="8"/><text class="b" x="542" y="198">Workflow service</text><text class="s" x="542" y="220">checks every request, moves runs forward, starts agents</text><text class="s" x="542" y="236">a systemd user service, server/service.ts</text>
+<rect class="box" x="526" y="56" width="196" height="74" rx="8"/><text class="b" x="542" y="82">Agents</text><text class="s" x="542" y="104">pi, under a guard that</text><text class="s" x="542" y="120">ends it with the service</text>
+<rect class="box" x="748" y="56" width="196" height="74" rx="8"/><text class="b" x="764" y="82">Your repository</text><text class="s" x="764" y="104">read at a fixed commit;</text><text class="s" x="764" y="120">changes go to copies</text>
+<rect class="box" x="748" y="296" width="196" height="78" rx="8"/><text class="b" x="764" y="322">Runs and results</text><text class="s" x="764" y="342">~/.gentle-workflows</text><text class="s" x="764" y="358">runs.sqlite and stores/</text>
+<path class="ln" d="M210 130V170"/><text class="s" x="220" y="155">requests</text>
+<path class="ln" d="M116 246V294"/><path class="ln" d="M304 246V294"/>
+<path class="ln" d="M116 374V414"/>
+<path class="ln" d="M384 335H524"/><text class="s" x="416" y="326">JSON lines</text><text class="s" x="416" y="352">either way</text>
+<path class="ln" d="M606 296V248"/><text class="s" x="616" y="276">socket</text>
+<path class="ln" d="M846 246V294"/><text class="s" x="856" y="276">saves</text>
+<path class="ln" d="M624 172V132"/><text class="s" x="634" y="156">starts</text>
+<path class="ln" d="M846 172V132"/><text class="s" x="856" y="156">reads</text>
+<rect class="box" x="526" y="512" width="418" height="40" rx="8"/><text x="542" y="537">Model provider, and GitHub for pull requests</text>
+<path class="ln back" d="M717 246V510"/><text class="s" x="727" y="412">agents ask the model;</text><text class="s" x="727" y="428">the service reads and posts to GitHub</text>
+</svg>
+<figcaption>The engine is the same program on both sides. Only the way to reach it changes.</figcaption>
+</figure>
+
+<h2 id="parts">Parts and rules</h2>
+<p>Two repositories work together: this one (the app) and Gentle Workflows (the engine). They share no code, only the request format.</p>
+<div class="scroll"><table>
+<tr><th>Part</th><th>What it does</th><th>Where</th></tr>
+<tr><td>Workflow view</td><td>One view for the Workflows screen and for a workflow tab. It draws, collects your input and asks the client.</td><td><a href="../crates/app/src/features/workflows/mod.rs"><code>features/workflows/mod.rs</code></a></td></tr>
+<tr><td>Place</td><td>Which machine a tab belongs to. Fixed when the tab opens.</td><td><a href="../crates/app/src/features/workflows/place.rs"><code>place.rs</code></a></td></tr>
+<tr><td>Client</td><td><code>call_on</code> sends one request to one target.</td><td><a href="../crates/app/src/platform/workflows.rs"><code>platform/workflows.rs</code></a></td></tr>
+<tr><td>Bridge pool</td><td>Keeps one link per machine (a server's stream or an <code>ssh</code> process), matches answers to requests and passes notes to the views.</td><td><a href="../crates/app/src/platform/workflows/bridge.rs"><code>platform/workflows/bridge.rs</code></a></td></tr>
+<tr><td>Workflow rules</td><td>What a run looks like, which actions it offers, how text is made safe, the ssh arguments. Pure code, no input or output.</td><td><a href="../crates/core/src/workflows.rs"><code>core/src/workflows.rs</code></a> and <a href="../crates/core/src/workflows/"><code>workflows/</code></a></td></tr>
+<tr><td>Ask on the side</td><td>A separate question to a model, with no tools and no way to act on the run.</td><td><a href="../crates/app/src/features/side_question/"><code>features/side_question</code></a></td></tr>
+<tr><td>Engine service</td><td>Accepts requests on a private socket and moves runs forward.</td><td>engine <code>packages/server/service.ts</code></td></tr>
+<tr><td>Ledger</td><td>Saves each step as an event, so a repeated request can't act twice.</td><td>engine <code>packages/storage/ledger.ts</code></td></tr>
+<tr><td>Workflow graph</td><td>Which steps exist and which may follow which.</td><td>engine <code>packages/core/src/graph.ts</code></td></tr>
+<tr><td>Agent runner</td><td>Runs one <code>pi</code> process for each agent turn, under a guard.</td><td>engine <code>packages/adapters/pi/rpc.ts</code>, <code>server/guard.ts</code></td></tr>
+<tr><td>Bridge (far side)</td><td>Reads requests from the link, passes each one to the local socket, and relays what the service says changed.</td><td>engine <code>packages/cli/bridge.ts</code></td></tr>
+</table></div>
+<h3>Who may use whom</h3>
+<ul>
+<li><code>app</code> may use <code>core</code> and <code>pi-rpc</code>. <code>core</code> uses neither, and has no windows, files or network.</li>
+<li>Put a rule in <code>core</code> and its effect in <code>platform</code>. The view connects them.</li>
+<li><code>gentle-shell-server</code> hosts ordinary chats on a machine. It is <em>not</em> the workflow engine. The app uses it to browse folders there and, where it offers it, to carry the bridge's lines unchanged.</li>
+</ul>
+
+<h2 id="click">What a click does</h2>
+<p>Pressing <strong>Approve</strong> takes the same path for every machine. Only the link in the middle differs.</p>
+<figure>
+<svg viewBox="0 0 980 450" role="img" aria-labelledby="t2 d2">
+<title id="t2">Sequence of an approval</title>
+<desc id="d2">You press Approve. The view builds a request with the run, its sequence number and a unique key. The client sends it over the socket or ssh. The service checks the sequence number and records the decision once. The new state comes back and the view reads the run again.</desc>
+<g><rect class="box" x="20" y="12" width="120" height="36" rx="6"/><text class="b" x="80" y="35" text-anchor="middle">You</text>
+<rect class="box" x="225" y="12" width="140" height="36" rx="6"/><text class="b" x="295" y="35" text-anchor="middle">Workflow tab</text>
+<rect class="box" x="440" y="12" width="150" height="36" rx="6"/><text class="b" x="515" y="35" text-anchor="middle">Client and link</text>
+<rect class="box" x="655" y="12" width="130" height="36" rx="6"/><text class="b" x="720" y="35" text-anchor="middle">Service</text>
+<rect class="box" x="840" y="12" width="120" height="36" rx="6"/><text class="b" x="900" y="35" text-anchor="middle">Ledger</text></g>
+<path class="life" d="M80 48V440M295 48V440M515 48V440M720 48V440M900 48V440"/>
+<path class="ln" d="M80 90H291"/><text x="96" y="82">Approve</text>
+<text class="s" x="305" y="112">checks: online, same run,</text><text class="s" x="305" y="128">nothing else being sent</text>
+<path class="ln" d="M295 158H511"/><text x="311" y="150">{id, seq, key}</text>
+<path class="ln" d="M515 200H716"/><text x="531" y="192">approvals.respond</text>
+<path class="ln" d="M720 242H896"/><text x="736" y="234">decide</text>
+<text class="s" x="736" y="262">old seq: refused</text><text class="s" x="736" y="278">same key again: same answer</text>
+<path class="ln back" d="M900 306H724"/><text x="760" y="299">saved</text>
+<path class="ln back" d="M720 340H519"/><text x="560" y="332">new state</text>
+<path class="ln back" d="M515 374H299"/><text x="350" y="366">new state</text>
+<path class="ln" d="M295 416H511"/><text x="311" y="408">read the run again</text>
+</svg>
+<figcaption>Following it in the code: <code>action_button</code> → <code>act</code> → <code>send</code> → <code>call_on</code> → <code>handle</code> → <code>Ledger.append</code> → <code>finish</code> → <code>refresh</code>.</figcaption>
+</figure>
+<p>Four values make an action safe:</p>
+<div class="scroll"><table>
+<tr><th>Value</th><th>Why it is there</th></tr>
+<tr><td><code>id</code></td><td>The run you are looking at.</td></tr>
+<tr><td><code>seq</code></td><td>The version you saw. If the run has moved on, the engine refuses instead of applying your decision to something new.</td></tr>
+<tr><td><code>key</code></td><td>Unique for each click. The same request twice counts once.</td></tr>
+<tr><td><code>hash</code></td><td>Only for publishing: the exact text you confirmed. Publishing always takes two presses.</td></tr>
+</table></div>
+<p>Approving built code sends the exact <code>commit</code> and check results you saw, instead of <code>seq</code>.</p>
+
+<p><strong>One action continues by itself.</strong> After you answer an agent's questions or confirm topics, the app sends one more request, <code>runs.continue</code>, so the run goes on until it needs you. Approvals, code changes and publishing never do this, and neither does an answer that may have been lost.</p>
+
+<h2 id="remote">The link to a machine</h2>
+<h3>Before it works</h3>
+<ol>
+<li>The machine is in the app's list: under its SSH address, where <code>ssh</code> logs in without asking anything, or paired or on the tailnet with its server connected.</li>
+<li>The engine is installed there with <code>gw remote setup</code>, run from the engine's own command line. The app never installs anything.</li>
+<li>The service runs there as a user service, with its own model sign-in.</li>
+</ol>
+<h3>Which way it goes</h3>
+<p>When a link opens, a connected server that says <code>"workflows": true</code> is asked for a workflow stream. If there is none, or it fails before the bridge's greeting (engine not installed, refused, 5 s without an answer), a machine with an SSH address is reached with <code>ssh</code>. A link in use is never moved, and a request that may have been sent is never sent again on the other path. This computer's own server is never used for a remote tab.</p>
+<h3>What the app starts over ssh</h3>
+<pre><code>ssh -T -a -x -o BatchMode=yes -o ConnectTimeout=15 -o ClearAllForwardings=yes \
+    -o ServerAliveInterval=10 -o ServerAliveCountMax=3 [-p PORT] \
+    -- user@zeno-01  '… exec gentle-workflows bridge'</code></pre>
+<p>It uses your normal SSH configuration and keys. <code>-a</code> and <code>-x</code> switch off agent and display forwarding, and <code>BatchMode</code> means it never waits for a password. The address can't become an ssh option: only plain logins are accepted.</p>
+<h3>What travels over it</h3>
+<pre><code>&larr; {"bridge":1,"engine":"0.0.1","running":true}        greeting
+&rarr; {"id":7,"request":{ …the same request as locally… }}
+&larr; {"id":7,"response":{ …the same answer as locally… }}</code></pre>
+<p>There is one JSON object per line. Many requests can wait at once, and <code>id</code> matches each answer to its request. Anything a login script prints before the greeting is skipped.</p>
+<div class="scroll"><table>
+<tr><th>Limit</th><th>Value</th></tr>
+<tr><td>Wait for an answer, connecting included</td><td>15 s, or 190 s for requests that read a repository</td></tr>
+<tr><td>Wait for the greeting</td><td>30 s</td></tr>
+<tr><td>Close an unused link</td><td>after 60 s; a watched one only once no view is open</td></tr>
+<tr><td>Wait for a server's stream where ssh would answer too</td><td>5 s</td></tr>
+<tr><td>Requests waiting at once</td><td>64</td></tr>
+<tr><td>Request size</td><td>128 KiB, or 512 KiB for templates</td></tr>
+<tr><td>Answer size</td><td>64 MiB</td></tr>
+</table></div>
+
+<h2 id="fail">When the link fails</h2>
+<div class="note"><p><strong>The rule behind this table:</strong> a request that may have reached the machine is never sent again by itself. The app says it may have been done, reads the run again, and lets you decide.</p></div>
+<div class="scroll"><table>
+<tr><th>What happened</th><th>Name in the code</th><th>What you see</th></tr>
+<tr><td>ssh can't connect or log in</td><td><code>Unreachable</code></td><td>Can't connect, with ssh's own last line</td></tr>
+<tr><td>The engine isn't installed there</td><td><code>NotInstalled</code></td><td>Install it there, then Retry</td></tr>
+<tr><td>The service isn't running</td><td><code>NotRunning</code></td><td>Start it there, then Retry</td></tr>
+<tr><td>The two sides speak different versions</td><td><code>Incompatible</code></td><td>Update the engine or the app</td></tr>
+<tr><td>The link goes silent</td><td><code>give_up</code></td><td>The link is replaced. Sent requests count as lost, waiting ones as not sent.</td></tr>
+<tr><td>A sent request gets no answer</td><td><code>Lost</code></td><td>It may have been done. Check the run first.</td></tr>
+<tr><td>You removed the machine from the list</td><td><code>Removed</code></td><td>Nothing is read or run on this computer instead</td></tr>
+<tr><td>A paired machine's server isn't connected or offers no workflows</td><td><code>NoServer</code></td><td>Connect or update it, or add it by its SSH address</td></tr>
+</table></div>
+<p>While a machine is out of reach, the last known state stays on screen and every decision is off. The app tries again by itself, waiting up to 30 seconds between tries. <strong>Retry</strong> tries at once.</p>
+<p>Failures are defined in <a href="../crates/core/src/workflows/bridge.rs"><code>core/src/workflows/bridge.rs</code></a>. Their text is chosen by <code>message_at</code> in <a href="../crates/app/src/features/workflows/view.rs"><code>view.rs</code></a>, from <code>workflows.remote.*</code>.</p>
+
+<h2 id="fresh">Staying up to date</h2>
+<p>A machine whose bridge offers it says when a run changes; the app then reads. This computer's service, and a machine that doesn't offer it, are asked about once a second, never two reads at a time.</p>
+<ul>
+<li><strong>A note carries no content</strong>, only which run changed. A run's tab reads for its own run, a list for any run; notes that come during a read cause one more. While watched, the app also reads every 20 s.</li>
+<li><strong>A remote view that isn't on screen</strong> reads every tenth time at most, and not because of a note.</li>
+<li><strong>One read of an open run is two requests</strong>, sent together: the run and its new events. Implementation and optimization runs add their records. What the engine supports is asked once per link, templates only where a workflow is started.</li>
+<li><strong>Notes are no sign of life.</strong> A request without an answer still replaces the link.</li>
+<li><strong>Old answers are thrown away.</strong> Each action raises a <code>generation</code> number, and an answer from an earlier one is dropped. A lower <code>seq</code> is refused.</li>
+<li><strong>A missed read cancels a half-given confirmation</strong>, so you never confirm something you can no longer see.</li>
+</ul>
+<p>The code is <code>tick</code>, <code>refresh</code> and <code>accept_page</code> in <a href="../crates/app/src/features/workflows/mod.rs"><code>mod.rs</code></a>.</p>
+
+<h2 id="state">Where things are saved</h2>
+<div class="scroll"><table>
+<tr><th>What</th><th>Where</th><th>Survives closing the app</th></tr>
+<tr><td>Runs, results, templates, review comments</td><td>The machine that runs them: <code>~/.gentle-workflows/runs.sqlite</code></td><td>Yes</td></tr>
+<tr><td>Working copies and fetched pull requests</td><td>The same machine: <code>~/.gentle-workflows/stores/</code></td><td>Yes</td></tr>
+<tr><td>The engine itself</td><td>The same machine: <code>~/.local/share/gentle-workflows/</code></td><td>Yes</td></tr>
+<tr><td>Which run each tab shows</td><td>This computer: <code>workspaces.json</code>, fields <code>run</code>, <code>machine</code> and <code>repository</code></td><td>Yes</td></tr>
+<tr><td>Unsent text, open folds, side questions</td><td>This computer, in memory</td><td>No</td></tr>
+</table></div>
+<p>A restored tab shows its own run on its own machine, or explains why it can't. If the <em>service</em> restarts, a turn that was running is held for you, and automatic mode stops.</p>
+
+<h2 id="six">The six workflows</h2>
+<p>A workflow is a template: a graph of steps in JSON. The engine runs it and the app recognizes the kind of step, so most changes to a workflow need no app code.</p>
+<div class="scroll"><table>
+<tr><th>Workflow</th><th>Where it stops for you</th><th>Drawn by</th><th>Main requests</th></tr>
+<tr><td>Planning</td><td>Questions, topics, the plan</td><td><code>planning.rs</code>, <code>view/proposal.rs</code></td><td><code>answers.submit</code>, <code>approvals.respond</code></td></tr>
+<tr><td>Implementation</td><td>Each finished phase</td><td><code>implementation.rs</code>, <code>implementation/run.rs</code></td><td><code>implementation.*</code></td></tr>
+<tr><td>Optimization</td><td>Which experiment to try, which change to keep</td><td><code>optimization.rs</code>, <code>optimization/run.rs</code></td><td><code>optimization.*</code></td></tr>
+<tr><td>Local review</td><td>Which reviewers, which comments to fix</td><td><code>review.rs</code>, <code>review/local.rs</code>, <code>review/fix.rs</code></td><td><code>review.*</code>, <code>comments.*</code></td></tr>
+<tr><td>Pull request review</td><td>Which reviewers, then exactly what to post</td><td><code>review.rs</code>, <code>review/post.rs</code></td><td><code>review.*</code>, <code>comments.*</code></td></tr>
+<tr><td>Push and open a pull request</td><td>The exact text, confirmed twice</td><td><code>view/publication.rs</code></td><td><code>approvals.respond</code>, <code>runs.publish</code></td></tr>
+</table></div>
+<p>A run is always <code>running</code>, <code>waiting_approval</code>, <code>paused</code>, <code>completed</code>, <code>cancelled</code> or <code>failed</code>.</p>
+
+<h2 id="screen">The screen</h2>
+<figure>
+<svg viewBox="0 0 980 380" role="img" aria-labelledby="t3 d3">
+<title id="t3">Parts of a workflow tab and their files</title>
+<desc id="d3">A header on top, the thread in the main column, the decision box fixed below it, and the progress sidebar on the right.</desc>
+<rect class="box" x="10" y="10" width="960" height="360" rx="10"/>
+<rect class="mac" x="26" y="26" width="928" height="50" rx="8"/><text class="b" x="42" y="56">Header</text><text class="s" x="120" y="56">title, machine, state, Progress, pause or cancel: session/header.rs</text>
+<rect class="box" x="26" y="90" width="620" height="154" rx="8"/><text class="b" x="42" y="116">Thread</text><text class="s" x="42" y="138">finished steps folded into one line, then the current step: session/thread.rs</text><text class="s" x="42" y="160">documents as safe Markdown: session/document.rs</text><text class="s" x="42" y="182">choices as cards: session/option.rs</text>
+<rect class="mac" x="26" y="258" width="620" height="96" rx="8"/><text class="b" x="42" y="284">Decision box</text><text class="s" x="42" y="306">the one question for you and its buttons, always visible: session/dock.rs</text><text class="s" x="42" y="328">Ask on the side: session/side.rs and features/side_question</text>
+<rect class="box" x="662" y="90" width="292" height="264" rx="8"/><text class="b" x="678" y="116">Progress</text><text class="s" x="678" y="138">steps, what comes next,</text><text class="s" x="678" y="156">what is needed from you,</text><text class="s" x="678" y="174">results, run details</text><text class="s" x="678" y="200">read only: sidebar.rs</text>
+</svg>
+</figure>
+<h3>Text from an agent is never trusted</h3>
+<ul>
+<li>Control characters are made visible, HTML is shown as text and images aren't loaded.</li>
+<li>Only web and mail links open, after you see the real address.</li>
+<li>A document is parsed on a separate thread first, to measure how deeply it nests. Too deep, over 256 KiB or too slow to parse, and it is shown as plain text.</li>
+<li>Text that will be published is shown exactly as it will be sent.</li>
+</ul>
+<h3>Choices inside a question</h3>
+<p>When an agent writes options into its question, as in “(a) … (b) …”, they are shown as cards. Picking one fills the answer field and sends nothing. If the text leaves any doubt, the question is shown as written: <a href="../crates/core/src/workflows/options.rs"><code>options.rs</code></a>.</p>
+<h3>Ask on the side</h3>
+<p>Each question starts a separate model run on <em>this</em> computer, in an empty folder, with no tools, extensions, skills or saved session. It gets a limited summary of the run, with paths and likely secrets removed as far as possible. Its answer can be copied, placed in your note, or put in the run's chat as a draft.</p>
+<h3>The run's chat</h3>
+<p>A run's chat is an ordinary chat of the app (<code>SessionView</code>), split beside the workflow tab, on the run's machine and in its folder, with the app's own permission settings. The first message carries the person's words and, set apart, up to 12&nbsp;KB of facts about the run (<a href="../crates/core/src/workflows/next.rs"><code>next.rs</code></a>). The run is never told of it and never waits for it. The workflow tab asks (<a href="../crates/app/src/features/workflows/session/next.rs"><code>session/next.rs</code></a>) and the window opens it (<a href="../crates/app/src/features/workspace/run_chats.rs"><code>run_chats.rs</code></a>). A finished run has this chat instead of side questions.</p>
+
+<h2 id="rules">Rules to keep</h2>
+<p>These hold the design together. A change that breaks one should fail the test beside it.</p>
+<div class="scroll"><table>
+<tr><th>Rule</th><th>Test</th></tr>
+<tr><td>A remote tab never reads or runs anything here</td><td><code>a_remote_session_is_restored_on_its_machine_and_never_here</code></td></tr>
+<tr><td>The same run ID on two machines stays separate</td><td><code>two_machines_with_the_same_run_stay_apart</code></td></tr>
+<tr><td>A lost action is sent once</td><td><code>a_lost_approval_is_sent_once_and_the_run_read_again</code></td></tr>
+<tr><td>Only plain SSH logins are accepted</td><td><code>only_plain_logins_are_targets</code></td></tr>
+<tr><td>No decisions while the service is out of reach</td><td><code>an_unreachable_service_…</code> in <code>guided_tests.rs</code></td></tr>
+<tr><td>Looking, folding and reading send nothing</td><td><code>opening_folding_menus_results_and_polls_send_nothing</code></td></tr>
+<tr><td>A side question never decides</td><td><code>enter_in_the_question_never_decides</code></td></tr>
+<tr><td>Cancel asks first</td><td><code>the_menu_reaches_every_run_control_and_cancel_still_asks</code></td></tr>
+<tr><td>Agent text can't crash the app or hide the buttons</td><td><code>session/safety_tests.rs</code></td></tr>
+</table></div>
+
+<h2 id="extend">How to extend it</h2>
+<p>Each recipe lists the files in working order. Start with the engine when both sides change, so an older service can still be recognized. Test the rule in <code>core</code> first.</p>
+
+<details open><summary>A new workflow</summary>
+<ol>
+<li>Write the template with existing step types and publish it: <code>gw templates import FILE</code>, or the app's template editor.</li>
+<li>That's all. The app shows it, with generic steps and decisions.</li>
+<li>To ship it with the engine, add <code>templates/NAME/workflow.json</code> and its name in <code>storage/templates.ts</code>.</li>
+</ol>
+<p>Implementation, optimization, review and publishing have fixed graphs. A new shape for those needs engine code.</p></details>
+
+<details><summary>A new kind of step or decision</summary>
+<ol>
+<li>Engine: add the type, its checks and what follows it in <code>packages/core/src/graph.ts</code>, then handle it in the ledger and service.</li>
+<li>App, rules: <code>core/src/workflows.rs</code>: <code>actions</code>, <code>waiting_label</code>, <code>ahead</code>.</li>
+<li>App, request: <code>params</code> in <code>planning.rs</code> and <code>action_button</code> in <code>view.rs</code>. An action the app doesn't know gets no button.</li>
+<li>App, screen: the question in <code>session/dock.rs</code>, the step in <code>sidebar.rs</code>.</li>
+<li>Text in both languages, then tests for: no action on a poll, nothing sent while offline, buttons visible in a small window.</li>
+</ol></details>
+
+<details><summary>A new engine request</summary>
+<ol>
+<li>Engine: allow and handle it in <code>handle</code> in <code>server/service.ts</code>. Write through <code>Ledger.append</code>, so a repeated key stays harmless.</li>
+<li>Engine: if it only reads, list it in <code>reads</code> in <code>cli/ssh.ts</code>.</li>
+<li>App: add its prefix where <code>Request::new</code> decides the method name.</li>
+<li>App: if it reads a repository, give it the long wait.</li>
+<li>App: add an <code>offers_…</code> check, so an older engine hides the feature instead of failing.</li>
+<li>App: <code>send</code> expects a run as the answer. For any other shape, use <code>call_on</code> directly, always with the view's target.</li>
+</ol></details>
+
+<details><summary>Another kind of machine or connection</summary>
+<ol>
+<li>Extend <code>Target</code>, <code>NoTarget</code>, <code>Target::machine</code> and <code>Target::server</code> in <code>core/src/workflows/bridge.rs</code>.</li>
+<li>Connect it in <code>call_on</code> and the pool in <code>platform/workflows/bridge.rs</code>.</li>
+<li>Name it in <code>place.rs</code> and explain its failures in <code>message_at</code>.</li>
+<li>Offer it in the machine menus. Saved tabs already keep the machine's key.</li>
+</ol>
+<p>Nothing in the thread, decision box or sidebar should need to know which connection is used.</p></details>
+
+<details><summary>A new connection problem</summary>
+<ol>
+<li>Engine: report it in <code>protocol/bridge.ts</code> and <code>cli/bridge.ts</code>.</li>
+<li>App: add it to <code>Failure</code>, and decide in <code>may_be_done</code> whether the action could have happened. If unsure, say yes.</li>
+<li>App: add its text in <code>message_at</code> and tests in <code>bridge_tests.rs</code> and <code>remote_tests.rs</code>.</li>
+</ol></details>
+
+<details><summary>A new item in the progress sidebar</summary>
+<ol>
+<li>Read the value as an optional field of <code>Snapshot</code>, so older engines still work.</li>
+<li>Turn it into a fact in <code>core/src/workflows/sidebar.rs</code>, with a test.</li>
+<li>Draw it in <code>features/workflows/sidebar.rs</code>. The sidebar only informs. Decisions belong in the decision box.</li>
+</ol></details>
+
+<details><summary>A new entry in a + menu, or new text</summary>
+<ol>
+<li>Menu: <code>AddMenu</code> in <code>features/workspace/menu.rs</code>. The machine's own + and its folder rows' + are in <code>sidebars/machines.rs</code>, and its workspaces' + in <code>sidebars/machine_spaces.rs</code>.</li>
+<li>Opening the tab: <code>open_workflow_session</code> or <code>open_machine_workflow</code> in <code>spaces.rs</code>.</li>
+<li>Text: the same key in <code>crates/core/locales/en.json</code> and <code>es.json</code>, read with <code>text(cx, key)</code>.</li>
+</ol></details>
+
+<h2 id="proof">Prove where a run runs</h2>
+<p>In the app, the line under the title names the machine, as in “Planning in records on zeno-01”. For independent proof, look at the machine while an agent is working:</p>
+<pre><code>ssh zeno-01 'hostname; systemctl --user status gentle-workflows --no-pager'</code></pre>
+<p>The service is listed with the processes it started. During an agent turn you'll see <code>guard.ts</code> and <code>pi</code> below it. The model itself runs at its provider, as it does for a local run.</p>
+
+<h2 id="dev">Develop and test</h2>
+<pre><code>cargo test --locked -p gentle-core                      # rules
+cargo test --locked -p gentle-shell-gpui workflow       # screens, with fake services
+cargo test --locked -p gentle-shell-gpui features::workspace
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo fmt --all -- --check
+node scripts/check-locales.mjs                          # both languages</code></pre>
+<ul>
+<li><strong>No machine needed.</strong> Tests use a fake service per target (<code>fake::set_at</code>) and a fake <code>ssh</code> (<code>Fake::new</code> in <code>bridge_tests.rs</code>).</li>
+<li><strong>An engine to try things on:</strong> <code>node packages/cli/main.ts serve</code> in the engine repository, with <code>GENTLE_WORKFLOWS_HOME</code> set to an empty private folder.</li>
+<li><strong>To drive the real app from a script,</strong> build with <code>--features gentle-shell-gpui/driver</code> and follow <a href="development.md">development.md</a>. Give it its own data folder. A later <code>cargo test</code> replaces that build with one that can't be driven.</li>
+</ul>
+
+<h2 id="limits">Known limits</h2>
+<ul>
+<li>A paired or tailnet machine runs workflows only through its server, and its folder is typed. Windows can't reach a remote service.</li>
+<li>The + on a machine appears only while its Gentle Shell server is connected, because that is how you pick a folder.</li>
+<li>The engine doesn't say which repository a run in the list belongs to, so finding that out costs an extra request per run.</li>
+<li>The Files and Git panels follow a remote workflow tab's repository, where the machine's Gentle Shell server reads files and runs Git. Splitting the tab stays on its machine, but choosing “New agent pane” there can open one on this computer.</li>
+<li>On a slow connection, the first load can take up to a minute. The tab keeps trying by itself.</li>
+<li>The command that starts the bridge exists twice, in the app and in the engine's <code>cli/ssh.ts</code>. Change both.</li>
+<li>Setup, check and benchmark commands run without a sandbox, with the rights of the user who runs the service.</li>
+<li>The engine has no spending limit.</li>
+</ul>
+<p>More detail: <a href="architecture.md">architecture.md</a> for the whole app, <a href="integrations.md">integrations.md</a> for the full behavior of workflows, and <a href="remote.md">remote.md</a> for machines and chats.</p>
+</main>
+</div>
+</body>
+</html>

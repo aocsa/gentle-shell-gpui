@@ -45,6 +45,21 @@ pub struct SavedPane {
     /// pane follows it again when it still runs there.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub served: Option<String>,
+    /// The workflow run a workflow session is bound to. Restoring it shows
+    /// that run or nothing, never another one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<String>,
+    /// The machine a workflow session's service runs on, by its key in the
+    /// machine list; none: this computer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine: Option<String>,
+    /// The repository on that machine, as it spells it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repository: Option<String>,
+    /// What a workflow form's unsent goal is kept under (the workflows'
+    /// drafts), so that it comes back with the pane.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub draft: Option<String>,
     /// The agent the pane ran, by its name on the wire; absent is Gentle
     /// Shell. A pane with one this app doesn't know doesn't read, rather than
     /// come back as Gentle Shell on another agent's conversation.
