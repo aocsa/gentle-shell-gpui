@@ -5,7 +5,7 @@
 // credentials: each process gets HOME and every XDG folder inside the run's own
 // temp folder, an allowlist of variables, and a dead proxy, so nothing but the
 // scripted model on 127.0.0.1 can answer as a model.
-import { mkdirSync } from "node:fs";
+import { existsSync, mkdirSync, symlinkSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -80,8 +80,25 @@ export function cleanEnv(dir, { bin, extra = {} } = {}) {
     mkdirSync(out[key], { recursive: true, mode: 0o700 });
   }
   mkdirSync(out.XDG_RUNTIME_DIR, { recursive: true, mode: 0o700 });
+  shareCompileCaches(out.TMPDIR);
   assertNoSecrets(out);
   return out;
+}
+
+/**
+ * The compiled copies Node makes on start (`$TMPDIR/jiti`, `$TMPDIR/node-compile-cache`), shared by every case: they
+ * are keyed by the content of the sources, so nothing of a case reaches another; a cold one costs about 10 s a start.
+ * The rest of each TMPDIR stays its own.
+ */
+export const COMPILE_CACHE = join(PATHS.root, "cache");
+const SHARED_IN_TMP = ["jiti", "node-compile-cache"];
+
+/** Links the shared compile caches into the temp folder `tmp`. */
+export function shareCompileCaches(tmp) {
+  for (const name of SHARED_IN_TMP) {
+    mkdirSync(join(COMPILE_CACHE, name), { recursive: true, mode: 0o700 });
+    if (!existsSync(join(tmp, name))) symlinkSync(join(COMPILE_CACHE, name), join(tmp, name));
+  }
 }
 
 /** Throws when an environment carries anything that looks like a credential. */

@@ -28,7 +28,16 @@ export const ACTIONS_B = {
   remove_worktree: (a) => ["project_remove_worktree", a],
   bash: (a) => ["bash", { command: a.command }],
   // Our documents are Markdown files (a row of "Differences on purpose"): the file, in the thread's folder.
-  make_document: (a) => ["bash", { command: `printf '%s\\n' ${JSON.stringify(a.markdown)} > ${JSON.stringify(`${a.name}.md`)}` }],
+  // Shown as an artifact at once, as the original's document is one.
+  // Our artifacts are files named to the project by their full path (docs/projects.md, "Artifacts"): the file goes in
+  // the folder the case names, then is added to the project's files, as the original's document is listed (no view).
+  make_document: (a) => {
+    const file = `${a.folder ?? "."}/${a.name}.md`;
+    return [
+      ["bash", { command: `mkdir -p ${JSON.stringify(a.folder ?? ".")} && printf '%s\\n' ${JSON.stringify(a.markdown)} > ${JSON.stringify(file)}` }],
+      ["project_add_files", { paths: [file] }],
+    ];
+  },
 };
 
 /** Our tool names → neutral actions, for the `tool-names` rule. */
@@ -39,11 +48,12 @@ export const TOOL_NAMES_B = Object.fromEntries(
 export const adapterB = {
   side: "b",
   toCalls: (calls) =>
-    calls.map((call) => {
+    calls.flatMap((call) => {
       const map = ACTIONS_B[call.action];
       if (map === undefined) throw new Error(`not built: side B has no action ${call.action}`);
-      const [name, args] = map(call.args ?? {});
-      return { name, arguments: args };
+      const made = map(call.args ?? {});
+      // An action may take several of our calls (a document: the file, then shown as an artifact).
+      return (Array.isArray(made[0]) ? made : [made]).map(([name, args]) => ({ name, arguments: args }));
     }),
 };
 

@@ -13,7 +13,11 @@ export const ROWS = [
   "Agents run any command",
   "A run goes on silently after a crash",
   "Messages you queue for an agent reach it all at once",
+  'The orchestrator may do itself "what takes a few seconds"',
 ];
+
+/** Our one line in the orchestrator's prompt, right after "can open one and reply in it.": its own line, whole. */
+const OWN_RULE_LINE = /\n?These rules come before what Gentle Shell says elsewhere about when to work inline[^\n]*/;
 
 /**
  * `accepts(diff)` gets one difference: { section, where, a, b } with both
@@ -42,7 +46,8 @@ export const DIFFERENCES = [
       return a.every((one, at) => {
         const two = b[at];
         // A document named "Plan" is our Markdown file "Plan.md": the extension is the file's, no other name.
-        return one.name === String(two.name).replace(/\.(md|html)$/, "") && one.new === two.new && KINDS[one.kind] === two.kind;
+        // Side A's page doesn't say a kind on its list (null): then only the name and the New mark are compared.
+        return one.name === String(two.name).replace(/\.(md|html)$/, "") && one.new === two.new && (one.kind === null || KINDS[one.kind] === two.kind);
       });
     },
   },
@@ -89,10 +94,25 @@ DIFFERENCES.push(
   {
     id: "queued-one-by-one",
     row: ROWS[7],
-    why: "Words a person queues reach our agent one after another, so it takes more model turns; the words it got and all the orchestrator heard must be the same.",
-    accepts: ({ section, receivedSame, mainSame }) => section === "turns" && receivedSame === true && mainSame === true,
+    why: "Words a person queues reach our agent one after another, so it takes more model turns (and answers once a turn in the chat); the words it got, all the orchestrator heard and the rest of the chat must be the same.",
+    accepts: ({ section, receivedSame, mainSame, queued, chatButAnswers }) =>
+      (section === "turns" && receivedSame === true && mainSame === true) ||
+      // The answers of those extra turns in the chat, when the conversation is otherwise the same.
+      (section === "chat" && queued === true && chatButAnswers === true),
   },
 );
+
+DIFFERENCES.push({
+  id: "own-rule-line",
+  row: ROWS[8],
+  why: "Gentle Shell's own instructions tell agents to work inline; our orchestrator's prompt says once that Projects' rules come first. That line only, right after \"can open one and reply in it.\"; nothing else may differ.",
+  accepts: ({ a, b }) =>
+    typeof a === "string" &&
+    typeof b === "string" &&
+    OWN_RULE_LINE.test(b) &&
+    /can open one and reply in it\.\s*\n?These rules come before/.test(b) &&
+    b.replace(OWN_RULE_LINE, "") === a,
+});
 
 /** The kinds of artifact each side has, the original's to ours. */
 export const KINDS = { Document: "Markdown file", Widget: "HTML surface", Board: "Canvas" };

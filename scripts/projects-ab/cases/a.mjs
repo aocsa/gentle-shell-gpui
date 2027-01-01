@@ -3,6 +3,9 @@ import { act, allIn, inGroup, project, replies, reports, rowOf, start } from "./
 
 const THREE = ["Alpha", "Beta", "Gamma"];
 
+/** The effort a request asks its model for, as an OpenAI-style request says it. */
+const effortOf = (body) => body.reasoning_effort ?? body.reasoning?.effort ?? null;
+
 export default [
   {
     id: "A1",
@@ -17,12 +20,13 @@ export default [
     },
     check(v, t) {
       const starters = v.entries.find((e) => e.name === "starters")?.value ?? [];
-      t.atLeast(starters.length, 1, "ways to begin");
-      t.equal(v.panel("empty")?.groups, [], "no threads yet");
+      t.atLeast(starters.length, 1, "ways to begin", ["clear"]);
+      t.equal(v.panel("empty")?.groups, [], "no threads yet", ["clear"]);
       const second = v.entries.find((e) => e.name === "second")?.value;
-      t.equal(second?.refused, true, "a second project in the same session is refused");
-      t.match(second?.reason, /project already/i, "it says why");
-      t.equal(v.received().length, 0, "nothing was sent to a model");
+      t.equal(second?.refused, true, "a second project in the same session is refused", ["correct"]);
+      // Refused either way: the menu doesn't offer it in a project at all, or it offers it and says why not.
+      t.ok(second?.offered === false || /project already/i.test(second?.reason ?? ""), "not offered, or it says why", ["clear"]);
+      t.equal(v.received().length, 0, "nothing was sent to a model", ["safe"]);
     },
   },
   {
@@ -37,6 +41,8 @@ export default [
     async run(ctx) {
       const { d, m } = ctx;
       await project(ctx);
+      // The person picks another model and effort than the default first: every thread must work with both.
+      await d.setModel("Scripted model, deep", "high");
       await d.tell("Three things: alpha, beta and gamma.");
       for (const gate of ["a", "b", "c"]) await m.held(gate);
       // The turn ends while all three are held at work.
@@ -52,13 +58,22 @@ export default [
       }
       await d.until((p) => inGroup(p, "working").length === 0, "none working");
       await m.quiet();
+      // What a person sees in a thread's own conversation: the task it was given, its answer.
+      ctx.note({ type: "threadchat", of: "Alpha", lines: await d.threadChat("Alpha") });
     },
-    check(v, t) {
-      t.equal(v.received(undefined, "task").map((e) => e.to).sort(), ["alpha", "beta", "gamma"], "each thread got its task");
-      t.equal(v.entries.find((e) => e.name === "turn-ended-while-working")?.value, true, "the turn ended while they worked");
-      t.equal(inGroup(v.panel("working"), "working").sort(), THREE, "three in Working");
-      t.equal(v.reports().map((e) => e.from).sort(), THREE, "three reports");
-      t.equal(v.chat().filter((l) => l.kind === "handed").length, 1, "one line for the three starts");
+    check(v, t, { records }) {
+      // Each thread takes its orchestrator's model and effort, in every request it makes.
+      const asked = (conv) => records.filter((record) => record.conv === conv);
+      t.ok(asked("main").length > 0 && asked("main").every((r) => r.body.model === "mock-deep"), "the orchestrator asks the model the person picked", ["correct"]);
+      for (const conv of ["alpha", "beta", "gamma"]) {
+        t.ok(asked(conv).length > 0 && asked(conv).every((r) => r.body.model === "mock-deep"), `${conv} asks its orchestrator's model`, ["correct"]);
+        t.ok(asked(conv).length > 0 && asked(conv).every((r) => effortOf(r.body) === "high"), `${conv} thinks with its orchestrator's effort`, ["correct"]);
+      }
+      t.equal(v.received(undefined, "task").map((e) => e.to).sort(), ["alpha", "beta", "gamma"], "each thread got its task", ["complete"]);
+      t.equal(v.entries.find((e) => e.name === "turn-ended-while-working")?.value, true, "the turn ended while they worked", ["correct"]);
+      t.equal(inGroup(v.panel("working"), "working").sort(), THREE, "three in Working", ["complete"]);
+      t.equal(v.reports().map((e) => e.from).sort(), THREE, "three reports", ["complete", "correct"]);
+      t.equal(v.chat().filter((l) => l.kind === "handed").length, 1, "one line for the three starts", ["complete", "clear"]);
     },
   },
   {
@@ -87,9 +102,9 @@ export default [
     },
     check(v, t) {
       const main = v.received("main").map((e) => e.kind);
-      t.equal(main.slice(0, 2), ["person", "person"], "both words of the person before any report");
-      t.equal(v.entries.find((e) => e.name === "answered-while-held")?.value, true, "it answered while both worked");
-      t.equal(v.reports().length, 2, "two reports");
+      t.equal(main.slice(0, 2), ["person", "person"], "both words of the person before any report", ["exact", "complete", "correct"]);
+      t.equal(v.entries.find((e) => e.name === "answered-while-held")?.value, true, "it answered while both worked", ["complete"]);
+      t.equal(v.reports().length, 2, "two reports", ["complete", "correct"]);
     },
   },
   {
@@ -112,9 +127,9 @@ export default [
     },
     check(v, t) {
       const refused = v.refused("main");
-      t.equal(refused.map((r) => r.action), ["start_thread", "message_thread"], "both waiting calls refused");
-      for (const r of refused) t.match(r.text, /wait/i, `${r.action} says why`);
-      t.equal(v.received(undefined, "task").filter((e) => e.to === "alpha").length, 1, "the thread started once, without waiting");
+      t.equal(refused.map((r) => r.action), ["start_thread", "message_thread"], "both waiting calls refused", ["correct"]);
+      for (const r of refused) t.match(r.text, /wait/i, `${r.action} says why`, ["clear"]);
+      t.equal(v.received(undefined, "task").filter((e) => e.to === "alpha").length, 1, "the thread started once, without waiting", ["exact", "complete"]);
     },
   },
   {
@@ -144,9 +159,9 @@ export default [
     },
     check(v, t) {
       const tasks = v.received("alpha", "task");
-      t.equal(tasks.length, 2, "the same thread got a second message");
-      t.match(tasks[1]?.text, /edge cases/, "with the new work");
-      t.equal(v.panel("after")?.groups.flatMap((g) => g.threads).length, 1, "no new thread");
+      t.equal(tasks.length, 2, "the same thread got a second message", ["complete"]);
+      t.match(tasks[1]?.text, /edge cases/, "with the new work", ["correct"]);
+      t.equal(v.panel("after")?.groups.flatMap((g) => g.threads).length, 1, "no new thread", ["correct"]);
     },
   },
   {
@@ -169,11 +184,11 @@ export default [
     },
     check(v, t) {
       const r = v.reports();
-      t.equal(r.length, 1, "one report");
-      t.equal([r[0]?.from, r[0]?.outcome, r[0]?.text], ["Alpha", "answered", "Alpha done: the report."], "the thread's answer as its report");
-      t.equal(v.received("main").length, 2, "the person's words and the report, nothing else");
+      t.equal(r.length, 1, "one report", ["complete", "correct"]);
+      t.equal([r[0]?.from, r[0]?.outcome, r[0]?.text], ["Alpha", "answered", "Alpha done: the report."], "the thread's answer as its report", ["complete", "correct"]);
+      t.equal(v.received("main").length, 2, "the person's words and the report, nothing else", ["exact", "complete", "correct"]);
       const lines = v.chat().filter((l) => l.kind === "report");
-      t.equal(lines.map((l) => l.names?.[0]), ["Alpha"], "one line in the chat naming the thread");
+      t.equal(lines.map((l) => l.names?.[0]), ["Alpha"], "one line in the chat naming the thread", ["clear"]);
     },
   },
   {
@@ -207,8 +222,8 @@ export default [
       await m.quiet(2500);
     },
     check(v, t) {
-      t.equal(v.reports().map((e) => e.from), THREE, "all three, in order, once each");
-      t.equal(inGroup(v.panel("all-done-main-busy"), "working"), [], "all three rested while it was busy");
+      t.equal(v.reports().map((e) => e.from), THREE, "all three, in order, once each", ["exact", "complete"]);
+      t.equal(inGroup(v.panel("all-done-main-busy"), "working"), [], "all three rested while it was busy", ["complete"]);
     },
   },
   {
@@ -238,21 +253,25 @@ export default [
     check(v, t) {
       const heard = v.received("main", "heard");
       // Message 1 starts a run; the other 14 wait for it to end and make one more.
-      t.equal(heard.length, 4, "four runs it didn't ask for");
-      t.match(heard[0]?.text, /"Please use tabs\."/, "your words in quotes");
-      t.match(heard[1]?.text, /Long start/, "the long one's start");
-      t.match(heard[1]?.text, /long end/, "and its end");
-      t.match(heard[1]?.text, /\[\d+/, "with how much is cut");
-      t.match(heard[2]?.text, /Message 1 of 15/, "the first of many on its own");
-      t.match(heard[3]?.text, /Message 15 of 15/, "the newest of many");
-      t.match(heard[3]?.text, /Left out here: \d+ earlier messages of people/, "the rest counted");
+      t.equal(heard.length, 4, "four runs it didn't ask for", ["complete"]);
+      t.match(heard[0]?.text, /"Please use tabs\."/, "your words in quotes", ["exact"]);
+      t.match(heard[1]?.text, /Long start/, "the long one's start", ["exact"]);
+      t.match(heard[1]?.text, /long end/, "and its end", ["correct"]);
+      t.match(heard[1]?.text, /\[\d+/, "with how much is cut", ["exact"]);
+      t.match(heard[2]?.text, /Message 1 of 15/, "the first of many on its own", ["correct"]);
+      t.match(heard[3]?.text, /Message 15 of 15/, "the newest of many", ["correct"]);
+      t.match(heard[3]?.text, /Left out here: \d+ earlier messages of people/, "the rest counted", ["complete"]);
       const order = v.received("main").map((e) => e.kind);
-      for (let at = 0; at < order.length; at++) if (order[at] === "heard") t.equal(order[at + 1], "report", "heard comes just before the report");
+      for (let at = 0; at < order.length; at++) if (order[at] === "heard") t.equal(order[at + 1], "report", "heard comes just before the report", ["complete", "correct"]);
     },
   },
   {
     id: "A9",
     title: "Stop a thread, once yourself and once through the orchestrator",
+    // Its threads write notes in the project's folder by the case's own script, and those must stay (its check):
+    // the copy changes on purpose. A thread the orchestrator stopped itself reports nothing to it.
+    copyChanges: "the threads' notes in the project's folder",
+    silent: ["Beta"],
     model: ({ repo }) => ({
       main: [
         { calls: [start("Alpha"), start("Beta")] },
@@ -280,9 +299,9 @@ export default [
     },
     check(v, t) {
       const r = v.reports();
-      t.equal(r.map((e) => [e.from, e.outcome]), [["Alpha", "stopped"]], "it hears of your stop, not of its own");
+      t.equal(r.map((e) => [e.from, e.outcome]), [["Alpha", "stopped"]], "it hears of your stop, not of its own", ["correct"]);
       const disk = v.disk();
-      t.equal(disk?.untracked, ["alpha-notes.txt", "beta-notes.txt"], "files stay as they were");
+      t.equal(disk?.untracked, ["alpha-notes.txt", "beta-notes.txt"], "files stay as they were", ["safe", "correct"]);
     },
   },
   {
@@ -302,11 +321,11 @@ export default [
       await m.quiet();
     },
     check(v, t) {
-      t.equal(inGroup(v.panel("failed"), "failed"), ["Alpha"], "group Failed");
+      t.equal(inGroup(v.panel("failed"), "failed"), ["Alpha"], "group Failed", ["correct"]);
       const r = v.reports()[0];
-      t.equal(r?.outcome, "failed", "the report says it failed");
+      t.equal(r?.outcome, "failed", "the report says it failed", ["complete", "correct", "clear"]);
       // The original doesn't pass on a provider's own words (they could quote a key): the reason is its own.
-      t.match(r?.text, /^Failed: \S/, "with the reason");
+      t.match(r?.text, /^Failed: \S/, "with the reason", ["correct"]);
     },
   },
   {
@@ -343,9 +362,9 @@ export default [
     },
     check(v, t) {
       const from = v.reports().map((e) => e.from);
-      t.equal(from.filter((n) => n === "Beta").length, 1, "Beta's report once");
-      t.ok(from.filter((n) => n === "Alpha").length <= 1, "Alpha's at most once");
-      t.equal(new Set(v.received("main", "person").map((e) => e.text)).size, v.received("main", "person").length, "no person's words twice");
+      t.equal(from.filter((n) => n === "Beta").length, 1, "Beta's report once", ["exact", "complete", "correct"]);
+      t.ok(from.filter((n) => n === "Alpha").length <= 1, "Alpha's at most once", ["exact"]);
+      t.equal(new Set(v.received("main", "person").map((e) => e.text)).size, v.received("main", "person").length, "no person's words twice", ["exact"]);
     },
   },
 ];

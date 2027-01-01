@@ -149,9 +149,12 @@ export function readPanelB(nodes, { machines = [] } = {}) {
     groups,
     badge,
     amber: readSidebar(nodes).map(({ project, needs }) => ({ project, needs })),
+    // The Artifacts list: "Open <name>, <kind>[, Not found][, New][, <when>]" (projects.open_file and its parts).
     artifacts: inside
-      .filter((n) => n.role === "push button" && n.name.startsWith("Open artifact "))
-      .map((n) => ({ name: n.name.slice("Open artifact ".length), kind: null, new: false })),
+      // The kind as the app words it (Document, Markdown file, HTML surface, Canvas…): any word there.
+      .map((n) => n.role === "push button" && n.name.match(/^Open (.+?), ([A-Z][\w ]*?)((?:, [^,]+)*)$/))
+      .filter(Boolean)
+      .map(([, name, kind, rest]) => ({ name, kind, new: /, New(,|$)/.test(rest) })),
     empty: inside.some((n) => /^No threads yet/.test(n.name)),
   };
 }
@@ -214,7 +217,9 @@ export function readMachinesB(nodes) {
       return {
         name: tick.name,
         ticked: tick.states?.checked === true,
-        locked: tick.states?.sensitive === false,
+        // The last tick is locked as on side A: the app says so under it ("Threads need at least one machine") and a
+        // press does nothing; a disabled tick is locked too.
+        locked: tick.states?.sensitive === false || (tick.states?.checked === true && box.name.includes("Threads need at least one machine")),
         note: box.name.includes("Threads need at least one machine") ? "Threads need at least one machine" : null,
       };
     })

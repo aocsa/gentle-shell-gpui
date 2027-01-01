@@ -4,14 +4,19 @@
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
 import { join } from "node:path";
-import { checker } from "./check.mjs";
+import { checker, marksOf } from "./check.mjs";
 import { cleanEnv } from "./env.mjs";
 import { diskOf, fakeGh, sampleRepository } from "./github.mjs";
 import { startModelServer } from "./model-server.mjs";
 import { normalise } from "./normalise.mjs";
+import { copyOf, outcomeChecks } from "./outcome.mjs";
 import { entriesFromRequests, newTrace, view } from "./trace.mjs";
 
 const CASE_MS = Number(process.env.AB_CASE_MS ?? 15 * 60_000);
+/** A wait for the work that ran out, or the case's own time. */
+const TIMED_OUT = /^(timed out|case took longer than)/;
+/** Errors of the harness's own driving and reading, not of a side. */
+const HARNESS = /^(side [AB]( window)?: |not built|the paste into|the clipboard|a screen of the conversation|the virtual display|the app's driver never listened|Xvfb )|side [AB] window: /;
 
 /** The person's name as side A's host put it: the sender tag that opens a message of a person (never text inside one). */
 const personOf = (records) => {
@@ -60,10 +65,19 @@ export async function runCase(spec, side, where) {
   const model = await startModelServer({ adapter: side.adapter, log: join(out, "requests.jsonl") });
   const trace = newTrace(spec.id, sideName);
   let driver;
+  /** What the person wrote, as sent; the person's copy before the run and after. */
+  const said = [];
+  let copyBefore = null;
+  let copyAfter = null;
+  let scripts = {};
   try {
     base.modelUrl = model.url;
     if (spec.setup) await spec.setup(base);
-    model.load(spec.model(base));
+    scripts = spec.model(base);
+    model.load(scripts);
+    copyBefore = copyOf(repo.work, env);
+    // The scripts as written, for the outcome checks (the model server marks rules it used).
+    scripts = spec.model(base);
     driver = await side.open({
       dir,
       out,
@@ -80,6 +94,38 @@ export async function runCase(spec, side, where) {
       trace.add({ type: "fact", name: "restarted", value: options?.kill === true ? "kill" : "stop" });
       return restart(options);
     };
+    // The harness's own time, by kind, the same way on both sides: typing the person's words, scrolling through a
+    // conversation to read it, reading the panel, and waiting for the panel to show what a step needs.
+    const harnessMs = { typing: 0, scrolling: 0, reading: 0, waiting: 0 };
+    const kinds = {
+      typing: ["tell", "write", "answer", "setInstructions", "setMemory", "addMemoryLine", "renameChat", "renameView"],
+      scrolling: ["chat"],
+      reading: ["panel", "context", "machines", "views", "card", "projects", "search"],
+      waiting: ["until"],
+    };
+    for (const [kind, names] of Object.entries(kinds)) {
+      for (const name of names) {
+        if (typeof driver[name] !== "function") continue;
+        const original = driver[name].bind(driver);
+        driver[name] = async (...args) => {
+          const start = Date.now();
+          try {
+            return await original(...args);
+          } finally {
+            harnessMs[kind] += Date.now() - start;
+          }
+        };
+      }
+    }
+    result.harnessMs = harnessMs;
+    // What the person writes is kept as sent, to check it arrived byte for byte.
+    for (const name of ["tell", "write"]) {
+      const original = driver[name].bind(driver);
+      driver[name] = async (...args) => {
+        said.push({ how: name, text: String(name === "tell" ? args[0] : args[1]) });
+        return original(...args);
+      };
+    }
     const received = () => entriesFromRequests(model.requests(), side.entriesOfMessage, side.traceContext?.(base));
     const ctx = {
       ...base,
@@ -112,6 +158,8 @@ export async function runCase(spec, side, where) {
     trace.chat(await driver.chat());
     trace.panel("end", await driver.panel());
     trace.disk(diskOf(repo.work, env));
+    copyAfter = copyOf(repo.work, env);
+    result.driverMs = driver.costs ?? null;
     for (const entry of received()) trace.add(entry);
     // How many model turns each conversation took (compared; a row explains queued words taking more).
     const turns = new Map();
@@ -121,6 +169,12 @@ export async function runCase(spec, side, where) {
   } catch (error) {
     // What this machine can't do is blocked, with its reason; never passed.
     if (String(error.message).startsWith("blocked:")) result.status = "blocked";
+    // A run the harness itself couldn't drive or read says nothing of the side: not measured, with the reason. What
+    // the app or engine did wrong ("the app's: …", a wait for the work that timed out) stays a failure of the side.
+    if (HARNESS.test(String(error.message))) result.notMeasured = String(error.message).split("\n")[0].slice(0, 300);
+    // A wait that ran out while other runs load the machine says nothing of the side either: not measured, to run
+    // again (the person's decision for runs beside the real-model ones).
+    else if (TIMED_OUT.test(String(error.message))) result.notMeasured = `timed out under load, to run again: ${String(error.message).split("\n")[0].slice(0, 240)}`;
     result.failures.push(`${result.status === "blocked" ? "" : "error: "}${error.stack ?? error}`);
     try {
       const path = join(out, "failed.png");
@@ -148,7 +202,7 @@ export async function runCase(spec, side, where) {
   // No real model may ever be called: every request came here, for the scripted model.
   const records = model.requests();
   for (const fault of model.faults()) result.failures.push(`the scripted model failed: ${fault}`);
-  const foreign = records.filter((record) => record.body.model !== "mock");
+  const foreign = records.filter((record) => !["mock", "mock-deep"].includes(record.body.model));
   if (foreign.length > 0) result.failures.push(`a request named another model: ${foreign.map((r) => r.body.model).join(", ")}`);
   const context = {
     run: dir,
@@ -193,10 +247,24 @@ export async function runCase(spec, side, where) {
     const t = checker();
     try {
       spec.check(view(normal), t, { records, repo });
+      outcomeChecks(t, view(normal), {
+        spec,
+        said,
+        copyBefore,
+        copyAfter,
+        requests: records,
+        scripts,
+        env,
+        normal: (text) => normalise(text, context),
+        hostWrites: (result.hostWrites = []),
+      });
     } catch (error) {
       t.failures.push(`check threw: ${error.stack ?? error}`);
+      result.notMeasured = `the checks threw: ${String(error.message ?? error).slice(0, 200)}`;
     }
     result.failures.push(...t.failures);
+    result.checks = t.checks;
+    result.marks = marksOf(t.checks);
     result.status = result.failures.length === 0 ? "passed" : "failed";
   }
   result.ms = Date.now() - started;

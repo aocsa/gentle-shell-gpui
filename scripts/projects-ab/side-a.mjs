@@ -2,6 +2,8 @@
 // driven as a person drives it, in Chromium. Every driver method is what
 // `side-b.mjs` must offer too (see DRIVER in `driver.mjs`).
 import { join } from "node:path";
+// The page is as large as side B's window (lib/app-window.mjs), so the pictures compare directly.
+import { HEIGHT, WIDTH } from "./lib/app-window.mjs";
 import { PATHS } from "./lib/env.mjs";
 import { adapterA, entriesOfMessageA, markOf, TOOL_NAMES_A } from "./lib/host-a.mjs";
 import { readChat, readContext, readPanel } from "./lib/page-read.mjs";
@@ -28,7 +30,7 @@ export async function open(run) {
   let server = await startServer(pi, env, run.port, { log });
   const { chromium } = await import(PATHS.playwright);
   const browser = await chromium.launch({ executablePath: PATHS.chromium });
-  const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, colorScheme: "light" });
+  const context = await browser.newContext({ viewport: { width: WIDTH, height: HEIGHT }, colorScheme: "light" });
   // A clock the case can move (B6): the page's own, which says how long a thread was quiet.
   if (run.clock) await context.clock.install();
   const errors = [];
@@ -161,7 +163,7 @@ export async function open(run) {
       });
       await page.keyboard.press("Escape");
       const reason = sheet.text.match(/This session is a project already\.?/)?.[0] ?? null;
-      return { refused: reason !== null && sheet.disabled !== false, reason };
+      return { refused: reason !== null && sheet.disabled !== false, offered: true, reason };
     },
     /** What the project's empty chat offers to begin with. */
     async starters() {
@@ -254,6 +256,10 @@ export async function open(run) {
       }
       await openThread(thread);
       await page.locator("[data-projects-thread-view]").getByRole("button", { name: /^Stop/ }).first().click();
+    },
+    /** Out of any thread's view, back to the panel's list: no thread is open (so none reads as seen). */
+    async leaveThread() {
+      await toThreads();
     },
     async resolve(thread) {
       await openThread(thread);
@@ -437,6 +443,16 @@ export async function open(run) {
       await wait(() => /\/w\/[^/]+\/[^/?]+/.test(location.pathname), undefined, "the chat's address");
       current = new URL(page.url()).pathname.split("/").slice(0, 4).join("/");
     },
+    /** Renames the current plain chat, from its menu in the tree. */
+    async renameChat(name) {
+      await visibleItemMenu();
+      await press("Rename");
+      const field = page.locator("input[data-coding-rename]");
+      await field.waitFor();
+      await field.fill(name);
+      await field.press("Enter");
+      await wait((words) => [...document.querySelectorAll("[data-coding-places] [data-coding-item]")].some((e) => e.textContent.includes(words)), name, "the new name");
+    },
     /** Makes the current plain chat a project, from its settings. */
     async adoptChat() {
       const before = await page.locator("[data-projects-row]").count();
@@ -537,6 +553,24 @@ export async function open(run) {
     async chat() {
       await toProject();
       return page.evaluate(readChat);
+    },
+    /** The person picks the orchestrator's model, and its effort, in the composer's pickers. */
+    async setModel(label, effort) {
+      await toProject();
+      await page.click("[data-providers-model-trigger]");
+      await page.locator("[data-providers-model]", { hasText: label }).last().click();
+      if (effort !== undefined) {
+        await page.locator("[data-providers-thinking]").first().click();
+        await page.locator("[role=option]", { hasText: new RegExp(`^${effort}`) }).first().click();
+        await wait((words) => document.querySelector("[data-providers-thinking]")?.textContent.trim().startsWith(words), effort, `effort ${effort}`);
+      }
+    },
+    /** A thread's own conversation, in its view, everything a person sees there; then back to the list. */
+    async threadChat(name) {
+      await openThread(name);
+      const items = await page.evaluate(readChat, name);
+      await toThreads();
+      return items;
     },
     async screenshot(path) {
       await page.screenshot({ path });

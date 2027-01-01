@@ -40,7 +40,7 @@ def walk(node, path, depth, out, parent=-1):
         value = None
         try:
             text = node.get_text_iface()
-            if text is not None and role in ("entry", "text", "password text", "paragraph"):
+            if text is not None and role in ("entry", "text", "password text", "paragraph", "document frame"):
                 value = Atspi.Text.get_text(text, 0, Atspi.Text.get_character_count(text))
         except Exception:
             value = None

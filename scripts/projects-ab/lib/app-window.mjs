@@ -10,9 +10,14 @@ import { createInterface } from "node:readline";
 
 export const APP = process.env.AB_APP ?? "/tmp/roam/ab/target/debug/gentle-shell-gpui";
 const XVFB = process.env.AB_XVFB ?? "/usr/bin/Xvfb";
-/** A tall window: the conversation and the panel draw only what is in sight, so most of a case fits without scrolling. */
-export const HEIGHT = Number(process.env.AB_WINDOW_HEIGHT ?? 2000);
-const HEIGHT_SIZE = `1440x${HEIGHT}`;
+/**
+ * The window: the app's own default size, 1280 × 820, where the sidebar, the conversation and the Project panel all show
+ * in full; side A's page is the same size, so the pictures compare directly. Lists draw only what is in sight: what
+ * doesn't fit is reached by scrolling.
+ */
+export const WIDTH = Number(process.env.AB_WINDOW_WIDTH ?? 1280);
+export const HEIGHT = Number(process.env.AB_WINDOW_HEIGHT ?? 820);
+const HEIGHT_SIZE = `${WIDTH}x${HEIGHT}`;
 
 const pause = (ms) => new Promise((done) => setTimeout(done, ms));
 

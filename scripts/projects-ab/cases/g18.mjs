@@ -84,18 +84,18 @@ export function seedCase(seed) {
       await m.quiet(2000);
     },
     check(v, t) {
-      for (const e of v.entries.filter((x) => x.type === "fact" && x.name.startsWith("mismatch-"))) t.ok(false, `the panel after ${e.name.slice(9)}: ${e.value}`);
+      for (const e of v.entries.filter((x) => x.type === "fact" && x.name.startsWith("mismatch-"))) t.ok(false, `the panel after ${e.name.slice(9)}: ${e.value}`, ["clear"]);
       const last = actions.at(-1).expect.reports;
       const reports = v.reports();
       for (const [name, count] of Object.entries(last)) {
-        t.equal(reports.filter((r) => r.from === name).length, count, `${name}: no report lost or doubled`);
+        t.equal(reports.filter((r) => r.from === name).length, count, `${name}: no report lost or doubled`, ["exact", "complete", "correct"]);
       }
       const runs = new Set();
       for (const r of reports.filter((x) => x.outcome === "answered")) {
-        t.ok(!runs.has(r.text), `the report "${r.text}" once`);
+        t.ok(!runs.has(r.text), `the report "${r.text}" once`, ["exact", "complete", "correct"]);
         runs.add(r.text);
       }
-      t.equal(v.received().filter((e) => e.kind === "report" && e.to !== "main").length, 0, "every report to the orchestrator");
+      t.equal(v.received().filter((e) => e.kind === "report" && e.to !== "main").length, 0, "every report to the orchestrator", ["complete", "correct"]);
     },
   };
 }

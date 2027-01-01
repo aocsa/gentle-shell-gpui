@@ -106,9 +106,9 @@ export async function open(run) {
     async makeProjectAgain() {
       try {
         await client.ask({ type: "project_adopt", session: projectOf().session });
-        return { refused: false, reason: null };
+        return { refused: false, offered: true, reason: null };
       } catch (error) {
-        return { refused: true, reason: error.message.replace(/^side B refused project_adopt: /, "") };
+        return { refused: true, offered: true, reason: error.message.replace(/^side B refused project_adopt: /, "") };
       }
     },
     tell: (text, { project } = {}) => prompt(projectOf(project).session, text),
@@ -235,6 +235,15 @@ export async function open(run) {
     },
     async adoptChat() {
       throw NOT_BUILT("adopting a chat (window)");
+    },
+    async setModel() {
+      throw NOT_BUILT("picking a model (window)");
+    },
+    async threadChat() {
+      throw NOT_BUILT("a thread's conversation (window)");
+    },
+    async renameChat() {
+      throw NOT_BUILT("renaming a chat (window)");
     },
     /** The listed projects with their ids: for the window layer's own bookkeeping. */
     async projectsWithIds() {

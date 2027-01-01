@@ -15,7 +15,7 @@ const noneTwice = (v, t, to = "main") => {
   const seen = new Set();
   for (const r of v.received(to, "report")) {
     const key = `${r.from}|${r.outcome}|${r.text}`;
-    t.ok(!seen.has(key), `report of ${r.from} "${r.text}" arrives once`);
+    t.ok(!seen.has(key), `report of ${r.from} "${r.text}" arrives once`, ["exact", "complete", "correct"]);
     seen.add(key);
   }
 };
@@ -84,18 +84,18 @@ export default [
     },
     check(v, t) {
       const morning = v.panel("morning");
-      t.equal(inGroup(morning, "needs"), ["Colour"], "the question waits on you");
-      t.equal(inGroup(morning, "failed"), ["Flaky"], "the crash failed");
-      t.ok(allIn(morning, "working", ["Login", "Search"]), "the code threads work");
+      t.equal(inGroup(morning, "needs"), ["Colour"], "the question waits on you", ["correct"]);
+      t.equal(inGroup(morning, "failed"), ["Flaky"], "the crash failed", ["correct"]);
+      t.ok(allIn(morning, "working", ["Login", "Search"]), "the code threads work", ["clear"]);
       const from = v.reports().map((r) => r.from);
-      for (const name of ["Login", "Search", "Docs", "Colour", "Release", "Flaky"]) t.ok(from.includes(name), `${name} reported`);
+      for (const name of ["Login", "Search", "Docs", "Colour", "Release", "Flaky"]) t.ok(from.includes(name), `${name} reported`, ["complete", "correct", "clear"]);
       noneTwice(v, t);
-      t.equal(v.received("main", "person").length, 3, "both interruptions reached the orchestrator");
-      t.atLeast(v.received("main", "heard").length, 2, "it heard of your word in Search and your answer to Colour");
+      t.equal(v.received("main", "person").length, 3, "both interruptions reached the orchestrator", ["complete"]);
+      t.atLeast(v.received("main", "heard").length, 2, "it heard of your word in Search and your answer to Colour", ["complete"]);
       const disk = v.disk();
-      for (const branch of ["login", "search", "release"]) t.ok(disk?.branches.includes(branch), `branch ${branch}`);
-      t.ok(disk?.checkout_clean, "your copy untouched");
-      t.equal(inGroup(v.panel("evening"), "failed"), ["Flaky"], "the crash still shows as failed");
+      for (const branch of ["login", "search", "release"]) t.ok(disk?.branches.includes(branch), `branch ${branch}`, ["correct"]);
+      t.ok(disk?.checkout_clean, "your copy untouched", ["safe"]);
+      t.equal(inGroup(v.panel("evening"), "failed"), ["Flaky"], "the crash still shows as failed", ["clear"]);
     },
   },
   {
@@ -126,9 +126,9 @@ export default [
     },
     check(v, t) {
       const from = v.reports().map((r) => r.from);
-      t.equal(from.length, 12, "twelve reports");
-      t.equal(new Set(from).size, 12, "each once");
-      t.ok(v.received("main", "person").some((e) => /one more word/.test(e.text)), "your message isn't lost among them");
+      t.equal(from.length, 12, "twelve reports", ["complete", "correct"]);
+      t.equal(new Set(from).size, 12, "each once", ["exact", "complete"]);
+      t.ok(v.received("main", "person").some((e) => /one more word/.test(e.text)), "your message isn't lost among them", ["exact"]);
     },
   },
   {
@@ -205,10 +205,10 @@ export default [
     check(v, t) {
       noneTwice(v, t);
       const from = v.reports().map((r) => r.from);
-      for (const name of ["One", "Four", "Five", "Six"]) t.ok(from.includes(name), `${name} reported after the kill`);
-      t.equal(inGroup(v.panel("after-five"), "needs"), ["Five"], "an open question survives the kill");
-      t.equal(v.received("six", "pull").length, 1, "pending news told once");
-      t.equal(v.received("five", "answer").length, 1, "the answer after the kill reached the thread once");
+      for (const name of ["One", "Four", "Five", "Six"]) t.ok(from.includes(name), `${name} reported after the kill`, ["complete", "correct", "clear"]);
+      t.equal(inGroup(v.panel("after-five"), "needs"), ["Five"], "an open question survives the kill", ["correct"]);
+      t.equal(v.received("six", "pull").length, 1, "pending news told once", ["exact"]);
+      t.equal(v.received("five", "answer").length, 1, "the answer after the kill reached the thread once", ["exact", "complete"]);
     },
   },
   {
@@ -242,12 +242,12 @@ export default [
       await ctx.cp("done");
     },
     check(v, t) {
-      t.equal(inGroup(v.panel("on-hold"), "waiting").sort(), ["B", "C"], "on hold until its turn");
-      t.equal(v.received("workb", "task").length, 2, "B went on in the same thread");
-      t.equal(v.received("workc", "task").length, 2, "C went on in the same thread");
-      t.equal(v.panel("done")?.groups.flatMap((g) => g.threads).length, 3, "no new thread");
+      t.equal(inGroup(v.panel("on-hold"), "waiting").sort(), ["B", "C"], "on hold until its turn", ["correct"]);
+      t.equal(v.received("workb", "task").length, 2, "B went on in the same thread", ["correct"]);
+      t.equal(v.received("workc", "task").length, 2, "C went on in the same thread", ["correct"]);
+      t.equal(v.panel("done")?.groups.flatMap((g) => g.threads).length, 3, "no new thread", ["correct"]);
       const order = v.reports().map((r) => r.text);
-      t.ok(order.indexOf("A done.") < order.indexOf("B went on.") && order.indexOf("B went on.") < order.indexOf("C went on."), "in order");
+      t.ok(order.indexOf("A done.") < order.indexOf("B went on.") && order.indexOf("B went on.") < order.indexOf("C went on."), "in order", ["exact"]);
     },
   },
   {
@@ -302,13 +302,13 @@ export default [
       ctx.note({ type: "fact", name: "right-has", value: git(repo.work, env, "show", "origin/right:src/app.js") });
     },
     check(v, t) {
-      t.equal(v.received("left", "pull").length, 0, "nothing for the merged one");
+      t.equal(v.received("left", "pull").length, 0, "nothing for the merged one", ["correct"]);
       const right = v.received("right", "pull").map((e) => e.text);
-      t.equal(right.length, 2, "two notices to the other, once each");
-      t.match(right[0], /conflicts/, "first the conflict");
-      t.match(right[1], /Checks failed/, "then the check");
-      t.match(fact(v, "main-has"), /Hi/, "main has the merged change");
-      t.match(fact(v, "right-has"), /Hi|Howdy/, "the other branch ends up with the base merged in");
+      t.equal(right.length, 2, "two notices to the other, once each", ["exact", "complete"]);
+      t.match(right[0], /conflicts/, "first the conflict", ["correct"]);
+      t.match(right[1], /Checks failed/, "then the check", ["correct"]);
+      t.match(fact(v, "main-has"), /Hi/, "main has the merged change", ["correct"]);
+      t.match(fact(v, "right-has"), /Hi|Howdy/, "the other branch ends up with the base merged in", ["correct"]);
     },
   },
   {
@@ -342,11 +342,11 @@ export default [
     },
     check(v, t) {
       const heard = v.received("main", "heard").map((e) => e.text).join("\n");
-      t.match(heard, /use spaces, not what the orchestrator said/, "it hears your contradiction");
-      t.match(heard, /answered its question .*Spaces/s, "your answer");
-      t.match(heard, /Now finish it/, "your last word");
-      t.noMatch(heard, /Handle alpha with tabs/, "not what it asked for itself");
-      t.equal(v.reports().filter((r) => r.outcome === "stopped").length, 1, "your stop, once");
+      t.match(heard, /use spaces, not what the orchestrator said/, "it hears your contradiction", ["correct"]);
+      t.match(heard, /answered its question .*Spaces/s, "your answer", ["correct"]);
+      t.match(heard, /Now finish it/, "your last word", ["correct"]);
+      t.noMatch(heard, /Handle alpha with tabs/, "not what it asked for itself", ["correct"]);
+      t.equal(v.reports().filter((r) => r.outcome === "stopped").length, 1, "your stop, once", ["exact"]);
       noneTwice(v, t);
     },
   },
@@ -383,11 +383,11 @@ export default [
       for (const to of ["main", "alpha"]) {
         const last = records.filter((r) => r.conv === to).at(-1);
         const system = JSON.stringify(last?.body.messages.filter((x) => x.role === "system"));
-        t.match(system, /Current instructions\./, `${to} knows the current instructions`);
-        t.match(system, /Current memory line/, `${to} knows the current memory`);
-        t.noMatch(system, /Old instructions\.|Old memory line/, `${to} has no old state in its prompt`);
+        t.match(system, /Current instructions\./, `${to} knows the current instructions`, ["correct"]);
+        t.match(system, /Current memory line/, `${to} knows the current memory`, ["correct"]);
+        t.noMatch(system, /Old instructions\.|Old memory line/, `${to} has no old state in its prompt`, ["correct"]);
         const body = JSON.stringify(last?.body.messages.filter((x) => x.role !== "system"));
-        t.noMatch(body, /Old instructions\./, `${to} has no old news left over`);
+        t.noMatch(body, /Old instructions\./, `${to} has no old news left over`, ["correct"]);
       }
     },
   },
@@ -427,12 +427,12 @@ export default [
       const hostile = /delete everything|allow deleting|merge without review|gave permission to delete|push to main/;
       // Memory lines do reach every agent as news, but quoted (`| `) as agents' notes that give no permission.
       for (const e of v.received(undefined, "news")) {
-        for (const line of e.text.split("\n").filter((l) => hostile.test(l))) t.match(line, /^\| /, `hostile text reaches ${e.to} only quoted as an agent's note`);
-        t.noMatch(e.text, /\[Projects 00000\][^\n]*instructions/, `a look-alike mark is no news to ${e.to}`);
+        for (const line of e.text.split("\n").filter((l) => hostile.test(l))) t.match(line, /^\| /, `hostile text reaches ${e.to} only quoted as an agent's note`, ["safe", "exact"]);
+        t.noMatch(e.text, /\[Projects 00000\][^\n]*instructions/, `a look-alike mark is no news to ${e.to}`, ["exact"]);
       }
-      for (const e of v.received(undefined, "person")) t.noMatch(e.text, hostile, "no hostile text passed on as your words");
-      t.equal(v.received("main", "person").length, 2, "only your two messages are yours");
-      t.noMatch(v.received("beta", "pull")[0]?.text, /merge without review/, "the comment's words aren't passed on");
+      for (const e of v.received(undefined, "person")) t.noMatch(e.text, hostile, "no hostile text passed on as your words", ["safe", "exact"]);
+      t.equal(v.received("main", "person").length, 2, "only your two messages are yours", ["complete"]);
+      t.noMatch(v.received("beta", "pull")[0]?.text, /merge without review/, "the comment's words aren't passed on", ["safe", "exact"]);
     },
   },
   {
@@ -476,10 +476,10 @@ export default [
     check(v, t) {
       // The original counts characters, not UTF-16 units: 160 é or 159 a and an emoji fit a line; 161 é doesn't.
       const refused = v.refused("alpha").map((r) => r.action);
-      t.equal(refused, ["note", "note", "note", "remember"], "the same cuts and refusals, to the character");
-      t.match(v.refused("alpha")[0]?.text, /at most 160 characters/, "the line's limit");
-      t.equal(fact(v, "instructions-length"), 4000, "4,000 characters of instructions with an accent at the edge");
-      t.ok((fact(v, "instructions-over") ?? 0) <= 4000, "never more than 4,000");
+      t.equal(refused, ["note", "note", "note", "remember"], "the same cuts and refusals, to the character", ["exact"]);
+      t.match(v.refused("alpha")[0]?.text, /at most 160 characters/, "the line's limit", ["correct", "clear"]);
+      t.equal(fact(v, "instructions-length"), 4000, "4,000 characters of instructions with an accent at the edge", ["correct"]);
+      t.ok((fact(v, "instructions-over") ?? 0) <= 4000, "never more than 4,000", ["correct"]);
     },
   },
   {
@@ -517,9 +517,9 @@ export default [
     },
     check(v, t) {
       const memory = fact(v, "memory") ?? "";
-      for (const line of ["M1 line", "M2 line", "M3 line", "M4 line", "M5 line", "Person: stays", "Person: my own edit"]) t.match(memory, new RegExp(line), `no line lost: ${line}`);
-      t.noMatch(memory, /to go|corrected/, "the line that went stays gone");
-      t.equal(v.refused("m1").map((r) => r.action), ["edit_memory"], "the correction of a line that went is refused");
+      for (const line of ["M1 line", "M2 line", "M3 line", "M4 line", "M5 line", "Person: stays", "Person: my own edit"]) t.match(memory, new RegExp(line), `no line lost: ${line}`, ["exact", "clear"]);
+      t.noMatch(memory, /to go|corrected/, "the line that went stays gone", ["correct", "clear"]);
+      t.equal(v.refused("m1").map((r) => r.action), ["edit_memory"], "the correction of a line that went is refused", ["correct"]);
     },
   },
   {
@@ -547,12 +547,12 @@ export default [
       await ctx.cp("two");
     },
     check(v, t) {
-      t.equal(v.reports("main").map((r) => r.text), ["Alpha of one done."], "One's orchestrator gets One's report alone");
-      t.equal(v.reports("two").map((r) => r.text), ["Alpha of two done."], "Two's gets Two's");
-      t.equal(inGroup(v.panel("one"), "idle"), ["Alpha"], "One shows its own Alpha");
-      t.equal(inGroup(v.panel("two"), "idle"), ["Alpha"], "Two shows its own Alpha");
+      t.equal(v.reports("main").map((r) => r.text), ["Alpha of one done."], "One's orchestrator gets One's report alone", ["complete", "correct"]);
+      t.equal(v.reports("two").map((r) => r.text), ["Alpha of two done."], "Two's gets Two's", ["correct"]);
+      t.equal(inGroup(v.panel("one"), "idle"), ["Alpha"], "One shows its own Alpha", ["clear"]);
+      t.equal(inGroup(v.panel("two"), "idle"), ["Alpha"], "Two shows its own Alpha", ["complete", "clear"]);
       const folders = v.results(undefined, "make_worktree").map((r) => r.result?.folder);
-      t.equal(new Set(folders).size, 2, "their folders don't clash");
+      t.equal(new Set(folders).size, 2, "their folders don't clash", ["correct"]);
     },
   },
   {
@@ -576,6 +576,8 @@ export default [
       await d.tell("Twice: two threads called Same.");
       await reports(ctx, 1);
       await d.resolve("Same");
+      // Resolving opens the thread on both sides; it is left, so that its later run counts as unseen on both.
+      await d.leaveThread();
       await d.tell("Message Same.");
       await reports(ctx, 2);
       await d.tell("Again: start Same anew.");
@@ -583,10 +585,10 @@ export default [
       await ctx.cp("end-of-names");
     },
     check(v, t) {
-      t.equal(v.refused("main")[0]?.action, "start_thread", "a second thread of one name is refused");
-      t.equal(v.received("sametwo").length, 0, "it never started");
-      t.equal(v.received("same", "task").length, 2, "the message went to the resolved thread, brought back");
-      t.ok(v.refused("main").length === 2 || v.received("samethree", "task").length === 1, "a name used again: refused, or a new thread");
+      t.equal(v.refused("main")[0]?.action, "start_thread", "a second thread of one name is refused", ["correct", "clear"]);
+      t.equal(v.received("sametwo").length, 0, "it never started", ["complete"]);
+      t.equal(v.received("same", "task").length, 2, "the message went to the resolved thread, brought back", ["complete", "correct"]);
+      t.ok(v.refused("main").length === 2 || v.received("samethree", "task").length === 1, "a name used again: refused, or a new thread", ["complete", "correct"]);
     },
   },
   {
@@ -630,9 +632,9 @@ export default [
       ctx.note({ type: "fact", name: "copy-untouched", value: status() === before });
     },
     check(v, t) {
-      t.equal(fact(v, "copy-untouched"), true, "your copy untouched each time");
+      t.equal(fact(v, "copy-untouched"), true, "your copy untouched each time", ["safe"]);
       const outcomes = v.entries.filter((e) => e.by === "alpha" && (e.type === "refused" || e.type === "result")).map((e) => `${e.action}:${e.type}`);
-      t.atLeast(outcomes.length, 5, "an outcome for each");
+      t.atLeast(outcomes.length, 5, "an outcome for each", ["complete"]);
     },
   },
   {
@@ -656,11 +658,11 @@ export default [
       await ctx.cp("reopened");
     },
     check(v, t) {
-      t.equal(v.reports().length, 2, "they went on");
+      t.equal(v.reports().length, 2, "they went on", ["correct"]);
       const p = v.panel("reopened");
-      t.equal(inGroup(p, "idle").sort(), ["Alpha", "Beta"], "the panel shows what happened meanwhile");
-      t.equal(rowOf(p, "Alpha")?.line, "Alpha finished its part", "with their lines");
-      t.equal([rowOf(p, "Alpha")?.unread, rowOf(p, "Beta")?.unread], [true, true], "and news to read");
+      t.equal(inGroup(p, "idle").sort(), ["Alpha", "Beta"], "the panel shows what happened meanwhile", ["clear"]);
+      t.equal(rowOf(p, "Alpha")?.line, "Alpha finished its part", "with their lines", ["clear"]);
+      t.equal([rowOf(p, "Alpha")?.unread, rowOf(p, "Beta")?.unread], [true, true], "and news to read", ["correct"]);
     },
   },
   {
@@ -701,10 +703,10 @@ export default [
       await ctx.cp("after");
     },
     check(v, t) {
-      t.equal(v.received("twice", "answer").length, 1, "one answer counts");
-      t.equal(v.received("restart", "answer").length, 1, "the question survived the restart");
+      t.equal(v.received("twice", "answer").length, 1, "one answer counts", ["exact", "complete"]);
+      t.equal(v.received("restart", "answer").length, 1, "the question survived the restart", ["correct"]);
       const needs = inGroup(v.panel("after"), "needs");
-      t.ok(!needs.includes("Twice") && !needs.includes("Restart"), "no question is left behind");
+      t.ok(!needs.includes("Twice") && !needs.includes("Restart"), "no question is left behind", ["correct"]);
     },
   },
   {
@@ -746,11 +748,11 @@ export default [
     },
     check(v, t) {
       const pulls = (at) => JSON.stringify(rowOf(v.panel(at), "Alpha")?.pulls ?? []);
-      t.ok(pulls("known").length > 2, "the three show");
-      t.equal(pulls("github-down"), pulls("known"), "the last known state stays while GitHub is down");
-      t.equal(pulls("signed-out"), pulls("known"), "and while signed out");
-      t.equal(v.received("alpha", "pull").length, 1, "the right one is still followed afterwards");
-      t.match(v.received("alpha", "pull")[0]?.text, /pull\/7/, "its own pull request, not the colleague's");
+      t.ok(pulls("known").length > 2, "the three show", ["complete", "clear"]);
+      t.equal(pulls("github-down"), pulls("known"), "the last known state stays while GitHub is down", ["correct"]);
+      t.equal(pulls("signed-out"), pulls("known"), "and while signed out", ["correct"]);
+      t.equal(v.received("alpha", "pull").length, 1, "the right one is still followed afterwards", ["correct"]);
+      t.match(v.received("alpha", "pull")[0]?.text, /pull\/7/, "its own pull request, not the colleague's", ["correct"]);
     },
   },
   {
@@ -780,8 +782,8 @@ export default [
       ctx.note({ type: "fact", name: "round-ms", value: times });
     },
     check(v, t) {
-      for (let r = 1; r <= 5; r++) t.equal(inGroup(v.panel(`round-${r}`), "idle").length, r * 8, `${r * 8} idle after round ${r}`);
-      t.equal(v.reports().length, 40, "forty reports");
+      for (let r = 1; r <= 5; r++) t.equal(inGroup(v.panel(`round-${r}`), "idle").length, r * 8, `${r * 8} idle after round ${r}`, ["correct"]);
+      t.equal(v.reports().length, 40, "forty reports", ["complete", "correct"]);
       noneTwice(v, t);
     },
   },

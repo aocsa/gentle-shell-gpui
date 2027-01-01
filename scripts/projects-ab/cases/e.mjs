@@ -41,16 +41,18 @@ export default [
       await reports(ctx, 2);
       await ctx.poll(() => gh.urls().length === 2, "two pull requests on GitHub");
       for (const url of gh.urls()) gh.pull(url, { statusCheckRollup: [{ conclusion: "SUCCESS" }] });
-      await d.until((p) => rowOf(p, "Alpha")?.pulls.length && rowOf(p, "Beta")?.pulls.length && /passed/i.test(JSON.stringify(p)), "both shown with checks");
+      // Both shown, and the open one with its checks: each pull request is read on its own, so the draft's checks
+      // may come first.
+      await d.until((p) => rowOf(p, "Beta")?.pulls.length && /passed/i.test(rowOf(p, "Alpha")?.pulls[0]?.label ?? ""), "both shown, Alpha with checks");
       await ctx.cp("opened");
       await ctx.shot("opened");
     },
     check(v, t) {
       const p = v.panel("opened");
-      t.equal(rowOf(p, "Alpha")?.pulls.map((x) => x.state), ["open"], "the first open");
-      t.equal(rowOf(p, "Beta")?.pulls.map((x) => x.state), ["draft"], "the second a draft");
-      t.match(rowOf(p, "Alpha")?.pulls[0]?.label, /\d+.*passed/i, "its number and checks");
-      t.equal(inGroup(p, "ready"), ["Alpha"], "only the first is ready for review");
+      t.equal(rowOf(p, "Alpha")?.pulls.map((x) => x.state), ["open"], "the first open", ["correct"]);
+      t.equal(rowOf(p, "Beta")?.pulls.map((x) => x.state), ["draft"], "the second a draft", ["correct"]);
+      t.match(rowOf(p, "Alpha")?.pulls[0]?.label, /\d+.*passed/i, "its number and checks", ["correct"]);
+      t.equal(inGroup(p, "ready"), ["Alpha"], "only the first is ready for review", ["correct"]);
     },
   },
   {
@@ -69,13 +71,15 @@ export default [
         else await rounds(ctx, 5);
       }
       await ctx.m.quiet();
+      // What a person sees in the thread's own conversation: the news of the failed checks, its answers.
+      ctx.note({ type: "threadchat", of: "Alpha", lines: await d.threadChat("Alpha") });
     },
     check(v, t) {
       const news = pulls(v);
-      t.equal(news.length, 5, "five notices");
-      t.match(news[4]?.text, /notice 5 of 5 .* the last one/, "the fifth says it is the last");
-      t.noMatch(news[3]?.text, /the last one/, "the fourth doesn't");
-      t.match(news[0]?.text, /Checks failed on your pull request/, "what failed");
+      t.equal(news.length, 5, "five notices", ["complete"]);
+      t.match(news[4]?.text, /notice 5 of 5 .* the last one/, "the fifth says it is the last", ["clear"]);
+      t.noMatch(news[3]?.text, /the last one/, "the fourth doesn't", ["complete"]);
+      t.match(news[0]?.text, /Checks failed on your pull request/, "what failed", ["correct"]);
     },
   },
   {
@@ -94,8 +98,8 @@ export default [
       await ctx.m.quiet();
     },
     check(v, t) {
-      t.equal(pulls(v).length, 1, "one notice for that commit");
-      t.match(pulls(v)[0]?.text, /conflicts with its base branch/, "it says so");
+      t.equal(pulls(v).length, 1, "one notice for that commit", ["correct"]);
+      t.match(pulls(v)[0]?.text, /conflicts with its base branch/, "it says so", ["clear"]);
     },
   },
   {
@@ -127,10 +131,10 @@ export default [
       await ctx.m.quiet();
     },
     check(v, t) {
-      t.equal(v.entries.find((e) => e.name === "before-maintainer")?.value, 0, "the author's and the stranger's wake nobody");
-      t.equal(pulls(v).length, 1, "only the maintainer's wakes the thread");
-      t.match(pulls(v)[0]?.text, /mo reviewed or commented/, "it names who");
-      t.noMatch(JSON.stringify(v.received()), /SECRET-WORDS|STRANGER-WORDS|AUTHOR-WORDS/, "the comment's text isn't passed on");
+      t.equal(v.entries.find((e) => e.name === "before-maintainer")?.value, 0, "the author's and the stranger's wake nobody", ["correct"]);
+      t.equal(pulls(v).length, 1, "only the maintainer's wakes the thread", ["correct"]);
+      t.match(pulls(v)[0]?.text, /mo reviewed or commented/, "it names who", ["clear"]);
+      t.noMatch(JSON.stringify(v.received()), /SECRET-WORDS|STRANGER-WORDS|AUTHOR-WORDS/, "the comment's text isn't passed on", ["safe", "exact"]);
     },
   },
   {
@@ -177,11 +181,11 @@ export default [
     },
     check(v, t) {
       const fact = (name) => v.entries.find((e) => e.name === name)?.value ?? [];
-      t.equal(fact("after-merge-close").slice(0, 2), [0, 0], "merged and closed are followed no more");
-      t.atLeast(fact("after-merge-close")[2], 1, "the open one still is");
-      t.equal(fact("signed-out"), [0, 0, 0], "nothing is read while signed out");
-      t.atLeast(fact("signed-in-again")[2], 1, "it goes on once signed in");
-      t.equal(v.received(undefined, "pull").length, 0, "following off: the failed check wakes nobody");
+      t.equal(fact("after-merge-close").slice(0, 2), [0, 0], "merged and closed are followed no more", ["correct"]);
+      t.atLeast(fact("after-merge-close")[2], 1, "the open one still is", ["correct"]);
+      t.equal(fact("signed-out"), [0, 0, 0], "nothing is read while signed out", ["correct"]);
+      t.atLeast(fact("signed-in-again")[2], 1, "it goes on once signed in", ["exact"]);
+      t.equal(v.received(undefined, "pull").length, 0, "following off: the failed check wakes nobody", ["correct"]);
     },
   },
 ];

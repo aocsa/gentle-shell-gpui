@@ -42,9 +42,24 @@ export const RULES = [
         .replace(/^projects: there is an open thread called "(.+?)" already: write to it with (?:project_)?message_thread\.?\s*$/, "<an open thread $1 exists>"),
   },
   {
+    name: "own-machine-id",
+    reason: "Each host names the project's own machine by an id of its own (Pi Roam a generated one, ours \"local\"); the refusal that tells an agent to name it gives that id. Only there.",
+    apply: (text) => text.replace(/(Leave `location` out, or give `machine: \\?")(?:local|<id>|[0-9a-f-]{8,})(\\?"`)/g, "$1<own machine>$2"),
+  },
+  {
+    name: "failed-line",
+    reason: "A failed thread's line is in each host's own words (ours \"The model didn't finish its answer\", Pi Roam's \"The model's answer failed\"); we copy none of Pi Roam's sentences. Only this one whole line.",
+    apply: (text) => (text === "The model didn't finish its answer" || text === "The model's answer failed" ? "<the model's answer failed>" : text),
+  },
+  {
+    name: "needs-you-badge",
+    reason: "The Threads tab's count is in each host's own words (ours \"1 needs you\", Pi Roam's \"1 need you\"). Only these two whole texts.",
+    apply: (text) => (text === "1 needs you" || text === "1 need you" ? "<1 needs you>" : text),
+  },
+  {
     name: "news-tool-result",
-    reason: "News that comes with a tool's result is followed by that result, which is the host's own tool's output (Pi Roam's code-mode script, our plain bash): only the news is compared.",
-    apply: (text) => text.replace(/(That was from Projects\. The tool's own result:)[\s\S]*$/, "$1 <result>"),
+    reason: "News that comes with a tool's result is followed, on Pi Roam, by \"That was from Projects. The tool's own result:\" and that result (its code-mode script's output); ours keeps the tool's result apart. Only the news is compared: the tail goes on both sides.",
+    apply: (text) => text.replace(/\s*That was from Projects\. The tool's own result:[\s\S]*$/, ""),
   },
   {
     name: "ids",

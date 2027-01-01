@@ -28,6 +28,16 @@ export function modelsJson(url) {
             maxTokens: 4096,
             cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
           },
+          // A second scripted model, with effort, for a person to pick instead (the same scripts answer).
+          {
+            id: "mock-deep",
+            name: "Scripted model, deep",
+            reasoning: true,
+            input: ["text"],
+            contextWindow: 200000,
+            maxTokens: 4096,
+            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+          },
         ],
       },
     },

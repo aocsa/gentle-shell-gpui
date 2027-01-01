@@ -47,26 +47,90 @@ export function readPanel() {
   return { groups, badge: badge ?? null, amber, artifacts, empty };
 }
 
-/** The lines of the orchestrator's conversation that name threads: work handed to them, and their reports. */
-export function readChat() {
-  const text = (element) => (element?.textContent ?? "").replace(/\s+/g, " ").trim();
-  const main = [...document.querySelectorAll("[data-coding-session]")].find(
-    (element) => element.closest("[data-projects-thread-view]") === null,
-  );
-  if (main === undefined) return [];
-  return [...main.querySelectorAll("[data-projects-line], [data-projects-lines]")]
-    .filter((element) => element.closest("[data-projects-thread-view]") === null)
-    .filter((element) => element.closest("[data-projects-line], [data-projects-lines]") === element || !element.parentElement.closest("[data-projects-lines]"))
-    .map((element) => {
-      const report = element.closest("[data-projects-report]");
-      if (report !== null) return { kind: "report", names: [element.getAttribute("data-projects-line")], outcome: report.getAttribute("data-projects-report") };
-      if (element.hasAttribute("data-projects-lines")) {
-        // "3 threads · Alpha, …": the count and the first name it shows.
-        const first = text(element).split("·")[1]?.split(",")[0]?.trim() ?? null;
-        return { kind: "handed", count: Number(element.getAttribute("data-projects-lines")), first };
-      }
-      return { kind: "handed", names: [element.getAttribute("data-projects-line")] };
-    });
+/**
+ * Everything a person sees in a conversation, in order: the person's messages, the agent's answers, thread lines
+ * (work handed to threads, their reports with the words shown under them), tool activity, and any other block
+ * ({ kind: "other", text }). `thread` reads a thread's own conversation, in its view; none, the orchestrator's.
+ * The conversation draws only the rows in sight: it is scrolled through from its start, and each row kept once by
+ * its key.
+ */
+export async function readChat(thread) {
+  const text = (element) => (element?.innerText ?? element?.textContent ?? "").replace(/\s+/g, " ").trim();
+  const view = thread === undefined ? null : document.querySelector("[data-projects-thread-view]");
+  const main =
+    thread === undefined
+      ? [...document.querySelectorAll("[data-coding-session]")].find((element) => element.closest("[data-projects-thread-view]") === null)
+      : view?.querySelector("section[data-transcript]");
+  if (!main) return [];
+  const scroller = [...main.querySelectorAll("[data-transcript-scroller]")].find((element) => thread !== undefined || element.closest("[data-projects-thread-view]") === null) ?? null;
+  const rowsNow = () => [...(scroller ?? main).querySelectorAll("[data-row-key]")].filter((row) => thread !== undefined || row.closest("[data-projects-thread-view]") === null);
+  const lineOf = (element) => {
+    if (element.hasAttribute("data-projects-lines")) {
+      // "3 threads · Alpha, …": the count and the first name it shows.
+      const first = text(element).split("·")[1]?.split(",")[0]?.trim() ?? null;
+      return { kind: "handed", count: Number(element.getAttribute("data-projects-lines")), first };
+    }
+    return { kind: "handed", names: [element.getAttribute("data-projects-line")] };
+  };
+  const itemsOf = (row) => {
+    if (row.querySelector("[data-transcript-edge]")) return [];
+    const report = row.querySelector("[data-projects-report]");
+    if (report !== null) {
+      const name = report.querySelector("[data-projects-line]")?.getAttribute("data-projects-line");
+      return [{ kind: "report", names: [name], outcome: report.getAttribute("data-projects-report"), text: text(row.querySelector("[data-transcript-agent-output]")) }];
+    }
+    const own = row.querySelector("article[data-transcript-user]");
+    if (own !== null) {
+      const clone = own.cloneNode(true);
+      for (const time of clone.querySelectorAll("time")) time.remove();
+      return [{ kind: "person", text: text(clone) }];
+    }
+    const answer = row.querySelector("article[data-transcript-answer]");
+    if (answer !== null) {
+      // An answer that is only calls draws no words: nothing to see.
+      const said = text(answer.querySelector("[data-transcript-markdown]"));
+      return said ? [{ kind: "agent", text: said }] : [];
+    }
+    const lines = [...row.querySelectorAll("[data-projects-line], [data-projects-lines]")].filter(
+      (element) => element.closest("[data-projects-line], [data-projects-lines]") === element || !element.parentElement.closest("[data-projects-lines]"),
+    );
+    if (lines.length > 0) return lines.map(lineOf);
+    // A tool's activity, or what a call showed ("Started subagent Alpha, Failed"): the host's own way to show work.
+    if (row.querySelector("[data-transcript-activity], [data-transcript-shown]")) return [{ kind: "activity" }];
+    // A question to the person, with its state and answer: the person's to see.
+    const words0 = text(row);
+    if (/^Context compacted\b/.test(words0)) return [{ kind: "compaction" }];
+    // The host's own word that a turn failed (after a restart: "The answer failed the link closed").
+    if (/^The answer failed\b/.test(words0)) return [{ kind: "notice", text: words0 }];
+    if (/^Question\b/.test(words0)) return [{ kind: "question", text: words0.replace(/^Question\s*/, "") }];
+    const words = text(row);
+    return words ? [{ kind: "other", text: words }] : [];
+  };
+  const seen = new Map();
+  const keep = () => {
+    for (const row of rowsNow()) if (!seen.has(row.getAttribute("data-row-key"))) seen.set(row.getAttribute("data-row-key"), { top: row.getBoundingClientRect().top + (scroller?.scrollTop ?? 0), items: itemsOf(row) });
+  };
+  const pause = (ms) => new Promise((done) => setTimeout(done, ms));
+  if (scroller === null) keep();
+  else {
+    // Older rows are loaded once the top is reached: up again until the conversation stops growing.
+    for (let n = 0, height = -1; n < 30 && (scroller.scrollHeight !== height || !scroller.querySelector("[data-transcript-edge]")); n++) {
+      height = scroller.scrollHeight;
+      scroller.scrollTop = 0;
+      await pause(300);
+      if (scroller.querySelector("[data-transcript-edge=start]") && scroller.scrollHeight === height) break;
+    }
+    for (let n = 0; n < 400; n++) {
+      keep();
+      if (scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 2) break;
+      scroller.scrollTop += Math.max(100, Math.floor(scroller.clientHeight / 2));
+      await pause(150);
+    }
+    keep();
+    scroller.scrollTop = scroller.scrollHeight;
+  }
+  // Rows in the conversation's order: by their key's entry number where it has one, else where they stood.
+  return [...seen.values()].toSorted((a, b) => a.top - b.top).flatMap(({ items }) => items);
 }
 
 /** The Context tab: instructions, memory, pinned and listed files. */

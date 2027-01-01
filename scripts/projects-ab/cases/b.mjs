@@ -25,18 +25,20 @@ const answered = (id, title, where) => ({
     await d.until((p) => !inGroup(p, "needs").includes("Alpha"), "Alpha no longer waits");
     await m.quiet();
     await ctx.cp("answered");
+    // What a person sees in the thread's own conversation: its task, its question, the answer.
+    if (id === "B1") ctx.note({ type: "threadchat", of: "Alpha", lines: await d.threadChat("Alpha") });
   },
   check(v, t) {
     const asked = v.panel("asked");
-    t.equal(inGroup(asked, "needs"), ["Alpha"], "group Waiting on you");
-    t.match(rowOf(asked, "Alpha")?.question, /Ship it on Friday\?/, "the question under its row");
-    t.equal(asked?.amber.find((r) => r.project === "Sample")?.needs, true, "the amber dot");
-    t.match(asked?.badge, /1/, "a count on the tab");
-    t.equal(v.received("alpha", "answer").length, 1, "the thread got the answer");
-    t.match(v.received("alpha", "answer")[0]?.text, /Yes/, "the chosen answer");
-    t.equal(v.panel("answered")?.amber.find((r) => r.project === "Sample")?.needs, false, "no amber dot after");
-    t.match(v.received("main", "heard")[0]?.text, /answered its question.*Yes/s, "the orchestrator hears of the answer");
-    t.equal(v.reports().map((r) => r.text), ["Asked the person.", "Going on with Yes."], "the thread went on with the answer");
+    t.equal(inGroup(asked, "needs"), ["Alpha"], "group Waiting on you", ["correct"]);
+    t.match(rowOf(asked, "Alpha")?.question, /Ship it on Friday\?/, "the question under its row", ["correct"]);
+    t.equal(asked?.amber.find((r) => r.project === "Sample")?.needs, true, "the amber dot", ["clear"]);
+    t.match(asked?.badge, /1/, "a count on the tab", ["complete", "clear"]);
+    t.equal(v.received("alpha", "answer").length, 1, "the thread got the answer", ["complete"]);
+    t.match(v.received("alpha", "answer")[0]?.text, /Yes/, "the chosen answer", ["correct"]);
+    t.equal(v.panel("answered")?.amber.find((r) => r.project === "Sample")?.needs, false, "no amber dot after", ["clear"]);
+    t.match(v.received("main", "heard")[0]?.text, /answered its question.*Yes/s, "the orchestrator hears of the answer", ["correct"]);
+    t.equal(v.reports().map((r) => r.text), ["Asked the person.", "Going on with Yes."], "the thread went on with the answer", ["correct"]);
   },
 });
 
@@ -62,9 +64,9 @@ export default [
     },
     check(v, t) {
       const told = v.received("alpha", "answer");
-      t.equal(told.length, 1, "the thread is told");
-      t.match(told[0]?.text, /declined/, "that it was declined");
-      t.match(v.received("main", "heard")[0]?.text, /declined its question/, "the orchestrator hears of it");
+      t.equal(told.length, 1, "the thread is told", ["correct"]);
+      t.match(told[0]?.text, /declined/, "that it was declined", ["clear"]);
+      t.match(v.received("main", "heard")[0]?.text, /declined its question/, "the orchestrator hears of it", ["correct"]);
     },
   },
   {
@@ -106,11 +108,11 @@ export default [
       await m.quiet(2500);
     },
     check(v, t) {
-      t.equal(rowOf(v.panel("four"), "Alpha")?.questions, 2, "two shown");
-      t.match(rowOf(v.panel("four"), "Alpha")?.more_questions ?? "", /2/, "the rest on request");
-      t.equal(rowOf(v.panel("more"), "Alpha")?.questions, 4, "all four once asked for");
-      t.equal(v.entries.find((e) => e.name === "read-first")?.value, true, "no answer until the long one was shown in full");
-      t.equal(v.received("alpha", "answer").length, 4, "four answers reached the thread");
+      t.equal(rowOf(v.panel("four"), "Alpha")?.questions, 2, "two shown", ["complete", "clear"]);
+      t.match(rowOf(v.panel("four"), "Alpha")?.more_questions ?? "", /2/, "the rest on request", ["correct"]);
+      t.equal(rowOf(v.panel("more"), "Alpha")?.questions, 4, "all four once asked for", ["exact", "complete"]);
+      t.equal(v.entries.find((e) => e.name === "read-first")?.value, true, "no answer until the long one was shown in full", ["exact", "clear"]);
+      t.equal(v.received("alpha", "answer").length, 4, "four answers reached the thread", ["complete"]);
     },
   },
   {
@@ -152,14 +154,14 @@ export default [
     },
     check(v, t) {
       const p = v.panel("groups");
-      t.equal(p?.groups.map((g) => g.group), ["needs", "ready", "failed", "working", "waiting", "idle", "resolved"], "the groups in order");
-      t.equal(inGroup(p, "needs").sort(), ["Ask", "Both"], "a question wins over ready");
-      t.equal(inGroup(p, "failed").sort(), ["Fail", "FailReady"], "a failure wins over ready");
-      t.equal(inGroup(p, "ready"), ["Ready"], "ready by what it said");
-      t.equal(inGroup(p, "waiting"), ["Hold"], "on hold by what it said");
-      t.equal(inGroup(p, "working"), ["Work"], "working");
-      t.equal(inGroup(p, "idle"), ["Idle"], "idle");
-      t.equal(inGroup(p, "resolved"), ["Res"], "resolved");
+      t.equal(p?.groups.map((g) => g.group), ["needs", "ready", "failed", "working", "waiting", "idle", "resolved"], "the groups in order", ["exact", "correct"]);
+      t.equal(inGroup(p, "needs").sort(), ["Ask", "Both"], "a question wins over ready", ["correct"]);
+      t.equal(inGroup(p, "failed").sort(), ["Fail", "FailReady"], "a failure wins over ready", ["correct"]);
+      t.equal(inGroup(p, "ready"), ["Ready"], "ready by what it said", ["clear"]);
+      t.equal(inGroup(p, "waiting"), ["Hold"], "on hold by what it said", ["clear"]);
+      t.equal(inGroup(p, "working"), ["Work"], "working", ["correct"]);
+      t.equal(inGroup(p, "idle"), ["Idle"], "idle", ["correct"]);
+      t.equal(inGroup(p, "resolved"), ["Res"], "resolved", ["correct"]);
     },
   },
   {
@@ -187,12 +189,12 @@ export default [
     },
     check(v, t) {
       const quiet = (at) => v.thread(at, "Quiet")?.quiet ?? null;
-      t.equal(quiet("9min"), null, "nothing said at 9 minutes");
-      t.match(quiet("10min"), /quiet for 10 min/, "quiet for 10 min at 10");
-      t.match(quiet("75min"), /quiet for 1 h 15 min|quiet for 1 hr? 15 min|quiet for 75 min/, "the hours at 75");
+      t.equal(quiet("9min"), null, "nothing said at 9 minutes", ["clear"]);
+      t.match(quiet("10min"), /quiet for 10 min/, "quiet for 10 min at 10", ["clear"]);
+      t.match(quiet("75min"), /quiet for 1 h 15 min|quiet for 1 hr? 15 min|quiet for 75 min/, "the hours at 75", ["correct"]);
       // A thread held at its first request has been heard of (its run started): the original calls it quiet like any
       // other. "No news since it started" needs a worker that never reported the thread, which no person's action makes.
-      t.equal(v.thread("10min", "Mute")?.quiet, v.thread("10min", "Quiet")?.quiet, "one that said nothing reads as quiet too");
+      t.equal(v.thread("10min", "Mute")?.quiet, v.thread("10min", "Quiet")?.quiet, "one that said nothing reads as quiet too", ["clear"]);
     },
   },
   {
@@ -227,12 +229,12 @@ export default [
     },
     check(v, t) {
       // The original refuses ticking without steps, and takes too many ticks as all done.
-      t.equal(v.refused().map((r) => `${r.by}:${r.action}`), ["beta:note"], "ticking without steps is refused");
-      t.match(v.refused("beta")[0]?.text ?? "", /step/i, "it says why");
+      t.equal(v.refused().map((r) => `${r.by}:${r.action}`), ["beta:note"], "ticking without steps is refused", ["correct"]);
+      t.match(v.refused("beta")[0]?.text ?? "", /step/i, "it says why", ["clear"]);
       const card = v.entries.find((e) => e.name === "card")?.value;
-      t.equal(card?.steps?.map((s) => s.stand), ["done", "done", "now"], "two of three done, the third under way");
+      t.equal(card?.steps?.map((s) => s.stand), ["done", "done", "now"], "two of three done, the third under way", ["complete"]);
       const after = v.entries.find((e) => e.name === "card-after")?.value;
-      t.equal(after?.steps?.length, 3, "still three steps after ticking five");
+      t.equal(after?.steps?.length, 3, "still three steps after ticking five", ["complete", "correct"]);
     },
   },
   {
@@ -266,9 +268,9 @@ export default [
       await ctx.cp("alpha-opened");
     },
     check(v, t) {
-      t.equal([rowOf(v.panel("working"), "Alpha")?.unread, rowOf(v.panel("working"), "Beta")?.unread], [false, false], "no dot while nothing is new");
-      t.equal([rowOf(v.panel("news-unopened"), "Alpha")?.unread, rowOf(v.panel("news-unopened"), "Beta")?.unread], [true, true], "a dot on news");
-      t.equal([rowOf(v.panel("alpha-opened"), "Alpha")?.unread, rowOf(v.panel("alpha-opened"), "Beta")?.unread], [false, true], "gone once opened, also for news seen there");
+      t.equal([rowOf(v.panel("working"), "Alpha")?.unread, rowOf(v.panel("working"), "Beta")?.unread], [false, false], "no dot while nothing is new", ["clear"]);
+      t.equal([rowOf(v.panel("news-unopened"), "Alpha")?.unread, rowOf(v.panel("news-unopened"), "Beta")?.unread], [true, true], "a dot on news", ["clear"]);
+      t.equal([rowOf(v.panel("alpha-opened"), "Alpha")?.unread, rowOf(v.panel("alpha-opened"), "Beta")?.unread], [false, true], "gone once opened, also for news seen there", ["exact"]);
     },
   },
   {
@@ -277,12 +279,15 @@ export default [
     model: () => ({
       main: [{ calls: [start("Alpha"), start("Beta")] }, { say: "Started two." }, ...replies(4)],
       alpha: [{ call: act("note", { line: "Cuts the trailer" }) }, { say: "Alpha done." }],
-      beta: [{ say: "Beta done." }],
+      // Beta goes once Alpha has reported: which of two at once ends first isn't the point here.
+      beta: [{ gate: "beta", say: "Beta done." }],
     }),
     async run(ctx) {
-      const { d } = ctx;
+      const { d, m } = ctx;
       await project(ctx);
       await d.tell("Two things.");
+      await reports(ctx, 1);
+      m.open("beta");
       await reports(ctx, 2);
       await d.until((p) => inGroup(p, "working").length === 0, "both rest");
       await d.resolve("Alpha");
@@ -295,12 +300,12 @@ export default [
       await ctx.cp("reopened");
     },
     check(v, t) {
-      t.equal(inGroup(v.panel("resolved"), "resolved"), ["Alpha"], "resolved");
+      t.equal(inGroup(v.panel("resolved"), "resolved"), ["Alpha"], "resolved", ["correct"]);
       const names = (at) => v.panel(at)?.groups.flatMap((g) => g.threads.map((x) => x.name)) ?? [];
-      t.equal(names("search-name"), ["Alpha"], "found by name, resolved too");
-      t.equal(names("search-line"), ["Alpha"], "found by its line");
-      t.equal(inGroup(v.panel("reopened"), "resolved"), [], "reopened");
-      t.equal(inGroup(v.panel("reopened"), "idle").sort(), ["Alpha", "Beta"], "back among the open");
+      t.equal(names("search-name"), ["Alpha"], "found by name, resolved too", ["correct", "clear"]);
+      t.equal(names("search-line"), ["Alpha"], "found by its line", ["correct", "clear"]);
+      t.equal(inGroup(v.panel("reopened"), "resolved"), [], "reopened", ["correct"]);
+      t.equal(inGroup(v.panel("reopened"), "idle").sort(), ["Alpha", "Beta"], "back among the open", ["complete"]);
     },
   },
 ];

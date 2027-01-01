@@ -28,12 +28,12 @@ export default [
     },
     check(v, t) {
       const refused = v.refused("main");
-      t.equal(refused.map((r) => r.action), ["start_thread"], "refused");
-      t.match(refused[0]?.text, /chose where|tick|machine/i, "with the reason");
+      t.equal(refused.map((r) => r.action), ["start_thread"], "refused", ["safe"]);
+      t.match(refused[0]?.text, /chose where|tick|machine/i, "with the reason", ["correct"]);
       const after = v.entries.find((e) => e.name === "machines-after")?.value ?? [];
-      t.equal(after.map((m) => [m.name, m.ticked]), [["<this machine>", true]], "the last tick stays");
-      t.ok(after[0]?.locked, "it can't be unticked");
-      t.match(after[0]?.note ?? "", /at least one machine/, "and says why");
+      t.equal(after.map((m) => [m.name, m.ticked]), [["<this machine>", true]], "the last tick stays", ["correct"]);
+      t.ok(after[0]?.locked, "it can't be unticked", ["correct"]);
+      t.match(after[0]?.note ?? "", /at least one machine/, "and says why", ["clear"]);
     },
   },
   {
@@ -92,17 +92,18 @@ export default [
       ctx.note({ type: "fact", name: "ran-there", value: existsSync(join(ctx.dir, "twin-home", "where.txt")) });
     },
     check(v, t) {
-      t.equal(rowOf(v.panel("far"), "Far")?.machine, "twin", "its machine's name is on the row");
-      t.equal(v.reports().map((r) => [r.from, r.text]), [["Far", "Far done, on the other machine."]], "its report comes home");
-      t.equal(v.entries.find((e) => e.name === "ran-there")?.value, true, "its commands ran on the other machine");
+      t.equal(rowOf(v.panel("far"), "Far")?.machine, "twin", "its machine's name is on the row", ["correct", "clear"]);
+      t.equal(v.reports().map((r) => [r.from, r.text]), [["Far", "Far done, on the other machine."]], "its report comes home", ["complete", "correct"]);
+      t.equal(v.entries.find((e) => e.name === "ran-there")?.value, true, "its commands ran on the other machine", ["correct"]);
     },
   },
   {
     id: "F3",
     title: "Pin an artifact, rename the view, change a widget, remove the view, add a 13th",
-    model: () => ({
+    model: ({ home }) => ({
       main: [
-        { calls: [act("make_document", { name: "Launch plan", markdown: "# Launch" })] },
+        // Our document is a file: in a folder of its own, not in the person's copy (the original keeps it in its store).
+        { calls: [act("make_document", { name: "Launch plan", markdown: "# Launch", folder: join(home, "documents") })] },
         { say: "Made the plan." },
         ...replies(4),
       ],
@@ -127,17 +128,20 @@ export default [
     },
     check(v, t) {
       const fact = (name) => v.entries.find((e) => e.name === name)?.value;
-      t.equal(fact("picked"), ["Launch plan"], "the view shows the artifact, under its name");
-      t.equal(fact("renamed"), ["Cutting room"], "renamed");
-      t.equal(fact("removed"), [], "the view went");
-      t.ok((fact("artifacts") ?? []).some((a) => /Launch plan/.test(a.name ?? a)), "the artifact stays");
-      t.equal(fact("thirteen")?.views, 12, "twelve views at most");
-      t.equal(fact("thirteen")?.added.at(-1), false, "the 13th is refused");
+      t.equal(fact("picked"), ["Launch plan"], "the view shows the artifact, under its name", ["correct", "clear"]);
+      t.equal(fact("renamed"), ["Cutting room"], "renamed", ["clear"]);
+      t.equal(fact("removed"), [], "the view went", ["correct"]);
+      t.ok((fact("artifacts") ?? []).some((a) => /Launch plan/.test(a.name ?? a)), "the artifact stays", ["correct"]);
+      t.equal(fact("thirteen")?.views, 12, "twelve views at most", ["complete", "correct"]);
+      t.equal(fact("thirteen")?.added.at(-1), false, "the 13th is refused", ["correct"]);
     },
   },
   {
     id: "F4",
     title: "Turn an existing chat into a project, take it off the list, and put it back",
+    // Two conversations answer as "main" here (the project's and the plain chat), so the trace can't tell one
+    // message sent again from the same message seen in the other's requests: "once" isn't judged.
+    manyMains: true,
     model: () => ({ main: replies(8, "Answer") }),
     async run(ctx) {
       const { d, m } = ctx;
@@ -146,6 +150,9 @@ export default [
       await m.asked("main", 1);
       await d.newChat("A plain chat about trailers.");
       await m.asked("main", 2);
+      // Each host names a new chat its own way (Pi Roam by its first words, ours by a title the model writes): the
+      // person names it, so the project's name is compared at all.
+      await d.renameChat("Trailers");
       await d.adoptChat();
       ctx.note({ type: "fact", name: "listed", value: await d.projects() });
       await d.unlist(1);
@@ -159,11 +166,11 @@ export default [
     },
     check(v, t) {
       const fact = (name) => v.entries.find((e) => e.name === name)?.value ?? [];
-      t.equal(fact("listed").length, 2, "the chat is a project, listed at once");
-      t.equal(fact("unlisted").length, 1, "taken off the list");
-      t.equal(fact("relisted").length, 2, "put back");
-      t.match(String(fact("kept")), /A plain chat about trailers\./, "everything still in it");
-      t.equal(fact("by-activity")[0], "Older", "the list is ordered by activity");
+      t.equal(fact("listed").length, 2, "the chat is a project, listed at once", ["exact", "clear"]);
+      t.equal(fact("unlisted").length, 1, "taken off the list", ["clear"]);
+      t.equal(fact("relisted").length, 2, "put back", ["complete"]);
+      t.match(String(fact("kept")), /A plain chat about trailers\./, "everything still in it", ["complete"]);
+      t.equal(fact("by-activity")[0], "Older", "the list is ordered by activity", ["exact", "clear"]);
     },
   },
 ];

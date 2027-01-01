@@ -51,7 +51,11 @@ export function prepareB(dir, { modelUrl, bin, extraEnv = {} }) {
         baseUrl: modelUrl,
         api: "openai-completions",
         apiKey: "ab-scripted-model-not-a-secret",
-        models: [{ id: "mock", name: "Scripted model", contextWindow: 200000, maxTokens: 4096, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }],
+        models: [
+          { id: "mock", name: "Scripted model", contextWindow: 200000, maxTokens: 4096, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } },
+          // A second scripted model, with effort, for a person to pick instead (the same scripts answer).
+          { id: "mock-deep", name: "Scripted model, deep", reasoning: true, contextWindow: 200000, maxTokens: 4096, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } },
+        ],
       },
     },
   };

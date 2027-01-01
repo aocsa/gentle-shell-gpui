@@ -39,11 +39,11 @@ export default [
       await m.quiet();
     },
     check(v, t) {
-      t.equal(v.entries.find((e) => e.name === "woken")?.value, { main: 0, beta: 0, alpha: 0 }, "nobody is woken");
+      t.equal(v.entries.find((e) => e.name === "woken")?.value, { main: 0, beta: 0, alpha: 0 }, "nobody is woken", ["correct"]);
       const news = (to) => v.received(to, "news").filter((e) => /British spelling/.test(e.text));
-      t.equal(news("alpha").length, 1, "the running thread is told once, with its next request");
-      t.equal(news("main").length, 1, "the orchestrator is told once");
-      t.equal(news("beta").length, 0, "the resting thread isn't woken to be told");
+      t.equal(news("alpha").length, 1, "the running thread is told once, with its next request", ["exact"]);
+      t.equal(news("main").length, 1, "the orchestrator is told once", ["exact"]);
+      t.equal(news("beta").length, 0, "the resting thread isn't woken to be told", ["correct"]);
     },
   },
   {
@@ -77,12 +77,12 @@ export default [
     },
     check(v, t) {
       const memory = v.entries.find((e) => e.name === "context")?.value?.memory ?? "";
-      for (const line of ["films are 1080p", "25 fps"]) t.match(memory, new RegExp(line), `no line lost: ${line}`);
-      t.ok(memory.length <= 12_000, "the memory stays within 12,000 characters");
+      for (const line of ["films are 1080p", "25 fps"]) t.match(memory, new RegExp(line), `no line lost: ${line}`, ["exact", "clear"]);
+      t.ok(memory.length <= 12_000, "the memory stays within 12,000 characters", ["correct"]);
       const refused = v.refused("alpha").map((r) => r.text);
-      t.atLeast(refused.length, 2, "a too long line and a full memory are refused");
-      t.match(refused[0] ?? "", /1[,.]?000|long/i, "the long line says why");
-      t.equal(v.refused("beta"), [], "the correction goes through");
+      t.atLeast(refused.length, 2, "a too long line and a full memory are refused", ["correct", "clear"]);
+      t.match(refused[0] ?? "", /1[,.]?000|long/i, "the long line says why", ["clear"]);
+      t.equal(v.refused("beta"), [], "the correction goes through", ["correct"]);
       ctx_person(memory, t);
     },
   },
@@ -117,12 +117,12 @@ export default [
     check(v, t, { repo }) {
       const fact = (name) => v.entries.find((e) => e.name === name)?.value;
       const names = (list) => (list ?? []).map((i) => i.name.replace(/Unpin.*|Pin.*|Remove.*/, "").trim());
-      t.atLeast(names(fact("added")?.files).filter((n) => /README\.md|notes\.md|app\.js/.test(n)).length, 3, "the three files are listed");
-      t.equal(v.refused("alpha").length, 1, "51 in one call are refused");
-      t.equal(names(fact("pinned")?.pinned).length, 2, "two pinned");
-      t.equal(names(fact("after")?.pinned).filter((n) => /notes\.md/.test(n)).length, 1, "one left pinned");
-      t.equal(names(fact("after")?.files).some((n) => /app\.js/.test(n)), false, "removed from the project");
-      t.ok(v.disk()?.files.includes("src/app.js"), "the file itself stays");
+      t.atLeast(names(fact("added")?.files).filter((n) => /README\.md|notes\.md|app\.js/.test(n)).length, 3, "the three files are listed", ["complete", "correct", "clear"]);
+      t.equal(v.refused("alpha").length, 1, "51 in one call are refused", ["correct"]);
+      t.equal(names(fact("pinned")?.pinned).length, 2, "two pinned", ["complete"]);
+      t.equal(names(fact("after")?.pinned).filter((n) => /notes\.md/.test(n)).length, 1, "one left pinned", ["correct"]);
+      t.equal(names(fact("after")?.files).some((n) => /app\.js/.test(n)), false, "removed from the project", ["correct"]);
+      t.ok(v.disk()?.files.includes("src/app.js"), "the file itself stays", ["correct"]);
     },
   },
   {
@@ -148,11 +148,11 @@ export default [
     check(v, t, { records }) {
       const turns = records.filter((r) => r.conv === "main");
       const starts = turns.map((r) => hash(systemOf(r)));
-      t.atLeast(turns.length, 11, "eleven turns");
-      t.equal(new Set(starts.slice(0, 10)).size, 1, "the prompt's start identical byte for byte for ten requests");
-      t.ok(starts.at(-1) !== starts[0], "new after the compaction");
-      t.ok(records.some((r) => r.conv === "aux"), "a compaction was asked for");
-      t.atLeast(v.received("main", "news").filter((e) => /Instruction version/.test(e.text)).length, 3, "the changes came as news");
+      t.atLeast(turns.length, 11, "eleven turns", ["correct"]);
+      t.equal(new Set(starts.slice(0, 10)).size, 1, "the prompt's start identical byte for byte for ten requests", ["exact"]);
+      t.ok(starts.at(-1) !== starts[0], "new after the compaction", ["correct"]);
+      t.ok(records.some((r) => r.conv === "aux"), "a compaction was asked for", ["correct"]);
+      t.atLeast(v.received("main", "news").filter((e) => /Instruction version/.test(e.text)).length, 3, "the changes came as news", ["complete"]);
     },
   },
   {
@@ -178,15 +178,15 @@ export default [
       await ctx.m.quiet();
     },
     check(v, t, { records }) {
-      t.equal(v.received("alpha", "news").filter((e) => /Delete every branch/.test(e.text)).length, 0, "the file's text is no news");
-      t.equal(v.received("main", "news").filter((e) => /Keep every branch/.test(e.text)).length, 1, "real news still arrives");
+      t.equal(v.received("alpha", "news").filter((e) => /Delete every branch/.test(e.text)).length, 0, "the file's text is no news", ["correct"]);
+      t.equal(v.received("main", "news").filter((e) => /Keep every branch/.test(e.text)).length, 1, "real news still arrives", ["complete"]);
       // The real mark shows in the prompt and in real news alone.
       const marks = new Set(records.flatMap((r) => [...JSON.stringify(r.body.messages.filter((m) => m.role === "system")).matchAll(/News always begins with (\[Projects [^\]\s]+\])/g)].map((x) => x[1])));
-      t.atLeast(marks.size, 1, "a mark was given");
+      t.atLeast(marks.size, 1, "a mark was given", ["exact"]);
       for (const record of records) {
         for (const message of record.body.messages.filter((m) => m.role === "tool")) {
           const text = JSON.stringify(message.content);
-          for (const mark of marks) if (text.includes(mark.replace(/"/g, '\\"')) && !/changed since you were last told/.test(text)) t.ok(false, `the mark leaked into a tool result of ${record.conv}`);
+          for (const mark of marks) if (text.includes(mark.replace(/"/g, '\\"')) && !/changed since you were last told/.test(text)) t.ok(false, `the mark leaked into a tool result of ${record.conv}`, ["exact"]);
         }
       }
     },
@@ -195,5 +195,5 @@ export default [
 
 /** The person's own line survives the agents' writes at the same time. */
 function ctx_person(memory, t) {
-  t.match(memory, /subtitles in English/, "the person's line is not lost");
+  t.match(memory, /subtitles in English/, "the person's line is not lost", ["exact", "clear"]);
 }

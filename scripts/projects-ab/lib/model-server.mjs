@@ -34,15 +34,20 @@ export function textOf(content) {
   return content.map((part) => (typeof part === "string" ? part : (part?.text ?? ""))).join("");
 }
 
-/** Which script answers a request: the first key named as `key:` in its first user message, else `main`. */
+/**
+ * Which script answers a request: the first key named as `key:` in its user messages (a host's custom messages are
+ * user messages here too), in order, else `main`. A thread's task names it even where news came first in its first
+ * request (a change made the moment it started).
+ */
 export function keyOf(body, keys) {
-  const first = (body.messages ?? []).find((message) => message.role === "user");
-  const text = first === undefined ? "" : textOf(first.content);
-  const named = [...keys]
-    .filter((key) => key !== "main")
-    .sort((a, b) => b.length - a.length)
-    .find((key) => new RegExp(`(^|[^\\w-])${key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}:`).test(text));
-  return named ?? "main";
+  const named = [...keys].filter((key) => key !== "main").sort((a, b) => b.length - a.length);
+  for (const message of body.messages ?? []) {
+    if (message.role !== "user") continue;
+    const text = textOf(message.content);
+    const key = named.find((one) => new RegExp(`(^|[^\\w-])${one.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}:`).test(text));
+    if (key !== undefined) return key;
+  }
+  return "main";
 }
 
 /** The newest message that isn't the agent's own: what a rule is matched against. */
@@ -195,7 +200,7 @@ export async function startModelServer({ adapter, log, port = 0, aux = "A short 
     const path = new URL(request.url, "http://x").pathname.replace(/^\/v1/, "");
     if (request.method === "GET" && path === "/models") {
       response.writeHead(200, { "content-type": "application/json" });
-      response.end(JSON.stringify({ object: "list", data: [{ id: "mock", object: "model", created: 0, owned_by: "ab" }] }));
+      response.end(JSON.stringify({ object: "list", data: ["mock", "mock-deep"].map((id) => ({ id, object: "model", created: 0, owned_by: "ab" })) }));
       return;
     }
     if (request.method !== "POST" || path !== "/chat/completions") {

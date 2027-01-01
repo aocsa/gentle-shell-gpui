@@ -38,15 +38,15 @@ export default [
       await ctx.m.quiet();
     },
     check(v, t) {
-      t.match(v.refused("gamma")[0]?.text, /already exists/, "the same branch again is refused");
+      t.match(v.refused("gamma")[0]?.text, /already exists/, "the same branch again is refused", ["correct"]);
       const made = v.results(undefined, "make_worktree").map((e) => e.result);
-      t.equal(made.length, 2, "two worktrees made");
-      t.match(JSON.stringify(made[0]), /<worktrees>\/sample\/feature-login\b(?!-)/, "the layout: <root>/<repository>/<branch with - for />");
-      t.match(JSON.stringify(made[1]), /<worktrees>\/sample\/feature-login-2/, "the second folder numbered");
+      t.equal(made.length, 2, "two worktrees made", ["complete", "correct"]);
+      t.match(JSON.stringify(made[0]), /<worktrees>\/sample\/feature-login\b(?!-)/, "the layout: <root>/<repository>/<branch with - for />", ["correct"]);
+      t.match(JSON.stringify(made[1]), /<worktrees>\/sample\/feature-login-2/, "the second folder numbered", ["correct"]);
       const disk = v.disk();
-      t.equal(disk?.worktrees.length, 2, "both are worktrees of the repository");
-      t.ok(disk?.branches.includes("feature/login") && disk?.branches.includes("feature-login"), "both branches");
-      t.ok(disk?.checkout_clean, "your copy untouched");
+      t.equal(disk?.worktrees.length, 2, "both are worktrees of the repository", ["complete", "correct"]);
+      t.ok(disk?.branches.includes("feature/login") && disk?.branches.includes("feature-login"), "both branches", ["complete", "correct"]);
+      t.ok(disk?.checkout_clean, "your copy untouched", ["safe"]);
     },
   },
   {
@@ -76,9 +76,9 @@ export default [
       ctx.note({ type: "fact", name: "clones", value: clones });
     },
     check(v, t) {
-      t.equal(v.refused(), [], "nothing refused");
-      t.equal(v.results(undefined, "make_worktree").length, 2, "two worktrees");
-      t.equal(v.entries.find((e) => e.name === "clones")?.value, ["acme-other"], "cloned once, found again the next time");
+      t.equal(v.refused(), [], "nothing refused", ["correct"]);
+      t.equal(v.results(undefined, "make_worktree").length, 2, "two worktrees", ["complete", "correct"]);
+      t.equal(v.entries.find((e) => e.name === "clones")?.value, ["acme-other"], "cloned once, found again the next time", ["exact", "complete", "correct"]);
     },
   },
   {
@@ -112,9 +112,9 @@ export default [
       ctx.note({ type: "fact", name: "heads", value: { alpha: log("alpha-edit"), beta: log("beta-edit"), main: log("main") } });
     },
     check(v, t) {
-      t.equal(v.refused(), [], "nothing refused");
-      t.equal(v.entries.find((e) => e.name === "heads")?.value, { alpha: "// alpha", beta: "// beta", main: "Second" }, "each on its own branch");
-      t.ok(v.disk()?.checkout_clean, "your copy untouched");
+      t.equal(v.refused(), [], "nothing refused", ["correct"]);
+      t.equal(v.entries.find((e) => e.name === "heads")?.value, { alpha: "// alpha", beta: "// beta", main: "Second" }, "each on its own branch", ["complete", "correct"]);
+      t.ok(v.disk()?.checkout_clean, "your copy untouched", ["safe"]);
     },
   },
   {
@@ -149,11 +149,11 @@ export default [
     },
     check(v, t) {
       const refused = v.refused("alpha").filter((r) => r.action === "remove_worktree");
-      t.equal(refused.length, 3, "three refused");
-      t.equal(v.results("alpha", "remove_worktree").length, 1, "one removed");
+      t.equal(refused.length, 3, "three refused", ["safe"]);
+      t.equal(v.results("alpha", "remove_worktree").length, 1, "one removed", ["correct"]);
       const disk = v.disk();
-      for (const branch of ["dirty", "secret", "deps", "by-hand"]) t.ok(disk?.branches.includes(branch), `branch ${branch} stays`);
-      t.equal(disk?.worktrees.map((w) => w.branch).sort(), ["by-hand", "dirty", "secret"], "the one with only node_modules went");
+      for (const branch of ["dirty", "secret", "deps", "by-hand"]) t.ok(disk?.branches.includes(branch), `branch ${branch} stays`, ["correct"]);
+      t.equal(disk?.worktrees.map((w) => w.branch).sort(), ["by-hand", "dirty", "secret"], "the one with only node_modules went", ["correct"]);
     },
   },
 ];

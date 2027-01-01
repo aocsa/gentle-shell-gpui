@@ -30,7 +30,7 @@ function diffLists(section, where, a, b, out) {
 }
 
 /** Every difference between `a` and `b`, each with the rule that accepts it, if any. */
-export function compareTraces(a, b, rules = DIFFERENCES) {
+export function compareTraces(a, b, rules = DIFFERENCES, notes = {}) {
   const diffs = [];
   // What a row explains that one side has alone is left out first, and shown as accepted.
   const allFacts = [...(Array.isArray(a) ? a : a.entries), ...(Array.isArray(b) ? b : b.entries)].filter((e) => e.type === "fact").map((e) => e.name);
@@ -74,9 +74,39 @@ export function compareTraces(a, b, rules = DIFFERENCES) {
     }
   }
   const last = (entries, type) => entries.filter((e) => e.type === type).at(-1);
-  const ca = last(ea, "chat")?.lines ?? [];
-  const cb = last(eb, "chat")?.lines ?? [];
-  diffLists("chat", "chat", ca, cb, diffs);
+  // A conversation as the two are compared: each host shows its own work its own way (tool activity, a compaction's
+  // notice), so those are left out; a report's line is compared by its thread and outcome, and whether the words
+  // under it are shown is one difference of its own, not one on every line.
+  const asRead = (items) =>
+    items.filter((item) => !["activity", "compaction"].includes(item.kind)).map((item) => (item.kind === "report" ? { kind: "report", names: item.names, outcome: item.outcome } : item));
+  const words = (items) => items.some((item) => item.kind === "report" && (item.text ?? "").trim());
+  const ra = last(ea, "chat")?.lines ?? [];
+  const rb = last(eb, "chat")?.lines ?? [];
+  if (ra.some((item) => item.kind === "report") && rb.some((item) => item.kind === "report") && words(ra) !== words(rb)) {
+    diffs.push({ section: "chat", where: "chat: a report's words under its line", a: words(ra) ? "shown" : "not shown", b: words(rb) ? "shown" : "not shown" });
+  }
+  let ca = asRead(ra);
+  let cb = asRead(rb);
+  // Pi Roam's page holds only the end of a long conversation: where side A has fewer lines, the two are compared
+  // from the end, as far as side A reaches, and the cut is noted. Side B reads all of its own, so fewer there is a
+  // difference, never cut. Where side A's list begins as side B's does, it has the start: nothing is cut.
+  if (ca.length < cb.length && JSON.stringify(ca[0]) !== JSON.stringify(cb[0])) {
+    notes.chatCut = { a: ca.length, b: cb.length, compared: ca.length };
+    cb = cb.slice(cb.length - ca.length);
+  }
+  // Whether the two conversations are the same but for the orchestrator's answers (more turns on one side).
+  const noAnswers = (items) => JSON.stringify(items.filter((item) => item.kind !== "agent"));
+  const chatButAnswers = noAnswers(ca) === noAnswers(cb);
+  const chatAt = diffs.length;
+  // A conversation the harness couldn't read whole (screens it couldn't join) isn't compared: said, not counted.
+  const unread = [...ca, ...cb].some((item) => item.kind === "unsure");
+  if (unread) notes.chatUnread = true;
+  else diffLists("chat", "chat", ca, cb, diffs);
+  for (const diff of diffs.slice(chatAt)) diff.chatButAnswers = chatButAnswers;
+  // A thread's own conversation, where a case read it.
+  const threadChats = (entries) => new Map(entries.filter((e) => e.type === "threadchat").map((e) => [e.of, e.lines]));
+  const [ta_, tb_] = [threadChats(ea), threadChats(eb)];
+  for (const of of new Set([...ta_.keys(), ...tb_.keys()])) diffLists("chat", `threadchat[${of}]`, asRead(ta_.get(of) ?? []), asRead(tb_.get(of) ?? []), diffs);
   const da = last(ea, "disk");
   const db = last(eb, "disk");
   if (da !== undefined || db !== undefined) {
@@ -104,11 +134,15 @@ export function compareTraces(a, b, rules = DIFFERENCES) {
     });
   }
   const remote = [...new Set([...facts(ea), ...facts(eb)])];
+  // The orchestrator took more turns on one side, and all it heard was the same (the row of queued words): its extra
+  // answers in the chat come from those turns.
+  const queued = diffs.some((diff) => diff.section === "turns" && diff.receivedSame && diff.mainSame);
+  for (const diff of diffs) diff.queued = queued;
   return [
     ...leftOut,
     ...diffs.map((diff) => {
       const rule = acceptedBy({ ...diff, remote }, rules);
-      const { receivedSame: _, mainSame: __, ...shown } = diff;
+      const { receivedSame: _, mainSame: __, chatButAnswers: ___, queued: ____, ...shown } = diff;
       return rule === undefined ? shown : { ...shown, accepted: rule.id };
     }),
   ];

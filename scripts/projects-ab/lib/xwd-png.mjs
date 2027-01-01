@@ -24,12 +24,12 @@ const chunk = (type, data) => {
   return out;
 };
 
-/** A PNG of a ZPixmap XWD dump of 24 or 32 bits a pixel. */
-export function xwdToPng(xwd) {
+/** A PNG of a ZPixmap XWD dump of 24 or 32 bits a pixel; `crop` keeps only its top left `{ width, height }`. */
+export function xwdToPng(xwd, crop) {
   const field = (at) => xwd.readUInt32BE(at * 4);
   const headerSize = field(0);
-  const width = field(4);
-  const height = field(5);
+  const width = Math.min(field(4), crop?.width ?? Infinity);
+  const height = Math.min(field(5), crop?.height ?? Infinity);
   const byteOrder = field(7);
   const bitsPerPixel = field(11);
   const bytesPerLine = field(12);
@@ -57,8 +57,8 @@ export function xwdToPng(xwd) {
   return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk("IHDR", head), chunk("IDAT", deflateSync(raw)), chunk("IEND", Buffer.alloc(0))]);
 }
 
-/** Writes a PNG of the whole of virtual screen `display` to `path`. */
-export function screenshotDisplay(display, path) {
+/** Writes a PNG of virtual screen `display` to `path`: all of it, or its top left `crop` ({ width, height }). */
+export function screenshotDisplay(display, path, crop) {
   const xwd = execFileSync("xwd", ["-root", "-silent", "-display", display], { maxBuffer: 64 * 1024 * 1024 });
-  writeFileSync(path, xwdToPng(xwd));
+  writeFileSync(path, xwdToPng(xwd, crop));
 }

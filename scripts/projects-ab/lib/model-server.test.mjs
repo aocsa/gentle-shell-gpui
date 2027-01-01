@@ -112,7 +112,7 @@ test("answers without streaming, lists its model, and keeps every request body a
     const answer = await ask(server, [user("hi")], { stream: false });
     assert.equal(answer.body.choices[0].message.content, "plain");
     const models = await (await fetch(`${server.url}/models`)).json();
-    assert.deepEqual(models.data.map((m) => m.id), ["mock"]);
+    assert.deepEqual(models.data.map((m) => m.id), ["mock", "mock-deep"]);
     const lines = readFileSync(log, "utf8").trim().split("\n").map((line) => JSON.parse(line));
     assert.equal(lines.length, 1);
     assert.equal(lines[0].conv, "main");
