@@ -1,0 +1,387 @@
+//! The Projects engine (contract: `docs/projects.md`): one long conversation
+//! with an orchestrator, which hands work to threads, each a session of this
+//! server. The engine is the only part that changes a project; the rules it
+//! applies are `gentle_core::projects`, the agents ask it through the
+//! Projects extension (`pi_rpc::extensions`), and the owner's clients through
+//! the relay's `project_*` messages.
+//!
+//! - [`store`]: the saved projects.
+//! - [`engine`]: projects made, adopted and removed; what agents are told of
+//!   one, and the view the app draws.
+//! - [`runs`]: what comes into a thread's run, the reports of its end, and
+//!   the deliveries that carry them, once each and in order.
+//! - [`calls`]: the agents' calls and the project tools.
+//! - [`client`]: the owner's requests.
+//! - [`worktrees`] and [`pulls`]: the seams the next slices fill.
+//!
+//! How the server learns what happened: a session's agent stream is read by
+//! the host's `follow`, which hands the engine each call
+//! ([`heard_call`]), each event ([`heard_event`]) and each dialog a thread
+//! opens ([`Projects::heard_dialog`]); what a client writes to a session goes
+//! through the host's `write_asked` ([`Projects::client_wrote`]: a prompt is
+//! a person's words, an `abort` a person's stop), and its answers through
+//! `answer` ([`Projects::answered`]). An agent that starts is told with
+//! [`agent_started`], one that stops failing with [`agent_ended`].
+//!
+//! Locks: the host's state lock may be held while [`Projects::inner`] is
+//! taken, never the other way round: nothing here asks the host anything
+//! while it holds `inner`. No lock is held while a session is written to or
+//! its file read, and `follow` never waits: what takes time runs on a thread
+//! of its own.
+
+pub(crate) mod calls;
+pub(crate) mod client;
+pub(crate) mod engine;
+pub(crate) mod pulls;
+pub(crate) mod runs;
+pub(crate) mod store;
+pub(crate) mod worktrees;
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use gentle_core::projects::prompt::ProjectContext;
+use pi_rpc::UiRequest;
+use pi_rpc::remote::relay::projects::Unreadable;
+use serde_json::Value;
+
+use crate::host::Server;
+use store::Saved;
+
+/// The id this machine has in a project's records (`ProjectFile::machine`,
+/// `Place::machine`). Other machines come with the machines slice.
+pub const MACHINE: &str = "local";
+
+/// What a person is called in what a thread's run took in.
+fn person() -> String {
+    std::env::var("USER")
+        .or_else(|_| std::env::var("USERNAME"))
+        .ok()
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| "the owner".into())
+}
+
+/// What this machine is called.
+fn machine_name() -> String {
+    #[cfg(unix)]
+    if let Ok(name) = std::fs::read_to_string("/etc/hostname") {
+        let name = name.trim();
+        if !name.is_empty() {
+            return name.to_string();
+        }
+    }
+    std::env::var("HOSTNAME")
+        .or_else(|_| std::env::var("COMPUTERNAME"))
+        .ok()
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| "This machine".into())
+}
+
+pub(crate) fn now() -> i64 {
+    crate::host::now_ms() as i64
+}
+
+/// The engine's state: the projects, and what only this run knows of their
+/// sessions.
+pub(crate) struct Projects {
+    state: PathBuf,
+    /// This machine's name, as agents are told it.
+    machine: String,
+    inner: Mutex<Inner>,
+    /// Saves of each project, in order: the number of the last written.
+    written: Mutex<HashMap<String, u64>>,
+    /// Held while deliveries go to a session, one sender at a time, so they
+    /// keep their order.
+    sending: Mutex<HashMap<String, Arc<Mutex<()>>>>,
+}
+
+#[derive(Default)]
+pub(crate) struct Inner {
+    pub projects: Vec<Saved>,
+    pub unreadable: Vec<Unreadable>,
+    /// What this run knows of each session of a project, by its id.
+    pub live: HashMap<String, Live>,
+    /// The clients that asked for the list: each change is told them.
+    pub listeners: HashSet<u64>,
+    /// The saves asked of each project, numbered.
+    pub saves: HashMap<String, u64>,
+}
+
+/// What this run knows of a session of a project.
+#[derive(Default)]
+pub(crate) struct Live {
+    /// News given and not yet confirmed: how the project stood then.
+    pub news: Option<ProjectContext>,
+    /// The question its agent waits on a person for: dialog and words.
+    pub question: Option<(String, String)>,
+    /// The deliveries sent to its agent now running.
+    pub sent: HashSet<String>,
+    /// Its conversation was looked at for deliveries already in it since its
+    /// agent started.
+    pub scanned: bool,
+    /// Why the run under way failed, as its agent said.
+    pub error: Option<String>,
+}
+
+impl Inner {
+    /// The project session `session` belongs to, by index.
+    pub fn of(&self, session: &str) -> Option<usize> {
+        self.projects
+            .iter()
+            .position(|project| project.member(session).is_some())
+    }
+
+    pub fn project(&self, id: &str) -> Option<usize> {
+        self.projects.iter().position(|project| project.id == id)
+    }
+
+    /// Whether `session` is a thread (not the orchestrator) of a project.
+    pub fn is_thread(&self, session: &str) -> bool {
+        self.of(session)
+            .is_some_and(|at| self.projects[at].orchestrator.session != session)
+    }
+
+    /// Notes that project `at` changes and must be saved: its save's number.
+    pub fn touch(&mut self, at: usize, revised: bool) -> (String, u64) {
+        let project = &mut self.projects[at];
+        if revised {
+            project.revision += 1;
+        }
+        let id = project.id.clone();
+        let number = self.saves.entry(id.clone()).or_default();
+        *number += 1;
+        (id, *number)
+    }
+}
+
+impl Projects {
+    /// The projects saved in `state`. What a crash cut short is ended here:
+    /// a run that was going failed, and is told once.
+    pub(crate) fn load(state: &Path) -> Self {
+        let (mut projects, unreadable) = store::load(state);
+        let cut: Vec<(usize, String)> = projects
+            .iter()
+            .enumerate()
+            .flat_map(|(at, project)| {
+                project
+                    .threads
+                    .iter()
+                    .filter(|thread| thread.run == store::Run::Busy)
+                    .map(move |thread| (at, thread.session.clone()))
+            })
+            .collect();
+        for project in &mut projects {
+            if project.orchestrator.run == store::Run::Busy {
+                project.orchestrator.run = store::Run::Idle;
+            }
+        }
+        let engine = Self {
+            state: state.to_path_buf(),
+            machine: machine_name(),
+            inner: Mutex::new(Inner {
+                projects,
+                unreadable,
+                ..Inner::default()
+            }),
+            written: Mutex::default(),
+            sending: Mutex::default(),
+        };
+        {
+            let mut inner = engine.inner.lock().unwrap();
+            for (at, session) in &cut {
+                eprintln!("project thread {session}: its run was cut by a stop, told as failed");
+                runs::end_run(
+                    &mut inner,
+                    *at,
+                    session,
+                    runs::End::Failed {
+                        reason: "interrupted".into(),
+                        detail: Some("Gentle Shell stopped while it ran.".into()),
+                    },
+                );
+            }
+            let touched: Vec<usize> = cut.iter().map(|(at, _)| *at).collect();
+            for at in touched {
+                inner.touch(at, true);
+            }
+        }
+        for (at, _) in cut {
+            let id = engine.inner.lock().unwrap().projects[at].id.clone();
+            engine.persist(&id);
+        }
+        engine
+    }
+
+    /// Whether `session` belongs to a project: its agent gets the extension.
+    pub(crate) fn is_member(&self, session: &str) -> bool {
+        self.inner.lock().unwrap().of(session).is_some()
+    }
+
+    /// The conversation file session `session` of a project was last known by.
+    pub(crate) fn file_of(&self, session: &str) -> Option<String> {
+        let inner = self.inner.lock().unwrap();
+        let at = inner.of(session)?;
+        inner.projects[at].member(session)?.file.clone()
+    }
+
+    /// Whether `session` must stay awake: its run is going, or something
+    /// waits to be given to it.
+    pub(crate) fn holds_awake(&self, session: &str) -> bool {
+        let inner = self.inner.lock().unwrap();
+        let Some(at) = inner.of(session) else {
+            return false;
+        };
+        let project = &inner.projects[at];
+        project.deliveries.iter().any(|one| one.to == session)
+            || project
+                .member(session)
+                .is_some_and(|member| member.run == store::Run::Busy)
+    }
+
+    /// Save project `id` as it is now, unless a later save was written.
+    pub(crate) fn persist(&self, id: &str) {
+        let (number, text) = {
+            let mut inner = self.inner.lock().unwrap();
+            let Some(at) = inner.project(id) else {
+                return;
+            };
+            let text = inner.projects[at].to_json().to_string();
+            let number = *inner.saves.entry(id.to_string()).or_default();
+            (number, text)
+        };
+        let mut written = self.written.lock().unwrap();
+        if written
+            .get(id)
+            .is_some_and(|last| *last >= number && number != 0)
+        {
+            return;
+        }
+        match store::write(&self.state, id, &text) {
+            Ok(()) => {
+                written.insert(id.to_string(), number);
+            }
+            Err(error) => eprintln!("project {id}: could not save it: {error:#}"),
+        }
+    }
+
+    /// Forget project `id`'s file: it was removed.
+    fn forget(&self, id: &str) {
+        let _written = self.written.lock().unwrap();
+        let file = store::file(&self.state, id);
+        if let Err(error) = std::fs::remove_file(&file)
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            eprintln!("project {id}: could not remove {}: {error}", file.display());
+        }
+    }
+
+    /// The lock that orders what is sent to `session`.
+    fn sending(&self, session: &str) -> Arc<Mutex<()>> {
+        self.sending
+            .lock()
+            .unwrap()
+            .entry(session.to_string())
+            .or_default()
+            .clone()
+    }
+
+    /// A dialog its agent opened in `session`: a thread's question to a
+    /// person. The host holds its state lock.
+    pub(crate) fn heard_dialog(&self, session: &str, request: &UiRequest) {
+        runs::heard_dialog(self, session, request);
+    }
+
+    /// What a client wrote to `session`'s agent: a prompt is a person's words,
+    /// an `abort` a person's stop. The host holds its state lock.
+    pub(crate) fn client_wrote(&self, session: &str, command: &Value) {
+        runs::client_wrote(self, session, command);
+    }
+
+    /// A client answered `session`'s dialog `dialog`. The host holds its
+    /// state lock.
+    pub(crate) fn answered(&self, session: &str, dialog: &str, answer: &pi_rpc::UiAnswer) {
+        runs::answered(self, session, dialog, Some(answer));
+    }
+
+    /// `session`'s dialog `dialog` went unanswered in its time. The host
+    /// holds its state lock.
+    pub(crate) fn expired(&self, session: &str, dialog: &str) {
+        runs::answered(self, session, dialog, None);
+    }
+
+    /// A client is gone.
+    pub(crate) fn client_left(&self, number: u64) {
+        self.inner.lock().unwrap().listeners.remove(&number);
+    }
+}
+
+/// Run `work` on a thread of its own: `follow` and the clients never wait.
+pub(crate) fn apart(name: &str, work: impl FnOnce() + Send + 'static) {
+    if let Err(error) = std::thread::Builder::new().name(name.into()).spawn(work) {
+        eprintln!("projects: could not start {name}: {error}");
+    }
+}
+
+/// A call of session `session`'s agent to the engine, on a thread of its own.
+pub(crate) fn heard_call(server: &Arc<Server>, session: &str, request: UiRequest) {
+    // Confirmed by the next call of any kind: this one.
+    calls::confirm_news(server, session);
+    let (server, session) = (server.clone(), session.to_string());
+    apart("project-call", move || {
+        calls::answer(&server, &session, &request)
+    });
+}
+
+/// An event of session `session`'s agent.
+pub(crate) fn heard_event(server: &Arc<Server>, session: &str, event: &Value) {
+    runs::heard_event(server, session, event);
+}
+
+/// Session `session`'s agent started: what waits for it goes now.
+pub(crate) fn agent_started(server: &Arc<Server>, session: &str) {
+    if !server.projects.is_member(session) {
+        return;
+    }
+    {
+        let mut inner = server.projects.inner.lock().unwrap();
+        let live = inner.live.entry(session.to_string()).or_default();
+        live.sent.clear();
+        live.scanned = false;
+        live.question = None;
+    }
+    let (server, session) = (server.clone(), session.to_string());
+    apart("project-send", move || runs::send(&server, &session, true));
+}
+
+/// Session `session`'s agent stopped on its own, failing, for `why`.
+pub(crate) fn agent_ended(server: &Arc<Server>, session: &str, why: &str) {
+    if !server.projects.is_member(session) {
+        return;
+    }
+    let (server, session, why) = (server.clone(), session.to_string(), why.to_string());
+    apart("project-ended", move || {
+        runs::agent_ended(&server, &session, &why)
+    });
+}
+
+/// After the saved sessions came back: what waits for one that sleeps wakes
+/// it, and the rest goes.
+pub(crate) fn resume(server: &Arc<Server>) {
+    let targets: Vec<String> = {
+        let inner = server.projects.inner.lock().unwrap();
+        let mut targets: Vec<String> = Vec::new();
+        for project in &inner.projects {
+            for delivery in &project.deliveries {
+                if !targets.contains(&delivery.to) {
+                    targets.push(delivery.to.clone());
+                }
+            }
+        }
+        targets
+    };
+    for session in targets {
+        let server = server.clone();
+        apart("project-send", move || runs::send(&server, &session, true));
+    }
+}

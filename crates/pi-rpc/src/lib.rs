@@ -602,6 +602,16 @@ fn read_records(
             continue;
         }
         let mut record = parse_record(&line);
+        // A call of the Projects extension is the server's alone: no tap hears
+        // it, nor its answer, nor gets it with the dialogs still open.
+        if let Ok(Record::Ui(request)) = &record
+            && extensions::is_project_call(&request.method)
+        {
+            if tx.send_blocking(Incoming::Ui(request.clone())).is_err() {
+                return;
+            }
+            continue;
+        }
         // The dialog written right before this record.
         let before = asked.take();
         if let Ok(Record::Ui(request)) = &record {
@@ -1030,6 +1040,24 @@ done"#;
         let settled = json!({"type": "agent_settled", "aborted": true});
         hear(&taps, &[question("q2"), mark("c", true), settled]);
         assert_eq!(hear(&taps, &[mark("c", false)]), nothing);
+    }
+
+    /// A call of the Projects extension goes to the server alone: no tap, and
+    /// so no attached client, hears it, its answer or its end, nor gets it
+    /// with the dialogs still open; a later dialog is marked as usual.
+    #[test]
+    fn a_project_call_reaches_the_server_and_no_tap() {
+        let taps = Mutex::default();
+        let call = json!({"type": "extension_ui_request", "id": "c1", "method": "input",
+            "title": extensions::PROJECT_CALL, "placeholder": "{\"v\":1,\"op\":\"hello\",\"args\":{}}"});
+        let ended = json!({"type": "extension_ui_response", "id": "c1", "cancelled": true});
+        let (tab, tap) = hear(&taps, &[call, question("q1"), mark("a", true), ended]);
+        assert_eq!(tab[..2], [json!("c1"), json!("q1")]);
+        assert_eq!(tap, [json!("q1")]);
+        let taps = taps.into_inner().unwrap();
+        let open: Vec<_> = taps.open.iter().map(|open| open.0.as_str()).collect();
+        assert_eq!(open, ["q1"], "what a later tap gets");
+        assert_eq!(taps.marks.len(), 1);
     }
 
     /// The next record a tap gets within 10 s, or `Null`.
