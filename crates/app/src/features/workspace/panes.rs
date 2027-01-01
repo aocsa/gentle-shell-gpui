@@ -1297,10 +1297,12 @@ impl Workspace {
         self.start_shown(window, cx);
         self.reattach_shown(window, cx);
         // One selection: the tab shown selects its machine (another
-        // machine's session) or its workspace (this computer).
+        // machine's session) or its workspace (this computer); a project's
+        // selects its project, wherever its thread runs.
         self.selected_machine = self.spaces[space_index]
             .tabs
             .get(self.spaces[space_index].active)
+            .filter(|tab| self.tab_listed(tab, cx))
             .and_then(|tab| self.tab_machine(&tab.state, cx));
         self.schedule_save(cx);
         cx.notify();

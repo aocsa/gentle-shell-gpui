@@ -179,10 +179,16 @@ impl Workspace {
         let Some(active) = self.space().map(|space| space.active) else {
             return;
         };
-        // In the order the tabs are drawn.
+        // In the order the tabs are drawn, a project's left out while they
+        // have no row ([`Self::tab_listed`]).
         let order = self.tab_display_order(self.current, cx);
         let agents = self.agent_tabs();
-        let drawn: Vec<bool> = order.iter().map(|&i| agents[i]).collect();
+        let stepped = |i: usize| {
+            (self.space())
+                .and_then(|space| space.tabs.get(i))
+                .is_some_and(|tab| self.tab_listed(tab, cx))
+        };
+        let drawn: Vec<bool> = order.iter().map(|&i| agents[i] && stepped(i)).collect();
         let Some(at) = order.iter().position(|&i| i == active) else {
             return;
         };

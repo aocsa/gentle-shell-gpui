@@ -111,10 +111,14 @@ impl Workspace {
                     .border_color(ui::border().opacity(0.6))
                     .gap_px();
                 if tabs.is_empty() && sessions.is_empty() && shells.is_empty() {
-                    guide = guide.child(Self::quiet_row(
-                        language::text(cx, "workspace.sidebar.no_sessions"),
-                        INDENT - 14.,
-                    ));
+                    let index = space.index;
+                    guide = guide.child(
+                        Self::quiet_row(
+                            language::text(cx, "workspace.sidebar.no_sessions"),
+                            INDENT - 14.,
+                        )
+                        .debug_selector(move || format!("sidebar-no-sessions-{index}")),
+                    );
                 }
                 for tab in &tabs {
                     guide = guide.child(self.tab_row(tab, INDENT - 14., cx));
@@ -164,7 +168,7 @@ impl Workspace {
 
     /// How many tabs workspace `index` lists here, counted once: those
     /// following another machine's session and relay terminals list under
-    /// Machines instead.
+    /// Machines instead, and a project's sessions in Projects.
     pub(super) fn accordion_tab_count(&self, index: usize, cx: &App) -> usize {
         self.spaces[index]
             .tabs
@@ -172,6 +176,7 @@ impl Workspace {
             .filter(|tab| {
                 self.tab_machine(&tab.state, cx).is_none()
                     && !self.tab_lists_under_machine(&tab.state, cx)
+                    && self.tab_listed(tab, cx)
             })
             .count()
     }

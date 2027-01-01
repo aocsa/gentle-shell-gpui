@@ -310,10 +310,11 @@ fn listed(message: &Value, error: Option<String>, cx: &mut App) {
     projects
         .views
         .retain(|id, _| list.iter().any(|summary| summary.id == *id));
-    if projects.own.keep_only(list.iter().map(|p| p.id.as_str())) {
+    let forgot = projects.own.keep_only(list.iter().map(|p| p.id.as_str()));
+    projects.list = Some(list);
+    if projects.remember_sessions() || forgot {
         projects.save();
     }
-    projects.list = Some(list);
     projects.unreadable = unreadable;
     for project in behind {
         ask_view(&project, cx);
@@ -334,5 +335,8 @@ fn got(project: &str, message: &Value, error: Option<String>, cx: &mut App) {
     let seen = gentle_core::projects::threads::note_unheard(&seen, &rows, now);
     projects.unheard.insert(project.to_string(), seen);
     projects.views.insert(project.to_string(), view);
+    if projects.remember_sessions() {
+        projects.save();
+    }
     super::asks::pass_words(cx);
 }
