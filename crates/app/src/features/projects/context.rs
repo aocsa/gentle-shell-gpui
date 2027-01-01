@@ -16,7 +16,7 @@ use gentle_core::projects::steps::{
     FileKind, Item, ItemKind, Sort, SortBy, file_name, list_items, pin_key,
 };
 use gpui_kit::assets::IconName;
-use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
+use gpui_kit::component::input::{InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::{Icon, Selectable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -25,6 +25,9 @@ use pi_rpc::remote::relay::projects::{ProjectEdit, ProjectView};
 use super::panel::PanelEvent;
 use super::{now_ms, threads};
 use crate::shared::{button::ActionButton, language, ui};
+
+/// From how many files the list has a search, as the original decides.
+const SEARCH_FROM: usize = 8;
 
 /// How long after the last key a text saves.
 const SAVE_AFTER: Duration = Duration::from_millis(800);
@@ -81,6 +84,10 @@ pub(crate) struct ContextTab {
     instructions: Edited,
     memory: Edited,
     sort: Sort,
+    search: Entity<InputState>,
+    /// The tab's width last frame: in a narrow panel a file's time goes
+    /// under its name, so its name keeps the room.
+    width: std::rc::Rc<std::cell::Cell<f32>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -88,15 +95,13 @@ impl EventEmitter<PanelEvent> for ContextTab {}
 
 impl ContextTab {
     pub(crate) fn new(project: &str, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let make = |hint: &'static str, window: &mut Window, cx: &mut Context<Self>| {
-            cx.new(|cx| {
-                TextareaState::new(window, cx)
-                    .auto_grow(2, 10)
-                    .placeholder(language::text(cx, hint))
-            })
+        // Their hints are drawn over them, wrapped: a field's own placeholder
+        // stays on one line, cut in a narrow panel.
+        let make = |window: &mut Window, cx: &mut Context<Self>| {
+            cx.new(|cx| TextareaState::new(window, cx).auto_grow(2, 10))
         };
-        let instructions = make("projects.instructions_hint", window, cx);
-        let memory = make("projects.memory_hint", window, cx);
+        let instructions = make(window, cx);
+        let memory = make(window, cx);
         let mut subscriptions = Vec::new();
         for (field, input) in [
             (Field::Instructions, &instructions),
@@ -112,6 +117,14 @@ impl ContextTab {
                 },
             ));
         }
+        let search = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(language::text(cx, "projects.search_files"))
+        });
+        subscriptions.push(cx.subscribe(&search, |_, _, event: &InputEvent, cx| {
+            if let InputEvent::Change = event {
+                cx.notify();
+            }
+        }));
         let edited = |input| Edited {
             input,
             was: None,
@@ -128,6 +141,8 @@ impl ContextTab {
                 by: SortBy::Changed,
                 down: true,
             },
+            search,
+            width: Default::default(),
             _subscriptions: subscriptions,
         }
     }
@@ -336,7 +351,30 @@ impl ContextTab {
                     .bg(ui::well())
                     .border_1()
                     .border_color(if over { ui::danger() } else { ui::input() })
-                    .child(Textarea::new(&edited.input).appearance(false)),
+                    .relative()
+                    .child(Textarea::new(&edited.input).appearance(false))
+                    .when(count == 0, |d| {
+                        d.child(
+                            div()
+                                .debug_selector(move || format!("project-{name}-hint"))
+                                .absolute()
+                                .top_0()
+                                .left_0()
+                                .right_0()
+                                .px_3()
+                                .py(rems(7. / 16.))
+                                .text_sm()
+                                .text_color(ui::faint())
+                                .whitespace_normal()
+                                .child(language::text(
+                                    cx,
+                                    match field {
+                                        Field::Instructions => "projects.instructions_hint",
+                                        Field::Memory => "projects.memory_hint",
+                                    },
+                                )),
+                        )
+                    }),
             )
             .children(said)
     }
@@ -419,6 +457,17 @@ impl ContextTab {
         };
         let missing = *kind == FileKind::Missing;
         let here = file.machine == "local";
+        let width = self.width.get();
+        let narrow = width > 0. && width < 300.;
+        // Its size and, for a picture, a small one: read off the UI thread,
+        // for a file of this computer only.
+        let look = (here && !missing).then(|| {
+            // Looked at again when the project's view changed.
+            let revision = self.view(cx).map_or(0, |view| view.revision);
+            let token = format!("{revision}:{}", item.at.unwrap_or_default());
+            super::previews::look(&file.path, &token, super::previews::Want::Small, cx)
+        });
+        let look = look.flatten();
         let base = if list == "pinned" {
             format!("project-pinned-{n}")
         } else {
@@ -428,11 +477,18 @@ impl ContextTab {
         let about = if missing {
             language::text(cx, "projects.missing")
         } else {
-            item.name
+            let kind = item
+                .name
                 .rsplit_once('.')
                 .map(|(_, ext)| ext.to_uppercase())
-                .unwrap_or_else(|| language::text(cx, "projects.file"))
+                .unwrap_or_else(|| language::text(cx, "projects.file"));
+            // "MD · 4 bytes", as the original's.
+            match look.as_ref().and_then(|look| look.bytes) {
+                Some(bytes) => format!("{kind} · {}", super::previews::size_words(bytes, cx)),
+                None => kind,
+            }
         };
+        let picture = look.as_ref().and_then(|look| look.picture.clone());
         let (pin, remove, open) = (item.pin.clone(), file.clone(), file.path.clone());
         let project = self.project.clone();
         let project_remove = self.project.clone();
@@ -487,15 +543,27 @@ impl ContextTab {
                         .flex_none()
                         .size(rems(28. / 16.))
                         .rounded_md()
+                        .overflow_hidden()
                         .bg(ui::well())
                         .flex()
                         .items_center()
                         .justify_center()
-                        .child(
-                            Icon::new(IconName::FileText)
-                                .small()
-                                .text_color(ui::muted()),
-                        ),
+                        .map(|d| match picture {
+                            Some(picture) => {
+                                let id = format!("{base}-picture");
+                                d.child(
+                                    img(picture)
+                                        .debug_selector(move || id)
+                                        .size_full()
+                                        .object_fit(ObjectFit::Cover),
+                                )
+                            }
+                            None => d.child(
+                                Icon::new(IconName::FileText)
+                                    .small()
+                                    .text_color(ui::muted()),
+                            ),
+                        }),
                 )
                 .child(
                     v_flex()
@@ -503,6 +571,10 @@ impl ContextTab {
                         .min_w_0()
                         .child(
                             div()
+                                .debug_selector({
+                                    let id = format!("{base}-name");
+                                    move || id
+                                })
                                 .truncate()
                                 .text_sm()
                                 .text_color(if missing { ui::muted() } else { ui::fg() })
@@ -510,16 +582,20 @@ impl ContextTab {
                         )
                         .child(
                             div()
+                                .truncate()
                                 .text_xs()
                                 .text_color(if missing { ui::warning() } else { ui::faint() })
                                 .when(missing, |d| {
                                     let id = format!("{base}-missing");
                                     d.debug_selector(move || id)
                                 })
-                                .child(about),
+                                .child(match item.at.filter(|_| narrow) {
+                                    Some(at) => format!("{about} · {}", threads::ago(now, at, cx)),
+                                    None => about,
+                                }),
                         ),
                 )
-                .children(item.at.map(|at| {
+                .children(item.at.filter(|_| !narrow).map(|at| {
                     div()
                         .flex_none()
                         .text_size(rems(ui::SIDEBAR_METADATA_SIZE / 16.))
@@ -679,7 +755,9 @@ impl Render for ContextTab {
             .filter(|item| !pinned_keys.contains(&item.key))
             .cloned()
             .collect();
-        let rows = list_items(&rest, "", self.sort);
+        let query = self.search.read(cx).value().to_string();
+        let searching = items.len() >= SEARCH_FROM || !query.is_empty();
+        let rows = list_items(&rest, if searching { &query } else { "" }, self.sort);
         let mut pinned_list = v_flex().gap_px();
         for (n, item) in pinned.iter().enumerate() {
             pinned_list = pinned_list.child(self.row(n, item, true, "pinned", cx));
@@ -715,13 +793,40 @@ impl Render for ContextTab {
                 div()
                     .text_xs()
                     .text_color(ui::faint())
-                    .child(language::text(cx, "projects.no_files")),
+                    .child(language::text(
+                        cx,
+                        if query.trim().is_empty() {
+                            "projects.no_files"
+                        } else {
+                            "projects.no_file_match"
+                        },
+                    )),
             );
         }
         let (folder, project) = (view.folder.clone(), self.project.clone());
+        let width = self.width.clone();
+        let panel = cx.entity().downgrade();
+        let measured = canvas(
+            move |bounds, window, cx| {
+                // At 100 % interface size.
+                let now = f32::from(bounds.size.width) / (f32::from(window.rem_size()) / 16.);
+                if (width.get() - now).abs() > 0.5 {
+                    width.set(now);
+                    let panel = panel.clone();
+                    cx.defer(move |cx| {
+                        let _ = panel.update(cx, |_, cx| cx.notify());
+                    });
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .size_full();
         v_flex()
             .id("project-context")
             .debug_selector(|| "project-context".into())
+            .relative()
+            .child(measured)
             .size_full()
             .overflow_y_scroll()
             .p_3()
@@ -764,6 +869,15 @@ impl Render for ContextTab {
                                     })),
                             )),
                     )
+                    .when(searching, |d| {
+                        d.child(
+                            ui::search_well(&self.search)
+                                .id("project-files-search")
+                                .debug_selector(|| "project-files-search".into())
+                                .role(Role::Group)
+                                .aria_label(language::text(cx, "projects.search_files")),
+                        )
+                    })
                     .when(rows.len() > 1, |d| {
                         d.child(
                             h_flex()

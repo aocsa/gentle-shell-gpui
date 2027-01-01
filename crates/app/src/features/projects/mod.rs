@@ -31,12 +31,19 @@ mod machines;
 mod new_project;
 mod own;
 mod panel;
+mod previews;
 mod row;
 pub(crate) mod threads;
+mod tips;
 mod views;
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+pub(crate) use previews::preview_size;
+#[cfg(test)]
+pub(crate) use tips::tips_built_take;
 
 use std::collections::HashMap;
 use std::path::PathBuf;

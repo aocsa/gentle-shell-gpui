@@ -748,7 +748,7 @@ fn message_thread(server: &Arc<Server>, session: &str, input: &Value) -> Result<
         let local = !thread.is_remote();
         let member = inner.projects[at].member_mut(&target).expect("a member");
         member.archived = false;
-        member.inputs.push(Input::Words {
+        member.came_in(Input::Words {
             from: From::Main,
             words: message.clone(),
         });

@@ -382,7 +382,11 @@ impl Render for Workspace {
             let shown = self.sidebar_memory_active && self.right_tool_shown();
             memory.update(cx, |memory, cx| memory.set_shown(shown, cx));
         }
-        let overlay_width = self.files_sidebar_width.min(floating_width);
+        let overlay_width = self
+            .files_width_wanted(
+                f32::from(window.viewport_size().width) / (f32::from(window.rem_size()) / 16.),
+            )
+            .min(floating_width);
         // Native web views hide under a screen or a dialog opened over them,
         // and would swallow the pointer while a pane is dragged over them;
         // device cards stop capturing while covered.

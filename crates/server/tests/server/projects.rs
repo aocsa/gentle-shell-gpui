@@ -32,11 +32,23 @@ call() {
   n=$((n+1))
   printf '{"type":"extension_ui_request","id":"call-%s-%s","method":"input","title":"gentle-projects:call","placeholder":"{\\"v\\":1,\\"op\\":\\"%s\\",\\"args\\":%s}"}\n' "$$" "$n" "$1" "$2"
 }
-start_run() { running=1; printf '{"type":"agent_start"}\n'; }
+start_run() { running=1; printf '{"type":"agent_start"}\n{"type":"turn_start"}\n'; }
 end_run() { running=; printf '{"type":"agent_settled","aborted":%s}\n' "$1"; }
-answer_run() {
+say() {
   printf '{"type":"message","message":{"role":"assistant","content":[{"type":"text","text":"%s"}],"stopReason":"stop"}}\n' "$1" >> "$file"
   printf '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"%s"}],"stopReason":"stop"}}\n' "$1"
+}
+# Its answer; then, as Pi does, what came for after the run (`followUp`) in
+# the same run, each read and answered "Noted".
+answer_run() {
+  say "$1"
+  if [ -s "$file.later" ]; then
+    while IFS= read -r _; do
+      printf '{"type":"message_end","message":{"role":"custom","content":"later"}}\n{"type":"turn_start"}\n'
+      say "Noted"
+    done < "$file.later"
+    : > "$file.later"
+  fi
   end_run false
 }
 behave() {
@@ -94,8 +106,11 @@ while IFS= read -r line; do
       fi
       printf '{"type":"response","id":"%s","command":"prompt","success":true,"data":{"disposition":"handled"}}\n' "$id"
       call delivered "{\\\"id\\\":\\\"$did\\\"}"
+      when=$(printf '%s' "$line" | sed -n 's/.*\\"when\\":\\"\([a-zA-Z]*\)\\".*/\1/p')
       if [ "$turn" = true ] && [ -z "$running" ]; then
         case "$kind" in task) behave "$text" ;; *) start_run; answer_run "Noted" ;; esac
+      elif [ -n "$running" ] && [ "$when" = followUp ]; then
+        printf '%s\n' "$did" >> "$file.later"
       fi
       continue ;;
     *gentle:desktop*set_permission_mode*)
@@ -105,6 +120,15 @@ while IFS= read -r line; do
       printf '{"type":"extension_ui_request","id":"m","method":"setWidget","widgetKey":"gentle-desktop-rpc","widgetLines":["{\\"requestId\\":\\"%s\\",\\"ok\\":true,\\"data\\":{\\"mode\\":\\"%s\\",\\"persisted\\":false}}"]}\n' "$request" "$mode"
       printf '{"type":"response","id":"%s","command":"prompt","success":true,"data":{"disposition":"handled"}}\n' "$id"
       continue ;;
+    *'"type":"set_model"'*)
+      model=$(printf '%s' "$line" | sed -n 's/.*"provider":"\([^"]*\)".*"modelId":"\([^"]*\)".*/\1\/\2/p')
+      printf 'set_model %s %s\n' "$file" "$model" >> "$log"
+      if [ -f no-models ]; then
+        printf '{"type":"response","id":"%s","command":"set_model","success":false,"error":"Model not found: %s"}\n' "$id" "$model"
+        continue
+      fi ;;
+    *'"type":"get_available_models"'*)
+      if [ -f no-models ]; then data='{"models":[]}'; else data='{"models":[{"provider":"mock","id":"mock"}]}'; fi ;;
     *'"type":"emit"'*) cat emit ;;
     *'"type":"run"'*) start_run ;;
     *'"type":"settle"'*) answer_run "Settled" ;;
@@ -114,6 +138,8 @@ while IFS= read -r line; do
     *'"type":"prompt"'*)
       words=$(printf '%s' "$line" | sed -n 's/.*"message":"\([^"]*\)".*/\1/p')
       printf 'prompt %s %s\n' "$file" "$words" >> "$log"
+      how=$(printf '%s' "$line" | sed -n 's/.*"streamingBehavior":"\([a-zA-Z]*\)".*/\1/p')
+      printf 'how %s %s\n' "$file" "$how" >> "$log"
       [ -n "$running" ] || behave "$words" ;;
   esac
   printf '{"type":"response","id":"%s","command":"x","success":true,"data":%s}\n' "$id" "$data"

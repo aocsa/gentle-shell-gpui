@@ -357,14 +357,20 @@ fn card(named: &[Named], cx: &App) -> Stateful<Div> {
         .child(body)
 }
 
-/// A hover card's view.
-struct Card(Vec<Named>);
-
-impl Render for Card {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        card(&self.0, cx)
-    }
+/// Where a line's card stands: the line's bounds last frame, and whether
+/// the pointer is over the line or the card, and long enough to show it.
+#[derive(Default)]
+struct Hover {
+    at: Bounds<Pixels>,
+    over_line: bool,
+    over_card: bool,
+    shown: bool,
+    /// Bumped each time the pointer comes, so only the last wait shows it.
+    came: u64,
 }
+
+/// How long the pointer rests on a line before its card shows.
+const CARD_AFTER: std::time::Duration = std::time::Duration::from_millis(350);
 
 /// How a report came to be, where that isn't its answer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -394,6 +400,11 @@ pub(crate) fn line(
     );
     let focus = focus.read(cx).clone();
     let focused = focus.is_focused(window);
+    let hover = window.use_keyed_state(
+        SharedString::from(format!("project-line-hover-{}-{}", key.0, key.1)),
+        cx,
+        |_, _| Hover::default(),
+    );
     let came = match reply {
         Some(Came::Failed) => language::text(cx, "projects.outcome.failed"),
         Some(Came::Stopped) => language::text(cx, "projects.outcome.stopped"),
@@ -409,6 +420,7 @@ pub(crate) fn line(
         (
             language::text(cx, key).replace("{}", &format!("{}{came}", one.name)),
             h_flex()
+                .min_w_0()
                 .gap_1()
                 .child(div().min_w_0().truncate().child(one.name.clone()))
                 .when(!came.is_empty(), |d| {
@@ -455,7 +467,7 @@ pub(crate) fn line(
         ),
         _ => format!("project-lines-{}", named.len()),
     };
-    let hover = named.clone();
+    let hover_state = hover.clone();
     let open = (named.len() == 1)
         .then(|| first.clone())
         .and_then(|one| Some((one.session?, one.name)));
@@ -474,7 +486,7 @@ pub(crate) fn line(
         h_flex()
             .id(SharedString::from(selector.clone()))
             .debug_selector(move || selector)
-            .track_focus(&focus)
+            .track_focus(&focus.clone().tab_index(0).tab_stop(true))
             .role(Role::Button)
             .aria_label(label)
             .aria_expanded(focused)
@@ -490,7 +502,41 @@ pub(crate) fn line(
             .text_size(rems(13. / 16.))
             .text_color(ui::muted())
             .hover(|s| s.text_color(ui::fg()))
-            .hoverable_tooltip(move |_, cx| cx.new(|_| Card(hover.clone())).into())
+            .on_hover({
+                let hover = hover_state.clone();
+                move |over, window, cx| {
+                    let over = *over;
+                    let came = hover.update(cx, |hover, _| {
+                        hover.over_line = over;
+                        if over {
+                            hover.came += 1;
+                        } else if !hover.over_card {
+                            hover.shown = false;
+                        }
+                        hover.came
+                    });
+                    if over {
+                        let hover = hover.clone();
+                        window
+                            .spawn(cx, async move |cx| {
+                                cx.background_executor().timer(CARD_AFTER).await;
+                                let _ = cx.update(|window, cx| {
+                                    let show = hover.update(cx, |hover, _| {
+                                        let show = hover.over_line && hover.came == came;
+                                        hover.shown |= show;
+                                        show
+                                    });
+                                    if show {
+                                        window.refresh();
+                                    }
+                                });
+                            })
+                            .detach();
+                    } else {
+                        window.refresh();
+                    }
+                }
+            })
             .on_click(move |_, window, cx| match &open {
                 Some((session, title)) => window.dispatch_action(
                     Box::new(OpenThread {
@@ -508,18 +554,55 @@ pub(crate) fn line(
             .text_color(ui::faint()),
     )
     .child(shown);
-    let card = focused.then(|| card(&named, cx));
+    // The card stands under the line, or over it where there is no room
+    // below, as the original's does: never at the pointer.
+    let (at, shown) = {
+        let hover = hover.read(cx);
+        (hover.at, hover.shown)
+    };
+    let card = (focused || shown).then(|| {
+        let over_card = hover.clone();
+        deferred(
+            anchored()
+                .attach(at, Anchor::BottomLeft)
+                .anchor(Anchor::TopLeft)
+                .offset(point(px(0.), px(4.)))
+                .snap_to_window_with_margin(px(8.))
+                .child(card(&named, cx).on_hover(move |over, window, cx| {
+                    let over = *over;
+                    over_card.update(cx, |hover, _| {
+                        hover.over_card = over;
+                        if !over && !hover.over_line {
+                            hover.shown = false;
+                        }
+                    });
+                    window.refresh();
+                })),
+        )
+        .with_priority(1)
+    });
+    let measured = hover.clone();
+    let bounds = canvas(
+        move |bounds, _, cx| measured.update(cx, |hover, _| hover.at = bounds),
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .size_full();
     v_flex()
         .w_full()
         .min_w_0()
         .gap_1()
         .child(
-            h_flex()
-                .w_full()
-                .min_w_0()
-                .gap_1()
-                .children(curve)
-                .child(line),
+            h_flex().w_full().min_w_0().gap_1().children(curve).child(
+                // Shrinks with the chat: a long name is cut, never past it.
+                h_flex()
+                    .relative()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .child(bounds)
+                    .child(line),
+            ),
         )
         .children(card)
         .into_any_element()
@@ -749,13 +832,15 @@ pub(crate) fn working(
     // A message often sets a thread to work again at once: the line stays a
     // moment after the last one rested, with those it had.
     let mut wake = None;
+    // The executor's clock: the test clock in tests.
+    let clock = cx.background_executor().now();
     {
         let mut lingering = projects.linger.borrow_mut();
         if !working.is_empty() {
-            let kept = (working.clone(), std::time::Instant::now(), false);
+            let kept = (working.clone(), clock, false);
             lingering.insert(project.to_string(), kept);
         } else if let Some((last, since, woken)) = lingering.get_mut(project) {
-            match LINGER.checked_sub(since.elapsed()) {
+            match LINGER.checked_sub(clock.saturating_duration_since(*since)) {
                 Some(left) if !left.is_zero() => {
                     working = last.clone();
                     if !std::mem::replace(woken, true) {

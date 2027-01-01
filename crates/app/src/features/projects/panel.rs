@@ -77,8 +77,17 @@ pub(crate) struct ProjectPanel {
     /// The custom views a project had when + was pressed: the one that
     /// comes next is shown.
     pub(super) adding: Option<(String, Vec<String>)>,
-    /// The tabs' row, which scrolls to keep the chosen tab in sight.
-    tab_scroll: ScrollHandle,
+    /// The tabs' room last frame, the first tab in sight, and the chosen
+    /// tab it was kept in sight for.
+    tab_room: std::rc::Rc<std::cell::Cell<f32>>,
+    tab_first: std::cell::Cell<usize>,
+    /// How many arrows the tabs had last frame.
+    tab_arrows: std::cell::Cell<usize>,
+    /// Each tab's width as last drawn, by its key.
+    tab_widths: std::rc::Rc<std::cell::RefCell<HashMap<String, f32>>>,
+    /// The wheel's distance not yet turned into a tab.
+    tab_wheel: std::cell::Cell<f32>,
+    tab_chosen: std::cell::RefCell<Option<String>>,
     /// The custom view whose page this frame draws: a page of any other
     /// goes, since a native web view covers whatever is drawn under it.
     pub(super) page_shown: Option<String>,
@@ -90,7 +99,12 @@ pub(crate) struct ProjectPanel {
     /// The thread whose row menu is open, and what gives its first item the
     /// keyboard.
     menu: Option<String>,
-    menu_focus: FocusHandle,
+    /// Something of the window's covers the panel (a screen, a dialog, a
+    /// popover): a running page hides, as the app's other web views do.
+    covered: bool,
+    /// The custom view whose ⋯ menu is open.
+    pub(super) view_menu: Option<String>,
+    pub(super) menu_focus: FocusHandle,
     scroll: ScrollHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -127,12 +141,19 @@ impl ProjectPanel {
             context: HashMap::new(),
             views: HashMap::new(),
             adding: None,
-            tab_scroll: ScrollHandle::new(),
+            tab_room: Default::default(),
+            tab_first: Default::default(),
+            tab_wheel: Default::default(),
+            tab_widths: Default::default(),
+            tab_arrows: Default::default(),
+            tab_chosen: Default::default(),
             page_shown: None,
             rename: None,
             focus: Default::default(),
             order: Default::default(),
             menu: None,
+            covered: false,
+            view_menu: None,
             menu_focus: cx.focus_handle(),
             scroll: ScrollHandle::new(),
             _subscriptions: subscriptions,
@@ -211,6 +232,30 @@ impl ProjectPanel {
             order[to].clone()
         };
         self.focus_thread(&next, window, cx);
+    }
+
+    /// Whether the window said something covers the panel.
+    pub(crate) fn is_covered(&self) -> bool {
+        self.covered
+    }
+
+    /// The window says whether something covers the panel.
+    pub(crate) fn set_covered(&mut self, covered: bool, cx: &mut Context<Self>) {
+        if self.covered != covered {
+            self.covered = covered;
+            self.cover_pages(cx);
+        }
+    }
+
+    /// A running page hides under what the window puts over it and under
+    /// the panel's own menus, which a native view would cover.
+    fn cover_pages(&mut self, cx: &mut Context<Self>) {
+        let covered = self.covered || self.menu.is_some() || self.view_menu.is_some();
+        for state in self.views.values() {
+            if let Some(page) = state.running() {
+                page.update(cx, |page, cx| page.set_covered(covered, cx));
+            }
+        }
     }
 
     /// The thread whose menu is open.
@@ -373,17 +418,27 @@ impl ProjectPanel {
 
     /// Threads (with how many wait on the person), Context, Machines; the
     /// gear's settings at the end. In a narrow panel the names yield first.
-    fn tabs(&self, shown: Tab, needs: usize, cx: &mut Context<Self>) -> Div {
-        // In a narrow panel the tabs scroll sideways, as the original's do;
-        // the gear stays.
-        let mut row = h_flex()
-            .id("project-tabs")
-            .track_scroll(&self.tab_scroll)
-            .role(Role::TabList)
-            .flex_1()
-            .min_w_0()
-            .overflow_x_scroll()
-            .gap_0p5();
+    fn tabs(&self, shown: Tab, needs: usize, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        // Each tab with its key and its width, measured from its name.
+        let mut tabs: Vec<(String, f32, AnyElement)> = Vec::new();
+        let rem = f32::from(window.rem_size()) / 16.;
+        let measure = |text: &str, window: &mut Window| -> f32 {
+            let style = window.text_style();
+            let run = TextRun {
+                len: text.len(),
+                font: style.font(),
+                color: black(),
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            let width = window
+                .text_system()
+                .layout_line(text, px(12.5 * rem), &[run], None)
+                .width;
+            // Its padding and border.
+            f32::from(width) + 14. * rem + 2.
+        };
         for tab in [Tab::Threads, Tab::Context, Tab::Machines] {
             let label = language::text(
                 cx,
@@ -418,64 +473,180 @@ impl ProjectPanel {
                     )
                     .child(needs.to_string())
             });
-            row = row.child(
-                ui::tab_stop(
-                    h_flex()
-                        .id(SharedString::from(selector.clone()))
-                        .debug_selector(move || selector)
-                        .role(Role::Tab)
-                        .aria_label(if tab == Tab::Threads && needs > 0 {
-                            format!(
-                                "{label}, {}",
-                                language::text(cx, "projects.needs_count")
-                                    .replace("{}", &needs.to_string())
-                            )
-                        } else {
-                            label.clone()
-                        })
-                        .aria_selected(on)
-                        .flex_none()
-                        .gap_1()
-                        .px_1p5()
-                        .h(rems(26. / 16.))
-                        .rounded_md()
-                        .border_1()
-                        .border_color(transparent_black())
-                        .cursor_pointer()
-                        .text_size(rems(12.5 / 16.))
-                        .when(on, |d| d.bg(ui::raised()).text_color(ui::fg()))
-                        .when(!on, |d| {
-                            d.text_color(ui::muted())
-                                .hover(|d| d.bg(ui::surface_hover()))
-                        })
-                        .on_click(cx.listener(move |this, _, _, cx| this.set_tab(tab, cx))),
-                )
-                .child(label)
-                .children(badge),
-            );
+            let mut width = measure(&label, window);
+            if badge.is_some() {
+                width += (16. + 4. + 8.) * rem;
+            }
+            let element = ui::tab_stop(
+                h_flex()
+                    .id(SharedString::from(selector.clone()))
+                    .debug_selector(move || selector)
+                    .role(Role::Tab)
+                    .aria_label(if tab == Tab::Threads && needs > 0 {
+                        format!(
+                            "{label}, {}",
+                            language::text(cx, "projects.needs_count")
+                                .replace("{}", &needs.to_string())
+                        )
+                    } else {
+                        label.clone()
+                    })
+                    .aria_selected(on)
+                    .flex_none()
+                    .gap_1()
+                    .px_1p5()
+                    .h(rems(26. / 16.))
+                    .rounded_md()
+                    .border_1()
+                    .border_color(transparent_black())
+                    .cursor_pointer()
+                    .text_size(rems(12.5 / 16.))
+                    .when(on, |d| d.bg(ui::raised()).text_color(ui::fg()))
+                    .when(!on, |d| {
+                        d.text_color(ui::muted())
+                            .hover(|d| d.bg(ui::surface_hover()))
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| this.set_tab(tab, cx))),
+            )
+            .child(label)
+            .children(badge)
+            .into_any_element();
+            tabs.push((tab.name().to_string(), width, element));
         }
         // The custom views, then + for another, which stays in sight as the
-        // gear does while the tabs scroll.
+        // gear does.
         let mut add = None;
+        let mut chosen = match shown {
+            Tab::Threads | Tab::Settings => 0,
+            Tab::Context => 1,
+            Tab::Machines => 2,
+            Tab::View => 0,
+        };
         if let Some(view) = self.view(cx).cloned() {
             let custom = (shown == Tab::View)
                 .then(|| super::get(cx).and_then(|p| p.own().view(&view.id).map(str::to_string)))
                 .flatten();
-            // The chosen tab stays in sight.
-            let at = match shown {
-                Tab::Threads | Tab::Settings => 0,
-                Tab::Context => 1,
-                Tab::Machines => 2,
-                Tab::View => {
-                    3 + (view.views.iter())
-                        .position(|v| Some(v.id.as_str()) == custom.as_deref())
-                        .unwrap_or(0)
+            // A view's tab is at most 140 px wide, and never wider than the
+            // room: a long name is cut there, read whole in its label.
+            let room = self.tab_room.get();
+            let widest = if room > 0. {
+                (140. * rem).min(room - 2. * (22. * rem + 4. * rem))
+            } else {
+                140. * rem
+            }
+            .max(48. * rem);
+            for (id, name, element) in super::views::tabs(&view, custom.as_deref(), px(widest), cx)
+            {
+                if custom.as_deref() == Some(id.as_str()) {
+                    chosen = tabs.len();
                 }
-            };
-            self.tab_scroll.scroll_to_item(at);
-            row = row.children(super::views::tabs(&view, custom.as_deref(), cx));
+                let width = measure(&name, window).min(widest);
+                tabs.push((id, width, element));
+            }
             add = Some(super::views::add_button(&view, cx));
         }
+        // Whole names only: the tabs that fit from the first in sight, which
+        // moves to keep the chosen one in sight, and arrows to the others.
+        // A tab drawn before is as wide as it was drawn; the measured width
+        // is for one not drawn yet.
+        let widths: Vec<f32> = {
+            let drawn = self.tab_widths.borrow();
+            tabs.iter()
+                .map(|(key, width, _)| drawn.get(key).copied().unwrap_or(*width))
+                .collect()
+        };
+        let gap = 2. * rem;
+        let arrows = 2. * (22. * rem + 4. * rem);
+        // The room measured last frame, with the arrows drawn then given
+        // back: whether they are needed is decided again.
+        let room = self.tab_room.get() + self.tab_arrows.get() as f32 * (26. * rem);
+        let chosen_key = tabs.get(chosen).map(|(key, _, _)| key.clone());
+        let moved = self.tab_chosen.borrow().as_ref() != chosen_key.as_ref();
+        let (first, count) = if room <= 0. {
+            (0, tabs.len())
+        } else {
+            tabs_in_sight(
+                &widths,
+                gap,
+                room,
+                arrows,
+                self.tab_first.get(),
+                moved.then_some(chosen),
+            )
+        };
+        self.tab_first.set(first);
+        // Kept in sight once there is a room to keep it in: before the first
+        // measure every tab is drawn, and the chosen one still has to come
+        // into sight.
+        if room > 0. {
+            *self.tab_chosen.borrow_mut() = chosen_key;
+        }
+        let total = tabs.len();
+        let mut row = h_flex().gap_0p5().min_w_0();
+        for (key, _, element) in tabs.into_iter().skip(first).take(count) {
+            let widths = self.tab_widths.clone();
+            let panel = cx.entity().downgrade();
+            let measured = canvas(
+                move |bounds, _, cx| {
+                    let width = f32::from(bounds.size.width);
+                    let old = widths.borrow_mut().insert(key.clone(), width);
+                    if old.is_none_or(|old| (old - width).abs() > 0.5) {
+                        let panel = panel.clone();
+                        cx.defer(move |cx| {
+                            let _ = panel.update(cx, |_, cx| cx.notify());
+                        });
+                    }
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .size_full();
+            row = row.child(div().flex_none().relative().child(element).child(measured));
+        }
+        let room_cell = self.tab_room.clone();
+        let panel = cx.entity().downgrade();
+        let measured = canvas(
+            move |bounds, _, cx| {
+                let width = f32::from(bounds.size.width);
+                if (room_cell.get() - width).abs() > 0.5 {
+                    room_cell.set(width);
+                    let panel = panel.clone();
+                    cx.defer(move |cx| {
+                        let _ = panel.update(cx, |_, cx| cx.notify());
+                    });
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .size_full();
+        let step = |id: &'static str, icon: IconName, to: usize, cx: &mut Context<Self>| {
+            ui::tab_stop(
+                ActionButton::new(id)
+                    .ghost()
+                    .xsmall()
+                    .icon(Icon::new(icon))
+                    .tooltip(language::text(
+                        cx,
+                        if to < first {
+                            "projects.tabs_back"
+                        } else {
+                            "projects.tabs_next"
+                        },
+                    ))
+                    .debug_selector(move || id.into())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.tab_first.set(to);
+                        cx.notify();
+                    })),
+            )
+        };
+        self.tab_arrows
+            .set(usize::from(first > 0) + usize::from(first + count < total));
+        let back =
+            (first > 0).then(|| step("project-tabs-back", IconName::ChevronLeft, first - 1, cx));
+        let next = (first + count < total)
+            .then(|| step("project-tabs-next", IconName::ChevronRight, first + 1, cx));
         let on = shown == Tab::Settings;
         h_flex()
             .w_full()
@@ -483,7 +654,46 @@ impl ProjectPanel {
             .px_2()
             .pt_1p5()
             .gap_1()
-            .child(row)
+            .children(back)
+            .child(
+                h_flex()
+                    .id("project-tabs")
+                    .debug_selector(|| "project-tabs".into())
+                    .role(Role::TabList)
+                    .relative()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    // The wheel goes by whole tabs too.
+                    .on_scroll(cx.listener(move |this, event: &ScrollEvent, window, cx| {
+                        let delta = event.delta.pixel_delta(window.line_height());
+                        let along = if delta.x.abs() > delta.y.abs() {
+                            delta.x
+                        } else {
+                            delta.y
+                        };
+                        let wheel = this.tab_wheel.get() + f32::from(along);
+                        let step = 40.;
+                        if wheel.abs() < step {
+                            this.tab_wheel.set(wheel);
+                            return;
+                        }
+                        this.tab_wheel.set(0.);
+                        let first = this.tab_first.get();
+                        let to = if wheel < 0. {
+                            (first + 1).min(total.saturating_sub(1))
+                        } else {
+                            first.saturating_sub(1)
+                        };
+                        if to != first && (wheel > 0. || first + count < total) {
+                            this.tab_first.set(to);
+                            cx.notify();
+                        }
+                    }))
+                    .child(measured)
+                    .child(row),
+            )
+            .children(next)
             .children(add)
             .child(ui::tab_stop(
                 ActionButton::new("project-tab-settings")
@@ -817,7 +1027,8 @@ impl Render for ProjectPanel {
             // Before the window's bindings, which take Escape for themselves.
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
                 let pressed = &event.keystroke;
-                if pressed.key == "escape" && this.menu.is_some() {
+                if pressed.key == "escape" && (this.menu.is_some() || this.view_menu.is_some()) {
+                    this.view_menu = None;
                     this.close_thread_menu(cx);
                     cx.stop_propagation();
                 }
@@ -889,9 +1100,79 @@ impl Render for ProjectPanel {
                 state.drop_page();
             }
         }
+        self.cover_pages(cx);
         frame
             .child(self.header(cx))
-            .child(self.tabs(shown, needs, cx))
+            .child(self.tabs(shown, needs, window, cx))
             .child(div().flex_1().min_h_0().flex().flex_col().child(body))
+    }
+}
+
+/// The tabs in sight, by whole names: from `first`, or moved so tab
+/// `chosen` is in sight when it was just chosen, and back as far as the
+/// room allows. `widths` are the tabs', `gap` between two; when not all fit
+/// `arrows` of the room go to the arrows. Returns the first and how many.
+pub(super) fn tabs_in_sight(
+    widths: &[f32],
+    gap: f32,
+    room: f32,
+    arrows: f32,
+    first: usize,
+    chosen: Option<usize>,
+) -> (usize, usize) {
+    let n = widths.len();
+    if n == 0 {
+        return (0, 0);
+    }
+    let all: f32 = widths.iter().sum::<f32>() + gap * (n - 1) as f32;
+    if all <= room {
+        return (0, n);
+    }
+    let room = (room - arrows).max(0.);
+    // How many fit from `from`, at least one.
+    let fits = |from: usize| {
+        let mut used = 0.;
+        let mut count = 0;
+        for width in &widths[from..] {
+            let next = used + width + if count > 0 { gap } else { 0. };
+            if next > room && count > 0 {
+                break;
+            }
+            used = next;
+            count += 1;
+        }
+        count
+    };
+    let mut first = first.min(n - 1);
+    if let Some(chosen) = chosen.filter(|c| *c < n) {
+        if chosen < first {
+            first = chosen;
+        }
+        while first < chosen && chosen >= first + fits(first) {
+            first += 1;
+        }
+    }
+    // Room left at the end brings earlier tabs back.
+    while first > 0 && first - 1 + fits(first - 1) >= first + fits(first) {
+        first -= 1;
+    }
+    (first, fits(first))
+}
+
+#[cfg(test)]
+mod sight_tests {
+    use super::tabs_in_sight;
+
+    #[test]
+    fn tabs_go_by_whole_names() {
+        let widths = [60., 60., 60., 60.];
+        assert_eq!(tabs_in_sight(&widths, 0., 300., 0., 0, None), (0, 4));
+        assert_eq!(tabs_in_sight(&widths, 0., 150., 20., 0, None), (0, 2));
+        // The chosen one comes into sight; earlier ones go.
+        assert_eq!(tabs_in_sight(&widths, 0., 150., 20., 0, Some(3)), (2, 2));
+        // Back by one, as the arrow asks.
+        assert_eq!(tabs_in_sight(&widths, 0., 150., 20., 1, None), (1, 2));
+        // A wider room brings earlier ones back.
+        assert_eq!(tabs_in_sight(&widths, 0., 220., 20., 2, None), (1, 3));
     }
 }

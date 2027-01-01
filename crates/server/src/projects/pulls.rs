@@ -275,14 +275,16 @@ pub fn news_told(engine: &Projects, id: &str, news: &News) -> Option<String> {
         .threads
         .iter()
         .any(|thread| thread.session == news.conversation && !thread.archived);
+    let mut new = false;
     let told = open.then(|| {
         let delivery = news_request_id(news);
         if !project.deliveries.iter().any(|one| one.id == delivery) {
+            new = true;
             let text = news_text(news);
             let thread = project
                 .member_mut(&news.conversation)
                 .expect("a thread of it");
-            thread.inputs.push(Input::Words {
+            thread.came_in(Input::Words {
                 from: From::Engine,
                 words: text.clone(),
             });
@@ -300,6 +302,9 @@ pub fn news_told(engine: &Projects, id: &str, news: &News) -> Option<String> {
         news.conversation.clone()
     });
     project.record.news_told(news);
+    if new {
+        inner.came(&news.conversation);
+    }
     inner.touch(at, true);
     told
 }

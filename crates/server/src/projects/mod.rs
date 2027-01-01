@@ -127,6 +127,11 @@ pub(crate) struct Inner {
     /// The questions answered while the server runs: a later answer is told
     /// that it came too late.
     pub settled: HashSet<String>,
+    /// Threads a stop of the server cut short: their conversation is looked
+    /// at again once their agent starts, for what the engine missed then.
+    pub rescan: HashSet<String>,
+    /// The last time something came for an agent ([`Self::came`]).
+    pub last_came: i64,
 }
 
 /// What this run knows of a session of a project.
@@ -146,6 +151,14 @@ pub(crate) struct Live {
     /// The run under way has given its final answer: words the agent queued
     /// that it takes now make a run of their own.
     pub answered: bool,
+    /// When something first came for its agent to read since its last turn:
+    /// its next turn counts from then, so that threads given work one after
+    /// another stand in that order, however fast each agent starts.
+    pub came_at: Option<i64>,
+    /// How many of those queued words still belong to the run they began:
+    /// the agent reads them one after another, answering each, yet what came
+    /// while one run went on makes one run, as in the original.
+    pub batch: usize,
 }
 
 impl Inner {
@@ -158,6 +171,17 @@ impl Inner {
 
     pub fn project(&self, id: &str) -> Option<usize> {
         self.projects.iter().position(|project| project.id == id)
+    }
+
+    /// Something came for `session`'s agent to read now.
+    pub fn came(&mut self, session: &str) {
+        // Never two at one time: what came later stands later.
+        let at = now().max(self.last_came + 1);
+        let live = self.live.entry(session.to_string()).or_default();
+        if live.came_at.is_none() {
+            live.came_at = Some(at);
+            self.last_came = at;
+        }
     }
 
     /// Whether `session` is a thread (not the orchestrator) of a project.
@@ -323,11 +347,22 @@ impl Projects {
 
     /// What a client wrote to `session`'s agent: a prompt is a person's words,
     /// an `abort` a person's stop. The host holds its state lock.
-    pub(crate) fn client_wrote(&self, session: &str, command: &Value) {
+    pub(crate) fn client_wrote(&self, session: &str, command: Value) -> Value {
+        let thread = self.guests.is_guest(session) || {
+            let inner = self.inner.lock().unwrap();
+            inner.is_thread(session)
+        };
+        let command = if thread {
+            runs::at_next_turn(command)
+        } else {
+            command
+        };
         if self.guests.is_guest(session) {
-            return guests::client_wrote(self, session, command);
+            guests::client_wrote(self, session, &command);
+        } else {
+            runs::client_wrote(self, session, &command);
         }
-        runs::client_wrote(self, session, command);
+        command
     }
 
     /// A client answered `session`'s dialog `dialog`. The host holds its

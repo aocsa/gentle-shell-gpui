@@ -167,7 +167,7 @@ impl Workspace {
                 &self.tabs_sidebar_motion,
             ),
             Side::Files => (
-                self.files_sidebar_width,
+                self.files_width_wanted(window),
                 self.sidebar_visible,
                 &self.files_sidebar_motion,
             ),
@@ -183,5 +183,24 @@ impl Workspace {
             shown_sidebar_width(saved, window)
         };
         (width, fraction)
+    }
+}
+
+impl Workspace {
+    /// The right sidebar's width before the window's share: the person's,
+    /// or, for the Project panel whose width nobody set, a third of the
+    /// window, as the original's panel takes (docs/design-system.md,
+    /// "Responsive layout": the person's own width wins).
+    pub(super) fn files_width_wanted(&self, window: f32) -> f32 {
+        let saved = self.files_sidebar_width;
+        let projects = self.projects_dock.active
+            && !self.sidebar_history_active
+            && !self.sidebar_memory_active
+            && !self.sidebar_agents_active;
+        if projects && saved == gentle_core::workspaces::SIDEBAR_DEFAULT_WIDTH {
+            (window / 3.).max(saved)
+        } else {
+            saved
+        }
     }
 }

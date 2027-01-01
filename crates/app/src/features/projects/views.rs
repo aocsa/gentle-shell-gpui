@@ -27,7 +27,7 @@ use super::{now_ms, threads};
 use crate::features::browser::{Sandbox, SandboxPage, WebSurface, sandbox_url};
 use crate::shared::{button::ActionButton, language, ui};
 
-/// What a button of a view does.
+/// What an item of a view's menu does.
 type Act = Rc<dyn Fn(&mut ProjectPanel, &mut Window, &mut Context<ProjectPanel>)>;
 
 /// What the panel keeps of one custom view while it shows.
@@ -47,6 +47,23 @@ impl ViewState {
     /// The page stops running, as its view doesn't show.
     pub(super) fn drop_page(&mut self) {
         self.page = None;
+    }
+
+    /// The page running in the view.
+    pub(super) fn running(&self) -> Option<&Entity<WebSurface>> {
+        self.page.as_ref().map(|(_, page)| page)
+    }
+}
+
+impl ProjectPanel {
+    /// The page running in view `id`.
+    #[cfg(test)]
+    pub(crate) fn running_page(&self, id: &str) -> Option<Entity<WebSurface>> {
+        self.views
+            .get(id)?
+            .page
+            .as_ref()
+            .map(|(_, page)| page.clone())
     }
 }
 
@@ -174,15 +191,83 @@ pub(super) fn strip(
                 artifact.machine == "local" && !artifact.missing,
             );
             let project = project.clone();
+            // A picture where one is cheap: a canvas drawn, a document's
+            // first lines; read off the UI thread.
+            let want = match artifact.kind.as_str() {
+                "board" => Some(super::previews::Want::Board {
+                    width: 216,
+                    height: 112,
+                }),
+                "document" => Some(super::previews::Want::Text),
+                _ => None,
+            };
+            let look = want
+                .filter(|_| here)
+                .and_then(|want| super::previews::look(&artifact.id, &marked, want, cx));
+            let picture = look.as_ref().and_then(|look| look.picture.clone());
+            let text = look
+                .as_ref()
+                .and_then(|look| look.text.clone())
+                .filter(|text| !text.is_empty());
+            let previewed = picture.is_some() || text.is_some();
             let time = (artifact.added > 0).then(|| {
                 let id = format!("{selector}-time");
+                let ago = threads::ago(now, artifact.added, cx);
                 div()
                     .debug_selector(move || id)
                     .flex_none()
+                    .truncate()
                     .text_size(rems(ui::SIDEBAR_METADATA_SIZE / 16.))
                     .text_color(ui::faint())
-                    .child(threads::ago(now, artifact.added, cx))
+                    .child(if previewed {
+                        format!("{} · {ago}", kind_name(&artifact.kind, cx))
+                    } else {
+                        ago
+                    })
             });
+            let well_id = format!("{selector}-picture");
+            let text_id = format!("{selector}-text");
+            let well = v_flex()
+                .h(rems(if previewed { 56. } else { 44. } / 16.))
+                .bg(ui::well())
+                .overflow_hidden()
+                .items_center()
+                .justify_center()
+                .gap_0p5()
+                .map(|d| match (picture, text) {
+                    // A canvas whole, as it is drawn for the card.
+                    (Some(picture), _) => d.child(
+                        img(picture)
+                            .debug_selector(move || well_id)
+                            .size_full()
+                            .object_fit(ObjectFit::Contain),
+                    ),
+                    (None, Some(text)) => d.items_start().justify_start().p_1p5().child(
+                        div()
+                            .debug_selector(move || text_id)
+                            .text_size(rems(9. / 16.))
+                            .line_height(rems(12. / 16.))
+                            .text_color(ui::muted())
+                            .whitespace_normal()
+                            .child(text),
+                    ),
+                    (None, None) => d
+                        .child(
+                            Icon::new(kind_icon(&artifact.kind))
+                                .small()
+                                .text_color(ui::muted()),
+                        )
+                        .child(
+                            div()
+                                .text_size(rems(10. / 16.))
+                                .text_color(ui::faint())
+                                .child(if artifact.missing {
+                                    language::text(cx, "projects.missing")
+                                } else {
+                                    kind_name(&artifact.kind, cx)
+                                }),
+                        ),
+                });
             let badge = new.then(|| {
                 let id = format!("{selector}-new");
                 div()
@@ -233,29 +318,7 @@ pub(super) fn strip(
                             cx.emit(PanelEvent::OpenFile(path.clone()));
                         }
                     }))
-                    .child(
-                        v_flex()
-                            .h(rems(44. / 16.))
-                            .bg(ui::well())
-                            .items_center()
-                            .justify_center()
-                            .gap_0p5()
-                            .child(
-                                Icon::new(kind_icon(&artifact.kind))
-                                    .small()
-                                    .text_color(ui::muted()),
-                            )
-                            .child(
-                                div()
-                                    .text_size(rems(10. / 16.))
-                                    .text_color(ui::faint())
-                                    .child(if artifact.missing {
-                                        language::text(cx, "projects.missing")
-                                    } else {
-                                        kind_name(&artifact.kind, cx)
-                                    }),
-                            ),
-                    )
+                    .child(well)
                     .child(
                         v_flex()
                             .px_2()
@@ -344,17 +407,46 @@ impl ProjectPanel {
         let project = view.id.clone();
         let base = format!("project-view-{id}");
         let part = |part: &str| format!("{base}-{part}");
-        let act = |part_id: String, label: String, on: Act, cx: &mut Context<Self>| {
-            ui::tab_stop(
-                ActionButton::new(SharedString::from(part_id.clone()))
-                    .ghost()
-                    .xsmall()
-                    .label(label)
+        // What can be done with the view is in its ⋯, as the original's.
+        let first_focus = self.menu_focus.clone();
+        let item =
+            |part_id: String, label: String, on: Act, first: bool, cx: &mut Context<Self>| {
+                let mut item = div()
+                    .id(SharedString::from(part_id.clone()))
                     .debug_selector(move || part_id)
-                    .on_click(cx.listener(move |this, _, window, cx| on(this, window, cx))),
-            )
-        };
-        // What can be done with the view: as the original's ⋯ has it.
+                    .role(Role::MenuItem)
+                    .aria_label(label.clone())
+                    .w_full()
+                    .px_2()
+                    .py_1()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(transparent_black())
+                    .focus_visible(|s| s.border_color(ui::petal()))
+                    .cursor_pointer()
+                    .text_sm()
+                    .text_color(ui::fg())
+                    .hover(|s| s.bg(ui::surface_hover()));
+                if first {
+                    item = item.track_focus(&first_focus.clone().tab_index(0).tab_stop(true));
+                } else {
+                    item = item.tab_index(0).tab_stop(true);
+                }
+                let keyed = on.clone();
+                item.on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+                    let pressed = &event.keystroke;
+                    if matches!(pressed.key.as_str(), "enter" | "space") {
+                        this.view_menu = None;
+                        keyed(this, window, cx);
+                        cx.stop_propagation();
+                    }
+                }))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.view_menu = None;
+                    on(this, window, cx);
+                }))
+                .child(label)
+            };
         let renaming = self
             .view_state(id)
             .renaming
@@ -373,44 +465,105 @@ impl ProjectPanel {
             (shown.clone(), project.clone(), id.to_string());
         let rename_project = project.clone();
         let pick_id = id.to_string();
-        let bar = h_flex()
-            .px_3()
-            .pt_2()
-            .gap_1()
-            .child(title)
-            .child(act(
-                part("pick"),
-                language::text(cx, "projects.view_pick"),
-                Rc::new(move |this, _, cx| {
-                    let state = this.view_state(&pick_id);
-                    state.picking = !state.picking;
+        let open = self.view_menu.as_deref() == Some(id);
+        let menu_id = part("menu");
+        let toggle_id = id.to_string();
+        let button = ui::tab_stop(
+            div()
+                .id(SharedString::from(menu_id.clone()))
+                .debug_selector(move || menu_id)
+                .role(Role::Button)
+                .aria_label(language::text(cx, "projects.view_menu"))
+                .aria_expanded(open)
+                .flex_none()
+                .size(rems(22. / 16.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_md()
+                .border_1()
+                .border_color(transparent_black())
+                .cursor_pointer()
+                .text_color(ui::muted())
+                .hover(|s| s.bg(ui::surface_hover()).text_color(ui::fg()))
+                // Not over its own open menu.
+                .when(!open, |d| {
+                    d.tooltip(super::tips::tip(language::text(cx, "projects.view_menu")))
+                })
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    if this.view_menu.as_deref() == Some(toggle_id.as_str()) {
+                        this.view_menu = None;
+                    } else {
+                        this.view_menu = Some(toggle_id.clone());
+                        // Once drawn, its first item takes the keyboard.
+                        let focus = this.menu_focus.clone();
+                        window.defer(cx, move |window, cx| focus.focus(window, cx));
+                    }
                     cx.notify();
-                }),
-                cx,
-            ))
-            .child(act(
-                part("rename"),
-                language::text(cx, "projects.rename"),
-                Rc::new(move |this, window, cx| {
-                    this.start_view_rename(&rename_project, &rename_view, window, cx)
-                }),
-                cx,
-            ))
-            .child(act(
-                part("remove"),
-                language::text(cx, "projects.view_remove"),
-                Rc::new(move |this, _, cx| {
-                    super::client::edit(
-                        &remove_project,
-                        ProjectEdit::RemoveView {
-                            view: remove_id.clone(),
-                        },
-                        cx,
-                    );
-                    this.set_tab(super::own::Tab::Threads, cx);
-                }),
-                cx,
-            ));
+                })),
+        )
+        .child(Icon::new(IconName::Ellipsis).small());
+        let menu = open.then(|| {
+            let list = v_flex()
+                .id(SharedString::from(part("menu-list")))
+                .role(Role::Menu)
+                .w(rems(180. / 16.))
+                .p_1()
+                .rounded_lg()
+                .bg(ui::popover_bg())
+                .border_1()
+                .border_color(ui::border_strong())
+                .occlude()
+                .child(item(
+                    part("pick"),
+                    language::text(cx, "projects.view_pick"),
+                    Rc::new(move |this, _, cx| {
+                        let state = this.view_state(&pick_id);
+                        state.picking = !state.picking;
+                        cx.notify();
+                    }),
+                    true,
+                    cx,
+                ))
+                .child(item(
+                    part("rename"),
+                    language::text(cx, "projects.rename"),
+                    Rc::new(move |this, window, cx| {
+                        this.start_view_rename(&rename_project, &rename_view, window, cx)
+                    }),
+                    false,
+                    cx,
+                ))
+                .child(item(
+                    part("remove"),
+                    language::text(cx, "projects.view_remove"),
+                    Rc::new(move |this, _, cx| {
+                        super::client::edit(
+                            &remove_project,
+                            ProjectEdit::RemoveView {
+                                view: remove_id.clone(),
+                            },
+                            cx,
+                        );
+                        this.set_tab(super::own::Tab::Threads, cx);
+                    }),
+                    false,
+                    cx,
+                ));
+            deferred(
+                anchored()
+                    .anchor(Anchor::TopRight)
+                    .snap_to_window_with_margin(px(8.))
+                    .child(div().mt_1().child(list)),
+            )
+            .with_priority(1)
+        });
+        let bar = h_flex().px_3().pt_2().gap_1().child(title).child(
+            div()
+                .relative()
+                .child(button)
+                .children(menu.map(|menu| div().absolute().top_full().right_0().child(menu))),
+        );
         let picking = self.view_state(id).picking;
         let body = if picking {
             self.pick_list(view, id, cx).into_any_element()
@@ -561,24 +714,96 @@ impl ProjectPanel {
                 }
             }
             "board" => {
+                // Read only and at once, as the original's board: the canvas
+                // drawn for its version, with "Open in a tab" to change it.
                 let path = std::path::PathBuf::from(&found.id);
                 let open = format!("project-view-{id}-open");
+                let drawn = format!("project-view-{id}-canvas");
+                let look = super::previews::look(
+                    &found.id,
+                    &version,
+                    super::previews::Want::Board {
+                        width: 960,
+                        height: 720,
+                    },
+                    cx,
+                );
+                let picture = look.as_ref().and_then(|look| look.picture.clone());
+                let unreadable = look.is_some() && picture.is_none();
                 v_flex()
+                    .size_full()
+                    .min_h_0()
                     .p_3()
                     .gap_2()
-                    .items_center()
-                    .child(Icon::new(kind_icon("board")).text_color(ui::muted()))
-                    .child(div().text_sm().child(found.name.clone()))
-                    .child(ui::tab_stop(
-                        ActionButton::new(SharedString::from(open.clone()))
-                            .secondary()
-                            .small()
-                            .label(language::text(cx, "projects.view_open_tab"))
-                            .debug_selector(move || open)
-                            .on_click(cx.listener(move |_, _, _, cx| {
-                                cx.emit(PanelEvent::OpenFile(path.clone()))
-                            })),
-                    ))
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .child(
+                                Icon::new(kind_icon("board"))
+                                    .small()
+                                    .text_color(ui::muted()),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_sm()
+                                    .child(found.name.clone()),
+                            )
+                            .child(ui::tab_stop(
+                                ActionButton::new(SharedString::from(open.clone()))
+                                    .secondary()
+                                    .xsmall()
+                                    .label(language::text(cx, "projects.view_open_tab"))
+                                    .debug_selector(move || open)
+                                    .on_click(cx.listener(move |_, _, _, cx| {
+                                        cx.emit(PanelEvent::OpenFile(path.clone()))
+                                    })),
+                            )),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .max_w_full()
+                            .when(picture.is_none(), |d| d.min_h(rems(120. / 16.)))
+                            .rounded_lg()
+                            .overflow_hidden()
+                            .border_1()
+                            .border_color(ui::border())
+                            .bg(ui::well())
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .map(|d| match picture {
+                                // As tall as the canvas is for the panel's width.
+                                Some(picture) => d
+                                    .aspect_ratio({
+                                        let size = picture.size(0);
+                                        (size.width.0.max(1) as f32 / size.height.0.max(1) as f32)
+                                            .max(0.5)
+                                    })
+                                    .child(
+                                        img(picture)
+                                            .id(SharedString::from(drawn.clone()))
+                                            .debug_selector(move || drawn)
+                                            .role(Role::Image)
+                                            .aria_label(found.name.clone())
+                                            .size_full()
+                                            .object_fit(ObjectFit::Contain),
+                                    ),
+                                None if unreadable => d.child(
+                                    div()
+                                        .p_3()
+                                        .text_xs()
+                                        .text_color(ui::muted())
+                                        .text_center()
+                                        .whitespace_normal()
+                                        .child(language::text(cx, "projects.canvas_unreadable")),
+                                ),
+                                None => d,
+                            }),
+                    )
                     .into_any_element()
             }
             _ => {
@@ -777,12 +1002,13 @@ impl ProjectPanel {
     }
 }
 
-/// The tabs of the custom views, after Machines.
+/// The tabs of the custom views, after Machines: each with its id and name.
 pub(super) fn tabs(
     view: &ProjectView,
     shown: Option<&str>,
+    widest: Pixels,
     cx: &mut Context<ProjectPanel>,
-) -> Vec<AnyElement> {
+) -> Vec<(String, String, AnyElement)> {
     let mut tabs = Vec::new();
     let names: HashMap<String, String> = view
         .views
@@ -794,38 +1020,37 @@ pub(super) fn tabs(
         let selector = format!("project-tab-{}", custom.id);
         let (project, id) = (view.id.clone(), custom.id.clone());
         let name = names.get(&custom.id).cloned().unwrap_or_default();
-        tabs.push(
-            ui::tab_stop(
-                h_flex()
-                    .id(SharedString::from(selector.clone()))
-                    .debug_selector(move || selector)
-                    .role(Role::Tab)
-                    .aria_label(name.clone())
-                    .aria_selected(on)
-                    .flex_none()
-                    .max_w(rems(140. / 16.))
-                    .px_1p5()
-                    .h(rems(26. / 16.))
-                    .rounded_md()
-                    .border_1()
-                    .border_color(transparent_black())
-                    .cursor_pointer()
-                    .text_size(rems(12.5 / 16.))
-                    .map(|d| {
-                        if on {
-                            d.bg(ui::raised()).text_color(ui::fg())
-                        } else {
-                            d.text_color(ui::muted())
-                                .hover(|d| d.bg(ui::surface_hover()))
-                        }
-                    })
-                    .on_click(cx.listener(move |_, _, _, cx| {
-                        super::change_own(cx, |own| own.show_view(&project, &id));
-                    })),
-            )
-            .child(div().min_w_0().truncate().child(name))
-            .into_any_element(),
-        );
+        let element = ui::tab_stop(
+            h_flex()
+                .id(SharedString::from(selector.clone()))
+                .debug_selector(move || selector)
+                .role(Role::Tab)
+                .aria_label(name.clone())
+                .aria_selected(on)
+                .flex_none()
+                .max_w(widest)
+                .px_1p5()
+                .h(rems(26. / 16.))
+                .rounded_md()
+                .border_1()
+                .border_color(transparent_black())
+                .cursor_pointer()
+                .text_size(rems(12.5 / 16.))
+                .map(|d| {
+                    if on {
+                        d.bg(ui::raised()).text_color(ui::fg())
+                    } else {
+                        d.text_color(ui::muted())
+                            .hover(|d| d.bg(ui::surface_hover()))
+                    }
+                })
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    super::change_own(cx, |own| own.show_view(&project, &id));
+                })),
+        )
+        .child(div().min_w_0().truncate().child(name.clone()))
+        .into_any_element();
+        tabs.push((custom.id.clone(), name, element));
     }
     tabs
 }

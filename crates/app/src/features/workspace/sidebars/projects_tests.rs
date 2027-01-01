@@ -231,8 +231,11 @@ fn the_working_line_stays_a_moment(cx: &mut TestAppContext) {
         })
     });
     assert!(drawn(&mut cx, "project-working"), "it stays");
-    std::thread::sleep(Duration::from_millis(1600));
-    cx.executor().advance_clock(Duration::from_millis(1600));
+    // On the test clock: no real time passes.
+    cx.executor().advance_clock(Duration::from_millis(1000));
+    redraw_until(&mut cx, |_| true);
+    assert!(drawn(&mut cx, "project-working"), "still within its moment");
+    cx.executor().advance_clock(Duration::from_millis(600));
     redraw_until(&mut cx, |cx| !drawn(cx, "project-working"));
     let _ = window;
 }

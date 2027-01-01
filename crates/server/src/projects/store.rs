@@ -163,6 +163,16 @@ impl Member {
         }
     }
 
+    /// What came into it: while its run goes on, it waits until its agent
+    /// reads it ([`Self::later`]); else it comes into the run it starts.
+    pub fn came_in(&mut self, input: Input) {
+        if self.run == Run::Busy {
+            self.later.push(input);
+        } else {
+            self.inputs.push(input);
+        }
+    }
+
     /// Whether it runs on another machine than this one.
     pub fn is_remote(&self) -> bool {
         self.machine != super::MACHINE
@@ -215,7 +225,7 @@ impl Delivery {
     pub fn to_prompt(&self) -> Value {
         // News of a pull request waits for the run under way, as the
         // original's `whenBusy: "followUp"`.
-        let when = if self.kind == Kind::Pull {
+        let when = if matches!(self.kind, Kind::Pull | Kind::Answer) {
             "followUp"
         } else {
             "steer"
