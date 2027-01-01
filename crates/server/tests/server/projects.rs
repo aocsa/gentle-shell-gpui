@@ -98,6 +98,13 @@ while IFS= read -r line; do
         case "$kind" in task) behave "$text" ;; *) start_run; answer_run "Noted" ;; esac
       fi
       continue ;;
+    *gentle:desktop*set_permission_mode*)
+      mode=$(printf '%s' "$line" | sed -n 's/.*\\"mode\\":\\"\([^\\]*\)\\".*/\1/p')
+      request=$(printf '%s' "$line" | sed -n 's/.*\\"requestId\\":\\"\([^\\]*\)\\".*/\1/p')
+      printf 'mode %s %s\n' "$file" "$mode" >> "$log"
+      printf '{"type":"extension_ui_request","id":"m","method":"setWidget","widgetKey":"gentle-desktop-rpc","widgetLines":["{\\"requestId\\":\\"%s\\",\\"ok\\":true,\\"data\\":{\\"mode\\":\\"%s\\",\\"persisted\\":false}}"]}\n' "$request" "$mode"
+      printf '{"type":"response","id":"%s","command":"prompt","success":true,"data":{"disposition":"handled"}}\n' "$id"
+      continue ;;
     *'"type":"emit"'*) cat emit ;;
     *'"type":"run"'*) start_run ;;
     *'"type":"settle"'*) answer_run "Settled" ;;
@@ -605,8 +612,13 @@ fn a_stop_by_a_person_is_told_and_one_by_the_orchestrator_is_not() {
         all.len(),
         "the orchestrator's stop says nothing"
     );
+    // A run of the orchestrator's task, stopped by a person: Pi Roam's own
+    // words for it (side A, cases A9 and G15).
     let report = all.iter().find(|one| one.0 == "report").unwrap();
-    assert!(report.3.contains("Stopped before it answered"), "{all:?}");
+    assert_eq!(
+        report.3, "Thread \"Mine\" reported:\nA person stopped this thread.",
+        "{all:?}"
+    );
     wait("the stops in the log", || {
         log(&scratch, false)
             .iter()
@@ -626,11 +638,12 @@ fn a_failed_run_and_a_failed_start_are_reported() {
     start(&client, &scratch, &main, "Broken", "fail-run now");
     let all = reports(&scratch, &main_file, 1);
     assert!(
-        all[0].3.contains("Failed: error. model exploded"),
+        all[0].3.contains("Failed: model_error. model exploded"),
         "{all:?}"
     );
     let broken = thread(&client, &project, "Broken");
     assert_eq!(broken["run"]["state"], "failed", "{broken}");
+    assert_eq!(broken["run"]["reason"], "model_error", "{broken}");
     // One that doesn't start is a failed thread all the same.
     std::fs::write(scratch.0.join("project/die-at-start"), "").unwrap();
     let answer = tool(
@@ -1022,6 +1035,19 @@ fn a_killed_server_sends_what_it_saved_goes_on_and_tells_nothing_twice() {
     wait("both told to go on", || {
         went_on(&scratch, &long_file) == 1 && went_on(&scratch, &asks_file) == 1
     });
+    // Going on is told by Projects, naming the thread (side A: `heard`,
+    // `pull` and going on come from "Projects").
+    let told = raw_deliveries(&scratch, &long_file);
+    let going = told
+        .iter()
+        .find(|one| {
+            one["text"]
+                .as_str()
+                .is_some_and(|text| text.starts_with("Gentle Shell stopped"))
+        })
+        .expect("told to go on");
+    assert_eq!(going["from"], "Projects", "{going}");
+    assert_eq!(going["session"], long["session"], "{going}");
     let mut question = Value::Null;
     wait("its question asked again", || {
         question = thread(&client, &project, "Asks")["question"].clone();

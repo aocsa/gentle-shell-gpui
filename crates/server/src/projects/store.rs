@@ -118,6 +118,9 @@ pub struct Member {
     pub section: Option<String>,
     /// What came into its run so far.
     pub inputs: Vec<Input>,
+    /// A person's words that came while its run went on, queued by the
+    /// agent for after it: they count for the next run, as in the original.
+    pub later: Vec<Input>,
     /// Its questions, as its reports name them.
     pub questions: Vec<KeptQuestion>,
     /// Its last answer.
@@ -150,6 +153,7 @@ impl Member {
             told: None,
             section: None,
             inputs: Vec::new(),
+            later: Vec::new(),
             questions: Vec::new(),
             answer: None,
             stop: None,
@@ -172,6 +176,8 @@ pub enum Kind {
     Heard,
     Report,
     Pull,
+    /// A person's answer to its question, or that they declined it.
+    Answer,
 }
 
 impl Kind {
@@ -181,6 +187,7 @@ impl Kind {
             Kind::Heard => "heard",
             Kind::Report => "report",
             Kind::Pull => "pull",
+            Kind::Answer => "answer",
         }
     }
 }
@@ -225,6 +232,48 @@ impl Delivery {
     }
 }
 
+/// A question an agent asked with `project_ask`: saved with the project
+/// until a person answers or declines it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Asked {
+    /// Its id, which the agent was given and `project_answer` takes.
+    pub id: String,
+    /// The session that asked: a thread's, or the orchestrator's.
+    pub session: String,
+    pub question: String,
+    pub choices: Vec<String>,
+    pub why: Option<String>,
+    /// When it was asked (Unix ms).
+    pub at: i64,
+}
+
+impl Asked {
+    fn to_json(&self) -> Value {
+        let mut value = json!({"id": self.id, "session": self.session,
+            "question": self.question, "choices": self.choices, "at": self.at});
+        if let Some(why) = &self.why {
+            value["why"] = json!(why);
+        }
+        value
+    }
+
+    fn of(value: &Value) -> Option<Self> {
+        Some(Self {
+            id: value["id"].as_str()?.to_string(),
+            session: value["session"].as_str()?.to_string(),
+            question: value["question"].as_str()?.to_string(),
+            choices: value["choices"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|one| one.as_str().map(str::to_string))
+                .collect(),
+            why: value["why"].as_str().map(str::to_string),
+            at: value["at"].as_i64().unwrap_or(0),
+        })
+    }
+}
+
 /// When a file was last added to a project, and, for one on another
 /// machine, the version its machine read of it then.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -246,6 +295,8 @@ pub struct Saved {
     pub deliveries: Vec<Delivery>,
     /// When each file was added, by its key (`file_key`).
     pub added: std::collections::HashMap<String, Added>,
+    /// The questions its agents asked that wait for a person, in order.
+    pub questions: Vec<Asked>,
 }
 
 impl Saved {
@@ -273,6 +324,7 @@ impl Saved {
             "orchestrator": member_json(&self.orchestrator),
             "threads": self.threads.iter().map(member_json).collect::<Vec<_>>(),
             "deliveries": self.deliveries.iter().map(delivery_json).collect::<Vec<_>>(),
+            "questions": self.questions.iter().map(Asked::to_json).collect::<Vec<_>>(),
             "added": self.added.iter().map(|(key, added)| {
                 let mut one = json!({"at": added.at});
                 if let Some(version) = &added.version {
@@ -315,6 +367,12 @@ impl Saved {
                 .iter()
                 .map(delivery_of)
                 .collect::<Result<_, _>>()?,
+            questions: value["questions"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Asked::of)
+                .collect(),
             added: value["added"]
                 .as_object()
                 .into_iter()
@@ -413,6 +471,17 @@ fn member_json(member: &Member) -> Value {
             .collect::<Vec<_>>()
             .into(),
     );
+    if !member.later.is_empty() {
+        put(
+            "later",
+            member
+                .later
+                .iter()
+                .map(input_json)
+                .collect::<Vec<_>>()
+                .into(),
+        );
+    }
     put(
         "questions",
         member
@@ -469,6 +538,12 @@ fn member_of(value: &Value) -> Result<Member, String> {
         told: serde_json::from_value(value["told"].clone()).ok(),
         section: text("section"),
         inputs: value["inputs"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(input_of)
+            .collect(),
+        later: value["later"]
             .as_array()
             .into_iter()
             .flatten()
@@ -545,6 +620,7 @@ fn delivery_of(value: &Value) -> Result<Delivery, String> {
             Some("heard") => Kind::Heard,
             Some("report") => Kind::Report,
             Some("pull") => Kind::Pull,
+            Some("answer") => Kind::Answer,
             _ => return Err("a delivery's kind is not known".into()),
         },
         from: text("from")?,
@@ -653,6 +729,10 @@ mod tests {
         thread.cuts = 2;
         thread.cut_at = Some(4);
         thread.guest_entry = 9;
+        thread.later = vec![Input::Words {
+            from: From::Person("ana".into()),
+            words: "after".into(),
+        }];
         thread.questions = vec![KeptQuestion {
             request: "q".into(),
             text: "\"Go?\"".into(),
@@ -683,6 +763,14 @@ mod tests {
                 },
             )]
             .into(),
+            questions: vec![Asked {
+                id: "q1".into(),
+                session: "t1".into(),
+                question: "Ship it?".into(),
+                choices: vec!["Yes".into(), "No".into()],
+                why: Some("The release".into()),
+                at: 3,
+            }],
         };
         let value = saved.to_json();
         assert_eq!(value["version"], VERSION);

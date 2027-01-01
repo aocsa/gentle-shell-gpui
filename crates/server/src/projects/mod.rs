@@ -36,6 +36,7 @@ pub(crate) mod client;
 pub(crate) mod engine;
 pub(crate) mod guests;
 pub(crate) mod pulls;
+pub(crate) mod questions;
 pub(crate) mod remote;
 pub(crate) mod runs;
 pub(crate) mod store;
@@ -107,6 +108,10 @@ pub(crate) struct Projects {
     pub(crate) guests: guests::Guests,
     /// The server, once it runs: for what hooks under its lock do later.
     server: OnceLock<Weak<Server>>,
+    /// Each session's tool calls waiting for their turn: taken one after
+    /// another in the order its agent made them, as the original does. A
+    /// session is listed while its calls are being taken.
+    ordered: Mutex<HashMap<String, std::collections::VecDeque<UiRequest>>>,
 }
 
 #[derive(Default)]
@@ -119,6 +124,9 @@ pub(crate) struct Inner {
     pub listeners: HashSet<u64>,
     /// The saves asked of each project, numbered.
     pub saves: HashMap<String, u64>,
+    /// The questions answered while the server runs: a later answer is told
+    /// that it came too late.
+    pub settled: HashSet<String>,
 }
 
 /// What this run knows of a session of a project.
@@ -135,6 +143,9 @@ pub(crate) struct Live {
     pub scanned: bool,
     /// Why the run under way failed, as its agent said.
     pub error: Option<String>,
+    /// The run under way has given its final answer: words the agent queued
+    /// that it takes now make a run of their own.
+    pub answered: bool,
 }
 
 impl Inner {
@@ -187,6 +198,7 @@ impl Projects {
             remote: remote::Links::load(state),
             guests: guests::Guests::load(state),
             server: OnceLock::new(),
+            ordered: Mutex::default(),
         };
         let touched: Vec<String> = {
             let mut inner = engine.inner.lock().unwrap();
@@ -210,6 +222,15 @@ impl Projects {
     /// guest: its agent gets the extension.
     pub(crate) fn is_member(&self, session: &str) -> bool {
         self.inner.lock().unwrap().of(session).is_some() || self.guests.is_guest(session)
+    }
+
+    /// The orchestrator of the project whose thread `session` is; none for
+    /// an orchestrator, or a session of no project.
+    pub(crate) fn orchestrator_of(&self, session: &str) -> Option<String> {
+        let inner = self.inner.lock().unwrap();
+        let at = inner.of(session)?;
+        let main = &inner.projects[at].orchestrator.session;
+        (main != session).then(|| main.clone())
     }
 
     /// Whether `session` is a guest: a thread of another machine's project.
@@ -343,19 +364,69 @@ pub(crate) fn apart(name: &str, work: impl FnOnce() + Send + 'static) {
 
 /// A call of session `session`'s agent to the engine, on a thread of its own.
 pub(crate) fn heard_call(server: &Arc<Server>, session: &str, request: UiRequest) {
-    if server.projects.is_guest(session) {
+    let guest = server.projects.is_guest(session);
+    if !guest {
+        // Confirmed by the next call of any kind: this one.
+        calls::confirm_news(server, session);
+    }
+    let answer = move |server: &Arc<Server>, session: &str, request: &UiRequest| {
+        if guest {
+            guests::call(server, session, request)
+        } else {
+            calls::answer(server, session, request)
+        }
+    };
+    if !is_tool_call(&request) {
         let (server, session) = (server.clone(), session.to_string());
-        apart("project-guest-call", move || {
-            guests::call(&server, &session, &request)
-        });
+        apart("project-call", move || answer(&server, &session, &request));
         return;
     }
-    // Confirmed by the next call of any kind: this one.
-    calls::confirm_news(server, session);
+    // Tool calls in the order they were made: of two threads of one name the
+    // first starts, and threads start in the order asked.
+    let first = {
+        let mut ordered = server.projects.ordered.lock().unwrap();
+        match ordered.get_mut(session) {
+            Some(waiting) => {
+                waiting.push_back(request);
+                false
+            }
+            None => {
+                ordered.insert(session.to_string(), [request].into());
+                true
+            }
+        }
+    };
+    if !first {
+        return;
+    }
     let (server, session) = (server.clone(), session.to_string());
-    apart("project-call", move || {
-        calls::answer(&server, &session, &request)
+    apart("project-calls", move || {
+        loop {
+            let next = {
+                let mut ordered = server.projects.ordered.lock().unwrap();
+                let waiting = ordered.get_mut(&session).expect("listed while taken");
+                match waiting.pop_front() {
+                    Some(next) => next,
+                    None => {
+                        ordered.remove(&session);
+                        return;
+                    }
+                }
+            };
+            answer(&server, &session, &next);
+        }
     });
+}
+
+/// Whether `request` is a call of a project tool.
+fn is_tool_call(request: &UiRequest) -> bool {
+    let pi_rpc::UiMethod::Input { placeholder, .. } = &request.method else {
+        return false;
+    };
+    placeholder
+        .as_deref()
+        .and_then(|text| serde_json::from_str::<Value>(text).ok())
+        .is_some_and(|call| call["op"] == "tool")
 }
 
 /// An event of session `session`'s agent.

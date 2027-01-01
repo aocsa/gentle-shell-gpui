@@ -13,8 +13,8 @@ use gentle_core::projects::steps::{file_key, file_name, pin_key, quoted, same_fi
 use gentle_core::projects::threads::{Clock, Run as RowRun, ThreadRow, ThreadSource, is_working};
 use pi_rpc::remote::relay::Launch;
 use pi_rpc::remote::relay::projects::{
-    ArtifactView, ProjectEdit, ProjectSettings, ProjectSummary, ProjectView, PullView, RunView,
-    ThreadAct, ThreadView, artifact_kind,
+    ArtifactView, ProjectEdit, ProjectSettings, ProjectSummary, ProjectView, PullView,
+    QuestionView, RunView, ThreadAct, ThreadView, artifact_kind,
 };
 
 use super::store::{Member, Run, Saved, Stopper};
@@ -27,7 +27,7 @@ pub fn tool_names() -> ToolNames {
         spawn: "project_start_thread".into(),
         send: "project_message_thread".into(),
         stop: "project_stop_thread".into(),
-        ask: "ask_user_question".into(),
+        ask: "project_ask".into(),
         note: "project_note".into(),
         add_files: "project_add_files".into(),
         show_artifact: "project_show_artifact".into(),
@@ -155,8 +155,10 @@ pub fn source(inner: &Inner, project: &Saved, archived: bool) -> ThreadSource {
             .threads
             .iter()
             .filter_map(|thread| {
-                let question = inner.live.get(&thread.session)?.questions.first()?;
-                Some((thread.session.clone(), question.text.clone()))
+                let question = questions_of(inner, project, &thread.session)
+                    .into_iter()
+                    .next()?;
+                Some((thread.session.clone(), question.text))
             })
             .collect(),
         clock: Clock {
@@ -170,6 +172,16 @@ pub fn source(inner: &Inner, project: &Saved, archived: bool) -> ThreadSource {
     }
 }
 
+/// Every open question of member `session` of `project`, in order: those it
+/// asked with `project_ask`, then the dialogs its agent waits on.
+pub fn questions_of(inner: &Inner, project: &Saved, session: &str) -> Vec<QuestionView> {
+    let mut all = super::questions::open_of(project, session);
+    if let Some(live) = inner.live.get(session) {
+        all.extend(live.questions.iter().cloned());
+    }
+    all
+}
+
 /// Project `project` in the list.
 pub fn summary(inner: &Inner, project: &Saved) -> ProjectSummary {
     let source = source(inner, project, false);
@@ -180,7 +192,9 @@ pub fn summary(inner: &Inner, project: &Saved) -> ProjectSummary {
         session: project.orchestrator.session.clone(),
         revision: project.revision,
         threads: open.clone().count(),
-        needs: source.questions.len(),
+        // Threads that wait on a person, and the orchestrator when it does.
+        needs: source.questions.len()
+            + usize::from(!questions_of(inner, project, &project.orchestrator.session).is_empty()),
         working: source
             .open
             .iter()
@@ -306,16 +320,10 @@ pub fn view(
                     .get(&thread.session)
                     .map(|note| note.line.clone()),
                 steps: record.plans.get(&thread.session).cloned(),
-                question: inner
-                    .live
-                    .get(&thread.session)
-                    .and_then(|live| live.questions.first())
-                    .cloned(),
-                questions: inner
-                    .live
-                    .get(&thread.session)
-                    .map(|live| live.questions.clone())
-                    .unwrap_or_default(),
+                question: questions_of(inner, project, &thread.session)
+                    .into_iter()
+                    .next(),
+                questions: questions_of(inner, project, &thread.session),
                 pulls: output
                     .map(|output| {
                         output
@@ -355,6 +363,7 @@ pub fn view(
             reacts: record.reacts,
         },
         machines: super::remote::machines_view(links, project),
+        questions: questions_of(inner, project, &project.orchestrator.session),
         artifacts: artifacts(project),
     }
 }
@@ -406,6 +415,7 @@ pub fn create(
         threads: Vec::new(),
         deliveries: Vec::new(),
         added: Default::default(),
+        questions: Vec::new(),
     };
     add(server, saved);
     if let Err(why) = server.start_project_session(&session, name, folder, launch) {
@@ -488,6 +498,7 @@ pub fn adopt(
             threads: Vec::new(),
             deliveries: Vec::new(),
             added: Default::default(),
+            questions: Vec::new(),
         },
     );
     if look.process.is_some()
@@ -739,13 +750,14 @@ pub fn answer(
     {
         let inner = server.projects.inner.lock().unwrap();
         let at = inner.project(id).ok_or(NO_PROJECT)?;
-        if !inner.projects[at]
-            .threads
-            .iter()
-            .any(|one| one.session == thread)
-        {
+        if inner.projects[at].member(thread).is_none() {
             return Err(NO_THREAD.into());
         }
+    }
+    // A question of `project_ask`'s, saved with the project; else a dialog of
+    // its agent's, where it runs.
+    if let Some(done) = super::questions::answer(server, id, thread, dialog, &answer) {
+        return done;
     }
     super::remote::answer(server, thread, dialog, answer)
 }

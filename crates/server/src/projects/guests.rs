@@ -63,6 +63,8 @@ struct Guest {
     name: String,
     folder: String,
     model: Option<String>,
+    /// The permission mode its home's orchestrator had when it started.
+    mode: Option<String>,
     worktree: Option<String>,
     file: Option<String>,
     /// Its run is going.
@@ -169,7 +171,7 @@ fn file(state: &Path, home: &str) -> PathBuf {
 
 fn guest_json(guest: &Guest) -> Value {
     json!({"thread": guest.thread, "name": guest.name, "folder": guest.folder,
-        "model": guest.model, "worktree": guest.worktree, "file": guest.file,
+        "model": guest.model, "mode": guest.mode, "worktree": guest.worktree, "file": guest.file,
         "busy": guest.busy,
         "queue": guest.queue.iter().map(GuestDelivery::to_json).collect::<Vec<_>>(),
         "delivered": guest.delivered})
@@ -182,6 +184,8 @@ fn guest_of(value: &Value) -> Option<Guest> {
         name: text("name").unwrap_or_default(),
         folder: text("folder").unwrap_or_default(),
         model: text("model"),
+        mode: text("mode")
+            .filter(|mode| mode.parse::<pi_rpc::desktop_rpc::PermissionMode>().is_ok()),
         worktree: text("worktree"),
         file: text("file"),
         busy: value["busy"] == true,
@@ -336,6 +340,11 @@ impl Guests {
     /// Whether `thread` is a guest here.
     pub fn is_guest(&self, thread: &str) -> bool {
         self.inner.lock().unwrap().home_of(thread).is_some()
+    }
+
+    /// The permission mode guest `thread` starts in.
+    pub fn mode_of(&self, thread: &str) -> Option<String> {
+        self.inner.lock().unwrap().guest(thread)?.mode.clone()
     }
 
     pub fn file_of(&self, thread: &str) -> Option<String> {
@@ -535,6 +544,7 @@ fn start(server: &Arc<Server>, number: u64, request: &GuestRequest) -> Result<Va
         name,
         folder: asked,
         model,
+        mode,
     } = request
     else {
         return Err("not a start".into());
@@ -582,6 +592,7 @@ fn start(server: &Arc<Server>, number: u64, request: &GuestRequest) -> Result<Va
             name: name.into(),
             folder: shown.clone(),
             model: model.map(str::to_string),
+            mode: mode.clone(),
             ..Guest::default()
         });
     }
@@ -724,7 +735,7 @@ pub fn call(server: &Arc<Server>, thread: &str, request: &UiRequest) {
     let here = match op {
         _ if call["v"] != 1 => Some(Err("projects: this call's version is not known here".into())),
         "hello" => Some(Ok(
-            json!({"role": "thread", "tools": thread_tools(), "off": []}),
+            json!({"role": "thread", "tools": thread_tools(), "off": calls::OFF_FOR_THREAD}),
         )),
         "check" => Some(Ok(check(server, thread, args))),
         "delivered" => {
@@ -1075,6 +1086,10 @@ pub fn heard_event(server: &Arc<Server>, thread: &str, event: &Value) {
         Some("message_end") if event["message"]["role"] == "assistant" => {
             json!({"type": "message_end", "message": trimmed(&event["message"])})
         }
+        // It takes words it queued: the home ends the run that answered.
+        Some("message_end") if event["message"]["role"] == "user" => {
+            json!({"type": "message_end", "message": {"role": "user"}})
+        }
         Some("agent_settled") => {
             if let Some(guest) = guests.inner.lock().unwrap().guest(thread) {
                 guest.busy = false;
@@ -1132,6 +1147,7 @@ pub fn heard_dialog(projects: &Projects, thread: &str, request: &UiRequest) {
             .flatten()
             .filter_map(|one| one.as_str().map(str::to_string))
             .collect(),
+        why: None,
     };
     projects
         .guests
@@ -1157,10 +1173,17 @@ pub fn client_wrote(projects: &Projects, thread: &str, command: &Value) {
             let Some(words) = command["message"].as_str() else {
                 return;
             };
-            if words.starts_with(PROJECT_DELIVER) {
+            if words.starts_with(PROJECT_DELIVER)
+                || words.starts_with("/gentle:desktop")
+                || words.starts_with("/gentle-ui:event")
+            {
                 return;
             }
-            json!({"type": kind, "message": words})
+            let mut kept = json!({"type": kind, "message": words});
+            if let Some(how) = command["streamingBehavior"].as_str() {
+                kept["streamingBehavior"] = json!(how);
+            }
+            kept
         }
         Some("abort") => json!({"type": "abort"}),
         _ => return,
@@ -1224,6 +1247,7 @@ mod tests {
                 name: "Docs".into(),
                 folder: "/w".into(),
                 model: Some("p/m".into()),
+                mode: Some("auto".into()),
                 worktree: None,
                 file: Some("/w/c.jsonl".into()),
                 busy: true,

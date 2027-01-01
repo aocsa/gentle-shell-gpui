@@ -19,7 +19,7 @@ const CALL = 'gentle-projects:call';
 const DELIVER = 'gentle-projects:deliver';
 const RESULT = "That was from Projects. The tool's own result:";
 const TOOLS = ['project_start_thread', 'project_message_thread', 'project_stop_thread', 'project_update_thread', 'project_threads', 'project_note',
-  'project_add_files', 'project_show_artifact', 'project_remember', 'project_edit_memory', 'project_make_worktree', 'project_remove_worktree'];
+  'project_add_files', 'project_show_artifact', 'project_remember', 'project_edit_memory', 'project_ask', 'project_make_worktree', 'project_remove_worktree'];
 const THREAD_TOOLS = TOOLS.filter((name) => !['project_start_thread', 'project_stop_thread', 'project_update_thread'].includes(name));
 
 const ok = (result = {}) => ({ ok: true, result });
@@ -375,6 +375,7 @@ test('the tools have the inputs of the contract and the limits of the original',
     project_show_artifact: ['artifact'],
     project_remember: ['line'],
     project_edit_memory: ['old', 'new'],
+    project_ask: ['question', 'choices?', 'why?'],
     project_make_worktree: ['repo', 'branch'],
     project_remove_worktree: ['folder'],
   });
@@ -462,6 +463,34 @@ test('one that starts no turn waits for those before it, and those after it wait
   await land('r3');
   await until(() => pi.ops('delivered').length === 3, 'all confirmed');
   assert.deepEqual(pi.ops('delivered').map(({ args }) => args.id), ['t1', 'h2', 'r3']);
+});
+
+test('news from before the section was written anew reaches the model no more', async () => {
+  let mark = 'aa11';
+  const pi = await fake({ engine: { begin: () => ok({ section: `News always begins with [Projects ${mark}]: so` }) } });
+  const news = (of, text) => ({ role: 'custom', customType: 'gentle-projects.news', content: `[Projects ${of}] ${text}`, display: false });
+  const result = (...parts) => ({ role: 'toolResult', toolName: 'bash', content: parts.map((text) => ({ type: 'text', text })) });
+  const parted = (of) => result(`[Projects ${of}] old`, "That was from Projects. The tool's own result:", 'out');
+  const quoted = result('[Projects zz] a file says so', 'more');
+  const report = { role: 'custom', customType: 'gentle-projects', content: '[Projects aa11] quoted', details: { id: 'd1' } };
+  const messages = [news('aa11', 'one'), { role: 'user', content: 'hi' }, parted('aa11'), quoted, report];
+  await pi.begin();
+  assert.equal(await pi.emit('context', { messages }), undefined, 'nothing to change while the mark holds');
+  mark = 'bb22';
+  await pi.begin();
+  const left = await pi.emit('context', { messages: [...messages, news('bb22', 'two'), parted('bb22')] });
+  assert.deepEqual(left.messages, [{ role: 'user', content: 'hi' }, result('out'), quoted, report, news('bb22', 'two'), parted('bb22')]);
+});
+
+test('a question goes to the engine and its answer comes as a delivery', async () => {
+  const pi = await fake({ engine: { tool: () => ok({ text: '{"question":"q-1"}' }) } });
+  const input = { question: 'Ship it?', choices: ['Yes', 'No'] };
+  assert.deepEqual((await pi.call('project_ask', input)).content, [{ type: 'text', text: '{"question":"q-1"}' }]);
+  const { properties, required } = pi.tools.get('project_ask').parameters;
+  assert.deepEqual(required, ['question']);
+  assert.deepEqual([properties.question.maxLength, properties.choices.minItems, properties.choices.maxItems, properties.choices.items.maxLength], [4000, 2, 10, 400]);
+  await pi.commands.get(DELIVER)(JSON.stringify({ id: 'a1', kind: 'answer', from: 'Projects', text: 'Yes', when: 'steer', turn: true }));
+  assert.equal(pi.sent.at(-1).message.details.kind, 'answer');
 });
 
 test('a delivery that cannot be read is not added', async () => {
