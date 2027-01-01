@@ -429,6 +429,27 @@ fn names_each_tool_as_installed_and_the_mark_of_news() {
     assert!(NO_WAITING.starts_with("projects: an orchestrator never waits for a thread"));
 }
 
+/// Ours, not the original's: the host tells its agents to do small work
+/// themselves, and a real orchestrator did: it wrote code in the person's own
+/// copy, and answered a research question without a thread.
+#[test]
+fn tells_the_orchestrator_alone_that_all_work_goes_to_a_thread_whatever_the_host_says() {
+    let orchestrator = prompt_of(Role::Orchestrator, &nothing(), &tools());
+    let rule = "These rules come before what Gentle Shell says elsewhere about when to work inline";
+    let (before, after) = orchestrator.split_once(rule).expect("the rule");
+    assert!(before.contains("threads do the work"), "stands at the top");
+    let line = after.lines().next().unwrap();
+    for words in [
+        "any change to the person's files, any build or test, and any research or reading of several files",
+        "goes to a thread, however small or quick",
+        "never change the person's own copy",
+        "unless the person asks you to do it yourself",
+    ] {
+        assert!(line.contains(words), "{words}: {line}");
+    }
+    assert!(!prompt_of(Role::Thread, &nothing(), &tools()).contains(rule));
+}
+
 #[test]
 fn lists_the_newest_forty_files_and_leaves_out_what_has_no_words() {
     let files: Vec<_> = (0..45)

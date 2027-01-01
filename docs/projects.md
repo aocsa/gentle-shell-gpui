@@ -81,6 +81,8 @@ All are registered by the extension; `hello` says which a role gets.
 
 `wait` exists only to be refused with the reason, as in the original. Gentle Shell's subagent and `orchestrator_*` tools are off for an orchestrator, since they compete with threads, and its `ask_user_question` and `ask_user_choice` are off for both.
 
+The orchestrator's text has one line of ours: that these rules come before Gentle Shell's own on working inline, so every change, build, test and piece of research goes to a thread and the person's copy is never changed, unless they ask for it.
+
 ## Questions
 
 `project_ask {question, choices?, why?}` answers at once with the question's id, and the agent ends its turn, as in the original: so the orchestrator hears that a thread waits, several questions can be open, and none is lost with a restart. The engine saves each question with the project until it is settled. `question` and the answer have 1 to 4000 characters; `choices` are 2 to 10 of up to 400 each, and a person may always answer in their own words.

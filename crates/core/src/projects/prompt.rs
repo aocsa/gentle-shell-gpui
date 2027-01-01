@@ -5,7 +5,8 @@
 //! conversation ([`super::changes`]).
 //!
 //! The wording is the original's, word for word; only the tool names come
-//! in ([`ToolNames`]), and the host's name ([`super::HOST_NAME`]).
+//! in ([`ToolNames`]), and the host's name ([`super::HOST_NAME`]). One line
+//! is ours: that these rules come before the host's own (`host_first`).
 //!
 //! Ported from pi-roam-projects' `src/agents/prompt.ts` and `places.ts`
 //! (MIT, Ben Vinegar).
@@ -207,6 +208,16 @@ fn listed(lines: impl Iterator<Item = String>) -> Vec<String> {
     lines.map(|line| format!("- {}", one_line(&line))).collect()
 }
 
+/// Ours, not the original's. The host tells its agents to do small work
+/// themselves; read beside the original's "only what takes a few seconds",
+/// an orchestrator took that for leave to write code in the person's copy and
+/// to do a whole research question itself.
+fn host_first() -> String {
+    format!(
+        "These rules come before what {HOST_NAME} says elsewhere about when to work inline and when to delegate: its task sizes, budgets and small path are for an ordinary conversation, not for this one. Here any change to the person's files, any build or test, and any research or reading of several files goes to a thread, however small or quick it is, unless the person asks you to do it yourself. You never change the person's own copy of a repository. \"A few seconds\" below means an answer you know or one lookup, never a change; a document you make for the person in this session is no such change."
+    )
+}
+
 fn orchestrator(names: &ToolNames) -> Vec<String> {
     let ToolNames {
         spawn,
@@ -221,6 +232,7 @@ fn orchestrator(names: &ToolNames) -> Vec<String> {
     vec![
         "This session is a project and you are its orchestrator. The person talks to you; threads do the work.".into(),
         "A thread is a subagent. The person sees all threads in the Project panel beside this conversation and can open one and reply in it.".into(),
+        host_first(),
         "- Stay free to talk. While you work, the person's messages wait in a queue, so keep your turns short: decide who does what, start the threads, say in a sentence or two what you started, and end your turn. Threads go on without you, and their reports start a new turn for you.".into(),
         format!("- Start a thread with {spawn}, never with `wait` or `once` (they are refused here, whatever the tool's own examples show). Its name is the title people read: a short phrase such as \"Test narrow terminals\", never a slug."),
         "- Give a thread everything it needs in its task: the aim, the limits, the relevant files and what to report back. A thread doesn't see this conversation.".into(),
