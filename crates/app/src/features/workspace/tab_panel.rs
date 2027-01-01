@@ -240,6 +240,7 @@ impl Workspace {
             can_down,
             compact,
             on_server,
+            project,
         } = tab;
         let (pin, rename, up, down, leave, close) = (
             weak.clone(),
@@ -303,6 +304,32 @@ impl Workspace {
                 );
         }
         menu = menu.separator();
+        match project {
+            sidebars::ProjectChoice::Make(session) => {
+                let make = leave.clone();
+                menu = menu.item(
+                    PopupMenuItem::new(language::text(cx, "projects.make"))
+                        .icon(Icon::new(IconName::FolderKanban))
+                        .on_click(move |_, window, cx| {
+                            let _ = make.update(cx, |this, cx| {
+                                this.make_project(session.clone(), window, cx)
+                            });
+                        }),
+                );
+            }
+            sidebars::ProjectChoice::AddBack(project) => {
+                menu = menu.item(
+                    PopupMenuItem::new(language::text(cx, "projects.add_back"))
+                        .icon(Icon::new(IconName::FolderKanban))
+                        .on_click(move |_, _, cx| {
+                            crate::features::projects::change_own(cx, |own| {
+                                own.set_removed(&project, false)
+                            });
+                        }),
+                );
+            }
+            sidebars::ProjectChoice::None => {}
+        }
         if on_server {
             menu = menu.item(
                 PopupMenuItem::new(language::text(cx, "workspace.tabs.leave_running"))
@@ -701,7 +728,7 @@ pub(super) struct MultiTabMenu {
 }
 
 /// The tab a [`Workspace::tab_actions_menu`] acts on, and which moves it allows.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(super) struct TabMenu {
     /// The workspace the tab belongs to (not always the shown one).
     pub space: usize,
@@ -716,6 +743,8 @@ pub(super) struct TabMenu {
     pub compact: bool,
     /// It has an agent a server runs: Leave running in background.
     pub on_server: bool,
+    /// What it offers for projects: make its chat one, or put one back.
+    pub project: sidebars::ProjectChoice,
 }
 
 /// Apply `change` to the space's tabs; the active tab stays the same tab.
@@ -1453,6 +1482,7 @@ pub(super) mod tests {
                         sidebar_memory: None,
                         sidebar_agents_active: false,
                         sidebar_agents: None,
+                        projects_dock: Default::default(),
                         sidebar_history_active: false,
                         sidebar_history: None,
                         history_choices: Vec::new(),

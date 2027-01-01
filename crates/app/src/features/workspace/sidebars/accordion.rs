@@ -28,10 +28,12 @@ impl Workspace {
             .px_2()
             .pb_2()
             .gap_px();
+        let query = self.tab_search.read(cx).value().trim().to_lowercase();
+        let projects = self.projects_section(&query, cx);
         list = self
             .tab_list_keys(list, cx)
+            .children(projects)
             .child(self.workspace_section(cx));
-        let query = self.tab_search.read(cx).value().trim().to_lowercase();
         let detached = self.detached_sessions(cx);
         let shells = self.detached_shells(cx);
         let mut matches = 0;

@@ -64,6 +64,14 @@ impl Workspace {
                 }
             }
         }
+        // A project's threads at work go on in the server too, tab or not.
+        let open: Vec<String> = (self.panes.values())
+            .filter_map(|pane| Some(pane.session.as_ref()?.read(cx).served()?.to_string()))
+            .collect();
+        running.continuing += crate::features::projects::working_threads(cx)
+            .iter()
+            .filter(|session| !open.contains(session))
+            .count();
         running
     }
 

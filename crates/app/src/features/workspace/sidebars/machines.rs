@@ -812,6 +812,8 @@ impl Workspace {
             .into_iter()
             .zip(&here.sessions)
             .filter(|(placement, _)| *placement != Placement::Tab)
+            // A project lists in its own section, its threads in its panel.
+            .filter(|(_, info)| !crate::features::projects::lists_apart(&info.id, cx))
             .map(|(placement, info)| Detached {
                 at: SessionRef {
                     machine: here.saved.fingerprint.clone(),

@@ -552,6 +552,7 @@ mod tests {
                     sidebar_memory: None,
                     sidebar_agents_active: false,
                     sidebar_agents: None,
+                    projects_dock: Default::default(),
                     sidebar_history_active: false,
                     sidebar_history: None,
                     history_choices: Vec::new(),

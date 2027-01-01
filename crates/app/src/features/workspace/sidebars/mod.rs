@@ -17,10 +17,12 @@ mod keys;
 mod machine_spaces;
 mod machines;
 pub(super) mod parts;
+mod projects;
 
 pub use keys::bind_keys;
 pub(super) use keys::{TabList, TabListKind};
 pub(super) use machine_spaces::MachineSpaces;
+pub(super) use projects::ProjectChoice;
 
 /// One tab as the sidebar draws it.
 #[derive(Clone)]
@@ -736,6 +738,7 @@ impl Workspace {
             can_down: index + 1 < tabs.len() && tabs[index + 1].pinned == tab.pinned,
             compact: false,
             on_server: self.tab_runs_on_server(&tabs[index], cx),
+            project: self.tab_project_choice(&tabs[index], cx),
         };
         // The menu works on any tab, built or not, in any workspace: it only
         // reorders, pins or closes. Dragging reorders within the shown one.
@@ -743,7 +746,7 @@ impl Workspace {
             MouseButton::Right,
             cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                 cx.stop_propagation();
-                this.open_tab_menu(actions, event.position, window, cx);
+                this.open_tab_menu(actions.clone(), event.position, window, cx);
             }),
         );
         let row = row.on_drag(
