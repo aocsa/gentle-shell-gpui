@@ -124,6 +124,10 @@ pub struct Member {
     pub answer: Option<String>,
     /// Who stopped the run under way.
     pub stop: Option<Stopper>,
+    /// How often in a row a crash cut its run short without a new entry in
+    /// its conversation, and how many entries it had at the last cut.
+    pub cuts: u32,
+    pub cut_at: Option<usize>,
 }
 
 impl Member {
@@ -146,6 +150,8 @@ impl Member {
             questions: Vec::new(),
             answer: None,
             stop: None,
+            cuts: 0,
+            cut_at: None,
         }
     }
 }
@@ -188,8 +194,15 @@ pub struct Delivery {
 impl Delivery {
     /// Its JSON, as the prompt carries it (`docs/projects.md`).
     pub fn to_prompt(&self) -> Value {
+        // News of a pull request waits for the run under way, as the
+        // original's `whenBusy: "followUp"`.
+        let when = if self.kind == Kind::Pull {
+            "followUp"
+        } else {
+            "steer"
+        };
         let mut delivery = json!({"id": self.id, "kind": self.kind.name(), "from": self.from,
-            "text": self.text, "when": "steer", "turn": self.turn});
+            "text": self.text, "when": when, "turn": self.turn});
         if let Some(outcome) = self.outcome {
             delivery["outcome"] = json!(outcome_name(outcome));
         }
@@ -364,6 +377,10 @@ fn member_json(member: &Member) -> Value {
             .into(),
     );
     put("answer", json!(member.answer));
+    if member.cuts > 0 {
+        put("cuts", json!(member.cuts));
+    }
+    put("cutAt", json!(member.cut_at));
     put(
         "stop",
         match member.stop {
@@ -420,6 +437,8 @@ fn member_of(value: &Value) -> Result<Member, String> {
             })
             .collect(),
         answer: text("answer"),
+        cuts: value["cuts"].as_u64().unwrap_or(0) as u32,
+        cut_at: value["cutAt"].as_u64().map(|at| at as usize),
         stop: match value["stop"].as_str() {
             Some("person") => Some(Stopper::Person),
             Some("orchestrator") => Some(Stopper::Orchestrator),
@@ -580,6 +599,8 @@ mod tests {
             },
         ];
         thread.stop = Some(Stopper::Person);
+        thread.cuts = 2;
+        thread.cut_at = Some(4);
         thread.questions = vec![KeptQuestion {
             request: "q".into(),
             text: "\"Go?\"".into(),

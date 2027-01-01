@@ -18,11 +18,11 @@ T3 · S2 · plan as an HTML document · parent · done
 T4 · S1,S5 · slice 1, rules: `crates/core/src/projects/`, pure functions checked with the plugin's own test tables · worker · done · 92 tests, 50 of 51 differential inputs byte-identical (the other is our product name)
 T5 · S1,S5 · slice 2, engine in `gentle-shell-server`: saved projects, threads, reports once, restart · worker · done · 16 end-to-end tests, one with the real gentle-shell
 T6 · S1,S5 · slice 3, agent tools, role prompt, news · extension done (35 tests, 4 in the real Pi); its server half done with T5
-T7 · S1,S5 · slice 4, worktrees, and work going on after a crash · worker · in progress
+T7 · S1,S5 · slice 4, worktrees, and work going on after a crash · worker · done
 T8 · S1,S5 · slice 5, sidebar section and Threads tab · worker · in progress
 T9 · S1,S5 · slice 6, Context tab and custom views · pending
-T10 · S1,S5 · slice 7, pull requests · worker, with T7 · in progress
-T11 · S1,S5 · slice 8, machines · pending
+T10 · S1,S5 · slice 7, pull requests · worker, with T7 · done
+T11 · S1,S5 · slice 8, machines: contract in docs/projects.md, "Other machines" · worker · in progress
 T12 · S3,S4,S6 · A/B harness: one scripted model for both sides, same actions, compared traces, screenshots · parent · pending
 T13 · S3,S4,S6 · run all 56 cases (A to F, and the complex ones in G), close every gap, report in `docs/projects-ab.html` · pending
 T14 · S4 · the one final review. Native review needs the human's own consent: leave it ready if they are asleep · pending
@@ -43,3 +43,4 @@ L12. `check` may change a call's arguments, so that a thread with a worktree rea
 L13. For the pull request: CI (`.github/workflows/ci.yml`, line 97) lists each extension test by name. `projects.test.mjs` has to be added there, which needs a Code Owner's review.
 L14. Failing before any change of ours, and still: 5 `profiles::*` tests of the server, 33 `engine::*` tests of pi-rpc (`--test agents`).
 L15. After a crash the original goes on with a run; the first engine reported it failed. The contract now says to go on (docs/projects.md, "Runs and reports").
+L16. `engines::one_that_comes_back_and_refuses_the_mode_does_not_go_on` failed once in four full runs of the server suite and never alone (6 runs). Not a project session; taken as intermittent, watch it.

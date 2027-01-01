@@ -5,9 +5,11 @@
 //! in a session of a project (`GENTLE_PROJECT=1`). It keeps its conversation
 //! in a file of its own, adds each delivery to it, calls `delivered`, and
 //! runs on a task by what its words say: `fail-run` fails, `ask-first` asks
-//! "Which color?" and answers with the choice, `hold-run` runs until it is
-//! stopped or told `settle`, `note-it` sets its line first, anything else
-//! answers "Done: <task>". A report or a `heard` that starts a turn is
+//! "Which color?" and answers with the choice, `ask-briefly` asks "Which
+//! size?" for 400 ms and answers "Nobody chose" after, `hold-run` runs until
+//! it is stopped or told `settle`, `note-it` sets its line first, anything
+//! else answers "Done: <task>"; told to go on after a crash, it does its last
+//! task again. Its answers go to its conversation too, as Pi writes them. A report or a `heard` that starts a turn is
 //! answered "Noted", unless it works already. `emit` writes the file `emit`
 //! of its folder, as the other stand-in does; `die-at-start` in its folder
 //! ends it as it starts. Everything it does goes to `project.log`, the
@@ -33,21 +35,32 @@ call() {
 start_run() { running=1; printf '{"type":"agent_start"}\n'; }
 end_run() { running=; printf '{"type":"agent_settled","aborted":%s}\n' "$1"; }
 answer_run() {
+  printf '{"type":"message","message":{"role":"assistant","content":[{"type":"text","text":"%s"}],"stopReason":"stop"}}\n' "$1" >> "$file"
   printf '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"%s"}],"stopReason":"stop"}}\n' "$1"
   end_run false
 }
 behave() {
-  case "$1" in
+  task=$1
+  case "$task" in
+    *"Go on where you stopped"*)
+      task=$(cat "$file.task" 2>/dev/null)
+      printf 'go-on %s %s\n' "$file" "$task" >> "$log" ;;
+    *) printf '%s' "$task" > "$file.task" ;;
+  esac
+  case "$task" in
     *fail-run*) start_run
       printf '{"type":"message_end","message":{"role":"assistant","content":[],"stopReason":"error","errorMessage":"model exploded"}}\n'
       end_run false ;;
     *ask-first*) start_run; asked="q-$$"
       printf '{"type":"extension_ui_request","id":"%s","method":"select","title":"Which color?","options":["Red","Blue"]}\n' "$asked" ;;
+    *ask-briefly*) start_run
+      printf '{"type":"extension_ui_request","id":"b-%s","method":"select","title":"Which size?","options":["S","L"],"timeout":400}\n' "$$"
+      ( sleep 1.5; answer_run "Nobody chose" ) & ;;
     *hold-run*) start_run ;;
     *note-it*) start_run
       call tool '{\"tool\":\"project_note\",\"input\":{\"line\":\"Halfway there\"},\"call\":\"c1\"}'
       answer_run "Noted it" ;;
-    *) start_run; answer_run "Done: $1" ;;
+    *) start_run; answer_run "Done: $task" ;;
   esac
 }
 while IFS= read -r line; do
@@ -495,6 +508,9 @@ fn a_question_answered_without_attaching_goes_on_and_is_heard() {
         !question.is_null()
     });
     assert_eq!(question["text"], "Which color?", "{question}");
+    // Its choices, whole, for the panel to answer from.
+    assert_eq!(question["method"], "select", "{question}");
+    assert_eq!(question["options"], json!(["Red", "Blue"]), "{question}");
     let session = thread(&client, &project, "Colors")["session"]
         .as_str()
         .unwrap()
@@ -812,7 +828,7 @@ fn refusals_say_why_as_the_original_does() {
         to_other["error"], "projects: a thread writes only to `main`, the orchestrator",
         "{to_other}"
     );
-    // Rules of the record, in their own words; worktrees not built yet.
+    // Rules of the record, in their own words; a worktree of no repository is git's refusal.
     let long = tool(
         &client,
         &scratch,
@@ -873,8 +889,47 @@ fn saved(scratch: &Scratch, project: &str) -> Value {
     serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap()
 }
 
+/// Waits until the saved project `project` holds `holds`.
+fn saved_where(scratch: &Scratch, project: &str, what: &str, holds: impl Fn(&Value) -> bool) {
+    wait(what, || holds(&saved(scratch, project)));
+}
+
+/// The saved thread `name` of `project`.
+fn saved_thread(state: &Value, name: &str) -> Value {
+    state["threads"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|thread| thread["name"] == name)
+        .cloned()
+        .unwrap_or(Value::Null)
+}
+
+/// Kills `server` and starts another on the same state.
+fn restart(scratch: &Scratch, server: Killable) -> Killable {
+    server.kill();
+    Killable::run(scratch, &[])
+}
+
+/// How often the stand-in was told to go on in conversation `file`.
+fn went_on(scratch: &Scratch, file: &str) -> usize {
+    log(scratch, false)
+        .iter()
+        .filter(|line| line.starts_with(&format!("go-on {file} ")))
+        .count()
+}
+
+/// Each delivery once in conversation `file`.
+fn once_each(scratch: &Scratch, file: &str) {
+    let all = delivered(scratch, file);
+    let mut ids: Vec<_> = all.iter().map(|one| one.2.clone()).collect();
+    ids.sort();
+    ids.dedup();
+    assert_eq!(ids.len(), all.len(), "nothing twice: {all:?}");
+}
+
 #[test]
-fn a_killed_server_loses_nothing_and_tells_nothing_twice() {
+fn a_killed_server_sends_what_it_saved_goes_on_and_tells_nothing_twice() {
     let scratch = scratch("proj-kill");
     let server = Killable::run(&scratch, &[]);
     let client = scratch.client();
@@ -884,14 +939,17 @@ fn a_killed_server_loses_nothing_and_tells_nothing_twice() {
     start(&client, &scratch, &main, "Long", "hold-run long");
     start(&client, &scratch, &main, "Asks", "ask-first colors");
     let mut long = Value::Null;
+    let mut asks = Value::Null;
     wait("one works and one asks", || {
         long = thread(&client, &project, "Long");
-        let asks = thread(&client, &project, "Asks");
+        asks = thread(&client, &project, "Asks");
         long["run"]["state"] == "busy" && !asks["question"].is_null()
     });
     let long_file = file_of(&client, long["session"].as_str().unwrap());
-    wait("saved at work", || {
-        saved(&scratch, &project)["threads"]
+    let asks_file = file_of(&client, asks["session"].as_str().unwrap());
+    let first_question = asks["question"]["dialog"].clone();
+    saved_where(&scratch, &project, "saved at work", |state| {
+        state["threads"]
             .as_array()
             .unwrap()
             .iter()
@@ -932,29 +990,62 @@ fn a_killed_server_loses_nothing_and_tells_nothing_twice() {
 
     let _server = Killable::run(&scratch, &[]);
     let client = scratch.client();
-    // Both runs the kill cut are reported once, as failed.
-    let all = reports(&scratch, &main_file, 3);
-    let failed: Vec<_> = all
-        .iter()
-        .filter(|one| one.0 == "report" && one.3.contains("Failed: interrupted"))
-        .collect();
-    assert_eq!(failed.len(), 2, "{all:?}");
-    assert!(all.iter().any(|one| one.2 == "cut-lost"), "{all:?}");
-    assert!(!all.iter().any(|one| one.2 == "cut-landed"), "{all:?}");
     wait("the task sent after the cut", || {
         delivered(&scratch, &long_file)
             .iter()
             .any(|one| one.2 == "cut-task")
     });
+    // Both runs go on where they stopped: the one at work works again, the
+    // one that asked asks again.
+    wait("both told to go on", || {
+        went_on(&scratch, &long_file) == 1 && went_on(&scratch, &asks_file) == 1
+    });
+    let mut question = Value::Null;
+    wait("its question asked again", || {
+        question = thread(&client, &project, "Asks")["question"].clone();
+        !question.is_null() && question["dialog"] != first_question
+    });
+    assert_eq!(question["text"], "Which color?");
+    assert_eq!(thread(&client, &project, "Long")["run"]["state"], "busy");
+    let asks_session = asks["session"].as_str().unwrap();
+    client
+        .send(&relay::answer_to(
+            asks_session,
+            question["dialog"].as_str().unwrap(),
+            &pi_rpc::UiAnswer::Value("Red".into()),
+        ))
+        .unwrap();
+    let long_session = long["session"].as_str().unwrap();
+    attach(&client, long_session);
+    client
+        .send(&relay::request(
+            long_session,
+            "s",
+            json!({"type": "settle"}),
+        ))
+        .unwrap();
+    let all = reports(&scratch, &main_file, 3);
+    assert!(all.iter().any(|one| one.2 == "cut-lost"), "{all:?}");
+    assert!(!all.iter().any(|one| one.2 == "cut-landed"), "{all:?}");
+    assert!(
+        !all.iter().any(|one| one.3.contains("Failed")),
+        "nothing failed: {all:?}"
+    );
+    let report = |name: &str| {
+        all.iter()
+            .filter(|one| one.0 == "report" && one.3.starts_with(&format!("Thread \"{name}\"")))
+            .count()
+    };
+    assert_eq!((report("Long"), report("Asks")), (1, 1), "{all:?}");
+    assert!(all.iter().any(|one| one.3.contains("Settled")), "{all:?}");
+    assert!(all.iter().any(|one| one.3.contains("Chose Red")), "{all:?}");
     std::thread::sleep(Duration::from_millis(800));
-    let all = delivered(&scratch, &main_file);
-    let mut ids: Vec<_> = all.iter().map(|one| one.2.clone()).collect();
-    ids.sort();
-    ids.dedup();
-    assert_eq!(ids.len(), all.len(), "nothing twice: {all:?}");
+    for file in [&main_file, &long_file, &asks_file] {
+        once_each(&scratch, file);
+    }
     let view = view(&client, &project);
     for thread in view["threads"].as_array().unwrap() {
-        assert_eq!(thread["run"]["state"], "failed", "{thread}");
+        assert_eq!(thread["run"]["state"], "idle", "{thread}");
         assert!(thread["question"].is_null(), "no question left behind");
     }
     wait("nothing left to deliver", || {
@@ -962,6 +1053,154 @@ fn a_killed_server_loses_nothing_and_tells_nothing_twice() {
             .as_array()
             .is_some_and(Vec::is_empty)
     });
+}
+
+#[test]
+fn a_run_whose_answer_was_written_before_the_kill_is_reported_once_as_answered() {
+    let scratch = scratch("proj-kill-answer");
+    let server = Killable::run(&scratch, &[]);
+    let client = scratch.client();
+    let (project, main) = create(&client, &scratch, "Answered");
+    attach(&client, &main);
+    let main_file = file_of(&client, &main);
+    start(&client, &scratch, &main, "Quick", "hold-run quick");
+    let quick = thread(&client, &project, "Quick");
+    let quick_file = file_of(&client, quick["session"].as_str().unwrap());
+    saved_where(
+        &scratch,
+        &project,
+        "saved at work, with its file",
+        |state| {
+            let quick = saved_thread(state, "Quick");
+            quick["run"] == "busy" && quick["file"] == quick_file.as_str()
+        },
+    );
+    drop(client);
+    server.kill();
+    // Its answer reached its conversation; its run's end, the save.
+    let mut conversation = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&quick_file)
+        .unwrap();
+    use std::io::Write as _;
+    writeln!(
+        conversation,
+        r#"{{"type":"message","message":{{"role":"assistant","content":[{{"type":"text","text":"Answered before the kill"}}],"stopReason":"stop"}}}}"#
+    )
+    .unwrap();
+    drop(conversation);
+    let server = Killable::run(&scratch, &[]);
+    let client = scratch.client();
+    let all = reports(&scratch, &main_file, 1);
+    assert_eq!(all.len(), 1, "{all:?}");
+    assert_eq!(
+        all[0].3,
+        "Thread \"Quick\" reported:\nAnswered before the kill"
+    );
+    let quick = thread(&client, &project, "Quick");
+    assert_eq!(quick["run"]["state"], "idle", "{quick}");
+    assert_eq!(quick["answer"], "Answered before the kill");
+    assert_eq!(went_on(&scratch, &quick_file), 0, "it doesn't go on");
+    // Killed again: still once.
+    drop(client);
+    let _server = restart(&scratch, server);
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(reports(&scratch, &main_file, 1).len(), 1);
+    once_each(&scratch, &main_file);
+}
+
+#[test]
+fn a_run_cut_three_times_without_getting_further_failed_and_is_told_once() {
+    let scratch = scratch("proj-kill-thrice");
+    let mut server = Killable::run(&scratch, &[]);
+    let client = scratch.client();
+    let (project, main) = create(&client, &scratch, "Thrice");
+    attach(&client, &main);
+    let main_file = file_of(&client, &main);
+    start(&client, &scratch, &main, "Doomed", "hold-run doomed");
+    let doomed = thread(&client, &project, "Doomed");
+    let doomed_file = file_of(&client, doomed["session"].as_str().unwrap());
+    saved_where(&scratch, &project, "saved at work", |state| {
+        saved_thread(state, "Doomed")["run"] == "busy"
+    });
+    drop(client);
+    for cut in 1..=2 {
+        server = restart(&scratch, server);
+        wait(&format!("told to go on, time {cut}"), || {
+            went_on(&scratch, &doomed_file) == cut
+        });
+        saved_where(&scratch, &project, "the cut counted", |state| {
+            saved_thread(state, "Doomed")["cuts"] == cut
+        });
+    }
+    let _server = restart(&scratch, server);
+    let client = scratch.client();
+    let all = reports(&scratch, &main_file, 1);
+    assert_eq!(all.len(), 1, "{all:?}");
+    assert_eq!(
+        all[0].3,
+        "Thread \"Doomed\" reported:\nFailed: interrupted. Gentle Shell stopped while it ran, three times in a row without it getting further."
+    );
+    let doomed = thread(&client, &project, "Doomed");
+    assert_eq!(doomed["run"]["state"], "failed", "{doomed}");
+    std::thread::sleep(Duration::from_millis(800));
+    assert_eq!(went_on(&scratch, &doomed_file), 2, "it goes on no more");
+    assert_eq!(delivered(&scratch, &main_file).len(), 1, "told once");
+}
+
+#[test]
+fn the_orchestrators_own_run_goes_on_after_a_kill() {
+    let scratch = scratch("proj-kill-main");
+    let server = Killable::run(&scratch, &[]);
+    let client = scratch.client();
+    let (project, main) = create(&client, &scratch, "Main");
+    attach(&client, &main);
+    let main_file = file_of(&client, &main);
+    client
+        .send(&relay::request(&main, "run", json!({"type": "run"})))
+        .unwrap();
+    saved_where(&scratch, &project, "its run saved", |state| {
+        state["orchestrator"]["run"] == "busy"
+    });
+    drop(client);
+    let _server = restart(&scratch, server);
+    wait("told to go on", || went_on(&scratch, &main_file) == 1);
+    let all = delivered(&scratch, &main_file);
+    assert_eq!(all.len(), 1, "{all:?}");
+    assert_eq!((all[0].0.as_str(), all[0].1.as_str()), ("task", "true"));
+    assert!(
+        all[0]
+            .3
+            .starts_with("Gentle Shell stopped while you worked"),
+        "{all:?}"
+    );
+    saved_where(&scratch, &project, "its run ended", |state| {
+        state["orchestrator"]["run"] == "idle" && state["deliveries"] == json!([])
+    });
+}
+
+#[test]
+fn a_question_nobody_answers_in_time_is_heard_as_such() {
+    let scratch = scratch("proj-expired");
+    let client = scratch.client();
+    let (project, main) = create(&client, &scratch, "Expired");
+    attach(&client, &main);
+    let main_file = file_of(&client, &main);
+    start(&client, &scratch, &main, "Sizes", "ask-briefly about sizes");
+    let all = reports(&scratch, &main_file, 1);
+    let heard = all
+        .iter()
+        .find(|one| one.0 == "heard")
+        .unwrap_or_else(|| panic!("the question is heard of: {all:?}"));
+    assert!(
+        heard
+            .3
+            .contains("Nobody answered its question \"Which size?\" in time."),
+        "{all:?}"
+    );
+    let report = all.iter().find(|one| one.0 == "report").unwrap();
+    assert!(report.3.contains("Nobody chose"), "{all:?}");
+    assert!(thread(&client, &project, "Sizes")["question"].is_null());
 }
 
 /// How many times an agent started on conversation `file` with the
@@ -1239,4 +1478,431 @@ fn live_the_orchestrator_starts_two_threads_and_hears_both() {
             .count()
     };
     assert_eq!((count("Alpha"), count("Beta")), (1, 1), "each heard once");
+}
+
+/// `git` with `args` in `cwd`, for a test; fails when it does.
+fn git(cwd: &Path, args: &[&str]) -> String {
+    let output = std::process::Command::new("git")
+        .args(["-c", "user.name=T", "-c", "user.email=t@t"])
+        .args(args)
+        .current_dir(cwd)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8_lossy(&output.stdout).trim().to_string()
+}
+
+/// A client whose server (started by it) has `home` for its home, and no
+/// `gh` sign-in of the person's.
+fn client_at_home(scratch: &Scratch, home: &Path) -> Connection {
+    std::fs::create_dir_all(home).unwrap();
+    let mut command = scratch.command("stdio");
+    command
+        .env("HOME", home)
+        .env("GH_CONFIG_DIR", home.join(".config/gh"));
+    Scratch::greet(command).0
+}
+
+#[test]
+fn a_thread_makes_a_worktree_works_there_and_removes_it() {
+    let scratch = scratch("proj-worktree");
+    let home = scratch.0.join("home");
+    let repo = scratch.0.join("project/mis películas 'uno'");
+    std::fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    std::fs::write(repo.join("a.txt"), "one\n").unwrap();
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-qm", "one"]);
+    let client = client_at_home(&scratch, &home);
+    let (project, main) = create(&client, &scratch, "Code");
+    attach(&client, &main);
+    start(&client, &scratch, &main, "Fix", "hold-run fix");
+    let fix = thread(&client, &project, "Fix");
+    let session = fix["session"].as_str().unwrap().to_string();
+    let own = fix["folder"].as_str().unwrap().to_string();
+    attach(&client, &session);
+    let made = tool(
+        &client,
+        &scratch,
+        &session,
+        "project_make_worktree",
+        json!({"repo": repo, "branch": "threads/fix"}),
+    );
+    assert_eq!(made["ok"], true, "{made}");
+    let made: Value = serde_json::from_str(made["result"]["text"].as_str().unwrap()).unwrap();
+    let folder = home
+        .join(".gentle-shell-projects/mis películas 'uno'/threads-fix")
+        .display()
+        .to_string();
+    assert_eq!(
+        made,
+        json!({"folder": folder, "base": "main", "fresh": false})
+    );
+    assert_eq!(
+        git(Path::new(&folder), &["branch", "--show-current"]),
+        "threads/fix"
+    );
+    // It works there from its next call on, and the panel shows it.
+    assert_eq!(thread(&client, &project, "Fix")["folder"], folder.as_str());
+    assert_eq!(
+        saved_thread(&saved(&scratch, &project), "Fix")["worktree"],
+        folder.as_str()
+    );
+    let checked = call(
+        &client,
+        &scratch,
+        &session,
+        "check",
+        json!({"tool": "bash", "input": {"command": "ls\npwd"}}),
+    );
+    let quoted = format!("'{}'", folder.replace('\'', "'\\''"));
+    assert_eq!(
+        checked["result"]["input"]["command"],
+        format!("cd -- {quoted} || exit 1\nls\npwd"),
+        "{checked}"
+    );
+    let checked = call(
+        &client,
+        &scratch,
+        &session,
+        "check",
+        json!({"tool": "read", "input": {"path": "a.txt"}}),
+    );
+    assert_eq!(
+        checked["result"]["input"]["path"],
+        format!("{folder}/a.txt")
+    );
+    let checked = call(
+        &client,
+        &scratch,
+        &session,
+        "check",
+        json!({"tool": "read", "input": {"path": "/etc/hosts"}}),
+    );
+    assert_eq!(checked, json!({"ok": true, "result": {}}));
+    // The orchestrator's own stays where it is.
+    let made_by_main = tool(
+        &client,
+        &scratch,
+        &main,
+        "project_make_worktree",
+        json!({"repo": repo, "branch": "plan"}),
+    );
+    assert_eq!(made_by_main["ok"], true, "{made_by_main}");
+    let checked = call(
+        &client,
+        &scratch,
+        &main,
+        "check",
+        json!({"tool": "bash", "input": {"command": "ls"}}),
+    );
+    assert_eq!(checked, json!({"ok": true, "result": {}}));
+    // Work in it that isn't committed keeps it.
+    std::fs::write(Path::new(&folder).join("b.txt"), "two\n").unwrap();
+    let refused = tool(
+        &client,
+        &scratch,
+        &session,
+        "project_remove_worktree",
+        json!({"folder": folder}),
+    );
+    assert_eq!(refused["ok"], false, "{refused}");
+    assert!(
+        refused["error"].as_str().unwrap().starts_with("projects: "),
+        "{refused}"
+    );
+    assert_eq!(thread(&client, &project, "Fix")["folder"], folder.as_str());
+    git(Path::new(&folder), &["add", "."]);
+    git(Path::new(&folder), &["commit", "-qm", "two"]);
+    let removed = tool(
+        &client,
+        &scratch,
+        &session,
+        "project_remove_worktree",
+        json!({"folder": folder}),
+    );
+    assert_eq!(removed, json!({"ok": true, "result": {"text": "{}"}}));
+    assert!(!Path::new(&folder).exists());
+    assert_eq!(
+        git(&repo, &["log", "-1", "--format=%s", "threads/fix"]),
+        "two",
+        "the branch stays"
+    );
+    // Back in the repository's own folder.
+    let after = thread(&client, &project, "Fix")["folder"].clone();
+    assert_eq!(after, repo.display().to_string());
+    assert_ne!(after, own.as_str());
+    let refused = tool(
+        &client,
+        &scratch,
+        &session,
+        "project_make_worktree",
+        json!({"repo": repo, "branch": "año"}),
+    );
+    assert!(
+        refused["error"]
+            .as_str()
+            .unwrap()
+            .starts_with("projects: `branch`"),
+        "{refused}"
+    );
+}
+
+/// A stand-in `gh`, signed in as maya while the file `user` is there, which
+/// answers from a file for each pull request (`tr / _` of its address), and
+/// hangs past its time for one in a repository named `slow`.
+const STAND_IN_GH: &str = r#"#!/bin/sh
+cd "$(dirname "$0")"
+echo "+ $*" >> calls
+case "$1 $2" in
+"api --hostname") f=$(printf %s "$4" | tr / _); [ -f "$f" ] && cat "$f" ;;
+"pr view")
+  case "$3" in *slow*) exec sleep 20 ;; esac
+  f=$(printf %s "$3" | tr / _); [ -f "$f" ] && cat "$f" ;;
+esac
+"#;
+
+/// A server whose login PATH (as its login shell prints it) finds `bin`
+/// first, whose home is `home`, and which looks at pull requests every
+/// 300 ms.
+fn server_with_gh(scratch: &Scratch, bin: &Path, home: &Path) -> Killable {
+    std::fs::create_dir_all(home).unwrap();
+    let shell = scratch.0.join("login-shell");
+    let path = format!("{}:/usr/bin:/bin", bin.display());
+    std::fs::write(
+        &shell,
+        format!("#!/bin/sh\nprintf '__GENTLE_PATH_START__%s__GENTLE_PATH_END__' '{path}'\n"),
+    )
+    .unwrap();
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let variables = [
+        ("SHELL", shell.clone()),
+        ("PATH", PathBuf::from(&path)),
+        ("HOME", home.to_path_buf()),
+        ("GH_CONFIG_DIR", home.join(".config/gh")),
+        ("GENTLE_PROJECTS_WATCH_MS", PathBuf::from("300")),
+    ];
+    let spawn = || {
+        let mut command = scratch.command("run");
+        command
+            .envs(
+                variables
+                    .iter()
+                    .map(|(name, value)| (*name, value.as_os_str())),
+            )
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        Killable(command.spawn().unwrap())
+    };
+    let mut server = spawn();
+    for _ in 0..400 {
+        let status = scratch.command("status").output().unwrap();
+        if status.stdout.starts_with(b"running;") {
+            return server;
+        }
+        if server.0.try_wait().unwrap().is_some() {
+            server = spawn();
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    panic!("the server did not start");
+}
+
+/// What GitHub answers for `address`, as the stand-in `gh` reads it.
+fn on_github(bin: &Path, address: &str, pull: Value) {
+    std::fs::write(bin.join(address.replace('/', "_")), pull.to_string()).unwrap();
+}
+
+/// A pull request by maya, with failed checks at commit `head`.
+fn failing(head: &str) -> Value {
+    json!({"url": "https://github.com/maya/films/pull/1", "state": "OPEN", "isDraft": false,
+        "title": "Fix it", "author": {"login": "maya"}, "headRefOid": head,
+        "statusCheckRollup": [{"conclusion": "FAILURE"}]})
+}
+
+/// The `pull` deliveries in conversation `file`.
+fn pull_news(scratch: &Scratch, file: &str) -> Vec<(String, String, String, String)> {
+    delivered(scratch, file)
+        .into_iter()
+        .filter(|one| one.0 == "pull")
+        .collect()
+}
+
+#[test]
+fn a_threads_pull_request_news_reaches_it_once_and_a_slow_one_delays_nothing() {
+    let scratch = scratch("proj-pulls");
+    let bin = scratch.0.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::write(bin.join("gh"), STAND_IN_GH).unwrap();
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::set_permissions(bin.join("gh"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::write(bin.join("user"), "maya\n").unwrap();
+    let address = "https://github.com/maya/films/pull/1";
+    on_github(&bin, address, failing("aaaaaaaa"));
+    let _server = server_with_gh(&scratch, &bin, &scratch.0.join("home"));
+    let client = scratch.client();
+    // A project whose pull request can't be read in time.
+    let (slow_project, slow_main) = create(&client, &scratch, "Slow");
+    attach(&client, &slow_main);
+    start(
+        &client,
+        &scratch,
+        &slow_main,
+        "Stuck",
+        "write the stuck part",
+    );
+    let stuck = thread(&client, &slow_project, "Stuck")["session"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    attach(&client, &stuck);
+    let opened = call(
+        &client,
+        &scratch,
+        &stuck,
+        "ran",
+        json!({"command": "gh pr create --fill", "output": "https://github.com/maya/slow/pull/2\n"}),
+    );
+    assert_eq!(opened, json!({"ok": true, "result": {}}));
+    std::thread::sleep(Duration::from_millis(700));
+    // One that can.
+    let (project, main) = create(&client, &scratch, "Films");
+    attach(&client, &main);
+    let main_file = file_of(&client, &main);
+    start(&client, &scratch, &main, "Fix", "write the fix");
+    reports(&scratch, &main_file, 1);
+    let fix = thread(&client, &project, "Fix")["session"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let fix_file = file_of(&client, &fix);
+    attach(&client, &fix);
+    let opened_at = Instant::now();
+    call(
+        &client,
+        &scratch,
+        &fix,
+        "ran",
+        json!({"command": "gh pr create --fill", "output": format!("Creating pull request\n{address}\n")}),
+    );
+    wait("the news in the thread", || {
+        !pull_news(&scratch, &fix_file).is_empty()
+    });
+    assert!(
+        opened_at.elapsed() < Duration::from_secs(8),
+        "the slow one delays nothing: {:?}",
+        opened_at.elapsed()
+    );
+    // A person's refresh is answered at once all the same.
+    let asked_at = Instant::now();
+    let refreshed = ask(
+        &client,
+        json!({"type": "project_refresh_pulls", "id": "r", "project": slow_project}),
+    );
+    assert_eq!(refreshed["type"], "project_pulls_refreshed", "{refreshed}");
+    assert!(asked_at.elapsed() < Duration::from_secs(2));
+    std::thread::sleep(Duration::from_millis(1500));
+    let news = pull_news(&scratch, &fix_file);
+    assert_eq!(news.len(), 1, "once per commit: {news:?}");
+    assert_eq!(news[0].1, "true", "{news:?}");
+    assert_eq!(news[0].2, format!("{address}:failed:aaaaaaaa"));
+    assert!(
+        news[0].3.starts_with(&format!(
+            "Checks failed on your pull request {address} at commit aaaaaaa."
+        )),
+        "{news:?}"
+    );
+    let raw = std::fs::read_to_string(scratch.0.join("project.log.raw")).unwrap();
+    assert!(
+        raw.contains(r#"\"when\":\"followUp\""#),
+        "waits for the run under way"
+    );
+    // The run it woke is heard of.
+    reports(&scratch, &main_file, 2);
+    // What the panel shows.
+    let shown = thread(&client, &project, "Fix")["pulls"].clone();
+    assert_eq!(
+        shown,
+        json!([{"url": address, "is": {"state": "open", "checks": "failed", "title": "Fix it"}}])
+    );
+    // A new commit that fails: told again, once.
+    on_github(&bin, address, failing("bbbbbbbb"));
+    wait("the second notice", || {
+        pull_news(&scratch, &fix_file).len() == 2
+    });
+    std::thread::sleep(Duration::from_millis(1000));
+    assert_eq!(pull_news(&scratch, &fix_file).len(), 2);
+    // Following off: nothing more.
+    let edited = ask(
+        &client,
+        json!({"type": "project_edit", "id": "e", "project": project,
+            "edit": {"do": "reacts", "on": false}}),
+    );
+    assert_eq!(edited["type"], "project_edited", "{edited}");
+    on_github(&bin, address, failing("cccccccc"));
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(pull_news(&scratch, &fix_file).len(), 2, "following is off");
+    // Signed out: nothing asked of GitHub but who is signed in.
+    std::fs::remove_file(bin.join("user")).unwrap();
+    std::fs::write(bin.join("calls"), "").unwrap();
+    let on = ask(
+        &client,
+        json!({"type": "project_edit", "id": "e2", "project": project,
+            "edit": {"do": "reacts", "on": true}}),
+    );
+    assert_eq!(on["type"], "project_edited", "{on}");
+    std::thread::sleep(Duration::from_millis(1500));
+    let calls = std::fs::read_to_string(bin.join("calls")).unwrap();
+    assert!(
+        !calls.contains("+ pr view https://github.com/maya/films"),
+        "{calls}"
+    );
+    assert_eq!(pull_news(&scratch, &fix_file).len(), 2);
+    assert_eq!(
+        thread(&client, &project, "Fix")["pulls"][0]["is"]["checks"],
+        "failed",
+        "the last known state stays"
+    );
+}
+
+#[test]
+fn pull_request_news_saved_but_not_sent_when_the_server_was_killed_goes_once() {
+    let scratch = scratch("proj-kill-pull");
+    let server = Killable::run(&scratch, &[]);
+    let client = scratch.client();
+    let (project, main) = create(&client, &scratch, "Pulled");
+    attach(&client, &main);
+    let main_file = file_of(&client, &main);
+    start(&client, &scratch, &main, "Fix", "write the fix");
+    reports(&scratch, &main_file, 1);
+    let fix = thread(&client, &project, "Fix");
+    let fix_file = file_of(&client, fix["session"].as_str().unwrap());
+    drop(client);
+    server.kill();
+    let address = "https://github.com/maya/films/pull/1";
+    let id = format!("{address}:failed:aaaaaaaa");
+    let mut state = saved(&scratch, &project);
+    state["deliveries"].as_array_mut().unwrap().push(json!({"id": id, "to": fix["session"],
+        "kind": "pull", "from": "Projects", "text": format!("Checks failed on your pull request {address}"),
+        "when": "followUp", "turn": true}));
+    std::fs::write(
+        scratch.0.join(format!("state/projects/{project}.json")),
+        state.to_string(),
+    )
+    .unwrap();
+    let server = Killable::run(&scratch, &[]);
+    wait("the news sent after the kill", || {
+        pull_news(&scratch, &fix_file).iter().any(|one| one.2 == id)
+    });
+    reports(&scratch, &main_file, 2);
+    let _server = restart(&scratch, server);
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(pull_news(&scratch, &fix_file).len(), 1, "once");
+    once_each(&scratch, &fix_file);
+    once_each(&scratch, &main_file);
 }

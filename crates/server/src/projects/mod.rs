@@ -43,7 +43,7 @@ use std::sync::{Arc, Mutex};
 
 use gentle_core::projects::prompt::ProjectContext;
 use pi_rpc::UiRequest;
-use pi_rpc::remote::relay::projects::Unreadable;
+use pi_rpc::remote::relay::projects::{QuestionView, Unreadable};
 use serde_json::Value;
 
 use crate::host::Server;
@@ -94,6 +94,8 @@ pub(crate) struct Projects {
     /// Held while deliveries go to a session, one sender at a time, so they
     /// keep their order.
     sending: Mutex<HashMap<String, Arc<Mutex<()>>>>,
+    /// What the watch of pull requests keeps while the server runs.
+    pub(crate) pulls: pulls::Watching,
 }
 
 #[derive(Default)]
@@ -113,8 +115,8 @@ pub(crate) struct Inner {
 pub(crate) struct Live {
     /// News given and not yet confirmed: how the project stood then.
     pub news: Option<ProjectContext>,
-    /// The question its agent waits on a person for: dialog and words.
-    pub question: Option<(String, String)>,
+    /// The questions its agent waits on a person for, in the order asked.
+    pub questions: Vec<QuestionView>,
     /// The deliveries sent to its agent now running.
     pub sent: HashSet<String>,
     /// Its conversation was looked at for deliveries already in it since its
@@ -156,26 +158,10 @@ impl Inner {
 }
 
 impl Projects {
-    /// The projects saved in `state`. What a crash cut short is ended here:
-    /// a run that was going failed, and is told once.
+    /// The projects saved in `state`. What a crash cut short goes on, or is
+    /// ended here ([`runs::after_crash`]).
     pub(crate) fn load(state: &Path) -> Self {
-        let (mut projects, unreadable) = store::load(state);
-        let cut: Vec<(usize, String)> = projects
-            .iter()
-            .enumerate()
-            .flat_map(|(at, project)| {
-                project
-                    .threads
-                    .iter()
-                    .filter(|thread| thread.run == store::Run::Busy)
-                    .map(move |thread| (at, thread.session.clone()))
-            })
-            .collect();
-        for project in &mut projects {
-            if project.orchestrator.run == store::Run::Busy {
-                project.orchestrator.run = store::Run::Idle;
-            }
-        }
+        let (projects, unreadable) = store::load(state);
         let engine = Self {
             state: state.to_path_buf(),
             machine: machine_name(),
@@ -186,28 +172,16 @@ impl Projects {
             }),
             written: Mutex::default(),
             sending: Mutex::default(),
+            pulls: pulls::Watching::default(),
         };
-        {
+        let touched: Vec<String> = {
             let mut inner = engine.inner.lock().unwrap();
-            for (at, session) in &cut {
-                eprintln!("project thread {session}: its run was cut by a stop, told as failed");
-                runs::end_run(
-                    &mut inner,
-                    *at,
-                    session,
-                    runs::End::Failed {
-                        reason: "interrupted".into(),
-                        detail: Some("Gentle Shell stopped while it ran.".into()),
-                    },
-                );
-            }
-            let touched: Vec<usize> = cut.iter().map(|(at, _)| *at).collect();
-            for at in touched {
-                inner.touch(at, true);
-            }
-        }
-        for (at, _) in cut {
-            let id = engine.inner.lock().unwrap().projects[at].id.clone();
+            runs::after_crash(&mut inner)
+                .into_iter()
+                .map(|at| inner.projects[at].id.clone())
+                .collect()
+        };
+        for id in touched {
             engine.persist(&id);
         }
         engine
@@ -338,6 +312,25 @@ pub(crate) fn heard_event(server: &Arc<Server>, session: &str, event: &Value) {
     runs::heard_event(server, session, event);
 }
 
+/// Session `session`'s conversation is in `file` now: saved, so that a run
+/// a crash cuts short is read there. The host may hold its state lock.
+pub(crate) fn file_learned(server: &Arc<Server>, session: &str, file: &str) {
+    let id = {
+        let mut inner = server.projects.inner.lock().unwrap();
+        let Some(at) = inner.of(session) else {
+            return;
+        };
+        let member = inner.projects[at].member_mut(session).expect("a member");
+        if member.file.as_deref() == Some(file) {
+            return;
+        }
+        member.file = Some(file.to_string());
+        inner.touch(at, false).0
+    };
+    let server = server.clone();
+    apart("project-save", move || server.projects.persist(&id));
+}
+
 /// Session `session`'s agent started: what waits for it goes now.
 pub(crate) fn agent_started(server: &Arc<Server>, session: &str) {
     if !server.projects.is_member(session) {
@@ -348,7 +341,7 @@ pub(crate) fn agent_started(server: &Arc<Server>, session: &str) {
         let live = inner.live.entry(session.to_string()).or_default();
         live.sent.clear();
         live.scanned = false;
-        live.question = None;
+        live.questions.clear();
     }
     let (server, session) = (server.clone(), session.to_string());
     apart("project-send", move || runs::send(&server, &session, true));
@@ -366,22 +359,43 @@ pub(crate) fn agent_ended(server: &Arc<Server>, session: &str, why: &str) {
 }
 
 /// After the saved sessions came back: what waits for one that sleeps wakes
-/// it, and the rest goes.
+/// it, one the server's list lost (a crash before it was saved there) starts
+/// on its conversation, and the rest goes. The pull requests are watched.
 pub(crate) fn resume(server: &Arc<Server>) {
-    let targets: Vec<String> = {
+    let targets: Vec<(String, String, String)> = {
         let inner = server.projects.inner.lock().unwrap();
-        let mut targets: Vec<String> = Vec::new();
+        let mut targets: Vec<(String, String, String)> = Vec::new();
         for project in &inner.projects {
             for delivery in &project.deliveries {
-                if !targets.contains(&delivery.to) {
-                    targets.push(delivery.to.clone());
+                if targets.iter().all(|(to, ..)| *to != delivery.to)
+                    && let Some(member) = project.member(&delivery.to)
+                {
+                    targets.push((
+                        delivery.to.clone(),
+                        member.name.clone(),
+                        member.folder.clone(),
+                    ));
                 }
             }
         }
         targets
     };
-    for session in targets {
+    for (session, name, folder) in targets {
         let server = server.clone();
-        apart("project-send", move || runs::send(&server, &session, true));
+        apart("project-send", move || {
+            if server.project_session(&session).is_none() {
+                if let Err(why) =
+                    server.start_project_session(&session, &name, Path::new(&folder), None)
+                {
+                    eprintln!("project session {session}: could not start it again: {why}");
+                    if server.projects.inner.lock().unwrap().is_thread(&session) {
+                        runs::failed_start(&server, &session, &why);
+                    }
+                }
+                return;
+            }
+            runs::send(&server, &session, true)
+        });
     }
+    pulls::watch(server);
 }

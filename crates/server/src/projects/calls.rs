@@ -53,7 +53,7 @@ const ORCHESTRATORS_ONLY: [&str; 3] = [
 /// orchestrator.
 const OFF_FOR_ORCHESTRATOR: [&str; 3] = ["subagent", "subagent_*", "orchestrator_*"];
 
-const NOT_OURS: &str = "projects: this session belongs to no project";
+pub const NOT_OURS: &str = "projects: this session belongs to no project";
 
 /// Answers `request`, a call of session `session`'s agent.
 pub fn answer(server: &Arc<Server>, session: &str, request: &UiRequest) {

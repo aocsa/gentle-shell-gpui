@@ -96,6 +96,34 @@ Under `~/.gentle-shell-projects/<repository folder>/<branch with / as ->`, numbe
 
 A session keeps its process folder when it gets a worktree, so `check` puts each later call of that thread there: `bash` starts in the worktree, and a relative path of `read`, `edit`, `write`, `grep`, `find` and `ls` means one in it. The tool's answer names the folder and the panel shows it. Once a call was moved this way, calls are refused rather than run elsewhere while the engine can't answer.
 
+## Other machines
+
+A project lives on one computer, its **home**. A thread on another machine is a session of that machine's own `gentle-shell-server`, started with the Projects extension that server carries. So both need a version with this feature; an older one is refused with that reason. `CHOOSES_START` stays as it is: the home never sends extensions, a prompt or an environment.
+
+**Places.** A new project may use only its home. The Machines tab ticks others: `place` edits with the machine's name, a folder there, and whether builds run in Boxery VMs. Starting or moving a thread anywhere else is refused with the original's words. The last place threads can start on can't be unticked.
+
+**Link.** The home's engine keeps one relay connection to each machine that has open threads, over the address the app's list has for it (`pi_rpc::remote::ssh` or `tailnet`, as the hub does; a paired machine can't be used, since its key is the app's). It tries again, waiting longer each time, while threads are open there.
+
+**Guest sessions.** Behind the capability `"project_guests": 1`, for the machine's owner only:
+
+| From the home | Meaning |
+| --- | --- |
+| `project_guest_start {id, home, thread, name, folder?, model?}` | Starts a session for thread `thread` of project `home`. Given again with the same `thread`, it answers with the session it has |
+| `project_guest_follow {id, home, after}` | From now on, news of all guests of that home, from entry `after` of its journal on |
+| `project_guest_answer {call, ok, result?, error?}` | The answer to an agent's call |
+| `project_guest_do {id, thread, do, …}` | `deliver`, `stop`, `rename`, `close`, `answer` a question, `set_model`, `move` |
+
+| To the home | Meaning |
+| --- | --- |
+| `project_guest_call {call, thread, op, args}` | An agent's call, for the home's engine to decide |
+| `project_guest_event {entry, thread, event}` | One entry of the journal: a run began or ended and how, with its answer; words a person wrote there; a question opened or settled; a stop |
+
+The machine saves its **journal** before it sends an entry, and keeps it until the home says it has it (`after`). So a run that ends while the link is down is told once it is back, once and in order. An agent's call made while the link is down waits up to 30 seconds for it, then fails with words the agent can read.
+
+Worktrees are made where the thread is: the guest's server runs `make` and `remove` itself and tells the home the folder. `moved_input` runs there too. Pull requests are followed from the home with the home's `gh`, as in the original.
+
+A machine whose link is down shows so on its threads' rows. Their last known state stays.
+
 ## Client messages
 
 Behind the capability `"projects": 1` in `hello`, for the machine's owner. Every request has an `id` and gets one answer with it, or `{"type":"error","id","message"}`.

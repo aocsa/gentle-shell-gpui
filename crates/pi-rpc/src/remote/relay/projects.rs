@@ -325,7 +325,7 @@ fn text(message: &Value, field: &str) -> Result<Option<String>, String> {
 }
 
 /// A project in the list.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectSummary {
     pub id: String,
@@ -342,31 +342,45 @@ pub struct ProjectSummary {
 }
 
 /// A saved project the server can't read: kept as it is.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Unreadable {
     pub file: String,
     pub error: String,
 }
 
 /// How a thread's last run stands.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "lowercase")]
 pub enum RunView {
+    #[default]
     Idle,
     Busy,
-    Failed { reason: String },
+    Failed {
+        reason: String,
+    },
 }
 
-/// The question a thread waits on a person for: its session's dialog.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// The question a thread waits on a person for: its session's dialog, the
+/// first of those still open, whole (the session list cuts a long one).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QuestionView {
     /// The dialog's id, which `answer` takes.
     pub dialog: String,
+    /// Its title.
     pub text: String,
+    /// `select`, `confirm`, `input` or `editor`; absent from an older server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub method: Option<String>,
+    /// A `confirm`'s words under its title.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+    /// A `select`'s choices, in order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub options: Vec<String>,
 }
 
 /// A pull request of a thread, with its state when known.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PullView {
     pub url: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -375,7 +389,7 @@ pub struct PullView {
 
 /// A thread as the panel draws it: what `gentle_core::projects::threads`
 /// takes to put it in a group, and what it shows.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ThreadView {
     /// Its session, which is also its key in the record.
@@ -403,14 +417,14 @@ pub struct ThreadView {
 }
 
 /// The settings of a project.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProjectSettings {
     /// Whether threads hear of their pull requests.
     pub reacts: bool,
 }
 
 /// A project as the panel draws it.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectView {
     pub id: String,
@@ -589,6 +603,9 @@ mod tests {
                 question: Some(QuestionView {
                     dialog: "d1".into(),
                     text: "Go?".into(),
+                    method: Some("select".into()),
+                    options: vec!["Yes".into(), "No".into()],
+                    ..QuestionView::default()
                 }),
                 pulls: vec![],
                 files: vec![],
@@ -602,6 +619,13 @@ mod tests {
         };
         let answer = project_answer("r1", &view);
         assert_eq!(answer["project"]["threads"][0]["run"]["state"], "failed");
+        let question = &answer["project"]["threads"][0]["question"];
+        assert_eq!(question["options"], json!(["Yes", "No"]));
+        assert!(question["message"].is_null(), "left out when absent");
+        // From an older server, without them.
+        let older: QuestionView =
+            serde_json::from_value(json!({"dialog": "d", "text": "Go?"})).unwrap();
+        assert_eq!(older.options, Vec::<String>::new());
         assert_eq!(ProjectView::parse(&answer), Some(view));
         assert!(supports_projects(&json!({"projects": 1})));
         assert!(!supports_projects(&json!({})));
