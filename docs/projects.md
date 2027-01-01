@@ -138,7 +138,7 @@ Behind the capability `"projects": 1` in `hello`, for the machine's owner. Every
 | `project_create {name, folder?, launch?}` | `{project, session}` |
 | `project_adopt {session, name?, launch?}` | `{project, session}`. Refused for a thread, or a project already |
 | `project_get {project}` | `{project: view}`: the record, and each thread with what the groups need |
-| `project_edit {project, edit}` | `{revision}`; `edit` is one change of the record, tagged by `do` |
+| `project_edit {project, edit}` | `{revision}`; `edit` is one change of the record, tagged by `do`: `name`, `instructions`, `memory`, `add_files`, `remove_file`, `pin`, `place`, `reacts`, `add_view`, `view`, `remove_view` |
 | `project_thread {project, thread, do}` | `{revision}`; `stop`, `resolve`, `reopen`, `rename` |
 | `project_refresh_pulls {project}` | `{}` |
 | `project_remove {project}` | `{}`. Ends its sessions. Conversations, files and branches stay |
