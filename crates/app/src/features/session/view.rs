@@ -45,6 +45,7 @@ mod paths;
 mod permissions;
 mod plan_limits;
 mod profile_picker;
+mod projects;
 mod rail;
 mod review;
 mod session_details;
@@ -2768,8 +2769,13 @@ impl SessionView {
         let narrow =
             self.pane_width.get() < f32::from(rems(NARROW / 16.).to_pixels(window.rem_size()));
         let hero = self.hero_shown();
+        // An orchestrator's empty chat offers ways to begin instead.
+        let starters = matches!(row, Row::Header)
+            .then(|| self.project_starters(cx))
+            .flatten();
+        let hero = hero && starters.is_none();
         // `render_backend_state` shows something unless the backend is ready.
-        let header = hero || !self.backend.is_ready();
+        let header = hero || starters.is_some() || !self.backend.is_ready();
         let now = Instant::now();
         let content = match row {
             Row::Header => {
@@ -2779,6 +2785,7 @@ impl SessionView {
                 v_flex()
                     .w_full()
                     .gap_4()
+                    .children(starters)
                     .when(hero, |this| this.child(self.render_hero(cx)))
                     .children(self.render_backend_state(cx))
                     .into_any_element()
@@ -2799,12 +2806,15 @@ impl SessionView {
                 // hidden) renders no row at all: no padding, no gap, and a
                 // run of steps flows across it. One that starts a run still
                 // holds the run's line.
-                let visible =
-                    assistant_visible(item, self.list.thinking()) && !self.genui.hides(i, item);
+                let visible = assistant_visible(item, self.list.thinking())
+                    && !self.genui.hides(i, item)
+                    && !crate::features::projects::chat::hides(item);
                 if !visible && group.is_none() {
                     return div().into_any_element();
                 }
+                let project = self.project_item(i, group, window, cx);
                 let element = match group {
+                    _ if project.is_some() => project.unwrap_or_else(|| div().into_any_element()),
                     Some(GroupRow::Summary) => self
                         .run_line(i, false, cx)
                         .test_support()
@@ -3249,6 +3259,11 @@ impl Render for SessionView {
                                 .when(todo_look == TodoStyle::Board && !surface_open, |d| {
                                     d.children(self.render_todo_board(rem_size, cx))
                                 })
+                                .children(crate::features::projects::chat::working(
+                                    self.served(),
+                                    self.pane_width.get(),
+                                    cx,
+                                ))
                                 .children(self.render_path_menu(cx))
                                 .child(composer),
                         ),

@@ -73,6 +73,7 @@ impl Workspace {
             .items_center()
             .px(rems(RAIL_INSET / 16.))
             .gap_1();
+        list = list.children(self.compact_projects(cx));
 
         let spaces = self.sidebar_spaces(cx);
         let sections = self.sidebar_project_sections();

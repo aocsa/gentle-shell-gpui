@@ -1032,6 +1032,12 @@ impl SessionView {
         if self.keep_running {
             return;
         }
+        // A project's sessions go on without a tab: closing one only lets go.
+        if let Some((_, session)) = self.on_server(cx)
+            && crate::features::projects::keeps_running(&session, cx)
+        {
+            return;
+        }
         let undo = Some(pi_rpc::remote::relay::UNDO_CLOSE_SECS);
         if let Some(served) = &self.served {
             let here = gentle_core::remote_machines::THIS_MACHINE;

@@ -151,6 +151,7 @@ pub fn run(
         app_update::init(cx);
         crate::features::hydration::init(cx);
         crate::features::remote::init(cx);
+        crate::features::projects::init(cx);
         crate::shared::kisses::init(cx);
         crate::shared::panel_borders::init(cx);
         crate::features::genui::mode::init(cx);

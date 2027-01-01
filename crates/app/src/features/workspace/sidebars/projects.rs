@@ -1,0 +1,1395 @@
+//! The sidebar's Projects, above the workspaces: this computer's projects,
+//! the newest activity first, with an amber dot while a thread waits for the
+//! person; + makes one (a name and a folder). A row opens its orchestrator's
+//! chat; its menu renames it, takes it off the list (Remove from Projects:
+//! the session is then an ordinary one, and its tab's menu puts it back), or
+//! deletes it after saying what stays. The compact rail has a tile each.
+//! Nothing shows while this computer's server runs no projects.
+
+use super::parts::ROW;
+use super::*;
+use crate::features::explorer::{ExplorerEvent, ExplorerView};
+use crate::features::projects::{self, NewProjectEvent, NewProjectSheet, Support};
+use crate::shared::language;
+use gpui_kit::component::input::{Input, InputEvent, InputState};
+use pi_rpc::remote::relay::projects::ProjectSummary;
+
+/// What a tab's menu offers for projects.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in super::super) enum ProjectChoice {
+    None,
+    /// Turn its ordinary session into a project.
+    Make(String),
+    /// Put the project taken off the list back.
+    AddBack(String),
+}
+
+impl Workspace {
+    /// What the menu of `tab` offers for projects.
+    pub(in super::super) fn tab_project_choice(&self, tab: &Tab, cx: &App) -> ProjectChoice {
+        let supported = projects::get(cx).is_some_and(|p| p.support() == Support::Yes);
+        if !supported || !tab.is_built() {
+            return ProjectChoice::None;
+        }
+        let served = tab.leaves().into_iter().find_map(|id| {
+            let agent = self.pane_agent(id, cx)?;
+            let (machine, session) = agent.read(cx).on_server(cx)?;
+            crate::features::remote::is_this_computer(&machine, cx).then_some(session)
+        });
+        let Some(session) = served else {
+            return ProjectChoice::None;
+        };
+        match projects::of_session(&session, cx) {
+            None => ProjectChoice::Make(session),
+            Some((project, projects::Role::Orchestrator))
+                if projects::get(cx).is_some_and(|p| p.own().removed(&project)) =>
+            {
+                ProjectChoice::AddBack(project)
+            }
+            Some(_) => ProjectChoice::None,
+        }
+    }
+
+    /// The project whose orchestrator the shown tab is.
+    fn shown_project(&self, cx: &App) -> Option<String> {
+        let session = self.shown_served(cx)?;
+        match projects::of_session(&session, cx)? {
+            (project, projects::Role::Orchestrator) => Some(project),
+            _ => None,
+        }
+    }
+
+    /// The section; none while the server runs no projects.
+    pub(super) fn projects_section(&self, query: &str, cx: &mut Context<Self>) -> Option<Div> {
+        let state = projects::get(cx)?;
+        if state.support() != Support::Yes {
+            return None;
+        }
+        let searching = !query.is_empty();
+        let listed: Vec<ProjectSummary> = state
+            .listed()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|p| !searching || p.name.to_lowercase().contains(query))
+            .cloned()
+            .collect();
+        if searching && listed.is_empty() {
+            return None;
+        }
+        let unreadable = state.unreadable().len();
+        let waits: Vec<bool> = listed.iter().map(|p| state.waits(&p.id)).collect();
+        let shown = self.shown_project(cx);
+        let sheet = self
+            .projects_dock
+            .new
+            .as_ref()
+            .filter(|_| self.overlay.is_none())
+            .map(|(sheet, _)| Self::hang_sheet(sheet.clone().into_any_element()));
+        let new_label = language::text(cx, "projects.new");
+        let header =
+            v_flex()
+                .child(
+                    h_flex()
+                        .px_2()
+                        .pt_2()
+                        .pb_1()
+                        .justify_between()
+                        .child(ui::section_label(language::text(cx, "projects.title")))
+                        .child(ui::tab_stop(
+                            h_flex()
+                                .id("projects-new")
+                                .debug_selector(|| "projects-new".into())
+                                .role(Role::Button)
+                                .aria_label(new_label.clone())
+                                .flex_none()
+                                .size(rems(22. / 16.))
+                                .justify_center()
+                                .rounded_md()
+                                .border_1()
+                                .border_color(transparent_black())
+                                .cursor_pointer()
+                                .hover(|d| d.bg(ui::surface_hover()))
+                                .tooltip(move |window, cx| {
+                                    Tooltip::new(new_label.clone()).build(window, cx)
+                                })
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.open_new_project(window, cx)
+                                }))
+                                .child(Icon::new(IconName::Plus).xsmall().text_color(ui::muted())),
+                        )),
+                )
+                .children(sheet);
+        let mut rows = v_flex().flex_none().gap_px();
+        for (summary, waits) in listed.iter().zip(waits) {
+            let on = shown.as_deref() == Some(summary.id.as_str());
+            rows = rows.child(self.project_row(summary, waits, on, cx));
+        }
+        if unreadable > 0 && !searching {
+            rows = rows.child(Self::quiet_row(
+                language::text(cx, "projects.unreadable").replace("{}", &unreadable.to_string()),
+                0.,
+            ));
+        }
+        Some(
+            v_flex()
+                .flex_none()
+                .gap_px()
+                .debug_selector(|| "projects-section".into())
+                .child(header)
+                .child(rows),
+        )
+    }
+
+    /// One project: the dot's column (always there, so a question arriving
+    /// moves no name), its name, and its age or the menu.
+    fn project_row(
+        &self,
+        summary: &ProjectSummary,
+        waits: bool,
+        on: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let id = summary.id.clone();
+        let selector = format!("project-row-{id}");
+        let renaming = self
+            .projects_dock
+            .rename
+            .as_ref()
+            .filter(|(project, ..)| *project == id)
+            .map(|(_, input, _)| input.clone());
+        let now = projects::now_ms();
+        let age = crate::features::projects::threads::ago(now, summary.last_activity, cx);
+        let (open, menu, keys, by_key) = (summary.clone(), id.clone(), id.clone(), id.clone());
+        let dot = div()
+            .flex_none()
+            .w(rems(8. / 16.))
+            .flex()
+            .justify_center()
+            .when(waits, |d| {
+                d.child(
+                    div()
+                        .size(rems(6. / 16.))
+                        .rounded_full()
+                        .bg(ui::warning())
+                        .id("project-row-dot")
+                        .role(Role::Image)
+                        .aria_label(language::text(cx, "projects.needs_you")),
+                )
+            });
+        let name: AnyElement = match renaming {
+            Some(input) => ui::field()
+                .h(rems(22. / 16.))
+                .flex_1()
+                .child(Input::new(&input).appearance(false).small())
+                .into_any_element(),
+            None => div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_size(rems(ui::SIDEBAR_TEXT_SIZE / 16.))
+                .font_weight(if on {
+                    FontWeight::SEMIBOLD
+                } else {
+                    FontWeight::NORMAL
+                })
+                .text_color(if on { ui::fg() } else { ui::muted() })
+                .child(summary.name.clone())
+                .into_any_element(),
+        };
+        let more_label = language::text(cx, "projects.menu");
+        let working = summary.working > 0;
+        let label = if waits {
+            format!(
+                "{} · {}",
+                summary.name,
+                language::text(cx, "projects.needs_you")
+            )
+        } else {
+            summary.name.clone()
+        };
+        let more_id = format!("project-row-{id}-more");
+        ui::tab_stop(
+            h_flex()
+                .id(SharedString::from(selector.clone()))
+                .debug_selector(move || selector)
+                .role(Role::Button)
+                .aria_label(label)
+                .aria_selected(on)
+                .group("sidebar-project")
+                .flex_none()
+                .w_full()
+                .h(rems(ROW / 16.))
+                .pl_1()
+                .pr_1()
+                .gap_1p5()
+                .rounded_md()
+                .border_1()
+                .border_color(transparent_black())
+                .cursor_pointer()
+                .when(on, |d| d.bg(ui::raised()))
+                .hover(|d| d.bg(ui::surface_hover()))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.open_project_session(open.session.clone(), open.name.clone(), window, cx)
+                }))
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                        cx.stop_propagation();
+                        this.open_project_row_menu(&menu, event.position, window, cx)
+                    }),
+                )
+                .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+                    let key = &event.keystroke;
+                    if (key.key == "f10" && key.modifiers.shift) || key.key == "menu" {
+                        cx.stop_propagation();
+                        let at = window.mouse_position();
+                        this.open_project_row_menu(&by_key, at, window, cx);
+                    }
+                })),
+        )
+        .child(dot)
+        .child(name)
+        .when(working, |d| {
+            d.child(ui::spinner(gpui_kit::component::Size::XSmall, ui::accent()))
+        })
+        .child(
+            div()
+                .flex_none()
+                .text_size(rems(ui::SIDEBAR_METADATA_SIZE / 16.))
+                .text_color(ui::faint())
+                .group_hover("sidebar-project", |s| s.invisible())
+                .child(age),
+        )
+        .child(
+            div()
+                .id(SharedString::from(more_id.clone()))
+                .debug_selector(move || more_id)
+                .role(Role::Button)
+                .aria_label(more_label)
+                .absolute()
+                .right(rems(4. / 16.))
+                .size(rems(18. / 16.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_md()
+                .text_color(ui::faint())
+                .invisible()
+                .group_hover("sidebar-project", |s| s.visible())
+                .hover(|s| s.bg(ui::surface_hover()).text_color(ui::fg()))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                    cx.stop_propagation();
+                    this.open_project_row_menu(&keys, event.position(), window, cx)
+                }))
+                .child(Icon::new(IconName::Ellipsis).xsmall()),
+        )
+        .relative()
+        .into_any_element()
+    }
+
+    /// Rename, Remove from Projects, Delete.
+    fn open_project_row_menu(
+        &mut self,
+        project: &str,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let weak = cx.entity().downgrade();
+        let project = project.to_string();
+        self.open_owned_menu(
+            "project-menu",
+            position,
+            move |menu, _, cx| {
+                let (rename, remove, delete) = (weak.clone(), weak.clone(), weak);
+                let (a, b, c) = (project.clone(), project.clone(), project);
+                menu.item(
+                    PopupMenuItem::new(language::text(cx, "projects.rename"))
+                        .icon(Icon::new(IconName::Pencil))
+                        .on_click(move |_, window, cx| {
+                            let _ = rename
+                                .update(cx, |this, cx| this.start_project_rename(&a, window, cx));
+                        }),
+                )
+                .item(
+                    PopupMenuItem::new(language::text(cx, "projects.remove"))
+                        .icon(Icon::new(IconName::Archive))
+                        .on_click(move |_, _, cx| {
+                            projects::change_own(cx, |own| own.set_removed(&b, true));
+                            let _ = remove.update(cx, |_, cx| cx.notify());
+                        }),
+                )
+                .separator()
+                .item(
+                    PopupMenuItem::new(language::text(cx, "projects.delete"))
+                        .icon(Icon::new(IconName::Trash))
+                        .on_click(move |_, window, cx| {
+                            let _ = delete
+                                .update(cx, |this, cx| this.confirm_delete_project(&c, window, cx));
+                        }),
+                )
+            },
+            window,
+            cx,
+        );
+    }
+
+    fn start_project_rename(&mut self, project: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(name) = projects::get(cx)
+            .and_then(|p| p.summary(project))
+            .map(|p| p.name.clone())
+        else {
+            return;
+        };
+        let input = cx.new(|cx| {
+            let mut input = InputState::new(window, cx);
+            input.set_value(name, window, cx);
+            input
+        });
+        input.update(cx, |input, cx| input.focus(window, cx));
+        let of = project.to_string();
+        let subscription = cx.subscribe_in(
+            &input,
+            window,
+            move |this, input, event: &InputEvent, _, cx| match event {
+                InputEvent::PressEnter { .. } => {
+                    let name = input.read(cx).value().trim().to_string();
+                    if !name.is_empty() {
+                        projects::rename(&of, &name, cx);
+                    }
+                    this.projects_dock.rename = None;
+                    cx.notify();
+                }
+                InputEvent::Blur => {
+                    this.projects_dock.rename = None;
+                    cx.notify();
+                }
+                _ => {}
+            },
+        );
+        self.projects_dock.rename = Some((project.to_string(), input, subscription));
+        cx.notify();
+    }
+
+    /// Deleting a project ends its sessions: it says what stays first.
+    fn confirm_delete_project(
+        &mut self,
+        project: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(name) = projects::get(cx)
+            .and_then(|p| p.summary(project))
+            .map(|p| p.name.clone())
+        else {
+            return;
+        };
+        let title = language::text(cx, "projects.delete.title").replace("{}", &name);
+        let why = language::text(cx, "projects.delete.why");
+        let project = project.to_string();
+        window.open_alert_dialog(cx, move |alert, _, cx| {
+            let project = project.clone();
+            alert
+                .title(title.clone())
+                .description(why.clone())
+                .ok_text(language::text(cx, "projects.delete.ok"))
+                .ok_variant(ButtonVariant::Danger)
+                .show_cancel(true)
+                .on_ok(move |_, _, cx| {
+                    projects::delete(&project, cx);
+                    true
+                })
+        });
+    }
+
+    /// The + sheet, under the section's heading.
+    pub(super) fn open_new_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_popups(window, cx);
+        let recent: Vec<String> = workspaces::existing_folders(self.recent_folders.clone())
+            .into_iter()
+            .map(|folder| folder.to_string_lossy().into_owned())
+            .collect();
+        let folder = Some(self.root().to_string_lossy().into_owned());
+        let sheet = cx.new(|cx| NewProjectSheet::new(folder, recent, window, cx));
+        let subscription = cx.subscribe_in(
+            &sheet,
+            window,
+            |this, sheet, event: &NewProjectEvent, window, cx| match event {
+                NewProjectEvent::Browse(start) => {
+                    this.pick_project_folder(sheet.clone(), start.clone(), window, cx)
+                }
+                NewProjectEvent::Created { project, session } => {
+                    this.projects_dock.new = None;
+                    let name = projects::get(cx)
+                        .and_then(|p| p.summary(project))
+                        .map(|p| p.name.clone())
+                        .unwrap_or_default();
+                    this.open_project_session(session.clone(), name, window, cx);
+                }
+                NewProjectEvent::Close if window.has_active_dialog(cx) => {}
+                NewProjectEvent::Close => {
+                    this.projects_dock.new = None;
+                    cx.notify();
+                }
+            },
+        );
+        self.projects_dock.new = Some((sheet, subscription));
+        cx.notify();
+    }
+
+    fn pick_project_folder(
+        &mut self,
+        sheet: Entity<NewProjectSheet>,
+        start: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let dir = start.map_or_else(|| self.active_cwd(cx), PathBuf::from);
+        let recent = self.recent_folders(cx);
+        let backend = crate::features::backend::saved();
+        let view = cx.new(|cx| ExplorerView::new(dir, recent, backend, window, cx).picking());
+        let subscription = cx.subscribe_in(
+            &view,
+            window,
+            move |this, _, event: &ExplorerEvent, window, cx| match event {
+                ExplorerEvent::Pick(folder) => {
+                    this.close_overlay(window, cx);
+                    let folder = folder.to_string_lossy().into_owned();
+                    sheet.update(cx, |sheet, cx| sheet.set_folder(folder, cx));
+                }
+                ExplorerEvent::Close => this.close_overlay(window, cx),
+                _ => {}
+            },
+        );
+        self.show_overlay(Overlay::Explorer(view), subscription, window, cx);
+    }
+
+    /// A sheet hung under the row that opened it, over what follows.
+    fn hang_sheet(sheet: AnyElement) -> Div {
+        div().relative().w_full().h_0().child(
+            deferred(
+                anchored()
+                    .snap_to_window_with_margin(px(8.))
+                    .child(div().pt_1().child(sheet)),
+            )
+            .with_priority(1),
+        )
+    }
+
+    /// The compact rail's projects: a tile each, its initial and the dot.
+    pub(super) fn compact_projects(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let state = projects::get(cx)?;
+        if state.support() != Support::Yes {
+            return None;
+        }
+        let listed: Vec<(ProjectSummary, bool)> = state
+            .listed()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|p| (p.clone(), state.waits(&p.id)))
+            .collect();
+        let shown = self.shown_project(cx);
+        let new_label = language::text(cx, "projects.new");
+        let mut column = v_flex()
+            .w_full()
+            .items_center()
+            .gap_1()
+            .pb_1()
+            .debug_selector(|| "compact-projects".into());
+        for (summary, waits) in listed {
+            let on = shown.as_deref() == Some(summary.id.as_str());
+            let initial: String = summary
+                .name
+                .chars()
+                .next()
+                .map(|c| c.to_uppercase().collect())
+                .unwrap_or_default();
+            let tip: SharedString = summary.name.clone().into();
+            let selector = format!("project-row-{}", summary.id);
+            let open = summary.clone();
+            column = column.child(ui::tab_stop(
+                div()
+                    .id(SharedString::from(selector.clone()))
+                    .debug_selector(move || selector)
+                    .role(Role::Button)
+                    .aria_label(summary.name.clone())
+                    .relative()
+                    .size(rems(28. / 16.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(rems(6. / 16.))
+                    .border_1()
+                    .border_color(if waits {
+                        ui::warning()
+                    } else {
+                        transparent_black()
+                    })
+                    .bg(if on { ui::raised() } else { ui::surface() })
+                    .cursor_pointer()
+                    .hover(|d| d.bg(ui::surface_hover()))
+                    .text_size(rems(12. / 16.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(if on { ui::fg() } else { ui::muted() })
+                    .tooltip(move |window, cx| ui::title_tooltip(tip.clone()).build(window, cx))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.open_project_session(
+                            open.session.clone(),
+                            open.name.clone(),
+                            window,
+                            cx,
+                        )
+                    }))
+                    .child(initial),
+            ));
+        }
+        column = column.child(ui::tab_stop(
+            div()
+                .id("projects-new")
+                .debug_selector(|| "projects-new".into())
+                .role(Role::Button)
+                .aria_label(new_label.clone())
+                .size(rems(28. / 16.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(rems(6. / 16.))
+                .border_1()
+                .border_color(transparent_black())
+                .cursor_pointer()
+                .hover(|d| d.bg(ui::surface_hover()))
+                .tooltip(move |window, cx| Tooltip::new(new_label.clone()).build(window, cx))
+                .on_click(cx.listener(|this, _, window, cx| this.open_new_project(window, cx)))
+                .child(
+                    Icon::new(IconName::FolderKanban)
+                        .small()
+                        .text_color(ui::muted()),
+                ),
+        ));
+        Some(column)
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use super::super::super::{
+        LayoutTool, Space, TabLayout, Workspace, render::tests::drawn_workspace,
+    };
+    use super::super::machines::launcher_tests::{next_record, redraw_until};
+    use super::ProjectChoice;
+    use crate::features::projects::{self, Role};
+    use crate::features::remote::{self, SavedMachine};
+    use gentle_core::projects::model::{Project, ProjectFile};
+    use gentle_core::projects::prompt::ProjectContext;
+    use gentle_core::remote_machines::THIS_MACHINE;
+    use gpui_kit::{Entity, Modifiers, TestAppContext, VisualTestContext};
+    use pi_rpc::remote::relay::projects::{
+        ProjectSettings, ProjectSummary, ProjectView, QuestionView, RunView, ThreadView,
+        project_answer,
+    };
+    use pi_rpc::remote::relay::{self as wire, Question, SessionInfo};
+    use pi_rpc::remote::{Connection, Stream, plain};
+    use serde_json::{Value, json};
+
+    struct Scratch(std::path::PathBuf);
+
+    impl Scratch {
+        fn new(name: &str) -> Self {
+            let path = std::env::temp_dir().join(format!(
+                "gentle-projects-{name}-{}-{:?}",
+                std::process::id(),
+                std::thread::current().id()
+            ));
+            std::fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+
+        fn own(&self) -> std::path::PathBuf {
+            self.0.join("projects.json")
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn ipc() -> (Connection, Connection) {
+        let (desktop, relay) = std::os::unix::net::UnixStream::pair().unwrap();
+        (
+            Connection::plain(Stream::Unix(desktop), "relay".into()).unwrap(),
+            Connection::plain(Stream::Unix(relay), "desktop".into()).unwrap(),
+        )
+    }
+
+    fn sel(selector: String) -> &'static str {
+        Box::leak(selector.into_boxed_str())
+    }
+
+    fn drawn(cx: &mut VisualTestContext, selector: &str) -> bool {
+        cx.debug_bounds(sel(selector.into())).is_some()
+    }
+
+    fn click(cx: &mut VisualTestContext, selector: &str) {
+        let selector = sel(selector.into());
+        redraw_until(cx, |cx| cx.debug_bounds(selector).is_some());
+        let at = cx.debug_bounds(selector).unwrap().center();
+        cx.simulate_click(at, Modifiers::none());
+        cx.run_until_parked();
+    }
+
+    /// A window `width` px wide whose projects are kept in `scratch`.
+    fn window(
+        cx: &mut TestAppContext,
+        scratch: &Scratch,
+        width: f32,
+        scale: f32,
+    ) -> (Entity<Workspace>, VisualTestContext) {
+        cx.executor().allow_parking();
+        let space = Space::new("app".into(), scratch.0.clone());
+        let (workspace, mut cx) = drawn_workspace(cx, space, width, scale);
+        let own = scratch.own();
+        cx.update(|_, cx| {
+            cx.set_reduce_motion(true);
+            remote::load(None, None, false, cx);
+            projects::load(Some(own), cx);
+            workspace.update(cx, |ws, cx| ws.set_tab_layout(TabLayout::Vertical, cx));
+        });
+        (workspace, cx)
+    }
+
+    /// This computer's server connected, saying `hello`: its end.
+    fn attach(cx: &mut VisualTestContext, hello: &Value) -> Connection {
+        let (placeholder, _peer) = ipc();
+        let (desktop, relay) = ipc();
+        let saved = SavedMachine::this_machine();
+        cx.update(|_, cx| {
+            remote::serve_machine(saved, placeholder, hello, Vec::new(), cx);
+            remote::reconnect(THIS_MACHINE, Some(desktop), hello, cx);
+        });
+        relay
+    }
+
+    fn projects_hello() -> Value {
+        let mut hello = plain::hello();
+        hello["projects"] = json!(1);
+        hello["answerListed"] = json!(true);
+        hello
+    }
+
+    /// The next request of `kind` the server gets; others are passed over.
+    fn next_of(cx: &mut VisualTestContext, relay: &Connection, kind: &str) -> Value {
+        loop {
+            let record = next_record(cx, relay);
+            if record["type"] == kind {
+                return record;
+            }
+        }
+    }
+
+    /// Every request the server has, after the app settled.
+    fn drain(cx: &mut VisualTestContext, relay: &Connection) -> Vec<Value> {
+        cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(50));
+        cx.run_until_parked();
+        let incoming = relay.incoming();
+        std::iter::from_fn(|| incoming.try_recv().ok()).collect()
+    }
+
+    fn id(request: &Value) -> &str {
+        request["id"].as_str().unwrap()
+    }
+
+    fn summary(id: &str, name: &str, session: &str, last: i64, needs: usize) -> ProjectSummary {
+        ProjectSummary {
+            id: id.into(),
+            name: name.into(),
+            session: session.into(),
+            revision: 1,
+            threads: 0,
+            needs,
+            working: 0,
+            last_activity: last,
+        }
+    }
+
+    fn thread(session: &str, run: RunView, last: i64) -> ThreadView {
+        ThreadView {
+            session: session.into(),
+            name: session.into(),
+            archived: false,
+            run,
+            last_activity: last,
+            started: 1,
+            machine: "local".into(),
+            folder: "/w".into(),
+            line: None,
+            steps: None,
+            question: None,
+            pulls: vec![],
+            files: vec![],
+            answer: None,
+            ..Default::default()
+        }
+    }
+
+    fn view(id: &str, session: &str, threads: Vec<ThreadView>) -> ProjectView {
+        ProjectView {
+            id: id.into(),
+            name: id.into(),
+            revision: 1,
+            session: session.into(),
+            folder: "/w".into(),
+            machine: "local".into(),
+            threads,
+            record: Project::default(),
+            context: ProjectContext::default(),
+            places: vec![],
+            views: vec![],
+            settings: ProjectSettings { reacts: true },
+            ..Default::default()
+        }
+    }
+
+    /// The server answers the list with `list` and each view it is asked for
+    /// with the one of `views` it names.
+    fn serve_list(
+        cx: &mut VisualTestContext,
+        relay: &Connection,
+        list: &[ProjectSummary],
+        views: &[ProjectView],
+    ) {
+        let asked = next_of(cx, relay, "project_list");
+        relay
+            .send(
+                &json!({"type": "projects", "id": id(&asked), "projects": list, "unreadable": []}),
+            )
+            .unwrap();
+        for _ in views {
+            let get = next_of(cx, relay, "project_get");
+            let wanted = get["project"].as_str().unwrap();
+            let view = views.iter().find(|view| view.id == wanted).unwrap();
+            relay.send(&project_answer(id(&get), view)).unwrap();
+        }
+        let count = views.len();
+        redraw_until(cx, |cx| {
+            cx.update(|_, cx| {
+                projects::get(cx).is_some_and(|p| {
+                    p.listed().is_some_and(|l| l.len() == list.len())
+                        && views.iter().filter(|v| p.view(&v.id).is_some()).count() == count
+                })
+            })
+        });
+    }
+
+    fn served_tabs(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Vec<String> {
+        workspace.read_with(cx, |ws, cx| {
+            ws.panes
+                .values()
+                .filter_map(|pane| Some(pane.session.as_ref()?.read(cx).served()?.to_string()))
+                .collect()
+        })
+    }
+
+    /// S1 point 1: the list comes once on connecting, and each view; a change
+    /// asks again for the list and for the view that is behind, and nothing
+    /// else is ever asked: no polling.
+    #[gpui_kit::test]
+    fn the_list_is_asked_again_only_when_the_server_says_it_changed(cx: &mut TestAppContext) {
+        let scratch = Scratch::new("changed");
+        let (_workspace, mut cx) = window(cx, &scratch, 1280., 1.);
+        let relay = attach(&mut cx, &projects_hello());
+        let list = [
+            summary("p1", "Shop", "o1", 20, 0),
+            summary("p2", "Docs", "o2", 10, 0),
+        ];
+        let views = [view("p1", "o1", vec![]), view("p2", "o2", vec![])];
+        serve_list(&mut cx, &relay, &list, &views);
+        let quiet = drain(&mut cx, &relay);
+        assert!(
+            quiet
+                .iter()
+                .all(|m| !m["type"].as_str().unwrap_or("").starts_with("project")),
+            "{quiet:?}"
+        );
+        // Time passes: nothing is asked.
+        std::thread::sleep(Duration::from_millis(200));
+        let quiet = drain(&mut cx, &relay);
+        assert!(
+            quiet
+                .iter()
+                .all(|m| !m["type"].as_str().unwrap_or("").starts_with("project"))
+        );
+        relay
+            .send(&json!({"type": "projects_changed", "project": "p2", "revision": 2}))
+            .unwrap();
+        let asked = next_of(&mut cx, &relay, "project_list");
+        let mut changed = list.clone();
+        changed[1].revision = 2;
+        relay
+            .send(&json!({"type": "projects", "id": id(&asked), "projects": changed, "unreadable": []}))
+            .unwrap();
+        let get = next_of(&mut cx, &relay, "project_get");
+        assert_eq!(get["project"], "p2");
+        let mut newer = views[1].clone();
+        newer.revision = 2;
+        newer.name = "Docs 2".into();
+        relay.send(&project_answer(id(&get), &newer)).unwrap();
+        redraw_until(&mut cx, |cx| {
+            cx.update(|_, cx| {
+                projects::get(cx)
+                    .and_then(|p| p.view("p2"))
+                    .is_some_and(|v| v.revision == 2)
+            })
+        });
+        let rest = drain(&mut cx, &relay);
+        assert!(
+            rest.iter().all(|m| m["type"] != "project_get"),
+            "p1 isn't asked again: {rest:?}"
+        );
+    }
+
+    /// S1 point 1: an old server is said once, and the feature stays away.
+    #[gpui_kit::test]
+    fn an_old_server_is_said_once_and_the_section_stays_away(cx: &mut TestAppContext) {
+        let scratch = Scratch::new("old");
+        let (_workspace, mut cx) = window(cx, &scratch, 1280., 1.);
+        let relay = attach(&mut cx, &plain::hello());
+        redraw_until(&mut cx, |cx| drawn(cx, "sidebar-new-workspace"));
+        assert!(!drawn(&mut cx, "projects-section"));
+        assert!(!drawn(&mut cx, "projects-new"));
+        let asked = drain(&mut cx, &relay);
+        assert!(
+            asked.iter().all(|m| m["type"] != "project_list"),
+            "{asked:?}"
+        );
+        let said = cx.update(|_, cx| projects::get(cx).map(|p| p.support()));
+        assert_eq!(said, Some(projects::Support::No));
+        // Connecting again says nothing more: it was said.
+        cx.update(|_, cx| projects::connected(&plain::hello(), cx));
+        assert!(cx.update(|_, cx| projects::get(cx).is_some_and(|p| p.said_once())));
+    }
+
+    /// S1 point 2: above the workspaces, newest activity first, the dot while
+    /// a thread waits; a row opens its orchestrator's chat once, attached to
+    /// its session, in the compact rail too.
+    #[gpui_kit::test]
+    fn the_section_lists_projects_and_opens_the_orchestrator_once(cx: &mut TestAppContext) {
+        let scratch = Scratch::new("section");
+        let (workspace, mut cx) = window(cx, &scratch, 1280., 1.);
+        let relay = attach(&mut cx, &projects_hello());
+        let mut asks = thread("t1", RunView::Busy, 5);
+        asks.question = Some(QuestionView {
+            dialog: "d1".into(),
+            text: "Ship?".into(),
+            ..Default::default()
+        });
+        let list = [
+            summary("p2", "Newer", "o2", 20, 1),
+            summary("p1", "Older", "o1", 10, 0),
+        ];
+        let views = [view("p2", "o2", vec![asks]), view("p1", "o1", vec![])];
+        serve_list(&mut cx, &relay, &list, &views);
+        redraw_until(&mut cx, |cx| {
+            drawn(cx, "project-row-p1") && drawn(cx, "project-row-p2")
+        });
+        let y = |cx: &mut VisualTestContext, s: &'static str| cx.debug_bounds(s).unwrap().top();
+        assert!(y(&mut cx, "project-row-p2") < y(&mut cx, "project-row-p1"));
+        assert!(y(&mut cx, "project-row-p1") < y(&mut cx, "sidebar-new-workspace"));
+        assert!(drawn(&mut cx, "projects-new"));
+        let waits = cx.update(|_, cx| {
+            let p = projects::get(cx).unwrap();
+            (p.waits("p2"), p.waits("p1"))
+        });
+        assert_eq!(waits, (true, false));
+
+        click(&mut cx, "project-row-p1");
+        redraw_until(&mut cx, |cx| {
+            served_tabs(&workspace, cx).contains(&"o1".to_string())
+        });
+        click(&mut cx, "project-row-p1");
+        let tabs = served_tabs(&workspace, &mut cx);
+        assert_eq!(tabs.iter().filter(|s| *s == "o1").count(), 1, "{tabs:?}");
+
+        // The compact rail has them too.
+        cx.update(|_, cx| workspace.update(cx, |ws, cx| ws.toggle_sidebar_compact(cx)));
+        redraw_until(&mut cx, |cx| drawn(cx, "compact-projects"));
+        assert!(drawn(&mut cx, "project-row-p2") && drawn(&mut cx, "projects-new"));
+    }
+
+    /// S1 point 2, F4: taken off the list it is an ordinary session, whose tab
+    /// puts it back; an ordinary chat's tab offers to make it one.
+    #[gpui_kit::test]
+    fn off_the_list_and_back(cx: &mut TestAppContext) {
+        let scratch = Scratch::new("off");
+        let (workspace, mut cx) = window(cx, &scratch, 1280., 1.);
+        let relay = attach(&mut cx, &projects_hello());
+        let list = [summary("p1", "Shop", "o1", 10, 0)];
+        serve_list(&mut cx, &relay, &list, &[view("p1", "o1", vec![])]);
+        click(&mut cx, "project-row-p1");
+        redraw_until(&mut cx, |cx| {
+            served_tabs(&workspace, cx).contains(&"o1".to_string())
+        });
+        let choice = |cx: &mut VisualTestContext| {
+            workspace.read_with(cx, |ws, cx| {
+                let tab = ws.spaces[ws.current].tabs.last().unwrap();
+                ws.tab_project_choice(tab, cx)
+            })
+        };
+        assert_eq!(choice(&mut cx), ProjectChoice::None);
+        cx.update(|_, cx| projects::change_own(cx, |own| own.set_removed("p1", true)));
+        redraw_until(&mut cx, |cx| !drawn(cx, "project-row-p1"));
+        assert_eq!(choice(&mut cx), ProjectChoice::AddBack("p1".into()));
+        assert!(cx.update(|_, cx| !projects::lists_apart("o1", cx)));
+        cx.update(|_, cx| projects::change_own(cx, |own| own.set_removed("p1", false)));
+        redraw_until(&mut cx, |cx| drawn(cx, "project-row-p1"));
+        assert!(cx.update(|_, cx| projects::lists_apart("o1", cx)));
+        // It stays off after a restart: the file keeps it.
+        cx.update(|_, cx| projects::change_own(cx, |own| own.set_removed("p1", true)));
+        let kept = std::fs::read_to_string(scratch.own()).unwrap();
+        assert!(kept.contains("\"removed\""), "{kept}");
+
+        // An ordinary chat: Make it a project adopts its session.
+        let session = cx.update(|window, cx| {
+            workspace.update(cx, |ws, cx| {
+                ws.open_project_session("plain".into(), "Plain".into(), window, cx);
+                let tab = ws.spaces[ws.current].tabs.last().unwrap();
+                ws.tab_project_choice(tab, cx)
+            })
+        });
+        assert_eq!(session, ProjectChoice::Make("plain".into()));
+        cx.update(|window, cx| {
+            workspace.update(cx, |ws, cx| ws.make_project("plain".into(), window, cx))
+        });
+        let adopt = next_of(&mut cx, &relay, "project_adopt");
+        assert_eq!(adopt["session"], "plain");
+    }
+
+    /// S1 point 3: the panel opens by itself the first time a project shows,
+    /// follows the shown tab, and stays closed once closed.
+    #[gpui_kit::test]
+    fn the_panel_opens_by_itself_once(cx: &mut TestAppContext) {
+        let scratch = Scratch::new("panel");
+        let (workspace, mut cx) = window(cx, &scratch, 1280., 1.);
+        let relay = attach(&mut cx, &projects_hello());
+        let list = [summary("p1", "Shop", "o1", 10, 0)];
+        serve_list(&mut cx, &relay, &list, &[view("p1", "o1", vec![])]);
+        click(&mut cx, "project-row-p1");
+        redraw_until(&mut cx, |cx| drawn(cx, "project-panel"));
+        let tool = workspace.read_with(&cx, |ws, cx| ws.active_right_tool(cx));
+        assert_eq!(tool, LayoutTool::Projects);
+        assert!(drawn(&mut cx, "project-tab-threads") && drawn(&mut cx, "project-tab-context"));
+        assert!(drawn(&mut cx, "project-tab-machines") && drawn(&mut cx, "project-tab-settings"));
+        assert!(drawn(&mut cx, "project-no-threads"));
+        assert!(cx.update(|_, cx| projects::get(cx).unwrap().own().opened("p1")));
+        // Closed, it stays closed when the project shows again.
+        cx.update(|window, cx| workspace.update(cx, |ws, cx| ws.toggle_sidebar(window, cx)));
+        redraw_until(&mut cx, |cx| !drawn(cx, "project-panel"));
+        click(&mut cx, "project-row-p1");
+        std::thread::sleep(Duration::from_millis(50));
+        redraw_until(&mut cx, |_| true);
+        assert!(!drawn(&mut cx, "project-panel"));
+        // The gear's page and back.
+        cx.update(|window, cx| {
+            workspace.update(cx, |ws, cx| {
+                ws.select_right_tool(LayoutTool::Projects, window, cx)
+            })
+        });
+        click(&mut cx, "project-tab-settings");
+        redraw_until(&mut cx, |cx| drawn(cx, "project-settings"));
+        click(&mut cx, "project-tab-threads");
+        redraw_until(&mut cx, |cx| drawn(cx, "project-search"));
+    }
+
+    /// Types `text` in the panel's search.
+    fn search(workspace: &Entity<Workspace>, cx: &mut VisualTestContext, text: &str) {
+        cx.update(|window, cx| {
+            let panel = workspace
+                .read(cx)
+                .projects_dock
+                .panel
+                .as_ref()
+                .unwrap()
+                .0
+                .clone();
+            panel.update(cx, |panel, cx| panel.search_for(text, window, cx));
+        });
+    }
+
+    /// Scrolls the panel's threads to their end, and draws them there.
+    fn scroll_to_end(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
+        cx.update(|window, cx| {
+            let panel = workspace
+                .read(cx)
+                .projects_dock
+                .panel
+                .as_ref()
+                .unwrap()
+                .0
+                .clone();
+            panel.read(cx).scroll_to_end();
+            let _ = window.draw(cx);
+        });
+        redraw_until(cx, |_| true);
+    }
+
+    /// Opens project `p1` whose orchestrator is `o1`, with `threads`, and
+    /// shows its panel; the server's end, and `sessions` listed.
+    fn panel_with(
+        cx: &mut TestAppContext,
+        scratch: &Scratch,
+        threads: Vec<ThreadView>,
+        sessions: Vec<SessionInfo>,
+    ) -> (Entity<Workspace>, VisualTestContext, Connection) {
+        panel_at(cx, scratch, threads, sessions, 1.)
+    }
+
+    /// [`panel_with`] at interface size `scale`.
+    fn panel_at(
+        cx: &mut TestAppContext,
+        scratch: &Scratch,
+        threads: Vec<ThreadView>,
+        sessions: Vec<SessionInfo>,
+        scale: f32,
+    ) -> (Entity<Workspace>, VisualTestContext, Connection) {
+        let (workspace, mut cx) = window(cx, scratch, 1280., scale);
+        let relay = attach(&mut cx, &projects_hello());
+        let list = [summary("p1", "Shop", "o1", 10, 0)];
+        serve_list(&mut cx, &relay, &list, &[view("p1", "o1", threads)]);
+        relay.send(&wire::sessions(&sessions)).unwrap();
+        click(&mut cx, "project-row-p1");
+        redraw_until(&mut cx, |cx| {
+            drawn(cx, "project-panel") && drawn(cx, "project-search")
+        });
+        (workspace, cx, relay)
+    }
+
+    /// B5: each thread in its group, the groups in the original's order, the
+    /// resolved ones folded until asked for; the tab counts who waits.
+    #[gpui_kit::test]
+    fn every_state_is_in_its_group_in_order(cx: &mut TestAppContext) {
+        let scratch = Scratch::new("groups");
+        let now = projects::now_ms();
+        let mut asks = thread("asks", RunView::Busy, now - 1000);
+        asks.question = Some(QuestionView {
+            dialog: "d".into(),
+            text: "Go?".into(),
+            ..Default::default()
+        });
+        let mut resolved = thread("done", RunView::Idle, now - 5000);
+        resolved.archived = true;
+        let failed = thread(
+            "broke",
+            RunView::Failed {
+                reason: "The model failed".into(),
+            },
+            now - 2000,
+        );
+        let quiet = thread("quiet", RunView::Busy, now - 38 * 60_000);
+        let idle = thread("rests", RunView::Idle, now - 3000);
+        let (workspace, mut cx, _relay) = panel_with(
+            cx,
+            &scratch,
+            vec![asks, resolved, failed, quiet, idle],
+            vec![],
+        );
+        let order = ["needs", "failed", "working", "idle", "resolved"];
+        redraw_until(&mut cx, |cx| {
+            order
+                .iter()
+                .all(|g| drawn(cx, &format!("project-group-{g}")))
+        });
+        let tops: Vec<_> = order
+            .iter()
+            .map(|g| {
+                cx.debug_bounds(sel(format!("project-group-{g}")))
+                    .unwrap()
+                    .top()
+            })
+            .collect();
+        assert!(tops.windows(2).all(|w| w[0] < w[1]), "{tops:?}");
+        assert!(!drawn(&mut cx, "project-group-ready") && !drawn(&mut cx, "project-group-waiting"));
+        assert!(drawn(&mut cx, "project-needs-badge"));
+        // Resolved starts folded; its heading unfolds it.
+        assert!(!drawn(&mut cx, "project-thread-done-open"));
+        // The quiet one says for how long, with Stop.
+        assert!(drawn(&mut cx, "project-thread-quiet-quiet"));
+        assert!(drawn(&mut cx, "project-thread-quiet-stop"));
+        // B9: a resolved thread is found by its name too, and its heading
+        // unfolds the group for good.
+        search(&workspace, &mut cx, "done");
+        redraw_until(&mut cx, |cx| drawn(cx, "project-thread-done-open"));
+        click(&mut cx, "project-group-resolved");
+        redraw_until(&mut cx, |cx| {
+            cx.update(|_, cx| !projects::get(cx).unwrap().own().folded("p1", "resolved"))
+        });
+        // And it says when nothing matches.
+        search(&workspace, &mut cx, "zzz");
+        redraw_until(&mut cx, |cx| drawn(cx, "project-no-match"));
+    }
+
+    /// B1, B4: a question under its thread is answered there; one cut can't
+    /// be answered until shown whole; a decline goes at any time.
+    #[gpui_kit::test]
+    fn a_question_is_answered_under_its_thread_and_a_cut_one_waits(cx: &mut TestAppContext) {
+        let scratch = Scratch::new("asks");
+        let long = "Which way?".to_string();
+        let mut short = thread("t1", RunView::Busy, 5);
+        // The view carries the form itself; the older way, the session list's,
+        // stands in for a view without it.
+        short.question = Some(QuestionView {
+            dialog: "d1".into(),
+            text: "Ship it?".into(),
+            method: Some("select".into()),
+            message: None,
+            options: vec!["Ship the index".into(), "Keep searching online".into()],
+        });
+        let mut cut = thread("t2", RunView::Busy, 4);
+        cut.question = Some(QuestionView {
+            dialog: "d2".into(),
+            text: long.clone(),
+            ..Default::default()
+        });
+        // Five choices: more than show until it is shown whole.
+        let listed = |id: &str, dialog: &str, title: &str| SessionInfo {
+            question: Some(Question {
+                id: dialog.into(),
+                method: "select".into(),
+                title: title.into(),
+                message: String::new(),
+                options: [
+                    "Ship the index",
+                    "Keep searching online",
+                    "Cache",
+                    "Ask later",
+                    "Both",
+                ]
+                .map(String::from)
+                .to_vec(),
+                asked: Some(1),
+                cut: false,
+            }),
+            ..SessionInfo::named(id, id)
+        };
+        let sessions = vec![listed("t2", "d2", &long)];
+        // At 80 %, the whole question fits the test window's height.
+        let (workspace, mut cx, relay) = panel_at(cx, &scratch, vec![short, cut], sessions, 0.8);
+        redraw_until(&mut cx, |cx| drawn(cx, "project-thread-t1-answer-1"));
+        click(&mut cx, "project-thread-t1-answer-1");
+        click(&mut cx, "project-thread-t1-submit");
+        let answer = next_of(&mut cx, &relay, "answer");
+        assert_eq!(
+            (
+                answer["session"].clone(),
+                answer["id"].clone(),
+                answer["value"].clone()
+            ),
+            (json!("t1"), json!("d1"), json!("Keep searching online"))
+        );
+        // The long one, found by its name: nothing goes until it was shown
+        // whole.
+        search(&workspace, &mut cx, "t2");
+        redraw_until(&mut cx, |cx| !drawn(cx, "project-thread-t1-open"));
+        click(&mut cx, "project-thread-t2-answer-0");
+        scroll_to_end(&workspace, &mut cx);
+        click(&mut cx, "project-thread-t2-submit");
+        redraw_until(&mut cx, |cx| drawn(cx, "project-thread-t2-read-first"));
+        assert!(drain(&mut cx, &relay).iter().all(|m| m["type"] != "answer"));
+        scroll_to_end(&workspace, &mut cx);
+        click(&mut cx, "project-thread-t2-more");
+        scroll_to_end(&workspace, &mut cx);
+        click(&mut cx, "project-thread-t2-submit");
+        let answer = next_of(&mut cx, &relay, "answer");
+        assert_eq!(
+            (answer["id"].clone(), answer["value"].clone()),
+            (json!("d2"), json!("Ship the index"))
+        );
+        // Its server says it went; a decline needs nothing shown.
+        relay
+            .send(&json!({"type": "resolved", "session": "t2", "id": "d2"}))
+            .unwrap();
+        redraw_until(&mut cx, |_| true);
+        scroll_to_end(&workspace, &mut cx);
+        click(&mut cx, "project-thread-t2-decline");
+        let declined = next_of(&mut cx, &relay, "answer");
+        assert_eq!(
+            (declined["id"].clone(), declined["cancelled"].clone()),
+            (json!("d2"), json!(true))
+        );
+    }
+
+    /// A thread on another machine says when that machine is out of reach,
+    /// and its question is answered through the project's home.
+    #[gpui_kit::test]
+    fn a_thread_elsewhere_is_answered_through_the_home(cx: &mut TestAppContext) {
+        let scratch = Scratch::new("away");
+        let mut away = thread("t9", RunView::Busy, 5);
+        away.machine = "ssh://box".into();
+        away.offline = Some("box is not reachable".into());
+        away.question = Some(QuestionView {
+            dialog: "d9".into(),
+            text: "Use the old phone?".into(),
+            method: Some("select".into()),
+            message: None,
+            options: vec!["Yes".into(), "No".into()],
+        });
+        let (_workspace, mut cx, relay) = panel_with(cx, &scratch, vec![away], vec![]);
+        redraw_until(&mut cx, |cx| drawn(cx, "project-thread-t9-offline"));
+        assert!(drawn(&mut cx, "project-thread-t9-machine"));
+        click(&mut cx, "project-thread-t9-answer-0");
+        click(&mut cx, "project-thread-t9-submit");
+        let answer = next_of(&mut cx, &relay, "project_answer");
+        assert_eq!(
+            (
+                answer["project"].clone(),
+                answer["thread"].clone(),
+                answer["dialog"].clone(),
+                answer["value"].clone()
+            ),
+            (json!("p1"), json!("t9"), json!("d9"), json!("Yes"))
+        );
+        // Refused, the row says it didn't get there.
+        relay
+            .send(&json!({"type": "error", "id": answer["id"], "message": "box is not reachable"}))
+            .unwrap();
+        redraw_until(&mut cx, |cx| !drawn(cx, "project-thread-t9-read-first"));
+        let none = drain(&mut cx, &relay);
+        assert!(none.iter().all(|m| m["type"] != "answer"), "{none:?}");
+    }
+
+    /// Stop, resolve, reopen and rename go to the engine as the person's.
+    #[gpui_kit::test]
+    fn a_thread_s_acts_go_to_the_engine(cx: &mut TestAppContext) {
+        let scratch = Scratch::new("acts");
+        let now = projects::now_ms();
+        let mut resolved = thread("done", RunView::Idle, now - 10);
+        resolved.archived = true;
+        let threads = vec![
+            thread("busy", RunView::Busy, now - 10),
+            thread("rests", RunView::Idle, now - 10),
+            resolved,
+        ];
+        let (_workspace, mut cx, relay) = panel_with(cx, &scratch, threads, vec![]);
+        click(&mut cx, "project-thread-busy-stop");
+        let stop = next_of(&mut cx, &relay, "project_thread");
+        assert_eq!(
+            (stop["thread"].clone(), stop["do"].clone()),
+            (json!("busy"), json!("stop"))
+        );
+        click(&mut cx, "project-thread-rests-resolve");
+        let resolve = next_of(&mut cx, &relay, "project_thread");
+        assert_eq!(resolve["do"], "resolve");
+        click(&mut cx, "project-group-resolved");
+        click(&mut cx, "project-thread-done-reopen");
+        let reopen = next_of(&mut cx, &relay, "project_thread");
+        assert_eq!(
+            (reopen["thread"].clone(), reopen["do"].clone()),
+            (json!("done"), json!("reopen"))
+        );
+        click(&mut cx, "project-thread-rests-rename");
+        redraw_until(&mut cx, |cx| drawn(cx, "project-thread-rests-name"));
+        cx.simulate_keystrokes(if cfg!(target_os = "macos") {
+            "cmd-a"
+        } else {
+            "ctrl-a"
+        });
+        cx.simulate_input("Docs");
+        cx.simulate_keystrokes("enter");
+        let rename = next_of(&mut cx, &relay, "project_thread");
+        assert_eq!(
+            (rename["do"].clone(), rename["name"].clone()),
+            (json!("rename"), json!("Docs"))
+        );
+        // Refused, it says why.
+        relay
+            .send(&json!({"type": "error", "id": rename["id"], "message": "no such thread"}))
+            .unwrap();
+        redraw_until(&mut cx, |cx| drawn(cx, "project-refused"));
+    }
+
+    /// S1 point 5: a thread opens as a tab on its session; closing that tab
+    /// never stops it; its new dot goes once seen, and that is kept.
+    #[gpui_kit::test]
+    fn a_thread_opens_as_a_tab_that_closes_without_stopping_it(cx: &mut TestAppContext) {
+        let scratch = Scratch::new("open");
+        let now = projects::now_ms();
+        let threads = vec![thread("t1", RunView::Idle, now - 1000)];
+        let (workspace, mut cx, relay) = panel_with(cx, &scratch, threads, vec![]);
+        redraw_until(&mut cx, |cx| drawn(cx, "project-thread-t1-new"));
+        click(&mut cx, "project-thread-t1-open");
+        redraw_until(&mut cx, |cx| {
+            served_tabs(&workspace, cx).contains(&"t1".to_string())
+        });
+        redraw_until(&mut cx, |cx| !drawn(cx, "project-thread-t1-new"));
+        assert!(cx.update(|_, cx| projects::keeps_running("t1", cx)));
+        let _ = drain(&mut cx, &relay);
+        cx.update(|window, cx| {
+            workspace.update(cx, |ws, cx| {
+                let id = ws.spaces[ws.current].tabs.last().unwrap().id;
+                ws.close_tab_by_id(id, window, cx);
+            })
+        });
+        let after = drain(&mut cx, &relay);
+        assert!(
+            after
+                .iter()
+                .all(|m| !(m["type"] == "close" && m["session"] == "t1")),
+            "{after:?}"
+        );
+        // What was seen stays after a restart.
+        let kept = crate::features::projects::Own::read(&scratch.own());
+        assert!(
+            kept.seen("p1")
+                .get("t1")
+                .is_some_and(|at| *at >= now - 1000)
+        );
+        // The thread's session stays out of the workspace's own list.
+        assert!(cx.update(|_, cx| projects::lists_apart("t1", cx)));
+        assert!(matches!(
+            cx.update(|_, cx| projects::of_session("t1", cx)),
+            Some((_, Role::Thread))
+        ));
+    }
+
+    /// G17: forty threads stay quick to draw, and count right.
+    #[gpui_kit::test]
+    fn forty_threads_stay_quick_to_draw(cx: &mut TestAppContext) {
+        let scratch = Scratch::new("forty");
+        let now = projects::now_ms();
+        let threads: Vec<ThreadView> = (0..40)
+            .map(|n| {
+                let run = match n % 4 {
+                    0 => RunView::Busy,
+                    1 => RunView::Idle,
+                    2 => RunView::Failed {
+                        reason: "error".into(),
+                    },
+                    _ => RunView::Idle,
+                };
+                let mut t = thread(&format!("t{n}"), run, now - n * 1000);
+                t.line = Some(format!("Step {n} of the work"));
+                t.files = vec![ProjectFile {
+                    machine: "local".into(),
+                    path: format!("/w/out-{n}.md"),
+                }];
+                t
+            })
+            .collect();
+        let (_workspace, mut cx, _relay) = panel_with(cx, &scratch, threads, vec![]);
+        redraw_until(&mut cx, |cx| drawn(cx, "project-group-working"));
+        let started = Instant::now();
+        for _ in 0..10 {
+            cx.update(|window, cx| {
+                window.refresh();
+                let _ = window.draw(cx);
+            });
+        }
+        let each = started.elapsed() / 10;
+        assert!(each < Duration::from_millis(400), "a frame took {each:?}");
+        assert!(drawn(&mut cx, "project-thread-t0-open"));
+    }
+}

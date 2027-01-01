@@ -16,6 +16,8 @@ impl Workspace {
             LayoutTool::Engram
         } else if self.sidebar_agents_active {
             LayoutTool::Agents
+        } else if self.projects_dock.active {
+            LayoutTool::Projects
         } else if self
             .sidebar
             .as_ref()
@@ -40,6 +42,11 @@ impl Workspace {
                 .map(|(view, _)| view.clone().into())
         } else if self.sidebar_agents_active {
             self.sidebar_agents
+                .as_ref()
+                .map(|(view, _)| view.clone().into())
+        } else if self.projects_dock.active {
+            self.projects_dock
+                .panel
                 .as_ref()
                 .map(|(view, _)| view.clone().into())
         } else {
@@ -332,6 +339,7 @@ impl Workspace {
         self.sidebar_history_active = true;
         self.sidebar_memory_active = false;
         self.sidebar_agents_active = false;
+        self.projects_dock.active = false;
         self.layout_profiles.current_mut().dock = LayoutTool::History;
         self.schedule_save(cx);
         if self.sidebar_visible {
@@ -351,6 +359,7 @@ impl Workspace {
         self.sidebar_history_active = false;
         self.sidebar_memory_active = false;
         self.sidebar_agents_active = false;
+        self.projects_dock.active = false;
         self.layout_profiles.current_mut().dock = LayoutTool::Git;
         self.files_sidebar_motion.requested_at = Some(std::time::Instant::now());
         if let Some(tree) = self.sidebar.clone() {
@@ -414,12 +423,15 @@ impl Workspace {
         self.sidebar_history_active = false;
         self.sidebar_memory_active = tool == LayoutTool::Engram;
         self.sidebar_agents_active = tool == LayoutTool::Agents;
+        self.projects_dock.active = tool == LayoutTool::Projects;
         self.layout_profiles.current_mut().dock = tool;
         self.schedule_save(cx);
         if self.sidebar_memory_active {
             self.ensure_sidebar_memory(window, cx);
         } else if self.sidebar_agents_active {
             self.ensure_sidebar_agents(window, cx);
+        } else if self.projects_dock.active {
+            self.ensure_project_panel(window, cx);
         } else if let Some(tree) = self.sidebar.clone() {
             tree.update(cx, |tree, cx| {
                 tree.select_sidebar_tool(tool == LayoutTool::Git, window, cx);
@@ -585,10 +597,13 @@ impl Workspace {
             self.sidebar_memory_active = p.dock == LayoutTool::Engram;
             self.sidebar_history_active = p.dock == LayoutTool::History;
             self.sidebar_agents_active = p.dock == LayoutTool::Agents;
+            self.projects_dock.active = p.dock == LayoutTool::Projects;
             if self.sidebar_memory_active {
                 self.ensure_sidebar_memory(window, cx);
             } else if self.sidebar_agents_active {
                 self.ensure_sidebar_agents(window, cx);
+            } else if self.projects_dock.active {
+                self.ensure_project_panel(window, cx);
             } else if self.sidebar_history_active {
                 self.ensure_sidebar_history(self.history_folder(cx), window, cx);
             } else if let Some(tree) = self.sidebar.clone() {

@@ -122,6 +122,17 @@ gpui_kit::assets::icon_assets!(
         PictureInPicture2,
         // Configuration → Theme: share a theme, import one from a link.
         Share2,
+        // Projects: the rail tool, how a thread stands, its pull requests,
+        // its machine out of reach, the chat's lines and ways to begin.
+        FolderKanban,
+        CirclePause,
+        CircleDashed,
+        GitPullRequestDraft,
+        GitPullRequestClosed,
+        CornerDownRight,
+        LayoutGrid,
+        GitFork,
+        CircleSlash,
         Link,
         // Generative UI diagrams: node kinds and the toolbar.
         Server,
