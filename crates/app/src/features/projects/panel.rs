@@ -467,10 +467,7 @@ impl ProjectPanel {
                     .id("project-needs-badge")
                     .debug_selector(|| "project-needs-badge".into())
                     .role(Role::Image)
-                    .aria_label(
-                        language::text(cx, "projects.needs_count")
-                            .replace("{}", &needs.to_string()),
-                    )
+                    .aria_label(threads::needs_words(needs, cx))
                     .child(needs.to_string())
             });
             let mut width = measure(&label, window);
@@ -483,11 +480,7 @@ impl ProjectPanel {
                     .debug_selector(move || selector)
                     .role(Role::Tab)
                     .aria_label(if tab == Tab::Threads && needs > 0 {
-                        format!(
-                            "{label}, {}",
-                            language::text(cx, "projects.needs_count")
-                                .replace("{}", &needs.to_string())
-                        )
+                        format!("{label}, {}", threads::needs_words(needs, cx))
                     } else {
                         label.clone()
                     })
@@ -886,9 +879,11 @@ impl ProjectPanel {
             any = true;
             let name = threads::group_name(*group);
             let shut = folded[name] && !searching;
+            // Sections stand apart by the design system's gap between them.
             let mut section = v_flex()
                 .id(SharedString::from(format!("project-group-{name}-section")))
                 .w_full()
+                .pb_3()
                 .role(Role::Group)
                 .aria_label(threads::heading(*group, members.len(), cx))
                 .child(self.heading(&project, *group, members.len(), shut, cx));
@@ -945,6 +940,9 @@ impl ProjectPanel {
                             renaming,
                             focus,
                             menu,
+                            busy: of.is_some_and(|t| {
+                                matches!(t.run, pi_rpc::remote::relay::projects::RunView::Busy)
+                            }),
                         },
                         window,
                         cx,

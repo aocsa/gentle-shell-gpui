@@ -62,9 +62,16 @@ pub(crate) fn hides(item: &Item) -> bool {
 /// The thread a call hands work to; none for other calls and for the
 /// orchestrator itself.
 pub(crate) fn handed(item: &Item) -> Option<String> {
-    let Item::Tool { name, args, .. } = item else {
+    let Item::Tool {
+        name, args, status, ..
+    } = item
+    else {
         return None;
     };
+    // A call the engine refused (a start with `wait`) handed nothing.
+    if *status == gentle_core::transcript::ToolStatus::Failed {
+        return None;
+    }
     let field = match name.as_str() {
         START => "name",
         MESSAGE => "to",
@@ -148,7 +155,11 @@ fn thread_card(thread: &Thread, cx: &App) -> Div {
             .child(thread.name.clone()),
     );
     if let Some(plan) = &thread.plan {
-        let mut steps = v_flex().gap_0p5();
+        let mut steps = v_flex()
+            .id("project-card-steps")
+            .role(Role::List)
+            .aria_label(language::text(cx, "projects.steps"))
+            .gap_0p5();
         for (at, step) in standing(plan).into_iter().enumerate() {
             let stand = match step.stand {
                 StepStand::Now if thread.group != Group::Working => StepStand::Next,
@@ -162,6 +173,7 @@ fn thread_card(thread: &Thread, cx: &App) -> Div {
             steps = steps.child(
                 h_flex()
                     .id(("project-card-step", at))
+                    .role(Role::ListItem)
                     .gap_1p5()
                     .aria_label(format!("{}: {}", language::text(cx, word), step.step))
                     .child(Icon::new(icon).xsmall().text_color(color))
@@ -240,7 +252,9 @@ fn threads_card(named: &[Named], cx: &App) -> Div {
             continue;
         };
         let says = match thread.group {
-            Group::Failed => thread.reason.clone().or(thread.line.clone()),
+            Group::Failed => (thread.reason.as_deref())
+                .map(|reason| threads::failure(reason, cx))
+                .or(thread.line.clone()),
             _ => thread.line.clone(),
         }
         .or_else(|| {
@@ -1089,6 +1103,30 @@ mod tests {
             details: serde_json::Value::Null,
             duration_ms: None,
         }
+    }
+
+    /// A4: only a call that worked hands work to a thread: one the engine
+    /// refused (a start with `wait`) draws no line, as in the original.
+    #[test]
+    fn a_refused_call_hands_nothing() {
+        let start = |status| {
+            let mut item = tool(START, serde_json::json!({"name": "Alpha"}));
+            if let Item::Tool { status: s, .. } = &mut item {
+                *s = status;
+            }
+            item
+        };
+        use gentle_core::transcript::ToolStatus;
+        assert_eq!(handed(&start(ToolStatus::Done)), Some("Alpha".into()));
+        assert_eq!(handed(&start(ToolStatus::Failed)), None);
+        let refused_message = {
+            let mut item = tool(MESSAGE, serde_json::json!({"to": "Alpha", "wait": true}));
+            if let Item::Tool { status, .. } = &mut item {
+                *status = ToolStatus::Failed;
+            }
+            item
+        };
+        assert!(handed_in([&start(ToolStatus::Failed), &refused_message]).is_empty());
     }
 
     /// The engine's own messages never show, and a delivery never passes for

@@ -500,3 +500,53 @@ fn a_project_name_stops_at_its_limit(cx: &mut TestAppContext) {
     let made = next_of(&mut cx, &relay, "project_create");
     assert_eq!(made["name"].as_str().unwrap().chars().count(), 120);
 }
+
+/// Keys the way GPUI Kit's driver sends them: each a keystroke carrying its
+/// character, through the window's input handler, with a frame drawn right
+/// after it, before anything else runs.
+fn keys_with_frames(cx: &mut VisualTestContext, text: &str) {
+    for character in text.chars() {
+        cx.update(|window, cx| {
+            let typed = character.to_string();
+            let mut key =
+                gpui_kit::Keystroke::parse(Box::leak(typed.clone().into_boxed_str())).unwrap();
+            key.key_char = Some(character.to_string());
+            window.dispatch_keystroke(key, cx);
+            let _ = window.draw(cx);
+        });
+    }
+    cx.run_until_parked();
+}
+
+/// The A/B run's typing: the instructions and the memory keep what is typed
+/// when the window draws between a key and what the field says of it.
+#[gpui_kit::test]
+fn the_texts_keep_keys_drawn_at_once(cx: &mut TestAppContext) {
+    let scratch = Scratch::new("keys-at-once");
+    let (_workspace, mut cx, _relay) = opened(cx, &scratch, view("p1", "o1", vec![]), "context");
+    redraw_until(&mut cx, |cx| drawn(cx, "project-instructions"));
+    click(&mut cx, "project-instructions");
+    keys_with_frames(&mut cx, "hi");
+    redraw_until(&mut cx, |_| true);
+    let count = |cx: &mut VisualTestContext, id: &str| {
+        let named = format!("\"project-{id}\"");
+        super::super::command_center::tests::nodes(&format!("project-{id}"), cx)
+            .into_iter()
+            .find(|n| n["element_id"].as_str().is_some_and(|e| e.contains(&named)))
+            .map(|n| n["aria"]["label"].as_str().unwrap_or_default().to_string())
+            .unwrap_or_default()
+    };
+    assert!(
+        count(&mut cx, "instructions").contains("2 / 4000"),
+        "{}",
+        count(&mut cx, "instructions")
+    );
+    click(&mut cx, "project-memory");
+    keys_with_frames(&mut cx, "abc");
+    redraw_until(&mut cx, |_| true);
+    assert!(
+        count(&mut cx, "memory").contains("3 / 12000"),
+        "{}",
+        count(&mut cx, "memory")
+    );
+}

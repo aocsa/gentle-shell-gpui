@@ -201,11 +201,26 @@ pub(crate) fn pull_count(state: PullStateKind, count: usize, cx: &App) -> String
 /// What a failed run's reason says to a person; the host's code as it is
 /// when there are no words for it.
 pub(crate) fn failure(reason: &str, cx: &App) -> String {
-    if reason.trim().is_empty() {
-        language::text(cx, "projects.stand.failed")
+    // The reasons the engine gives, in words of ours.
+    let key = match reason.trim() {
+        "" => "projects.stand.failed",
+        "model_error" => "projects.failure.model_error",
+        "interrupted" => "projects.failure.interrupted",
+        "start" => "projects.failure.start",
+        "exited" => "projects.failure.exited",
+        _ => return reason.to_string(),
+    };
+    language::text(cx, key)
+}
+
+/// "2 need you": how many threads wait on the person, one or more.
+pub(crate) fn needs_words(count: usize, cx: &App) -> String {
+    let key = if count == 1 {
+        "projects.needs_count_one"
     } else {
-        reason.to_string()
-    }
+        "projects.needs_count"
+    };
+    language::text(cx, key).replace("{}", &count.to_string())
 }
 
 #[cfg(test)]
@@ -251,6 +266,44 @@ mod tests {
             settings: ProjectSettings { reacts: true },
             ..Default::default()
         }
+    }
+
+    /// A10, B5: a failed run's reason in the original's words, in both
+    /// languages; a reason with no words stays as it is.
+    #[gpui_kit::test]
+    fn a_failure_reads_in_words(cx: &mut gpui_kit::TestAppContext) {
+        cx.update(|cx| {
+            language::use_for_test("en", cx);
+            assert_eq!(
+                failure("model_error", cx),
+                "The model didn't finish its answer"
+            );
+            // Every reason the engine gives has words.
+            for reason in ["model_error", "interrupted", "start", "exited"] {
+                assert_ne!(failure(reason, cx), reason);
+            }
+            assert_eq!(failure("odd_code", cx), "odd_code");
+            language::use_for_test("es", cx);
+            assert_eq!(
+                failure("model_error", cx),
+                "El modelo no terminó su respuesta"
+            );
+            assert_eq!(failure("odd_code", cx), "odd_code");
+        });
+    }
+
+    /// B1: how many threads need the person, one or more, in both languages
+    /// (the original says "1 need you"; ours agrees in number).
+    #[gpui_kit::test]
+    fn who_needs_you_is_counted(cx: &mut gpui_kit::TestAppContext) {
+        cx.update(|cx| {
+            language::use_for_test("en", cx);
+            assert_eq!(needs_words(1, cx), "1 needs you");
+            assert_eq!(needs_words(2, cx), "2 need you");
+            language::use_for_test("es", cx);
+            assert_eq!(needs_words(1, cx), "1 te necesita");
+            assert_eq!(needs_words(3, cx), "3 te necesitan");
+        });
     }
 
     /// Every group comes from the core's rules, in the panel's order, and a

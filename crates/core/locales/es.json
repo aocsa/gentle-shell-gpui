@@ -6359,5 +6359,13 @@
   "projects.size.tb": "{} TB",
   "projects.search_files": "Buscar archivos",
   "projects.no_file_match": "Ningún archivo coincide.",
-  "projects.canvas_unreadable": "Este lienzo no se puede dibujar aquí. Ábrelo en una pestaña."
+  "projects.canvas_unreadable": "Este lienzo no se puede dibujar aquí. Ábrelo en una pestaña.",
+  "projects.needs_count_one": "{} te necesita",
+  "projects.failure.model_error": "El modelo no terminó su respuesta",
+  "projects.failure.interrupted": "Se cortó demasiadas veces",
+  "projects.failure.start": "El agente no pudo iniciarse",
+  "projects.failure.exited": "El agente terminó de forma inesperada",
+  "projects.steps": "Pasos",
+  "projects.ask.waits_whole": "Muestra la pregunta entera para responder",
+  "projects.ask.waits_answer": "Elige o escribe una respuesta"
 }
