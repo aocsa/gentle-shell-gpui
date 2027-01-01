@@ -39,3 +39,5 @@ L8. "go ahead and continue working once the A/B test is done, report me the resu
 L9. Plan page served read-only for the user: `systemctl --user stop projects-plan` stops it.
 L10. "i'm going to go to sleep so work everyting you can do without asking me permissions, plan more complex A/B test so we can be sure this new feature is complete and conver not only simple cases but also complex cases" · 18 cases added (G1 to G18). Not done without the user: pushing, real-model runs, review consent.
 L11. Contract between engine, agents and app: `docs/projects.md`. Extension and harness workers started beside slice 1.
+L12. `check` may change a call's arguments, so that a thread with a worktree really works in it; once it has, calls are refused while the engine can't answer.
+L13. For the pull request: CI (`.github/workflows/ci.yml`, line 97) lists each extension test by name. `projects.test.mjs` has to be added there, which needs a Code Owner's review.
