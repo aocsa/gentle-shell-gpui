@@ -283,6 +283,27 @@ fn hears_nobody_in_a_repository_it_cant_write_to_but_its_checks_and_conflicts() 
     assert_eq!(kinds, [NewsKind::Failed, NewsKind::Conflict]);
 }
 
+/// GitHub's answer is kept; a question that failed is asked again at the
+/// next look.
+#[test]
+fn a_writer_is_heard_once_github_answers_after_a_failed_question() {
+    let world = World::new();
+    let address = url_in(6, "maya/maps");
+    world.on_github(
+        &address,
+        json!({"comments": [word("mo", "MEMBER", "2026-01-01")]}),
+    );
+    world.add(std::slice::from_ref(&address), true);
+    assert_eq!(world.news(), Vec::<News>::new(), "GitHub didn't answer");
+    world.permission("maya/maps", "mo", "write");
+    let news = world.news();
+    assert_eq!(news.len(), 1, "{news:?}");
+    assert_eq!(news[0].by, "mo");
+    world.news();
+    let asked = "+ api --hostname github.com repos/maya/maps/collaborators/mo/permission";
+    assert_eq!(world.calls(asked).len(), 2, "an answer is kept");
+}
+
 #[test]
 fn wakes_a_thread_for_what_people_write_twenty_times_at_most() {
     let world = World::new();
@@ -519,7 +540,7 @@ fn a_slow_gh_is_given_up_in_its_time() {
     assert_eq!(user.as_deref(), Some("maya\n"));
 }
 
-/// Side A, E5: following turned off while GitHub is being read wakes
+/// Following turned off while GitHub is being read wakes
 /// nobody with what that read finds.
 #[test]
 fn following_turned_off_during_a_look_wakes_nobody() {

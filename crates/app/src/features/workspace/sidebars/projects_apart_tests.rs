@@ -1,4 +1,4 @@
-//! S11: a project's orchestrator and threads list in Projects and in its
+//! A project's orchestrator and threads list in Projects and in its
 //! panel, never among the workspace's sessions, nor in what is derived from
 //! that list (its count, the rail, the keyboard's steps, Search tabs, the
 //! Command center). Known by their sessions, from the start. Their tabs

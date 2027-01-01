@@ -173,10 +173,9 @@ pub fn answer(
         let asked = inner.projects[at].questions.remove(found);
         inner.settled.insert(asked.id.clone());
         let thread = inner.is_thread(session);
-        // The person let the orchestrator change their own copy: only by
-        // picking that choice, which the engine alone can see them do.
-        if !thread
-            && words.as_deref() == Some(CHANGE_MY_COPY)
+        // The person let the agent change their own copy: only by picking
+        // that choice, which the engine alone can see them do.
+        if words.as_deref() == Some(CHANGE_MY_COPY)
             && asked.choices.iter().any(|one| one == CHANGE_MY_COPY)
         {
             inner.live.entry(session.into()).or_default().own_copy = true;
@@ -216,8 +215,8 @@ mod tests {
     use super::super::store::Member;
     use super::*;
 
-    /// A/B case G3: the server was killed between showing a question and
-    /// saving it, so the question was gone and the person had seen it.
+    /// A server killed between showing a question and saving it would lose
+    /// a question the person had already seen.
     #[test]
     fn a_question_is_shown_only_once_it_is_saved() {
         let state = std::env::temp_dir().join(format!("gss-ask-{}", crate::saved::new_id()));

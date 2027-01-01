@@ -805,7 +805,7 @@ fn a_long_thread_line_stays_in_the_chat(cx: &mut TestAppContext) {
     assert!(line.right() <= panel.left(), "{line:?} before {panel:?}");
 }
 
-/// G9: a thread's row has its own line, also while it works, and never its
+/// A thread's row has its own line, also while it works, and never its
 /// steps: those are on its card, as in the original.
 #[gpui_kit::test]
 fn a_row_says_the_thread_s_line_and_leaves_steps_to_its_card(cx: &mut TestAppContext) {
@@ -839,7 +839,7 @@ fn a_row_says_the_thread_s_line_and_leaves_steps_to_its_card(cx: &mut TestAppCon
     assert!(!drawn(&mut cx, "project-thread-t1-steps"));
 }
 
-/// G18: an answer that came after the person left the thread has the dot,
+/// An answer that came after the person left the thread has the dot,
 /// though the thread did nothing else since; one seen as it came has none.
 #[gpui_kit::test]
 fn an_answer_that_came_after_leaving_a_thread_is_news(cx: &mut TestAppContext) {
@@ -869,7 +869,7 @@ fn an_answer_that_came_after_leaving_a_thread_is_news(cx: &mut TestAppContext) {
     assert!(!seen.contains("New activity"), "{seen}");
 }
 
-/// B7: each step of a thread's card reads with its state.
+/// Each step of a thread's card reads with its state.
 #[gpui_kit::test]
 fn a_card_s_steps_read_with_their_state(cx: &mut TestAppContext) {
     let scratch = Scratch::new("fit-card-steps");
@@ -932,7 +932,7 @@ fn a_card_s_steps_read_with_their_state(cx: &mut TestAppContext) {
     );
 }
 
-/// G15: a thread that asks while its run goes on can be stopped from its
+/// A thread that asks while its run goes on can be stopped from its
 /// row; Resolve waits until it rests, as the original offers it.
 #[gpui_kit::test]
 fn a_working_thread_with_a_question_has_stop(cx: &mut TestAppContext) {
@@ -1099,7 +1099,7 @@ fn a_cut_question_shows_more_where_it_ends(cx: &mut TestAppContext) {
     redraw_until(&mut cx, |cx| !drawn(cx, "project-thread-t1-waits"));
 }
 
-/// A8: the engine's note of what came in draws nothing, with no report
+/// The engine's note of what came in draws nothing, with no report
 /// after it either; a pull request's news still shows.
 #[gpui_kit::test]
 fn the_engine_s_note_draws_nothing_alone(cx: &mut TestAppContext) {
@@ -1159,7 +1159,7 @@ fn script(stamp: u64, calls: &[(&str, &str)]) -> Vec<Value> {
     events
 }
 
-/// B7: each script that starts threads has a line of its own: calls of one
+/// Each script that starts threads has a line of its own: calls of one
 /// assistant message share one, calls of separate messages don't.
 #[gpui_kit::test]
 fn two_scripts_make_two_lines(cx: &mut TestAppContext) {
@@ -1205,7 +1205,7 @@ fn tabs_in_sight(cx: &mut VisualTestContext, all: &[String]) -> Vec<String> {
         .collect()
 }
 
-/// F3: with twelve custom views every tab is reached at 1280 × 820: with
+/// With twelve custom views every tab is reached at 1280 × 820: with
 /// the arrows, each press bringing one in, with the wheel and with the
 /// keyboard.
 #[gpui_kit::test]
@@ -1269,4 +1269,43 @@ fn twelve_views_are_all_reached(cx: &mut TestAppContext) {
         chosen.iter().any(|n| n["aria"]["selected"] == true),
         "{chosen:?}"
     );
+}
+
+/// Files dropped beyond what one edit takes are added too, in more edits,
+/// in the order dropped.
+#[gpui_kit::test]
+fn files_dropped_beyond_one_edit_are_all_added(cx: &mut TestAppContext) {
+    use gentle_core::projects::model::FILES_AT_ONCE;
+    let scratch = Scratch::new("fit-drop");
+    let (_workspace, mut cx, relay) = opened_at(cx, &scratch, view("p1", "o1", vec![]), 1280.);
+    click(&mut cx, "project-tab-context");
+    redraw_until(&mut cx, |cx| drawn(cx, "project-files-add"));
+    let paths: Vec<std::path::PathBuf> = (0..=FILES_AT_ONCE)
+        .map(|n| scratch.0.join(format!("f{n}.md")))
+        .collect();
+    let position = bounds(&mut cx, "project-files-add").center();
+    cx.simulate_mouse_move(position, None, Modifiers::none());
+    cx.simulate_event(gpui_kit::FileDropEvent::Entered {
+        position,
+        paths: gpui_kit::ExternalPaths(paths.clone().into()),
+    });
+    redraw_until(&mut cx, |_| true);
+    cx.simulate_event(gpui_kit::FileDropEvent::Submit { position });
+    let mut added = Vec::new();
+    for size in [FILES_AT_ONCE, 1] {
+        let edit = next_of(&mut cx, &relay, "project_edit")["edit"].clone();
+        assert_eq!(edit["do"], "add_files");
+        let files = edit["files"].as_array().unwrap();
+        assert_eq!(files.len(), size);
+        added.extend(
+            files
+                .iter()
+                .map(|f| f["path"].as_str().unwrap().to_string()),
+        );
+    }
+    let dropped: Vec<String> = paths
+        .iter()
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(added, dropped);
 }

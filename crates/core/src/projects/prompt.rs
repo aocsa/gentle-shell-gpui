@@ -40,13 +40,32 @@ pub struct ToolNames {
 /// what to do instead.
 pub const NO_WAITING: &str = "projects: an orchestrator never waits for a thread, because the person's messages would wait too. Make the same call without `wait`, `once` and `schema`, start the other threads you need, then end your turn: each thread's report reaches you as a message.";
 
+/// [`CHANGE_MY_COPY`], for the texts that name it.
+macro_rules! change_my_copy {
+    () => {
+        "Yes, change my copy"
+    };
+}
+
 /// The choice of a question whose pick by the person lets the orchestrator
 /// change their own copy of a repository, until its run ends. Ours.
-pub const CHANGE_MY_COPY: &str = "Yes, change my copy";
+pub const CHANGE_MY_COPY: &str = change_my_copy!();
 
 /// Why an orchestrator's `edit` or `write` into a git repository outside a
 /// worktree of the project is refused, and what to do instead. Ours.
-pub const OWN_COPY: &str = "projects: this file is in a git repository outside a worktree made for this project, and the person's own copy is changed only when they ask for it: call project_make_worktree and work there, or start a thread with project_start_thread; if the person asked you to change their copy, ask them with project_ask and offer the choice \"Yes, change my copy\", whose pick lets you until this run ends.";
+pub const OWN_COPY: &str = concat!(
+    "projects: this file is in a git repository outside a worktree made for this project, and the person's own copy is changed only when they ask for it: call project_make_worktree and work there, or start a thread with project_start_thread; if the person asked you to change their copy, ask them with project_ask and offer the choice \"",
+    change_my_copy!(),
+    "\", whose pick lets you until this run ends."
+);
+
+/// Why a thread's `edit` or `write` into a git repository outside a worktree
+/// of the project is refused, and what to do instead. Ours.
+pub const THREADS_COPY: &str = concat!(
+    "projects: this file is in the person's own copy of a repository, which is changed only when they ask for it: call project_make_worktree and work there; if the person asked you to change their copy, ask them with project_ask and offer the choice \"",
+    change_my_copy!(),
+    "\", whose pick lets you until that run ends."
+);
 
 /// Why an orchestrator may not make a worktree of its own while a thread
 /// works: then the task is no short one with nothing else going on. Ours.

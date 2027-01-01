@@ -1,7 +1,7 @@
 //! Ported from pi-roam-projects (MIT, Ben Vinegar): `test/address.test.ts`
 //! and `test/news.test.ts`, the `gh` cases of `test/threads.test.ts`, with
 //! the same inputs and expected outputs; and the pure part of
-//! `test/pulls.test.ts`, whose stand-in `gh` is the server slice's.
+//! `test/pulls.test.ts`, whose stand-in `gh` is in the server's tests.
 
 use super::*;
 use crate::projects::model::{

@@ -9,7 +9,6 @@
 //! the project's artifacts or asks the orchestrator for a new one, which
 //! starts a request in its composer for the person to finish and send.
 
-use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -398,7 +397,7 @@ impl ProjectPanel {
         &mut self,
         view: &ProjectView,
         id: &str,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let Some(shown) = view.views.iter().find(|v| v.id == id).cloned() else {
@@ -568,7 +567,7 @@ impl ProjectPanel {
         let body = if picking {
             self.pick_list(view, id, cx).into_any_element()
         } else {
-            self.view_body(view, &shown, window, cx)
+            self.view_body(view, &shown, cx)
         };
         v_flex()
             .id(SharedString::from(base.clone()))
@@ -664,7 +663,6 @@ impl ProjectPanel {
         &mut self,
         view: &ProjectView,
         shown: &View,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let id = shown.id.clone();
@@ -679,6 +677,10 @@ impl ProjectPanel {
         else {
             return self.nothing(view, &id, true, cx).into_any_element();
         };
+        // Only a file of this computer is read here, as in the strip.
+        if found.machine != super::HOME {
+            return cannot(&id, "projects.elsewhere", cx).into_any_element();
+        }
         let version = mark(&found);
         let opened = super::get(cx)
             .and_then(|p| p.own().page_opened(&view.id, &found.id).map(str::to_string));
@@ -699,14 +701,7 @@ impl ProjectPanel {
         }
         match found.kind.as_str() {
             "widget" => {
-                let opened = super::get(cx)
-                    .and_then(|p| p.own().page_opened(&view.id, &found.id).map(str::to_string));
-                let running = self
-                    .view_state(&id)
-                    .page
-                    .as_ref()
-                    .is_some_and(|(v, _)| *v == version);
-                if running || opened.as_deref() == Some(version.as_str()) {
+                if page_open {
                     self.page(&id, &found, &version, cx).into_any_element()
                 } else {
                     self.closed(view, &id, &found, opened.is_some(), cx)
@@ -807,8 +802,9 @@ impl ProjectPanel {
                     .into_any_element()
             }
             _ => {
-                let text = self.document(&id, &found, &version);
-                let _ = window;
+                let Some(text) = self.document(&id, &found, &version) else {
+                    return cannot(&id, "projects.view_unreadable", cx).into_any_element();
+                };
                 v_flex()
                     .id(SharedString::from(format!("project-view-{id}-document")))
                     .size_full()
@@ -827,15 +823,16 @@ impl ProjectPanel {
         }
     }
 
-    /// A document's text, read again when its version changes.
-    fn document(&mut self, id: &str, artifact: &ArtifactView, version: &str) -> String {
+    /// A document's text, read again when its version changes; none while
+    /// it can't be read, tried again each time it shows.
+    fn document(&mut self, id: &str, artifact: &ArtifactView, version: &str) -> Option<String> {
         let state = self.view_state(id);
         match &state.document {
-            Some((path, at, text)) if *path == artifact.id && at == version => text.clone(),
+            Some((path, at, text)) if *path == artifact.id && at == version => Some(text.clone()),
             _ => {
-                let text = std::fs::read_to_string(&artifact.id).unwrap_or_default();
+                let text = std::fs::read_to_string(&artifact.id).ok()?;
                 state.document = Some((artifact.id.clone(), version.to_string(), text.clone()));
-                text
+                Some(text)
             }
         }
     }
@@ -908,7 +905,9 @@ impl ProjectPanel {
         let page = match running {
             Some(page) => page,
             None => {
-                let html = std::fs::read_to_string(&artifact.id).unwrap_or_default();
+                let Ok(html) = std::fs::read_to_string(&artifact.id) else {
+                    return cannot(id, "projects.view_unreadable", cx);
+                };
                 let (ipc, _) = async_channel::unbounded();
                 let sandbox = Sandbox {
                     serve: Arc::new(move |path| {
@@ -1002,6 +1001,26 @@ impl ProjectPanel {
     }
 }
 
+/// Why view `id` can't show its artifact: the text of `key`.
+fn cannot(id: &str, key: &'static str, cx: &App) -> Div {
+    let selector = format!("project-view-{id}-cannot");
+    v_flex()
+        .debug_selector(move || selector)
+        .pt_10()
+        .px_4()
+        .gap_2()
+        .items_center()
+        .child(Icon::new(IconName::FileText).text_color(ui::muted()))
+        .child(
+            div()
+                .text_xs()
+                .text_color(ui::muted())
+                .text_center()
+                .whitespace_normal()
+                .child(language::text(cx, key)),
+        )
+}
+
 /// The tabs of the custom views, after Machines: each with its id and name.
 pub(super) fn tabs(
     view: &ProjectView,
@@ -1010,16 +1029,11 @@ pub(super) fn tabs(
     cx: &mut Context<ProjectPanel>,
 ) -> Vec<(String, String, AnyElement)> {
     let mut tabs = Vec::new();
-    let names: HashMap<String, String> = view
-        .views
-        .iter()
-        .map(|v| (v.id.clone(), view_name(v, cx)))
-        .collect();
     for custom in &view.views {
         let on = shown == Some(custom.id.as_str());
         let selector = format!("project-tab-{}", custom.id);
         let (project, id) = (view.id.clone(), custom.id.clone());
-        let name = names.get(&custom.id).cloned().unwrap_or_default();
+        let name = view_name(custom, cx);
         let element = ui::tab_stop(
             h_flex()
                 .id(SharedString::from(selector.clone()))

@@ -64,6 +64,16 @@ pub(crate) fn source(view: &ProjectView, projects: &Projects, now: i64) -> Threa
     }
 }
 
+/// Nothing was heard of `thread` of `project` since `at`, as if it was first
+/// listed then.
+#[cfg(test)]
+pub(crate) fn unheard_since(project: &str, thread: &str, at: i64, cx: &mut App) {
+    let projects = cx.global_mut::<Projects>();
+    let seen = projects.unheard.entry(project.to_string()).or_default();
+    seen.insert(thread.to_string(), at);
+    cx.refresh_windows();
+}
+
 /// `view`'s threads by group, those matching `query`.
 pub(crate) fn groups(
     view: &ProjectView,
@@ -268,7 +278,7 @@ mod tests {
         }
     }
 
-    /// A10, B5: a failed run's reason in the original's words, in both
+    /// A failed run's reason in the original's words, in both
     /// languages; a reason with no words stays as it is.
     #[gpui_kit::test]
     fn a_failure_reads_in_words(cx: &mut gpui_kit::TestAppContext) {
@@ -292,7 +302,7 @@ mod tests {
         });
     }
 
-    /// B1: how many threads need the person, one or more, in both languages
+    /// How many threads need the person, one or more, in both languages
     /// (the original says "1 need you"; ours agrees in number).
     #[gpui_kit::test]
     fn who_needs_you_is_counted(cx: &mut gpui_kit::TestAppContext) {

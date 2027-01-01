@@ -440,7 +440,7 @@ fn line_of<'a>(prompt: &'a str, start: &str) -> &'a str {
 
 /// Ours, not the original's: the host tells its agents to do small work
 /// themselves, and a real orchestrator did it in the person's own copy; a
-/// thread for every small task cost it about a minute more each (S10).
+/// thread for every small task cost it about a minute more each.
 #[test]
 fn tells_the_orchestrator_alone_to_do_short_work_itself_only_when_nothing_else_goes_on() {
     let orchestrator = prompt_of(Role::Orchestrator, &nothing(), &tools());
@@ -528,7 +528,7 @@ fn tells_a_thread_alone_to_report_a_small_task_in_a_few_sentences_and_skip_the_r
     assert!(!prompt_of(Role::Orchestrator, &nothing(), &tools()).contains("your report is a few"));
 }
 
-/// S10 contradicts none of them: each stays as it was, ours beside it.
+/// The rule for small tasks contradicts none of them: each stays as it was, ours beside it.
 #[test]
 fn keeps_the_originals_sentences_beside_ours_word_for_word() {
     let orchestrator = prompt_of(Role::Orchestrator, &nothing(), &tools());

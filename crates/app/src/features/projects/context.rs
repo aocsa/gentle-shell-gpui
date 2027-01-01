@@ -74,12 +74,15 @@ struct Edited {
     saving: bool,
     /// Why the last save didn't count.
     said: Option<String>,
-    /// A text saved that the project's view doesn't say yet: the field keeps
-    /// it until the view catches up.
-    saved: Option<String>,
-    /// The project's text last put in the field. A field that no longer
-    /// holds it has keys in it, maybe not heard of yet (a frame can draw
-    /// between a key and the field's change event): it is never replaced.
+    /// A text saved that the project's view may not have yet, the revision
+    /// from which it does, and whether the server told that revision (an
+    /// older server doesn't: then a later view that starts with the text
+    /// has it). The field keeps it until the view catches up.
+    saved: Option<(String, u64, bool)>,
+    /// The text last put in the field, the project's or the one saved: the
+    /// base of the next edit. A field that no longer holds it has keys in
+    /// it, maybe not heard of yet (a frame can draw between a key and the
+    /// field's change event): it is never replaced.
     placed: String,
 }
 
@@ -163,7 +166,7 @@ impl ContextTab {
         super::get(cx)?.view(&self.project)
     }
 
-    /// A key in `field`: the edit starts from the project's text as it is,
+    /// A key in `field`: the edit starts from the text the field showed,
     /// and saves a moment after the last key.
     fn typed(&mut self, field: Field, window: &mut Window, cx: &mut Context<Self>) {
         // As the original's field: no more than its limit, typed or pasted,
@@ -174,15 +177,14 @@ impl ContextTab {
             let cut: String = input.read(cx).value().chars().take(field.max()).collect();
             input.update(cx, |input, cx| input.set_value(cut, window, cx));
         }
-        let now = self.view(cx).map(|view| field.of(view).to_string());
         let typed = self.edited(field).input.read(cx).value().to_string();
         let edited = self.edited(field);
         if edited.was.is_none() {
             // Setting the project's own text isn't a key of the person's.
-            if now.as_deref() == Some(typed.as_str()) {
+            if edited.placed == typed {
                 return;
             }
-            edited.was = now;
+            edited.was = Some(edited.placed.clone());
         }
         edited.keys += 1;
         let keys = edited.keys;
@@ -203,6 +205,7 @@ impl ContextTab {
     fn save(&mut self, field: Field, cx: &mut Context<Self>) {
         let text = self.edited(field).input.read(cx).value().to_string();
         let project = self.project.clone();
+        let sent = self.view(cx).map_or(0, |view| view.revision);
         let edited = self.edited(field);
         let Some(was) = edited.was.clone() else {
             return;
@@ -243,7 +246,10 @@ impl ContextTab {
                 match said {
                     Some(said) if said["type"] == "project_edited" => {
                         // What was typed meanwhile is still to save, from this.
-                        edited.saved = Some(text.clone());
+                        let told = said["revision"].as_u64();
+                        let from = told.unwrap_or(sent + 1);
+                        edited.saved = Some((text.clone(), from, told.is_some()));
+                        edited.placed = text.clone();
                         edited.was = (typed != text).then_some(text);
                         if edited.was.is_some() {
                             this.save(field, cx);
@@ -273,7 +279,11 @@ impl ContextTab {
         };
         for field in [Field::Instructions, Field::Memory] {
             let edited = self.edited(field);
-            if edited.saved.as_deref() == Some(field.of(&view)) {
+            // A view from before the save doesn't put the old text back.
+            if let Some((text, from, told)) = &edited.saved
+                && view.revision >= *from
+                && (*told || field.of(&view).starts_with(text.as_str()))
+            {
                 edited.saved = None;
             }
             let input = edited.input.clone();
@@ -710,27 +720,21 @@ impl ContextTab {
         .child(format!("{}{arrow}", language::text(cx, key)))
     }
 
-    /// Files dropped on the tab are added; on the pinned list, pinned too.
+    /// Files dropped on the tab are added, as many at once as an edit
+    /// takes; on the pinned list, pinned too.
     fn dropped(&self, paths: &ExternalPaths, pin: bool, cx: &mut Context<Self>) {
         let files: Vec<ProjectFile> = paths
             .paths()
             .iter()
-            .take(gentle_core::projects::model::FILES_AT_ONCE)
             .map(|path| ProjectFile {
                 machine: "local".into(),
                 path: path.to_string_lossy().into_owned(),
             })
             .collect();
-        if files.is_empty() {
-            return;
+        for some in files.chunks(gentle_core::projects::model::FILES_AT_ONCE) {
+            let files = some.to_vec();
+            super::client::edit(&self.project, ProjectEdit::AddFiles { files }, cx);
         }
-        super::client::edit(
-            &self.project,
-            ProjectEdit::AddFiles {
-                files: files.clone(),
-            },
-            cx,
-        );
         if pin {
             for file in files {
                 super::client::edit(

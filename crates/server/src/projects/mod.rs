@@ -12,7 +12,8 @@
 //!   the deliveries that carry them, once each and in order.
 //! - [`calls`]: the agents' calls and the project tools.
 //! - [`client`]: the owner's requests.
-//! - [`worktrees`] and [`pulls`]: the seams the next slices fill.
+//! - [`worktrees`]: threads' git worktrees, and [`pulls`]: following the
+//!   pull requests threads open.
 //! - [`remote`]: threads on other machines, as their home sees them, and
 //!   [`guests`]: threads of other machines' projects that run here.
 //! - [`reviews`]: Gentle AI's review questions, skipped for the person once
@@ -98,7 +99,8 @@ pub(crate) struct Projects {
     /// This machine's name, as agents are told it.
     machine: String,
     inner: Mutex<Inner>,
-    /// Saves of each project, in order: the number of the last written.
+    /// Saves of each project, in order: the number of the last written;
+    /// [`REMOVED`] once it was removed.
     written: Mutex<HashMap<String, u64>>,
     /// Held while deliveries go to a session, one sender at a time, so they
     /// keep their order.
@@ -175,7 +177,7 @@ pub(crate) struct Live {
     /// while one run went on makes one run, as in the original.
     pub batch: usize,
     /// The person picked [`gentle_core::projects::prompt::CHANGE_MY_COPY`]
-    /// in a question of this orchestrator's: its `edit` and `write` may
+    /// in a question of this agent's: its `edit` and `write` may
     /// change their copy until its run ends. Never saved: after a restart it
     /// asks again.
     pub own_copy: bool,
@@ -313,11 +315,11 @@ impl Projects {
     }
 
     /// Save project `id` as it is now, unless a later save was written.
-    pub(crate) fn persist(&self, id: &str) {
+    pub(crate) fn persist(&self, id: &str) -> bool {
         let (number, text) = {
             let mut inner = self.inner.lock().unwrap();
             let Some(at) = inner.project(id) else {
-                return;
+                return true;
             };
             let text = inner.projects[at].to_json().to_string();
             let number = *inner.saves.entry(id.to_string()).or_default();
@@ -326,21 +328,27 @@ impl Projects {
         let mut written = self.written.lock().unwrap();
         if written
             .get(id)
-            .is_some_and(|last| *last >= number && number != 0)
+            .is_some_and(|last| *last == REMOVED || (*last >= number && number != 0))
         {
-            return;
+            return true;
         }
         match store::write(&self.state, id, &text) {
             Ok(()) => {
                 written.insert(id.to_string(), number);
+                true
             }
-            Err(error) => eprintln!("project {id}: could not save it: {error:#}"),
+            Err(error) => {
+                eprintln!("project {id}: could not save it: {error:#}");
+                false
+            }
         }
     }
 
     /// Forget project `id`'s file: it was removed.
     fn forget(&self, id: &str) {
-        let _written = self.written.lock().unwrap();
+        // A save that read it before writes nothing after.
+        let mut written = self.written.lock().unwrap();
+        written.insert(id.to_string(), REMOVED);
         let file = store::file(&self.state, id);
         if let Err(error) = std::fs::remove_file(&file)
             && error.kind() != std::io::ErrorKind::NotFound
@@ -423,6 +431,9 @@ impl Projects {
         self.guests.client_left(number);
     }
 }
+
+/// What [`Projects::written`] has for a project removed.
+const REMOVED: u64 = u64::MAX;
 
 /// Run `work` on a thread of its own: `follow` and the clients never wait.
 pub(crate) fn apart(name: &str, work: impl FnOnce() + Send + 'static) {
@@ -561,7 +572,9 @@ pub(crate) fn file_learned(server: &Arc<Server>, session: &str, file: &str) {
         inner.touch(at, false).0
     };
     let server = server.clone();
-    apart("project-save", move || server.projects.persist(&id));
+    apart("project-save", move || {
+        server.projects.persist(&id);
+    });
 }
 
 /// Session `session`'s agent started: what waits for it goes now.

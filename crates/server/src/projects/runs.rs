@@ -47,11 +47,11 @@ pub fn delivery_id() -> String {
     format!("d-{}", crate::saved::new_id())
 }
 
-/// Why a run the model failed ended, as the original says it (side A, A10).
+/// Why a run the model failed ended, as the original says it.
 pub const MODEL_ERROR: &str = "model_error";
 
 /// What is reported of a run of the orchestrator's task that a person stopped.
-/// Pi Roam reports one as well (A/B cases A9 and G15); the words are ours.
+/// Pi Roam reports one as well; the words are ours.
 pub const USER_STOPPED: &str = "A person stopped this thread.";
 
 /// What an agent is told: kind, text, outcome and whether it starts a turn.
@@ -134,7 +134,7 @@ pub fn end_run(inner: &mut Inner, at: usize, session: &str, end: End) {
         thread.last_activity = now();
     }
     // Its answer is news for a person who left the thread meanwhile (the
-    // original's dot, A/B case G18); a stop isn't.
+    // original's dot); a stop isn't.
     thread.ended = match &end {
         End::Stopped { .. } => 0,
         _ => now(),
@@ -149,7 +149,7 @@ pub fn end_run(inner: &mut Inner, at: usize, session: &str, end: End) {
     let told = told_of(&name, &heard, &end);
     for told in told {
         // What came in is told by Projects, the report by the thread; both
-        // name its session (side A: `heard` from "Projects").
+        // name its session, as in the original.
         let from = if told.0 == Kind::Heard {
             ENGINE
         } else {
@@ -178,7 +178,7 @@ pub fn told_of(name: &str, heard: &Heard, end: &End) -> Vec<Told> {
             }
             End::Stopped { by_person: false } => {}
             // Pi Roam reports a person's stop of the run it started itself,
-            // in its own words (side A, A9 and G15).
+            // in its own words.
             End::Stopped { by_person: true } => {
                 told.push(report(USER_STOPPED, Outcome::Stopped));
             }
@@ -264,7 +264,15 @@ pub fn heard_event(server: &Arc<Server>, session: &str, event: &Value) {
             live.batch = 0;
             let member = inner.projects[at].member_mut(session).expect("a member");
             member.run = Run::Busy;
+            // Stopped before it began: it goes no further.
+            let stopped = member.stop.is_some();
             save = Some(inner.touch(at, true));
+            if stopped {
+                let (server, session) = (server.clone(), session.to_string());
+                apart("project-stop", move || {
+                    super::remote::abort(&server, &session)
+                });
+            }
         }
         // A thread's time is when its agent last asked the model, as the
         // original's: not when a run ends, nor a stop, a note or resolving.
@@ -296,7 +304,9 @@ pub fn heard_event(server: &Arc<Server>, session: &str, event: &Value) {
             } else if let Some(text) = text_of(&message["content"]) {
                 let member = inner.projects[at].member_mut(session).expect("a member");
                 member.answer = Some(text);
-                if message["stopReason"] == "stop" {
+                // Its final answer, as a crash's look at its conversation
+                // takes it.
+                if matches!(message["stopReason"].as_str(), Some("stop" | "length")) {
                     inner.live.entry(session.into()).or_default().answered = true;
                 }
             }
@@ -361,15 +371,15 @@ pub fn heard_event(server: &Arc<Server>, session: &str, event: &Value) {
             }
         }
         "agent_settled" => {
+            // What the person let it do in their copy lasts as long as the run.
+            if let Some(live) = inner.live.get_mut(session) {
+                live.own_copy = false;
+            }
             let member = inner.projects[at].member(session).expect("a member");
             let was_running = member.run == Run::Busy;
             if !thread {
-                // What the person let it do, and the worktree it did a task
-                // in, last as long as the run (S10): the next one starts in
-                // its own folder.
-                if let Some(live) = inner.live.get_mut(session) {
-                    live.own_copy = false;
-                }
+                // So does the worktree it did a task in: the next run starts
+                // in its own folder.
                 let member = inner.projects[at].member_mut(session).expect("a member");
                 member.run = Run::Idle;
                 member.cuts = 0;
@@ -382,7 +392,11 @@ pub fn heard_event(server: &Arc<Server>, session: &str, event: &Value) {
                         by_person: member.stop != Some(Stopper::Orchestrator),
                     }
                 } else {
-                    End::Answered(member.answer.clone())
+                    // One whose final answer had no text gave none: its
+                    // `answer` is then the run's before, which the panel
+                    // still shows.
+                    let said = inner.live.get(session).is_some_and(|live| live.answered);
+                    End::Answered(member.answer.clone().filter(|_| said))
                 };
                 end_run(&mut inner, at, session, end);
                 save = Some(inner.touch(at, true));
@@ -430,21 +444,21 @@ pub fn heard_dialog(engine: &Projects, session: &str, request: &UiRequest) {
     let member = inner.projects[at].member_mut(session).expect("a member");
     let words = question_words(title, message.filter(|message| !message.is_empty()));
     keep_question(&mut member.questions, &request.id, &words);
-    inner
-        .live
-        .entry(session.into())
-        .or_default()
-        .questions
-        .push(QuestionView {
-            dialog: request.id.clone(),
-            text: title.clone(),
-            method: Some(method.into()),
-            message: message
-                .filter(|message| !message.is_empty())
-                .map(str::to_string),
-            options,
-            why: None,
-        });
+    let open = &mut inner.live.entry(session.into()).or_default().questions;
+    // Heard of already with how another machine's guests stood.
+    if open.iter().any(|one| one.dialog == request.id) {
+        return;
+    }
+    open.push(QuestionView {
+        dialog: request.id.clone(),
+        text: title.clone(),
+        method: Some(method.into()),
+        message: message
+            .filter(|message| !message.is_empty())
+            .map(str::to_string),
+        options,
+        why: None,
+    });
     let id = inner.touch(at, true).0;
     drop(inner);
     told_later(engine, &id);
@@ -492,7 +506,13 @@ pub fn client_wrote(engine: &Projects, session: &str, command: &Value) {
         }
         _ => return,
     }
-    inner.touch(at, false);
+    let id = inner.touch(at, false).0;
+    drop(inner);
+    if let Some(server) = engine.server() {
+        apart("project-save", move || {
+            server.projects.persist(&id);
+        });
+    }
 }
 
 /// A client answered `session`'s dialog `dialog` with `answer`; none: its
@@ -525,7 +545,8 @@ pub fn answered(engine: &Projects, session: &str, dialog: &str, answer: Option<&
 }
 
 /// Thread `session`'s agent stopped failing, for `why`: a run it had going,
-/// or a task it had not begun, failed; what waited for it is dropped.
+/// or a task it had not begun, failed; what waited for it is told with the
+/// failure ([`told_waiting`]).
 pub fn agent_ended(server: &Arc<Server>, session: &str, why: &str) {
     let (id, main) = {
         let mut inner = server.projects.inner.lock().unwrap();
@@ -533,9 +554,10 @@ pub fn agent_ended(server: &Arc<Server>, session: &str, why: &str) {
             return;
         };
         let member = inner.projects[at].member(session).expect("a member");
-        if member.run != Run::Busy && member.inputs.is_empty() {
+        if member.run != Run::Busy && member.inputs.is_empty() && member.later.is_empty() {
             return;
         }
+        told_waiting(&mut inner, at, session);
         end_run(
             &mut inner,
             at,
@@ -559,14 +581,25 @@ pub fn agent_ended(server: &Arc<Server>, session: &str, why: &str) {
     send(server, &main, false);
 }
 
+/// Words that waited for member `session` of project `at` to read them come
+/// into its run, which fails: its report names them, and none counts for a
+/// later run. Its deliveries go: nothing of them is lost unsaid.
+fn told_waiting(inner: &mut Inner, at: usize, session: &str) {
+    if let Some(member) = inner.projects[at].member_mut(session) {
+        let mut later = std::mem::take(&mut member.later);
+        member.inputs.append(&mut later);
+    }
+}
+
 /// Thread `session`, which could not start for `why`, failed: the
-/// orchestrator is told.
+/// orchestrator is told, with what waited for it ([`told_waiting`]).
 pub fn failed_start(server: &Arc<Server>, session: &str, why: &str) {
     let (id, main) = {
         let mut inner = server.projects.inner.lock().unwrap();
         let Some(at) = inner.of(session) else {
             return;
         };
+        told_waiting(&mut inner, at, session);
         end_run(
             &mut inner,
             at,
@@ -623,9 +656,13 @@ pub enum Cut {
 /// How the run of the conversation in `file` stands: its last message (or
 /// delivery, which came after any answer before it) says.
 pub fn cut_in(file: Option<&str>) -> Cut {
-    let text = file
-        .and_then(|file| std::fs::read_to_string(file).ok())
-        .unwrap_or_default();
+    let text = match file.map(std::fs::read_to_string) {
+        Some(Ok(text)) => text,
+        None => String::new(),
+        Some(Err(error)) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+        // It is there: what it holds isn't given again.
+        Some(Err(_)) => return Cut::Going { entries: 0 },
+    };
     if text.trim().is_empty() {
         return Cut::Nothing;
     }
@@ -724,8 +761,8 @@ fn after_cut(inner: &mut Inner, at: usize, session: &str, thread: bool) {
     after_cut_as(inner, at, session, thread, cut);
 }
 
-/// The final answer conversation `file` ends with before the deliveries
-/// that follow it, when nothing else came after them.
+/// The final answer conversation `file` ends with before the deliveries and
+/// a person's words that follow it, when nothing else came after them.
 fn answered_then_more(file: Option<&str>) -> Option<Option<String>> {
     let text = std::fs::read_to_string(file?).ok()?;
     let mut answer = None;
@@ -735,6 +772,9 @@ fn answered_then_more(file: Option<&str>) -> Option<Option<String>> {
             continue;
         };
         match entry["type"].as_str() {
+            Some("message") if entry["message"]["role"] == "user" && answer.is_some() => {
+                then_more = true;
+            }
             Some("message") => {
                 let message = &entry["message"];
                 then_more = false;
@@ -905,7 +945,9 @@ fn after_cut_as(inner: &mut Inner, at: usize, session: &str, thread: bool, cut: 
     let stop = member.stop;
     let end = match cut {
         Cut::Answered(answer) => Some(End::Answered(answer)),
-        Cut::Stopped { .. } if stop.is_some() => Some(End::Stopped {
+        // A stop saved before the crash counts, whether or not its
+        // conversation shows it.
+        _ if stop.is_some() => Some(End::Stopped {
             by_person: stop != Some(Stopper::Orchestrator),
         }),
         Cut::Stopped { entries } | Cut::Going { entries } => going(inner, at, session, entries),
@@ -927,6 +969,8 @@ fn after_cut_as(inner: &mut Inner, at: usize, session: &str, thread: bool, cut: 
     let member = inner.projects[at].member_mut(session).expect("a member");
     member.cuts = 0;
     member.cut_at = None;
+    // As at the end of any run of its own: the next starts in its own folder.
+    member.worktree = None;
     member.run = match end {
         End::Failed { reason, .. } => Run::Failed(reason),
         _ => Run::Idle,
@@ -969,25 +1013,24 @@ fn going(inner: &mut Inner, at: usize, session: &str, entries: usize) -> Option<
 }
 
 /// Member `session` of project `at`, cut short before its agent wrote its
-/// conversation: a thread is given its last task again, from the
-/// orchestrator; anything else is told to go on.
+/// conversation: a thread is given again all words that came in, those it
+/// hadn't read yet too, in order and each from whom it came; anything else
+/// is told to go on.
 fn anew(inner: &mut Inner, at: usize, session: &str, thread: bool) -> Option<End> {
-    let task = thread
-        .then(|| {
-            let member = inner.projects[at].member(session)?;
-            member.inputs.iter().rev().find_map(|input| match input {
-                Input::Words {
-                    from: From::Main,
-                    words,
-                } => Some(words.clone()),
-                _ => None,
-            })
-        })
-        .flatten();
-    let Some(words) = task else {
-        return going(inner, at, session, 0);
-    };
     let member = inner.projects[at].member_mut(session).expect("a member");
+    let mut later = std::mem::take(&mut member.later);
+    member.inputs.append(&mut later);
+    let said: Vec<(From, String)> = member
+        .inputs
+        .iter()
+        .filter_map(|input| match input {
+            Input::Words { from, words } if thread => Some((from.clone(), words.clone())),
+            _ => None,
+        })
+        .collect();
+    if said.is_empty() {
+        return going(inner, at, session, 0);
+    }
     member.cuts = if member.cut_at == Some(0) {
         member.cuts + 1
     } else {
@@ -1001,12 +1044,26 @@ fn anew(inner: &mut Inner, at: usize, session: &str, thread: bool) -> Option<End
         });
     }
     member.run = Run::Busy;
-    let waits = inner.projects[at]
+    // Its conversation has none of them: those still waiting go again with
+    // the rest, once.
+    inner.projects[at]
         .deliveries
-        .iter()
-        .any(|one| one.to == session && one.kind == Kind::Task);
-    if !waits {
-        queue(inner, at, session, "main", self::task(words));
+        .retain(|one| !(one.to == session && matches!(one.kind, Kind::Task | Kind::Pull)));
+    for (from, words) in said {
+        let me = Some(session.to_string());
+        match from {
+            From::Main => queue(inner, at, session, "main", task(words)),
+            From::Person(_) => queue_from(inner, at, session, "person", None, task(words)),
+            From::Thread(name) => queue_from(inner, at, session, &name, None, task(words)),
+            From::Engine => queue_from(
+                inner,
+                at,
+                session,
+                ENGINE,
+                me,
+                (Kind::Pull, words, None, true),
+            ),
+        }
     }
     None
 }
@@ -1348,7 +1405,7 @@ mod tests {
             .collect()
     }
 
-    /// A/B, G18: an answer that came after the person left the thread is
+    /// An answer that came after the person left the thread is
     /// news; a stop is none. Its place in the list stays either way.
     #[test]
     fn the_end_of_a_run_is_news_unless_it_was_stopped() {
@@ -1571,5 +1628,130 @@ mod tests {
         let told = told_of("Docs", &heard(true, &[]), &failed);
         assert_eq!(told[0].1, "Thread \"Docs\" reported:\nFailed: error. boom");
         assert_eq!(told[0].2, Some(Outcome::Failed));
+    }
+
+    #[test]
+    fn an_orchestrators_run_a_crash_ended_leaves_its_worktree() {
+        let folder = Folder::new("main-worktree");
+        let file = folder.conversation(
+            "c.jsonl",
+            &[
+                message("user", "", "fix it"),
+                message("assistant", "stop", "Fixed"),
+            ],
+        );
+        let mut main = busy("m", "Shop", Some(file));
+        main.worktree = Some("/w/fix".into());
+        let mut inner = inner_with(main, Vec::new());
+        after_crash(&mut inner);
+        let main = &inner.projects[0].orchestrator;
+        assert_eq!(main.run, Run::Idle);
+        assert_eq!(main.worktree, None, "its next run starts in its own folder");
+    }
+
+    #[test]
+    fn a_stop_saved_before_the_crash_ends_the_run_though_its_conversation_doesnt_show_it() {
+        let folder = Folder::new("stop-unseen");
+        let going = folder.conversation(
+            "going.jsonl",
+            &[
+                delivery_entry("d1"),
+                message("assistant", "toolUse", "Reading"),
+            ],
+        );
+        let mut thread = busy("t1", "Docs", Some(going));
+        thread.stop = Some(Stopper::Person);
+        thread.inputs.push(Input::Words {
+            from: From::Main,
+            words: "write".into(),
+        });
+        // Stopped by the orchestrator before its agent wrote anything.
+        let mut unwritten = busy("t2", "Other", None);
+        unwritten.stop = Some(Stopper::Orchestrator);
+        unwritten.inputs.push(Input::Words {
+            from: From::Main,
+            words: "begin".into(),
+        });
+        let mut inner = inner_with(
+            Member::new("m", "/w", "local", "Shop", 1),
+            vec![thread, unwritten],
+        );
+        after_crash(&mut inner);
+        let all = told(&inner);
+        assert_eq!(
+            all.len(),
+            1,
+            "nothing goes on, nothing is given again: {all:?}"
+        );
+        assert!(all[0].2.ends_with(USER_STOPPED), "{all:?}");
+        for thread in &inner.projects[0].threads {
+            assert_eq!(thread.run, Run::Idle, "{}", thread.name);
+            assert!(thread.inputs.is_empty(), "{}", thread.name);
+        }
+    }
+
+    #[test]
+    fn a_persons_words_read_after_the_answer_make_a_run_of_their_own_after_a_crash() {
+        let folder = Folder::new("answered-then-words");
+        let file = folder.conversation(
+            "c.jsonl",
+            &[
+                delivery_entry("d1"),
+                message("assistant", "stop", "Wrote it"),
+                message("user", "", "also the readme"),
+            ],
+        );
+        let mut thread = busy("t1", "Docs", Some(file));
+        thread.inputs.push(Input::Words {
+            from: From::Main,
+            words: "write".into(),
+        });
+        let words = Input::Words {
+            from: From::Person("ana".into()),
+            words: "also the readme".into(),
+        };
+        thread.later.push(words.clone());
+        let mut inner = inner_with(Member::new("m", "/w", "local", "Shop", 1), vec![thread]);
+        after_crash(&mut inner);
+        let all = told(&inner);
+        assert_eq!(
+            all,
+            [
+                (
+                    "m".into(),
+                    Kind::Report,
+                    "Thread \"Docs\" reported:\nWrote it".into()
+                ),
+                ("t1".into(), Kind::Task, GO_ON.into()),
+            ]
+        );
+        let thread = &inner.projects[0].threads[0];
+        assert_eq!(
+            thread.inputs,
+            [words],
+            "the words make the run that goes on"
+        );
+        assert_eq!(thread.run, Run::Busy);
+    }
+
+    #[test]
+    fn a_conversation_that_cant_be_read_is_not_taken_for_none() {
+        let folder = Folder::new("unreadable");
+        let file = folder.0.join("c.jsonl");
+        std::fs::create_dir_all(&file).unwrap();
+        let file = file.display().to_string();
+        assert_eq!(cut_in(Some(&file)), Cut::Going { entries: 0 });
+        let mut thread = busy("t1", "Docs", Some(file));
+        thread.inputs.push(Input::Words {
+            from: From::Main,
+            words: "write".into(),
+        });
+        let mut inner = inner_with(Member::new("m", "/w", "local", "Shop", 1), vec![thread]);
+        after_crash(&mut inner);
+        assert_eq!(
+            told(&inner),
+            [("t1".into(), Kind::Task, GO_ON.into())],
+            "told to go on, not given its task again"
+        );
     }
 }

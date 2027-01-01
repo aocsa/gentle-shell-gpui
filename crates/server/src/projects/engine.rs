@@ -741,10 +741,11 @@ pub fn thread_act(
             .find(|one| one.session == thread)
             .ok_or(NO_THREAD)?;
         match act {
+            // Given work it hasn't begun: stopped as that run begins.
             ThreadAct::Stop => {
-                if member.run == Run::Busy {
+                if member.run == Run::Busy || !member.inputs.is_empty() {
                     member.stop.get_or_insert(Stopper::Person);
-                    abort = true;
+                    abort = member.run == Run::Busy;
                 }
             }
             ThreadAct::Resolve => member.archived = true,
@@ -797,7 +798,7 @@ mod tests {
     use super::*;
     use gentle_core::projects::model::{PullSeen, PullState, PullStateKind};
 
-    /// Side A, G16: a thread's pull requests stand by state (open, draft,
+    /// A thread's pull requests stand by state (open, draft,
     /// closed, merged, unknown), each state's the newest first, as core's
     /// `pull_groups` draws them.
     #[test]
@@ -815,5 +816,42 @@ mod tests {
         let shown = pulls_shown(&record, &[url(20), url(7), url(30)]);
         let order: Vec<&str> = shown.iter().map(|one| one.url.as_str()).collect();
         assert_eq!(order, [url(7), url(30), url(20)]);
+    }
+
+    /// A save that read the project before its removal writes nothing after it.
+    #[test]
+    fn a_removed_project_is_never_written_back() {
+        let state = std::env::temp_dir().join(format!(
+            "gss-removed-{}-{}",
+            std::process::id(),
+            crate::saved::new_id()
+        ));
+        std::fs::create_dir_all(&state).unwrap();
+        let engine = super::super::Projects::load(&state);
+        {
+            let mut inner = engine.inner.lock().unwrap();
+            inner.projects.push(Saved {
+                id: "p1".into(),
+                name: "Shop".into(),
+                created: 1,
+                revision: 1,
+                record: Default::default(),
+                orchestrator: Member::new("m", "/w", MACHINE, "Shop", 1),
+                threads: Vec::new(),
+                deliveries: Vec::new(),
+                added: Default::default(),
+                questions: Vec::new(),
+            });
+            inner.touch(0, false);
+        }
+        engine.persist("p1");
+        let file = super::super::store::file(&state, "p1");
+        assert!(file.is_file());
+        engine.inner.lock().unwrap().touch(0, true);
+        engine.forget("p1");
+        engine.persist("p1");
+        let back = file.exists();
+        let _ = std::fs::remove_dir_all(&state);
+        assert!(!back, "written back after its removal");
     }
 }

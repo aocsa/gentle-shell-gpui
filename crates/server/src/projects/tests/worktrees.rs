@@ -1,7 +1,7 @@
 //! A thread's worktree in a real repository: its own folder and branch from
 //! the remote's default branch, and no removal while work in it isn't
 //! committed. Ported from the original's `test/worktrees.test.ts` (MIT, Ben
-//! Vinegar), with the awkward repositories of case G13.
+//! Vinegar), and awkward repositories besides.
 
 use super::*;
 use std::process::Command;
@@ -478,7 +478,7 @@ fn takes_no_branch_git_or_a_shell_would_read_as_something_else() {
     }
 }
 
-// G13: awkward repositories. Each time the person's copy stays as it was.
+// Awkward repositories. Each time the person's copy stays as it was.
 
 /// The person's copy as git shows it: branch, commit and changes.
 fn as_it_is(world: &World, repo: &Path) -> String {
@@ -584,7 +584,7 @@ fn a_worktree_deleted_by_hand_is_refused_and_a_new_one_can_be_made() {
     assert!(exists(Path::new(&again.folder).join("b.txt")));
 }
 
-// S10: what a new worktree starts from, said at once, so that no turn goes
+// What a new worktree starts from, said at once, so that no turn goes
 // to comparing it with the person's copy.
 
 #[test]
@@ -667,7 +667,7 @@ fn a_repository_named_by_its_address_has_no_copy_of_the_persons_to_tell_of() {
     );
 }
 
-// S10: the orchestrator's `edit` and `write` are refused in a repository
+// The orchestrator's `edit` and `write` are refused in a repository
 // outside a worktree made here.
 
 #[test]
@@ -740,4 +740,62 @@ fn the_tools_take_a_repository_and_a_branch_as_the_original_does() {
         asked(&json!({"branch": "fix"})),
         Err("projects: `repo` is a folder in the repository or its GitHub address".into())
     );
+}
+
+// A path is judged where the tools would write it.
+#[test]
+fn a_path_through_a_missing_folder_or_a_link_to_nothing_is_judged_where_it_leads() {
+    let world = World::new();
+    let made = world.make(&world.repo_text(), "leads").unwrap();
+    let made = Path::new(&made.folder);
+    // `..` undone by its words, as the tools do, though `gone` isn't there.
+    let through = made.join("gone/../../../../../films/new.rs");
+    assert!(!exists(made.join("gone")));
+    assert!(in_persons_copy(&through), "{}", through.display());
+    // A link in the worktree to a file not made yet in the person's copy.
+    let link = made.join("to-copy.rs");
+    std::os::unix::fs::symlink(world.repo().join("brand-new.rs"), &link).unwrap();
+    assert!(in_persons_copy(&link));
+    // And one to a file not made yet in the worktree.
+    let own = made.join("to-own.rs");
+    std::os::unix::fs::symlink(made.join("later.rs"), &own).unwrap();
+    assert!(!in_persons_copy(&own));
+}
+
+/// A clone cut short, as a stop of the server cuts it, is never taken for
+/// the repository's: the next call clones it whole.
+#[test]
+fn a_clone_cut_short_is_never_used() {
+    let world = World::new();
+    let origin = world.path("origin");
+    github_is_next_door(&world, &[(&origin, "https://github.com/acme/films.git")]);
+    // The first clone is killed as it writes its branches.
+    let hooks = world.path("hooks");
+    std::fs::create_dir_all(&hooks).unwrap();
+    let hook = hooks.join("reference-transaction");
+    let killed = world.path("killed");
+    std::fs::write(
+        &hook,
+        format!(
+            "#!/bin/sh\n[ -e '{0}' ] && exit 0\n: > '{0}'\nkill -9 $PPID\n",
+            killed.display()
+        ),
+    )
+    .unwrap();
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let config = world.home().join(".gitconfig");
+    let mut text = std::fs::read_to_string(&config).unwrap();
+    text.push_str(&format!("[core]\n\thooksPath = {}\n", hooks.display()));
+    std::fs::write(&config, text).unwrap();
+    assert!(
+        world
+            .make("https://github.com/acme/films.git", "one")
+            .is_err()
+    );
+    assert!(exists(&killed), "the clone was cut");
+    let made = world
+        .make("https://github.com/acme/films.git", "two")
+        .unwrap();
+    assert!(exists(Path::new(&made.folder).join("b.txt")));
 }

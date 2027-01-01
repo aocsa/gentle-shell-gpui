@@ -1,8 +1,8 @@
-//! What T12b's A/B run showed side B doing otherwise than the original
-//! (side A, Pi Roam with the plugin): questions that end the turn
-//! (`project_ask`), calls of one turn taken in order, the words of reports,
-//! a person's words queued while a run goes on, and the permission mode a
-//! thread starts in. Each test names the side A trace it follows.
+//! Where ours first did otherwise than the original (Pi Roam with the
+//! plugin): questions that end the turn (`project_ask`), calls of one turn
+//! taken in order, the words of reports, a person's words queued while a
+//! run goes on, and the permission mode a thread starts in. Each test
+//! follows what the original does.
 
 use super::projects::{
     ask, attach, call, create, delivered, file_of, log, raw_deliveries, reports, saved, scratch,
@@ -26,7 +26,7 @@ fn asks(client: &Connection, scratch: &Scratch, session: &str, input: Value) -> 
     assert_eq!(asked["ok"], true, "{asked}");
     let text = asked["result"]["text"].as_str().unwrap();
     let said: Value = serde_json::from_str(text).unwrap();
-    // The original's answer, word for word (side A, B1: the tool's result).
+    // The original's answer, word for word: the tool's result.
     let id = said["request"].as_str().unwrap().to_string();
     assert_eq!(
         text,
@@ -41,7 +41,7 @@ fn summary(client: &Connection) -> Value {
     ask(client, json!({"type": "project_list", "id": "l"}))["projects"][0].clone()
 }
 
-/// Side A, B1 and B3: the thread asks and ends its turn, reported at once;
+/// The thread asks and ends its turn, reported at once;
 /// the answer comes back as a message of its own, starts a run, and is heard
 /// as "ran without you asking", from Projects.
 #[test]
@@ -203,7 +203,7 @@ fn a_thread_asks_ends_its_turn_and_the_answer_comes_back_once() {
     assert_eq!(one["ok"], false, "{one}");
 }
 
-/// Side A, G15: the orchestrator asks too; a question stays through a stop,
+/// The orchestrator asks too; a question stays through a stop,
 /// resolving, reopening and a SIGKILL of the server, and is answered once
 /// after it.
 #[test]
@@ -308,7 +308,7 @@ fn questions_stay_through_a_stop_a_resolve_and_a_kill() {
     assert_eq!(summary(&client)["needs"], 0);
 }
 
-/// Side A, G12 and G4: calls of one turn are taken in the order the agent
+/// Calls of one turn are taken in the order the agent
 /// made them: of two threads of one name the first starts, and threads
 /// start in order.
 #[test]
@@ -380,7 +380,7 @@ fn the_calls_of_one_turn_are_taken_in_order() {
     assert_eq!(raw_deliveries(&scratch, &same_file)[0]["text"], "task 1");
 }
 
-/// Side A, A8: what a person writes while a run goes on waits for it, as the
+/// What a person writes while a run goes on waits for it, as the
 /// agent queues it: the run is reported with what came before, and the
 /// queued words make the next one.
 #[test]
@@ -425,7 +425,7 @@ fn words_queued_while_a_run_goes_on_make_the_next_run() {
         json!({"type": "message_end", "message": {"role": "user",
             "content": [{"type": "text", "text": "Message 1 of 2"}]}}),
         // Pi gives queued words one after another, each answered: those
-        // written while the run went on still make one run, as side A's.
+        // written while the run went on still make one run, as the original's.
         json!({"type": "message_end", "message": {"role": "assistant", "stopReason": "stop",
             "content": [{"type": "text", "text": "Did one"}]}}),
         json!({"type": "message_end", "message": {"role": "user",
@@ -599,8 +599,7 @@ fn emit(client: &Connection, scratch: &Scratch, session: &str, events: &[Value])
         .unwrap();
 }
 
-/// Side A, G18-1 to G18-50, G17, G2, B9, D3 (2,858 groups of threads, each
-/// in the same order): a thread's time is when its agent last asked the model
+/// A thread's time is when its agent last asked the model
 /// (a turn began: its start, a message, a tool's result), not when a run
 /// ended, it was stopped, resolved, reopened or noted.
 #[test]
@@ -658,7 +657,7 @@ fn threads_stand_by_when_their_agent_last_asked_the_model() {
     });
 }
 
-/// Side A, B3 and G3's third moment: a question answered or declined while
+/// A question answered or declined while
 /// the run that asked still goes on is read after that run, in a run of its
 /// own: that run is reported alone, then "ran without you asking" and one
 /// report; never a run that went on with nothing.
@@ -720,7 +719,7 @@ fn an_answer_while_the_asking_run_goes_on_makes_a_run_of_its_own() {
     );
 }
 
-/// Side A, G6: words a person steers into a thread while it works on the
+/// Words a person steers into a thread while it works on the
 /// orchestrator's task are read before its answer, and told with that run's
 /// report; how they are sent is the person's choice, never changed.
 #[test]
@@ -792,7 +791,7 @@ fn words_read_before_the_answer_are_told_with_that_run() {
     );
 }
 
-/// Side A, G3's sixth moment: a pull request a thread opened just before the
+/// A pull request a thread opened just before the
 /// server was killed, before the engine heard of the command, is followed
 /// after the restart, so its news is told.
 #[test]
@@ -847,7 +846,7 @@ fn a_pull_request_opened_just_before_a_kill_is_followed() {
     });
 }
 
-/// Side A, G17, G2, A7, D3, G4: threads started together stand in the order
+/// Threads started together stand in the order
 /// they were started, the newest first, however fast each agent starts.
 #[test]
 fn threads_started_together_stand_in_the_order_they_were_started() {
@@ -944,7 +943,7 @@ fn a_follow_up_is_sent_as_queued_and_makes_the_next_run() {
     assert_eq!(kinds[2], ("report", "Thread \"Alpha\" reported:\nTidied"));
 }
 
-/// Side A, G3 under load: an agent that doesn't say its conversation file
+/// Under load, an agent that doesn't say its conversation file
 /// in time as it starts is asked again; a run a kill cuts short then goes on
 /// in its own conversation, never in a new one.
 #[test]
@@ -994,7 +993,7 @@ fn a_conversation_not_known_in_time_is_learned_later_and_resumed_after_a_kill() 
     });
 }
 
-/// Side A, G3's first moment under load: a thread killed before its agent
+/// Under load, a thread killed before its agent
 /// wrote its conversation (Pi writes it with the first answer) has nothing to
 /// go on with: it is given its task again, not told to go on.
 #[test]
@@ -1030,7 +1029,7 @@ fn a_thread_killed_before_its_conversation_was_written_gets_its_task_again() {
     assert_eq!(went_on(&scratch, &file), 0, "nothing to go on with");
 }
 
-/// Side A, G1: a thread knows the project as it stood when it was started,
+/// A thread knows the project as it stood when it was started,
 /// however long its agent takes to start; what changed since reaches it as
 /// news.
 #[test]
@@ -1068,7 +1067,7 @@ fn a_thread_knows_the_project_as_it_stood_when_it_was_started() {
     assert_eq!(again["result"]["section"], begun["result"]["section"]);
 }
 
-/// Side A, A9: threads started together keep their order through the turns
+/// Threads started together keep their order through the turns
 /// that follow, however long each agent took to start: an agent's turns
 /// count from when its work came, not from when its process was ready.
 #[test]
@@ -1101,7 +1100,7 @@ fn an_agent_slow_to_start_keeps_its_place_through_its_turns() {
     assert_eq!(order_in(&client, &project, "busy"), ["Beta", "Alpha"]);
 }
 
-/// Side A, G3's third moment: a thread answered its task ("Asked."), its
+/// A thread answered its task ("Asked."), its
 /// answer to the question came in after, and the server was killed before
 /// the run that reads it ended: the run that answered is reported once, and
 /// the answer goes with the run that goes on.

@@ -363,7 +363,7 @@ impl Workspace {
         let name = crate::features::remote::listed_session(THIS_MACHINE, &session, cx)
             .map(|listed| listed.title.clone())
             .filter(|title| !title.trim().is_empty());
-        let name = name.map(|name| name.chars().take(120).collect::<String>());
+        let name = name.map(|name| name.chars().take(projects::NAME_LIMIT).collect::<String>());
         match projects::adopt(&session, name, cx) {
             Err(why) => window.push_notification(Notification::warning(why), cx),
             Ok(answer) => {

@@ -18,8 +18,10 @@ impl Global for Asking {}
 
 impl Workspace {
     /// What quitting now would interrupt or lose, in every workspace.
-    fn running_work(&self, cx: &App) -> Running {
+    pub(super) fn running_work(&self, cx: &App) -> Running {
         let mut running = Running::default();
+        // Sessions counted here, or open on this machine's server.
+        let mut open: Vec<String> = Vec::new();
         if self
             .floating_terminal
             .as_ref()
@@ -49,10 +51,16 @@ impl Workspace {
             if let Some(agent) = agent {
                 let agent = agent.read(cx);
                 let busy = agent.needs_you() || agent.in_turn() || agent.is_running_shell();
-                if agent.served().is_some() {
+                if let Some(served) = agent.served() {
                     // It goes on in the server.
                     running.continuing += usize::from(busy);
+                    if pane.session.is_some() {
+                        open.push(served.to_string());
+                    }
                 } else {
+                    if busy && let Some(at) = agent.remote_session() {
+                        open.push(at.session.clone());
+                    }
                     if agent.needs_you() {
                         running.agents_waiting += 1;
                     } else if busy {
@@ -65,9 +73,6 @@ impl Workspace {
             }
         }
         // A project's threads at work go on in the server too, tab or not.
-        let open: Vec<String> = (self.panes.values())
-            .filter_map(|pane| Some(pane.session.as_ref()?.read(cx).served()?.to_string()))
-            .collect();
         running.continuing += crate::features::projects::working_threads(cx)
             .iter()
             .filter(|session| !open.contains(session))

@@ -1,4 +1,4 @@
-//! S12 (odd/tasks/projects.md): Gentle AI's review question inside a
+//! Gentle AI's review question inside a
 //! project. The person may skip reviews in the whole project, from the card
 //! of such a question or from the project's settings; what was skipped is
 //! one quiet line in the Threads tab; and a question the server answers for
@@ -21,8 +21,8 @@ use serde_json::{Value, json};
 
 use super::super::Workspace;
 
-/// Gentle AI's review question as Gentle Shell asks it (the scripted runs'
-/// words, scripts/projects-real/lib/choices.mjs).
+/// Gentle AI's review question as Gentle Shell asks it, in a shorter form
+/// with its target on the line after `Target:`.
 const TITLE: &str = "Gentle AI can review this change before you call it done.
 
 Reason: Review can help identify potential security issues.

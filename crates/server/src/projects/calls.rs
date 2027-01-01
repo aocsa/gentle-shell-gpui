@@ -12,8 +12,8 @@ use std::sync::Arc;
 use gentle_core::projects::changes::{Shown, Tell, Told, changes_text, what_to_tell};
 use gentle_core::projects::model::{NAME_MAX, ProjectFile, ThreadStatus, ViewArtifact};
 use gentle_core::projects::prompt::{
-    Choices, Machine, NO_WAITING, OWN_COPY, Role, machine_named, news_mark, not_here, not_own,
-    thread_now, waits_for_thread,
+    Choices, Machine, NO_WAITING, OWN_COPY, Role, THREADS_COPY, machine_named, news_mark, not_here,
+    not_own, thread_now, waits_for_thread,
 };
 use gentle_core::projects::pulls::{pull_address, pulls_in};
 use gentle_core::projects::reports::{PERSON_MAX, QUOTE_MAX, quote};
@@ -148,7 +148,9 @@ pub fn confirm_news(server: &Arc<Server>, session: &str) {
         inner.touch(at, false).0
     };
     let server = server.clone();
-    super::apart("project-save", move || server.projects.persist(&id));
+    super::apart("project-save", move || {
+        server.projects.persist(&id);
+    });
 }
 
 fn hello(server: &Arc<Server>, session: &str) -> Result<Value, String> {
@@ -301,8 +303,10 @@ fn why_not(server: &Server, inner: &Inner, at: usize, asked: Option<&str>) -> Op
     not_here(machine.as_deref(), places)
 }
 
-/// A call of the orchestrator's that its file's place decides: [`in_copy`].
+/// A call that its file's place decides: [`in_copy`].
 struct Guard {
+    /// Why it is refused when it is in the person's copy.
+    why: &'static str,
     /// Its arguments, as moved into its worktree.
     moved: Option<Value>,
     /// Its own folder, where a relative path starts.
@@ -317,62 +321,59 @@ fn check(server: &Arc<Server>, session: &str, args: &Value) -> Result<Value, Str
     let decided = with(server, session, |inner, at| {
         let project = &inner.projects[at];
         let block = |why: String| Ok(Err(json!({"block": why})));
-        match role(project, session) {
-            Role::Orchestrator => {
-                if waits_for_thread(tool, input, &tool_names()) {
-                    return block(NO_WAITING.into());
-                }
-                let asked = input["machine"].as_str();
-                let why = match tool {
-                    "project_start_thread" => why_not(server, inner, at, asked),
-                    "project_update_thread" if asked.is_some() => {
-                        let moved = named(project.threads.as_slice(), input["name"].as_str());
-                        let from = moved.map(|thread| thread.machine.as_str());
-                        let target =
-                            machine_named(asked.unwrap_or_default(), &machines(server, inner, at));
-                        if target.is_some() && target.as_deref() == from {
-                            None
-                        } else {
-                            why_not(server, inner, at, asked)
-                        }
-                    }
-                    _ => None,
-                };
-                if let Some(why) = why {
-                    return block(why);
-                }
-                // Its calls go into its worktree, as a thread's; its edits
-                // stay out of the person's copy unless the person let it.
-                let member = project.member(session).expect("a member");
-                let moved = worktrees::moved_input(member, tool, input);
-                let let_in = inner.live.get(session).is_some_and(|live| live.own_copy);
-                if matches!(tool, "edit" | "write") && !let_in {
-                    return Ok(Ok(Guard {
-                        moved,
-                        folder: member.folder.clone(),
-                    }));
-                }
-                Ok(Err(moved_answer(moved)))
+        let role = role(project, session);
+        if role == Role::Thread && ORCHESTRATORS_ONLY.contains(&tool) {
+            return block(thread_refusal(tool));
+        }
+        if role == Role::Orchestrator {
+            if waits_for_thread(tool, input, &tool_names()) {
+                return block(NO_WAITING.into());
             }
-            Role::Thread => {
-                if ORCHESTRATORS_ONLY.contains(&tool) {
-                    return block(thread_refusal(tool));
+            let asked = input["machine"].as_str();
+            let why = match tool {
+                "project_start_thread" => why_not(server, inner, at, asked),
+                "project_update_thread" if asked.is_some() => {
+                    let moved = named(project.threads.as_slice(), input["name"].as_str());
+                    let from = moved.map(|thread| thread.machine.as_str());
+                    let target =
+                        machine_named(asked.unwrap_or_default(), &machines(server, inner, at));
+                    if target.is_some() && target.as_deref() == from {
+                        None
+                    } else {
+                        why_not(server, inner, at, asked)
+                    }
                 }
-                let member = project.member(session).expect("a member");
-                Ok(Err(moved_answer(worktrees::moved_input(
-                    member, tool, input,
-                ))))
+                _ => None,
+            };
+            if let Some(why) = why {
+                return block(why);
             }
         }
+        // Its calls go into its worktree, when it has one; its edits stay out
+        // of the person's copy unless the person let it.
+        let member = project.member(session).expect("a member");
+        let moved = worktrees::moved_input(member, tool, input);
+        let let_in = inner.live.get(session).is_some_and(|live| live.own_copy);
+        if matches!(tool, "edit" | "write") && !let_in {
+            return Ok(Ok(Guard {
+                why: match role {
+                    Role::Orchestrator => OWN_COPY,
+                    Role::Thread => THREADS_COPY,
+                },
+                moved,
+                folder: member.folder.clone(),
+            }));
+        }
+        Ok(Err(moved_answer(moved)))
     })?;
     // The file is looked at without the project's lock.
-    let Guard { moved, folder } = match decided {
+    let Guard { moved, folder, why } = match decided {
         Ok(guard) => guard,
         Err(answer) => return Ok(answer),
     };
     let path = moved.as_ref().unwrap_or(input)["path"].as_str();
     if path.is_some_and(|path| in_copy(&folder, path)) {
-        return Ok(json!({"block": OWN_COPY}));
+        return Ok(json!({"block": why}));
     }
     Ok(moved_answer(moved))
 }
@@ -387,7 +388,7 @@ fn moved_answer(moved: Option<Value>) -> Value {
 
 /// Whether `path`, as a file tool of a session working in `folder` reads it,
 /// is in the person's copy of a repository ([`worktrees::in_persons_copy`]).
-fn in_copy(folder: &str, path: &str) -> bool {
+pub(super) fn in_copy(folder: &str, path: &str) -> bool {
     let home = || dirs::home_dir().unwrap_or_default();
     let path = if path == "~" {
         home()
@@ -868,17 +869,20 @@ fn stop_thread(server: &Arc<Server>, session: &str, input: &Value) -> Result<Str
         })?;
         let target = thread.session.clone();
         let member = inner.projects[at].member_mut(&target).expect("a member");
-        let running = member.run == Run::Busy;
+        let busy = member.run == Run::Busy;
+        // Given work it hasn't begun: stopped as that run begins.
+        let running = busy || !member.inputs.is_empty();
         if running {
             member.stop = Some(Stopper::Orchestrator);
         }
         if archive {
             member.archived = true;
         }
-        Ok((inner.touch(at, true).0, target, running))
+        Ok((inner.touch(at, true).0, target, (running, busy)))
     })?;
+    let (running, busy) = running;
     server.projects.persist(&id);
-    if running {
+    if busy {
         remote::abort(server, &target);
     }
     engine::changed(server, &id);
@@ -904,6 +908,16 @@ fn update_thread(server: &Arc<Server>, session: &str, input: &Value) -> Result<S
     let name = string(input, "name")?;
     let new_name = input["new_name"].as_str().map(one_line);
     let model = input["model"].as_str().map(str::to_string);
+    // As `project_start_thread` takes them.
+    if new_name
+        .as_ref()
+        .is_some_and(|name| name.is_empty() || name.chars().count() > 120)
+    {
+        return Err("projects: `name` holds 1 to 120 characters".into());
+    }
+    if model.as_deref().is_some_and(|model| !model.contains('/')) {
+        return Err("projects: `model` is `provider/id`".into());
+    }
     let asked_folder = input["folder"].as_str();
     let (id, target, moved, moving) = with(server, session, |inner, at| {
         let asked = input["machine"].as_str();
@@ -913,6 +927,17 @@ fn update_thread(server: &Arc<Server>, session: &str, input: &Value) -> Result<S
                 quote(&name, QUOTE_MAX)
             )
         })?;
+        if let Some(new_name) = &new_name
+            && inner.projects[at]
+                .threads
+                .iter()
+                .any(|one| !one.archived && one.name == *new_name && one.session != thread.session)
+        {
+            return Err(format!(
+                "projects: there is an open thread called {} already",
+                quote(new_name, QUOTE_MAX)
+            ));
+        }
         let from = thread.machine.clone();
         let to = asked.map(|asked| machine_named(asked, &machines(server, inner, at)));
         let goes = match &to {

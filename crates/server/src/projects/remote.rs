@@ -16,7 +16,7 @@
 //!
 //! [`Member::guest_entry`]: super::store::Member::guest_entry
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak, mpsc};
@@ -42,9 +42,26 @@ const ANSWER_DEADLINE: Duration = Duration::from_secs(60);
 /// How long starting a thread there waits for the link.
 const READY_WAIT: Duration = Duration::from_secs(30);
 
-/// How many answers to guests' calls are kept, so a call sent again over a
-/// new link is answered as it was.
+/// How many of the last calls of guests keep their answer at least, so one
+/// sent again over a new link is answered as it was.
 const CALLS_KEPT: usize = 64;
+
+/// How long each keeps it at least, in ms: longer than an agent waits for a
+/// call (590 s), so no copy of one comes after it was let go.
+const CALL_LIFE: i64 = 20 * 60 * 1000;
+
+/// What a machine answers about a thread it doesn't run.
+const NO_GUEST: &str = "there is no such guest";
+
+/// The answer to a call the home began before its server restarted.
+pub const RESTARTED: &str = "projects: the home's server restarted while it handled this call, so it may have taken effect. Check before you ask again.";
+
+/// The answer to a call the home failed in the middle of.
+const FAILED: &str = "projects: the home failed while it handled this call, so it may have taken effect. Check before you ask again.";
+
+/// What follows when a machine was asked and didn't answer.
+const MAYBE_DONE: &str =
+    "it was asked before that, so this may have taken effect: check before you try again";
 
 /// Why a machine whose server lacks guests is refused.
 pub const TOO_OLD: &str =
@@ -86,6 +103,8 @@ pub(crate) struct Link {
     stopped: AtomicBool,
     /// Deliveries sent over the connection now up.
     sent: Mutex<HashSet<String>>,
+    /// The model each thread's guest was last told to go on with.
+    models: Mutex<HashMap<String, String>>,
     counter: AtomicU64,
     /// When it was made: kept a while before any thread needs it, for the
     /// one about to start there.
@@ -131,10 +150,22 @@ impl Link {
                 .unwrap_or("the other machine refused")
                 .to_string()),
             Some(reply) => Ok(reply),
-            None => Err(self
-                .state()
-                .1
-                .unwrap_or_else(|| "its link went down".into())),
+            None => {
+                let why = (self.state().1).unwrap_or_else(|| {
+                    let up = self.connection.lock().unwrap().is_some();
+                    if up {
+                        "it didn't answer in time"
+                    } else {
+                        "its link went down"
+                    }
+                    .into()
+                });
+                Err(if sent {
+                    format!("{why}; {MAYBE_DONE}")
+                } else {
+                    why
+                })
+            }
         }
     }
 
@@ -146,11 +177,41 @@ impl Link {
     }
 }
 
-/// The home's id, and what it took of each machine's journal.
+/// What a thread's machine is told once it can be reached.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Waits {
+    /// Its run stops.
+    Stop,
+    /// It left that machine: its agent there ends.
+    Close,
+}
+
+/// The home's id, what it took of each machine's journal, the ids of the
+/// guests' calls it began to decide and when, and what waits for a machine
+/// (by machine and thread).
 #[derive(Default)]
 struct HomeFile {
     id: Option<String>,
     after: HashMap<String, u64>,
+    calls: Vec<(String, i64)>,
+    waits: BTreeSet<(Waits, String, String)>,
+}
+
+/// A guest's call, begun `at`, with its answer; none while it is decided.
+struct Call {
+    id: String,
+    at: i64,
+    answer: Option<Value>,
+}
+
+/// Lets go of the oldest answered calls no copy can come of any more.
+fn let_go(calls: &mut VecDeque<Call>, now: i64) {
+    while calls.len() > CALLS_KEPT
+        && let Some(at) =
+            (calls.iter()).position(|one| one.answer.is_some() && now - one.at > CALL_LIFE)
+    {
+        calls.remove(at);
+    }
 }
 
 /// The links of this home.
@@ -158,8 +219,27 @@ pub(crate) struct Links {
     state: PathBuf,
     home: Mutex<HomeFile>,
     links: Mutex<HashMap<String, Arc<Link>>>,
-    answered: Mutex<VecDeque<(String, Value)>>,
+    /// Guests' calls. Their ids are saved in the home's file before they are
+    /// decided.
+    answered: Mutex<VecDeque<Call>>,
 }
+
+/// A guest's call being decided: one that ends without an answer, as by a
+/// panic, may have taken effect, and a copy sent again is told so.
+struct Deciding<'a>(&'a Links, &'a str);
+
+impl Drop for Deciding<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut answered) = self.0.answered.lock()
+            && let Some(one) = answered.iter_mut().find(|one| one.id == self.1)
+        {
+            (one.answer).get_or_insert_with(|| json!({"ok": false, "error": FAILED}));
+        }
+    }
+}
+
+/// How what waits is called in the home's file.
+const WAITS: [(Waits, &str); 2] = [(Waits::Stop, "stops"), (Waits::Close, "closes")];
 
 fn home_file(state: &Path) -> PathBuf {
     state.join("project-home.json")
@@ -167,10 +247,23 @@ fn home_file(state: &Path) -> PathBuf {
 
 impl Links {
     pub fn load(state: &Path) -> Self {
-        let saved = std::fs::read_to_string(home_file(state))
-            .ok()
-            .and_then(|text| serde_json::from_str::<Value>(&text).ok())
-            .unwrap_or_default();
+        let path = home_file(state);
+        let read = match std::fs::read_to_string(&path) {
+            Ok(text) => serde_json::from_str::<Value>(&text).map_err(|why| why.to_string()),
+            Err(why) if why.kind() == std::io::ErrorKind::NotFound => Ok(Value::Null),
+            Err(why) => Err(why.to_string()),
+        };
+        let saved = read.unwrap_or_else(|why| {
+            // Moved aside, so nothing saved later writes over it.
+            let aside = path.with_extension(format!("json.unreadable-{}", crate::saved::new_id()));
+            let _ = std::fs::rename(&path, &aside);
+            eprintln!(
+                "projects: {} can't be read, kept as {}: {why}",
+                path.display(),
+                aside.display()
+            );
+            Value::Null
+        });
         let id = saved["home"]
             .as_str()
             .filter(|id| pi_rpc::remote::relay::saved_id(id))
@@ -181,22 +274,83 @@ impl Links {
             .flatten()
             .filter_map(|(machine, after)| Some((machine.clone(), after.as_u64()?)))
             .collect();
+        let calls: Vec<(String, i64)> =
+            serde_json::from_value(saved["calls"].clone()).unwrap_or_default();
+        let mut waits = BTreeSet::new();
+        for (what, key) in WAITS {
+            let saved: Vec<(String, String)> =
+                serde_json::from_value(saved[key].clone()).unwrap_or_default();
+            waits.extend(saved.into_iter().map(|(at, thread)| (what, at, thread)));
+        }
+        // Begun by the server before this one: never decided again.
+        let answered = calls
+            .iter()
+            .map(|(id, at)| Call {
+                id: id.clone(),
+                at: *at,
+                answer: Some(json!({"ok": false, "error": RESTARTED})),
+            })
+            .collect();
+        let home = HomeFile {
+            id,
+            after,
+            calls,
+            waits,
+        };
         Self {
             state: state.to_path_buf(),
-            home: Mutex::new(HomeFile { id, after }),
+            home: Mutex::new(home),
             links: Mutex::default(),
-            answered: Mutex::default(),
+            answered: Mutex::new(answered),
         }
     }
 
-    fn save(&self, home: &HomeFile) {
-        let text = json!({"home": home.id, "after": home.after}).to_string();
-        let path = home_file(&self.state);
-        if let Err(error) = crate::saved::write_private(&path, &text)
-            .and_then(|()| crate::saved::sync_parent(&path))
-        {
-            eprintln!("projects: could not save {}: {error:#}", path.display());
+    /// What waits for `machine`: the threads to stop, or to end, there.
+    fn waiting(&self, what: Waits, machine: &str) -> Vec<String> {
+        (self.home.lock().unwrap().waits.iter())
+            .filter(|(one, at, _)| *one == what && at == machine)
+            .map(|(.., thread)| thread.clone())
+            .collect()
+    }
+
+    /// The machines that agents of threads that left are to end on.
+    fn closing(&self) -> HashSet<String> {
+        (self.home.lock().unwrap().waits.iter())
+            .filter(|(what, ..)| *what == Waits::Close)
+            .map(|(_, machine, _)| machine.clone())
+            .collect()
+    }
+
+    /// Keeps that `what` of `thread` waits for `machine`, or (not `on`) that
+    /// it no longer does: saved, so a restart of this server keeps it too.
+    fn wait(&self, what: Waits, machine: &str, thread: &str, on: bool) {
+        let mut home = self.home.lock().unwrap();
+        let one = (what, machine.to_string(), thread.to_string());
+        let changed = if on {
+            home.waits.insert(one)
+        } else {
+            home.waits.remove(&one)
+        };
+        if changed {
+            let _ = self.save(&home);
         }
+    }
+
+    fn save(&self, home: &HomeFile) -> Result<(), String> {
+        let mut saved = json!({"home": home.id, "after": home.after, "calls": home.calls});
+        for (what, key) in WAITS {
+            let waits = (home.waits.iter()).filter(|(one, ..)| *one == what);
+            saved[key] = waits.map(|(_, at, thread)| json!([at, thread])).collect();
+        }
+        let text = saved.to_string();
+        let path = home_file(&self.state);
+        crate::saved::write_private(&path, &text)
+            .and_then(|()| crate::saved::sync_parent(&path))
+            .map_err(|error| {
+                let why = format!("could not save {}: {error:#}", path.display());
+                eprintln!("projects: {why}");
+                why
+            })
     }
 
     /// This home's id, made and saved the first time.
@@ -207,7 +361,7 @@ impl Links {
         }
         let id = crate::saved::new_id();
         home.id = Some(id.clone());
-        self.save(&home);
+        let _ = self.save(&home);
         id
     }
 
@@ -226,7 +380,7 @@ impl Links {
         let after = home.after.entry(machine.to_string()).or_default();
         if entry > *after {
             *after = entry;
-            self.save(&home);
+            let _ = self.save(&home);
         }
     }
 
@@ -373,6 +527,7 @@ pub fn link(server: &Arc<Server>, machine: &str) -> Result<Arc<Link>, String> {
         wake: Mutex::new(Some(wake)),
         stopped: AtomicBool::new(false),
         sent: Mutex::default(),
+        models: Mutex::default(),
         counter: AtomicU64::new(0),
         since: Instant::now(),
     });
@@ -563,6 +718,11 @@ pub fn act(server: &Arc<Server>, session: &str, act: GuestAct) -> Result<(), Str
         Some(link) => link?,
         None => return Err("projects: that thread runs on this machine".into()),
     };
+    act_over(&link, session, act)
+}
+
+/// Does `act` to thread `session` over `link`, whatever its state.
+fn act_over(link: &Link, session: &str, act: GuestAct) -> Result<(), String> {
     let request = GuestRequest::Do {
         id: link.next("do"),
         thread: session.to_string(),
@@ -577,19 +737,40 @@ pub fn send(server: &Arc<Server>, session: &str) {
     let Some(Ok(link)) = link_of(server, session) else {
         return;
     };
-    let pending: Vec<GuestDelivery> = {
+    let (pending, model) = {
         let inner = server.projects.inner.lock().unwrap();
         let Some(at) = inner.of(session) else {
             return;
         };
         let sent = link.sent.lock().unwrap();
-        inner.projects[at]
+        let pending: Vec<GuestDelivery> = inner.projects[at]
             .deliveries
             .iter()
             .filter(|one| one.to == session && !sent.contains(&one.id))
             .filter_map(|one| serde_json::from_value(one.to_prompt()).ok())
-            .collect()
+            .collect();
+        let model = inner.projects[at]
+            .member(session)
+            .and_then(|one| one.model.clone());
+        (pending, model)
     };
+    // A model named since it was last told, as while the link was down: it
+    // goes first, once. That machine keeps a choice made there since.
+    if let Some(model) = model
+        && link.models.lock().unwrap().get(session) != Some(&model)
+    {
+        let request = GuestRequest::Do {
+            id: link.next("do"),
+            thread: session.to_string(),
+            act: GuestAct::SetModel {
+                model: model.clone(),
+            },
+        };
+        match link.ask(&request.to_json()) {
+            Ok(_) => drop(link.models.lock().unwrap().insert(session.into(), model)),
+            Err(why) => eprintln!("project thread {session}: could not give it {model}: {why}"),
+        }
+    }
     for delivery in pending {
         let id = delivery.id.clone();
         let request = GuestRequest::Do {
@@ -601,7 +782,7 @@ pub fn send(server: &Arc<Server>, session: &str) {
             Ok(_) => {
                 link.sent.lock().unwrap().insert(id);
             }
-            Err(why) if why == "there is no such guest" => {
+            Err(why) if why == NO_GUEST => {
                 // That machine lost it: it starts there again.
                 eprintln!("project thread {session}: its machine lost it, it starts again");
                 let (server, session) = (server.clone(), session.to_string());
@@ -632,8 +813,10 @@ pub fn resume(server: &Arc<Server>) {
             .map(|thread| thread.machine.clone())
             .collect()
     };
+    let closing = server.projects.remote.closing();
+    let machines: HashSet<String> = machines.union(&closing).cloned().collect();
     for machine in machines {
-        if wanted(server, &machine)
+        if (closing.contains(&machine) || wanted(server, &machine))
             && let Err(why) = link(server, &machine)
         {
             eprintln!("projects: {why}");
@@ -649,7 +832,10 @@ fn keep(server: &Weak<Server>, link: &Arc<Link>, woken: &mpsc::Receiver<()>) {
             return;
         };
         let young = link.since.elapsed() < READY_WAIT * 2;
-        if link.stopped.load(Ordering::SeqCst) || !(young || wanted(&strong, &link.machine)) {
+        let closing = strong.projects.remote.closing().contains(&link.machine);
+        if link.stopped.load(Ordering::SeqCst)
+            || !(young || closing || wanted(&strong, &link.machine))
+        {
             link.stopped.store(true, Ordering::SeqCst);
             let mut links = strong.projects.remote.links.lock().unwrap();
             if links
@@ -718,35 +904,40 @@ fn keep(server: &Weak<Server>, link: &Arc<Link>, woken: &mpsc::Receiver<()>) {
 /// `link` connected: it follows the journal from what the home has, learns
 /// how the guests stand, and sends what waits for them.
 fn came_up(server: &Arc<Server>, link: &Arc<Link>) {
+    // What the home has, with what a thread there took and saved before the
+    // home's own file said so: that machine numbers on past it.
+    let after = {
+        let inner = server.projects.inner.lock().unwrap();
+        inner
+            .projects
+            .iter()
+            .flat_map(|project| &project.threads)
+            .filter(|thread| thread.machine == link.machine)
+            .map(|thread| thread.guest_entry)
+            .fold(server.projects.remote.after(&link.machine), u64::max)
+    };
     let follow = GuestRequest::Follow {
         id: link.next("follow"),
         home: server.projects.remote.home(),
-        after: server.projects.remote.after(&link.machine),
+        after,
     };
-    let following = match link.ask(&follow.to_json()) {
-        Ok(following) => following,
-        Err(why) => {
-            eprintln!("projects: {} refused to be followed: {why}", link.machine);
-            link.set(State::Down, Some(why));
-            link.connection.lock().unwrap().take();
+    if let Err(why) = link.ask(&follow.to_json()) {
+        eprintln!("projects: {} refused to be followed: {why}", link.machine);
+        link.set(State::Down, Some(why));
+        link.connection.lock().unwrap().take();
+        return;
+    }
+    // Before anything is sent: stops, and agents of threads that left.
+    tell_waiting(server, link);
+    {
+        // Not once the connection went again meanwhile.
+        let connection = link.connection.lock().unwrap();
+        if connection.is_none() {
             return;
         }
-    };
-    if let Some(guests) = parse_guest_following(&following) {
-        let mut inner = server.projects.inner.lock().unwrap();
-        for guest in guests {
-            let Some(at) = inner.of(&guest.thread) else {
-                continue;
-            };
-            let ours = inner.projects[at]
-                .member(&guest.thread)
-                .is_some_and(|member| member.machine == link.machine);
-            if ours {
-                inner.live.entry(guest.thread).or_default().questions = guest.questions;
-            }
-        }
+        link.set(State::Up, None);
     }
-    link.set(State::Up, None);
+    tell_waiting(server, link);
     notify(server, &link.machine);
     let sessions: Vec<String> = {
         let inner = server.projects.inner.lock().unwrap();
@@ -760,6 +951,61 @@ fn came_up(server: &Arc<Server>, link: &Arc<Link>) {
     };
     for session in sessions {
         runs::send(server, &session, false);
+    }
+}
+
+/// Tells `link`'s machine the stops and ends that waited for it; one that
+/// fails waits for the next link.
+fn tell_waiting(server: &Arc<Server>, link: &Link) {
+    let remote = &server.projects.remote;
+    for (what, _) in WAITS {
+        for thread in remote.waiting(what, &link.machine) {
+            let act = match what {
+                Waits::Stop => GuestAct::Stop,
+                // It came back to that machine meanwhile.
+                Waits::Close if machine_of(server, &thread).as_ref() == Some(&link.machine) => {
+                    remote.wait(what, &link.machine, &thread, false);
+                    continue;
+                }
+                Waits::Close => GuestAct::Close,
+            };
+            match act_over(link, &thread, act) {
+                Err(why) if why != NO_GUEST => {
+                    eprintln!("project thread {thread}: {what:?} waits for its machine: {why}");
+                }
+                _ => remote.wait(what, &link.machine, &thread, false),
+            }
+        }
+    }
+}
+
+/// How `link`'s guests stood when it was followed. The journal's entries up
+/// to then came before it, so it is taken in their order: questions as they
+/// are there, and a stop of a run that ended dropped.
+fn followed(server: &Arc<Server>, link: &Link, following: &Value) {
+    let Some(guests) = parse_guest_following(following) else {
+        return;
+    };
+    let mut idle = Vec::new();
+    {
+        let mut inner = server.projects.inner.lock().unwrap();
+        for guest in guests {
+            let Some(at) = inner.of(&guest.thread) else {
+                continue;
+            };
+            let ours = inner.projects[at]
+                .member(&guest.thread)
+                .is_some_and(|member| member.machine == link.machine);
+            if ours {
+                if !guest.busy {
+                    idle.push(guest.thread.clone());
+                }
+                inner.live.entry(guest.thread).or_default().questions = guest.questions;
+            }
+        }
+    }
+    for thread in idle {
+        (server.projects.remote).wait(Waits::Stop, &link.machine, &thread, false);
     }
 }
 
@@ -779,25 +1025,45 @@ fn heard(server: &Arc<Server>, link: &Arc<Link>, message: &Value) {
     if let Some(id) = message["id"].as_str()
         && let Some(waiter) = link.pending.lock().unwrap().remove(id)
     {
+        followed(server, link, message);
         let _ = waiter.send(message.clone());
     }
 }
 
 /// Answers a guest's call as the engine answers any agent's: only for a
-/// thread that runs on that machine.
+/// thread that runs on that machine. Its id is saved before it is decided,
+/// so a copy sent again decides nothing: over a new link meanwhile, the
+/// answer goes over the link up when it is decided, or to a copy sent
+/// later; after a restart of this server, the copy is told it may have
+/// taken effect ([`RESTARTED`]). A call whose id can't be saved is refused.
 fn answer_call(server: &Arc<Server>, link: &Link, call: &GuestCall) {
-    let kept = server
-        .projects
-        .remote
-        .answered
-        .lock()
-        .unwrap()
-        .iter()
-        .find(|(id, _)| *id == call.call)
-        .map(|(_, value)| value.clone());
+    let links = &server.projects.remote;
+    let kept = {
+        let mut answered = links.answered.lock().unwrap();
+        match answered.iter().find(|one| one.id == call.call) {
+            Some(Call { answer: None, .. }) => return,
+            Some(Call { answer, .. }) => answer.clone(),
+            None => {
+                answered.push_back(Call {
+                    id: call.call.clone(),
+                    at: super::now(),
+                    answer: None,
+                });
+                let mut home = links.home.lock().unwrap();
+                home.calls = (answered.iter().map(|one| (one.id.clone(), one.at))).collect();
+                links.save(&home).err().map(|why| {
+                    answered.pop_back();
+                    home.calls.pop();
+                    json!({"ok": false,
+                        "error": format!("projects: the home could not keep this call, so it did nothing: {why}")})
+                })
+            }
+        }
+    };
     let value = match kept {
         Some(value) => value,
         None => {
+            let _deciding = Deciding(links, &call.call);
             let ours = machine_of(server, &call.thread).as_deref() == Some(link.machine.as_str());
             let value = if ours {
                 calls::confirm_news(server, &call.thread);
@@ -805,11 +1071,11 @@ fn answer_call(server: &Arc<Server>, link: &Link, call: &GuestCall) {
             } else {
                 json!({"ok": false, "error": calls::NOT_OURS})
             };
-            let mut answered = server.projects.remote.answered.lock().unwrap();
-            answered.push_back((call.call.clone(), value.clone()));
-            if answered.len() > CALLS_KEPT {
-                answered.pop_front();
+            let mut answered = links.answered.lock().unwrap();
+            if let Some(one) = answered.iter_mut().find(|one| one.id == call.call) {
+                one.answer = Some(value.clone());
             }
+            let_go(&mut answered, super::now());
             value
         }
     };
@@ -848,8 +1114,12 @@ fn apply(server: &Arc<Server>, link: &Arc<Link>, event: &GuestEvent) {
     };
     if let Some(id) = &project {
         take(server, link, thread, &event.event);
-        server.projects.persist(id);
+        let saved = server.projects.persist(id);
         engine::save_later(server, id);
+        if !saved {
+            // It is sent again should this server restart before it is saved.
+            return;
+        }
     }
     server.projects.remote.took(&link.machine, event.entry);
     let ack = GuestRequest::Follow {
@@ -871,6 +1141,10 @@ fn take(server: &Arc<Server>, link: &Link, thread: &str, event: &Value) {
             | "agent_settled"
             | "extension_ui_response",
         ) => {
+            // The run a waiting stop was for ended.
+            if event["type"] == "agent_settled" {
+                (server.projects.remote).wait(Waits::Stop, &link.machine, thread, false);
+            }
             runs::heard_event(server, thread, event);
         }
         Some("dialog") => match serde_json::from_value::<UiRequest>(event["request"].clone()) {
@@ -892,6 +1166,7 @@ fn take(server: &Arc<Server>, link: &Link, thread: &str, event: &Value) {
             }
         }
         Some("ended") => {
+            (server.projects.remote).wait(Waits::Stop, &link.machine, thread, false);
             let why = event["why"].as_str().unwrap_or("it stopped");
             runs::agent_ended(server, thread, why);
         }
@@ -906,7 +1181,10 @@ fn take(server: &Arc<Server>, link: &Link, thread: &str, event: &Value) {
                 worktrees::move_to(server, thread, folder);
             }
         }
-        Some("cut") => runs::guest_cut(server, thread, event),
+        Some("cut") => {
+            (server.projects.remote).wait(Waits::Stop, &link.machine, thread, false);
+            runs::guest_cut(server, thread, event);
+        }
         Some("unstartable") => {
             let machine = link.machine.clone();
             let why = format!(
@@ -921,32 +1199,27 @@ fn take(server: &Arc<Server>, link: &Link, thread: &str, event: &Value) {
 
 /// Ends thread `session`'s agent on `machine`, which it leaves.
 pub fn close_on(server: &Arc<Server>, machine: &str, session: &str) {
-    let Ok(link) = link(server, machine) else {
-        return;
-    };
-    if link.state().0 != State::Up {
-        eprintln!(
-            "project thread {session}: left {machine} while it couldn't be reached; it stays there asleep"
-        );
-        return;
-    }
-    let request = GuestRequest::Do {
-        id: link.next("do"),
-        thread: session.to_string(),
-        act: GuestAct::Close,
-    };
-    if let Err(why) = link.ask(&request.to_json()) {
-        eprintln!("project thread {session}: could not end it on {machine}: {why}");
+    // Once the link is up, now or later.
+    (server.projects.remote).wait(Waits::Close, machine, session, true);
+    match link(server, machine) {
+        Ok(link) if link.state().0 == State::Up => tell_waiting(server, &link),
+        Ok(_) => {}
+        Err(why) => eprintln!("project thread {session}: could not end it on {machine}: {why}"),
     }
 }
 
-/// Stops thread `session`'s run, wherever it runs.
+/// Stops thread `session`'s run, wherever it runs. One that can't be reached
+/// stops once its link is up, unless that run ended meanwhile.
 pub fn abort(server: &Arc<Server>, session: &str) {
-    if machine_of(server, session).is_none() {
+    let Some(machine) = machine_of(server, session) else {
         return server.abort_project_session(session);
-    }
-    if let Err(why) = act(server, session, GuestAct::Stop) {
-        eprintln!("project thread {session}: could not stop its run: {why}");
+    };
+    // Kept first, so the end of that run lets go of it.
+    (server.projects.remote).wait(Waits::Stop, &machine, session, true);
+    match link(server, &machine) {
+        Ok(link) if link.state().0 == State::Up => tell_waiting(server, &link),
+        Ok(_) => {}
+        Err(why) => eprintln!("project thread {session}: could not stop its run: {why}"),
     }
 }
 
@@ -976,12 +1249,9 @@ pub fn set_model(server: &Arc<Server>, session: &str, model: &str) {
         }
         return;
     }
-    let act_of = GuestAct::SetModel {
-        model: model.to_string(),
-    };
-    if let Err(why) = act(server, session, act_of) {
-        eprintln!("project thread {session}: takes its model at its next start: {why}");
-    }
+    // Named in its record already: it goes with what is sent to it, now or
+    // when the link is back.
+    runs::send(server, session, false);
 }
 
 /// Thread `session` starts again in `folder` of its machine.
@@ -1089,5 +1359,40 @@ mod tests {
         );
         assert_eq!(model_and_effort_in(None), (None, None));
         assert_eq!(model_and_effort_in(Some("/nowhere/c.jsonl")), (None, None));
+    }
+
+    #[test]
+    fn a_call_is_let_go_only_when_no_copy_of_it_can_come() {
+        let call = |n: i64, answer: Option<Value>| Call {
+            id: n.to_string(),
+            at: n,
+            answer,
+        };
+        let mut calls: VecDeque<Call> = (0..100)
+            .map(|n| call(n, (n != 0).then(|| json!({"ok": true}))))
+            .collect();
+        let_go(&mut calls, CALL_LIFE);
+        assert_eq!(calls.len(), 100, "each may come again");
+        let_go(&mut calls, CALL_LIFE + 20);
+        let ids: Vec<&str> = calls.iter().map(|one| one.id.as_str()).collect();
+        assert_eq!(ids.len(), 81);
+        assert_eq!(ids[..2], ["0", "20"], "one still decided stays");
+        let_go(&mut calls, CALL_LIFE * 2);
+        assert_eq!(calls.len(), CALLS_KEPT);
+    }
+
+    #[test]
+    fn a_home_s_file_that_cant_be_read_is_moved_aside_as_it_was() {
+        let state = std::env::temp_dir().join(format!("gss-home-{}", crate::saved::new_id()));
+        std::fs::create_dir_all(&state).unwrap();
+        std::fs::write(home_file(&state), "{not json").unwrap();
+        let links = Links::load(&state);
+        links.home();
+        let kept = (std::fs::read_dir(&state).unwrap().flatten())
+            .filter(|entry| entry.file_name().to_string_lossy().contains("unreadable"))
+            .map(|entry| std::fs::read_to_string(entry.path()).unwrap())
+            .collect::<Vec<_>>();
+        let _ = std::fs::remove_dir_all(&state);
+        assert_eq!(kept, ["{not json"]);
     }
 }

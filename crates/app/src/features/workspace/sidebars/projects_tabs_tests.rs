@@ -1,6 +1,6 @@
 //! The Project panel's Context, Machines, settings and custom views, and the
-//! Threads tab's artifacts (T9, and the app half of T11), driven through the
-//! ids the A/B harness uses.
+//! Threads tab's artifacts, and threads on other machines, driven through
+//! their element ids.
 
 use std::time::Duration;
 
@@ -80,7 +80,7 @@ fn type_into(cx: &mut VisualTestContext, selector: &str, text: &str) {
     cx.simulate_input(text);
 }
 
-/// C1: instructions, counted against their limit, saved with Save or a
+/// Instructions, counted against their limit, saved with Save or a
 /// moment after the last key.
 #[gpui_kit::test]
 fn instructions_are_counted_and_saved(cx: &mut TestAppContext) {
@@ -110,7 +110,7 @@ fn instructions_are_counted_and_saved(cx: &mut TestAppContext) {
     );
 }
 
-/// C2: an edit of the memory sends what it started from, so an agent's line
+/// An edit of the memory sends what it started from, so an agent's line
 /// added meanwhile isn't lost; one that can't be joined says so.
 #[gpui_kit::test]
 fn the_memory_sends_its_base_and_says_when_it_changed(cx: &mut TestAppContext) {
@@ -132,7 +132,121 @@ fn the_memory_sends_its_base_and_says_when_it_changed(cx: &mut TestAppContext) {
     redraw_until(&mut cx, |cx| drawn(cx, "project-memory-changed"));
 }
 
-/// C3: the files, pinned ones first; pin, remove, open, missing ones
+const FILMS: &str = "- Films are 1080p";
+const SAVED: &str = "- Films are 1080p and 24 fps";
+const AGENT: &str = "\n- The agent's line";
+
+/// Project `p1`, whose memory is `FILMS`, on its Context tab.
+fn memory_opened(
+    cx: &mut TestAppContext,
+    scratch: &Scratch,
+) -> (Entity<Workspace>, VisualTestContext, Connection) {
+    let mut shown = view("p1", "o1", vec![]);
+    shown.record.memory = FILMS.into();
+    opened(cx, scratch, shown, "context")
+}
+
+/// The server's view of `p1` at `revision`, its memory `memory`, drawn.
+fn memory_at(cx: &mut VisualTestContext, relay: &Connection, revision: u64, memory: &str) {
+    relay
+        .send(&json!({"type": "projects_changed", "project": "p1", "revision": revision}))
+        .unwrap();
+    let get = next_of(cx, relay, "project_get");
+    let mut now = view("p1", "o1", vec![]);
+    now.revision = revision;
+    now.record.memory = memory.into();
+    relay
+        .send(&pi_rpc::remote::relay::projects::project_answer(
+            id(&get),
+            &now,
+        ))
+        .unwrap();
+    redraw_until(cx, |cx| {
+        cx.update(|_, cx| {
+            projects::get(cx)
+                .and_then(|p| p.view("p1"))
+                .is_some_and(|v| v.revision == revision)
+        })
+    });
+    redraw_until(cx, |_| true);
+}
+
+/// Says `request` was made, at `revision`.
+fn edited(relay: &Connection, request: &Value, revision: u64) {
+    relay
+        .send(&json!({"type": "project_edited", "id": request["id"], "revision": revision}))
+        .unwrap();
+}
+
+/// A save the server joined with an agent's line: once the view has it,
+/// the field shows it, and the next edit starts from it and keeps it.
+#[gpui_kit::test]
+fn a_saved_memory_joined_with_an_agents_line_keeps_it(cx: &mut TestAppContext) {
+    let scratch = Scratch::new("memory-joined");
+    let (_workspace, mut cx, relay) = memory_opened(cx, &scratch);
+    type_into(&mut cx, "project-memory", " and 24 fps");
+    click(&mut cx, "project-memory-save");
+    let request = next_of(&mut cx, &relay, "project_edit");
+    assert_eq!(request["edit"]["memory"], SAVED);
+    edited(&relay, &request, 2);
+    memory_at(&mut cx, &relay, 2, &format!("{SAVED}{AGENT}"));
+    type_into(&mut cx, "project-memory", "!");
+    click(&mut cx, "project-memory-save");
+    assert_eq!(
+        edit(&mut cx, &relay),
+        json!({"do": "memory", "memory": format!("{SAVED}{AGENT}!"),
+            "was": format!("{SAVED}{AGENT}")})
+    );
+}
+
+/// A key typed while a save is under way is saved after it from the text
+/// saved, and the agent's line the server joined survives that too.
+#[gpui_kit::test]
+fn a_key_during_a_save_keeps_the_agents_line(cx: &mut TestAppContext) {
+    let scratch = Scratch::new("memory-during");
+    let (_workspace, mut cx, relay) = memory_opened(cx, &scratch);
+    type_into(&mut cx, "project-memory", " and 24 fps");
+    click(&mut cx, "project-memory-save");
+    let first = next_of(&mut cx, &relay, "project_edit");
+    type_into(&mut cx, "project-memory", "!");
+    edited(&relay, &first, 2);
+    let second = next_of(&mut cx, &relay, "project_edit");
+    assert_eq!(
+        second["edit"],
+        json!({"do": "memory", "memory": format!("{SAVED}!"), "was": SAVED})
+    );
+    memory_at(&mut cx, &relay, 2, &format!("{SAVED}{AGENT}"));
+    edited(&relay, &second, 3);
+    memory_at(&mut cx, &relay, 3, &format!("{SAVED}!{AGENT}"));
+    type_into(&mut cx, "project-memory", "?");
+    click(&mut cx, "project-memory-save");
+    assert_eq!(
+        edit(&mut cx, &relay),
+        json!({"do": "memory", "memory": format!("{SAVED}!{AGENT}?"),
+            "was": format!("{SAVED}!{AGENT}")})
+    );
+}
+
+/// A view from before the save doesn't put the old text back, nor become
+/// the base of the next edit.
+#[gpui_kit::test]
+fn an_old_view_after_a_save_keeps_the_saved_text(cx: &mut TestAppContext) {
+    let scratch = Scratch::new("memory-old");
+    let (_workspace, mut cx, relay) = memory_opened(cx, &scratch);
+    type_into(&mut cx, "project-memory", " and 24 fps");
+    click(&mut cx, "project-memory-save");
+    let request = next_of(&mut cx, &relay, "project_edit");
+    edited(&relay, &request, 3);
+    memory_at(&mut cx, &relay, 2, &format!("{FILMS}{AGENT}"));
+    type_into(&mut cx, "project-memory", "!");
+    click(&mut cx, "project-memory-save");
+    assert_eq!(
+        edit(&mut cx, &relay),
+        json!({"do": "memory", "memory": format!("{SAVED}!"), "was": SAVED})
+    );
+}
+
+/// The files, pinned ones first; pin, remove, open, missing ones
 /// marked, + adds one picked on this computer, and the sort.
 #[gpui_kit::test]
 fn files_are_pinned_removed_opened_and_added(cx: &mut TestAppContext) {
@@ -208,7 +322,7 @@ fn files_are_pinned_removed_opened_and_added(cx: &mut TestAppContext) {
     redraw_until(&mut cx, |cx| drawn(cx, "project-file-0-missing"));
 }
 
-/// F1: the Machines tab lists the app's machines; the first tick of another
+/// The Machines tab lists the app's machines; the first tick of another
 /// ticks the home too; the last one can't be unticked; a paired machine
 /// can't be used, and says why.
 #[gpui_kit::test]
@@ -248,7 +362,7 @@ fn machines_are_ticked_with_the_home_kept(cx: &mut TestAppContext) {
     let _ = id;
 }
 
-/// F1: a machine paired with this computer can't run threads, and says why.
+/// A machine paired with this computer can't run threads, and says why.
 #[gpui_kit::test]
 fn a_paired_machine_says_why_it_cant_be_used(cx: &mut TestAppContext) {
     let scratch = Scratch::new("paired");
@@ -311,7 +425,7 @@ fn the_gear_follows_up_on_pull_requests(cx: &mut TestAppContext) {
     assert_eq!(edit(&mut cx, &relay), json!({"do": "reacts", "on": false}));
 }
 
-/// F3: + adds a view; an empty one picks an artifact or asks the agent; a
+/// + adds a view; an empty one picks an artifact or asks the agent; a
 /// page shows only after a press; rename and remove.
 #[gpui_kit::test]
 fn custom_views_pick_ask_rename_and_remove(cx: &mut TestAppContext) {
@@ -359,7 +473,7 @@ fn custom_views_pick_ask_rename_and_remove(cx: &mut TestAppContext) {
     );
 }
 
-/// F3: a page waits for a press, and again once it changed.
+/// A page waits for a press, and again once it changed.
 #[gpui_kit::test]
 fn a_page_in_a_view_waits_for_a_press(cx: &mut TestAppContext) {
     let scratch = Scratch::new("page");
@@ -430,7 +544,7 @@ fn the_artifacts_strip_says_kind_new_and_time(cx: &mut TestAppContext) {
     redraw_until(&mut cx, |cx| !drawn(cx, "project-artifact-0-new"));
 }
 
-/// T11: a thread on another machine opens attached to its session there.
+/// A thread on another machine opens attached to its session there.
 #[gpui_kit::test]
 fn a_thread_elsewhere_opens_on_its_machine(cx: &mut TestAppContext) {
     let scratch = Scratch::new("elsewhere");
@@ -470,7 +584,7 @@ fn a_thread_elsewhere_opens_on_its_machine(cx: &mut TestAppContext) {
     });
 }
 
-/// A/B finding: the instructions stop at their limit while typing or
+/// The instructions stop at their limit while typing or
 /// pasting, counted in characters (an emoji is one).
 #[gpui_kit::test]
 fn the_instructions_stop_at_their_limit(cx: &mut TestAppContext) {
@@ -486,7 +600,7 @@ fn the_instructions_stop_at_their_limit(cx: &mut TestAppContext) {
     assert!(text.ends_with("🎬🎬"));
 }
 
-/// A/B finding: a new project's name stops at its limit too.
+/// A new project's name stops at its limit too.
 #[gpui_kit::test]
 fn a_project_name_stops_at_its_limit(cx: &mut TestAppContext) {
     let scratch = Scratch::new("name-limit");
@@ -518,8 +632,8 @@ fn keys_with_frames(cx: &mut VisualTestContext, text: &str) {
     cx.run_until_parked();
 }
 
-/// The A/B run's typing: the instructions and the memory keep what is typed
-/// when the window draws between a key and what the field says of it.
+/// The instructions and the memory keep what is typed fast, also when the
+/// window draws between a key and what the field says of it.
 #[gpui_kit::test]
 fn the_texts_keep_keys_drawn_at_once(cx: &mut TestAppContext) {
     let scratch = Scratch::new("keys-at-once");

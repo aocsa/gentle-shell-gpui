@@ -27,7 +27,7 @@ use gpui_kit::component::{Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use pi_rpc::UiAnswer;
-use pi_rpc::remote::relay::projects::{ProjectView, QuestionView};
+use pi_rpc::remote::relay::projects::{ProjectView, QuestionView, RunView};
 
 use super::Projects;
 use crate::shared::{button::ActionButton, language, ui};
@@ -184,10 +184,10 @@ pub(super) fn answer(ask: &Ask, seen: bool, chosen: Option<usize>, words: &str) 
             (true, None) => Answer::Nothing,
         },
         Method::Select { own } => match (choice, own) {
-            (Some(choice), _) => Answer::Give(UiAnswer::Value(choice), None),
             (_, Some(own)) if !words.is_empty() => {
                 Answer::Give(UiAnswer::Value(own.clone()), Some(words.to_string()))
             }
+            (Some(choice), _) => Answer::Give(UiAnswer::Value(choice), None),
             _ => Answer::Nothing,
         },
         Method::Confirm => match chosen {
@@ -296,12 +296,17 @@ impl AskView {
             }
             Answer::Nothing => {}
             Answer::Give(given, later) => {
-                if let Some(later) = later
+                self.forget_words(&ask.dialog, cx);
+                if let Some(words) = later
                     && cx.has_global::<Projects>()
                 {
-                    cx.global_mut::<Projects>()
-                        .words
-                        .insert(self.session.clone(), (ask.dialog.clone(), later));
+                    let waiting = Waiting {
+                        list: ask.dialog.clone(),
+                        open: self.asks(cx).into_iter().map(|ask| ask.dialog).collect(),
+                        to: None,
+                        words,
+                    };
+                    (cx.global_mut::<Projects>().words).insert(self.session.clone(), waiting);
                 }
                 let skips_project = self.skips_project(ask, cx);
                 self.give(ask, given, cx);
@@ -327,8 +332,18 @@ impl AskView {
         self.skip_counts(ask, cx) && self.skip_project.contains(&ask.dialog)
     }
 
+    /// The answer to list `dialog` changed or didn't count: no question comes
+    /// for the words written for it, which are still in its field.
+    fn forget_words(&self, dialog: &str, cx: &mut App) {
+        if cx.has_global::<Projects>() {
+            (cx.global_mut::<Projects>().words)
+                .retain(|session, waiting| *session != self.session || waiting.list != dialog);
+        }
+    }
+
     /// Declines `ask`: allowed at any time.
     fn decline(&mut self, ask: &Ask, cx: &mut Context<Self>) {
+        self.forget_words(&ask.dialog, cx);
         self.give(ask, UiAnswer::Cancelled, cx);
         cx.notify();
     }
@@ -343,6 +358,7 @@ impl AskView {
         let reply = match reply {
             Ok(reply) => reply,
             Err(why) => {
+                self.forget_words(&dialog, cx);
                 self.said.insert(dialog, why);
                 return;
             }
@@ -355,6 +371,7 @@ impl AskView {
                 match said {
                     Some(said) if said["type"] == "project_answered" => {}
                     Some(said) => {
+                        this.forget_words(&dialog, cx);
                         let why = said["message"].as_str().map_or_else(
                             || language::text(cx, "projects.ask.not_sent"),
                             str::to_string,
@@ -377,8 +394,15 @@ impl AskView {
         if !ask.takes_words() || self.words.contains_key(&ask.dialog) {
             return;
         }
+        // Words on their way to it are in its field too, should they not count.
+        let passed = super::get(cx)
+            .and_then(|p| p.words.get(&self.session))
+            .filter(|waiting| waiting.to.as_ref() == Some(&ask.dialog))
+            .map(|waiting| waiting.words.clone());
         let input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder(language::text(cx, "projects.ask.own_words"))
+            InputState::new(window, cx)
+                .placeholder(language::text(cx, "projects.ask.own_words"))
+                .default_value(passed.unwrap_or_default())
         });
         // Words written make an answer: Submit follows them.
         cx.subscribe_in(
@@ -735,39 +759,63 @@ impl Render for AskView {
     }
 }
 
-/// The person's own words, kept when they chose "own words" of a dialog's
-/// list, go to the question that choice opens in that agent.
+/// The person's own words for a dialog's list, until the question which that
+/// list opens in its agent is settled.
+#[derive(Clone)]
+pub(super) struct Waiting {
+    /// The list, and the questions open when it was answered: none of those
+    /// asks for the words.
+    list: String,
+    open: Vec<String>,
+    /// The question they were sent to.
+    to: Option<String>,
+    words: String,
+}
+
+/// Sends each of the person's [`Waiting`] words to the question their list
+/// opened, once it is there.
 pub(super) fn pass_words(cx: &mut App) {
-    let Some(waiting) = cx
-        .try_global::<Projects>()
-        .map(|p| p.words.clone())
-        .filter(|w| !w.is_empty())
-    else {
+    let Some(projects) = super::get(cx).filter(|p| !p.words.is_empty()) else {
         return;
     };
-    for (session, (answered, words)) in waiting {
-        let next = super::get(cx).and_then(|projects| {
-            let (project, _) = projects.of_session(&session)?;
-            let view = projects.view(project)?;
-            let next = questions_of(view, &session)
-                .into_iter()
-                .find(|q| q.dialog != answered)?
-                .clone();
-            Some((project.to_string(), next))
-        });
-        let Some((project, next)) = next else {
+    for (session, mut waiting) in projects.words.clone() {
+        let Some(projects) = super::get(cx) else {
+            return;
+        };
+        let Some((project, view)) = (projects.of_session(&session))
+            .and_then(|(project, _)| Some((project.to_string(), projects.view(project)?)))
+        else {
             continue;
         };
-        cx.global_mut::<Projects>().words.remove(&session);
-        if matches!(next.method.as_deref(), Some("input" | "editor")) {
-            let _ = super::client::answer_thread(
-                &project,
-                &session,
-                &next.dialog,
-                UiAnswer::Value(words),
-                cx,
-            );
+        let questions = questions_of(view, &session);
+        let open = |dialog: &String| questions.iter().any(|q| q.dialog == *dialog);
+        let asks = questions.iter().find(|q| {
+            matches!(q.method.as_deref(), Some("input" | "editor"))
+                && !waiting.open.contains(&q.dialog)
+        });
+        // A run that ended won't ask any more.
+        let ended = (view.threads.iter())
+            .any(|thread| thread.session == session && thread.run != RunView::Busy);
+        let over = match &waiting.to {
+            Some(to) => !open(to),
+            None => asks.is_none() && ended && !open(&waiting.list),
+        };
+        if over {
+            cx.global_mut::<Projects>().words.remove(&session);
+            continue;
         }
+        let Some(to) = (asks.map(|q| q.dialog.clone()))
+            .filter(|_| waiting.to.is_none() && !open(&waiting.list))
+        else {
+            continue;
+        };
+        let words = UiAnswer::Value(waiting.words.clone());
+        waiting.to = Some(to.clone());
+        cx.global_mut::<Projects>()
+            .words
+            .insert(session.clone(), waiting);
+        // Words that don't arrive are in that question's field.
+        let _ = super::client::answer_thread(&project, &session, &to, words, cx);
     }
 }
 

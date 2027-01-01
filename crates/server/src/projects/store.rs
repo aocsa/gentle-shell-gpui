@@ -680,8 +680,20 @@ pub fn file(state: &Path, id: &str) -> PathBuf {
 pub fn load(state: &Path) -> (Vec<Saved>, Vec<Unreadable>) {
     let mut projects = Vec::new();
     let mut unreadable = Vec::new();
-    let Ok(entries) = std::fs::read_dir(folder(state)) else {
-        return (projects, unreadable);
+    let entries = match std::fs::read_dir(folder(state)) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return (projects, unreadable);
+        }
+        // Said, so that no one takes it for having no projects.
+        Err(error) => {
+            eprintln!("projects can't be read: {error}");
+            unreadable.push(Unreadable {
+                file: "projects".into(),
+                error: error.to_string(),
+            });
+            return (projects, unreadable);
+        }
     };
     let mut files: Vec<PathBuf> = entries
         .flatten()
@@ -811,5 +823,22 @@ mod tests {
         let mut later = value.clone();
         later["version"] = json!(2);
         assert!(Saved::from_json(&later).is_err());
+    }
+
+    #[test]
+    fn a_folder_of_projects_that_cant_be_read_is_reported_not_taken_for_none() {
+        let state = std::env::temp_dir().join(format!(
+            "gss-unlisted-{}-{}",
+            std::process::id(),
+            crate::saved::new_id()
+        ));
+        std::fs::create_dir_all(&state).unwrap();
+        assert_eq!(load(&state), (Vec::new(), Vec::new()), "none saved yet");
+        std::fs::write(folder(&state), "not a folder").unwrap();
+        let (projects, unreadable) = load(&state);
+        let _ = std::fs::remove_dir_all(&state);
+        assert!(projects.is_empty());
+        assert_eq!(unreadable.len(), 1, "{unreadable:?}");
+        assert_eq!(unreadable[0].file, "projects");
     }
 }

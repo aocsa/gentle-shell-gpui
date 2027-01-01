@@ -154,8 +154,8 @@ const TOOLS = [
   },
 ];
 const OURS = new Set(TOOLS.map(({ name }) => name));
-/** An orchestrator's tools that the engine keeps out of the person's copy. */
-const GUARDED = ['edit', 'write'];
+/** The tools that can change a file, so never run unchecked. */
+const CHANGING = ['bash', 'bash_background', 'monitor', 'edit', 'write'];
 
 /** What the agent reads when the engine gives no answer it can use. */
 const unanswered = (op) => `projects: Gentle Shell didn't answer (${op}). Try again in a moment, and tell the person if it goes on.`;
@@ -421,11 +421,11 @@ export default function projects(pi) {
       }
     } catch ({ message }) {
       // Nothing of a project goes through unchecked, nor anything of a thread
-      // with a folder of its own: it would work in the person's. Nor an
-      // orchestrator's edit or write, which could change the person's copy.
-      // The rest goes on.
-      const guarded = role?.role === 'orchestrator' && GUARDED.includes(toolName);
-      if (moved || guarded || OURS.has(toolName)) return { block: true, reason: message };
+      // with a folder of its own: it would work in the person's. Nor what can
+      // change a file, whoever calls it: without the engine's word it isn't
+      // known whether the agent has a folder of its own, and it could change
+      // the person's copy. A look goes on.
+      if (moved || CHANGING.includes(toolName) || OURS.has(toolName)) return { block: true, reason: message };
     }
   });
 

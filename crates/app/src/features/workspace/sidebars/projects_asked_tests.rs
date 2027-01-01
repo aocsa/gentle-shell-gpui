@@ -1,5 +1,5 @@
-//! What a person meets of a question after comparing with the original
-//! (odd/tasks/projects.md, L63): the question's card where it was asked, a
+//! What a person meets of a question where ours first fell short of the
+//! original: the question's card where it was asked, a
 //! long question whose answers stay in reach, the new dot of a thread whose
 //! tab is behind another, and names for screen readers.
 
@@ -183,7 +183,7 @@ fn bounds(cx: &mut VisualTestContext, selector: &str) -> Bounds<Pixels> {
         .unwrap_or_else(|| panic!("{selector} is drawn"))
 }
 
-/// 1 (B1, G15): the orchestrator's question stays in its conversation as a
+/// 1: the orchestrator's question stays in its conversation as a
 /// card: while open it says it waits, with no second set of controls (the
 /// card above the composer answers it); once answered it says what, and the
 /// answer isn't drawn a second time under it.
@@ -366,7 +366,7 @@ fn the_blocks_of_a_conversation_have_names(cx: &mut TestAppContext) {
     assert_eq!(label(&answer, &mut cx), "Your answer: Blue");
 }
 
-/// 2 (R6): a provider's long consent, shown whole, keeps every choice, the
+/// 2: a provider's long consent, shown whole, keeps every choice, the
 /// field for own words, Decline and Submit inside a window 820 high, in the
 /// panel and in the card above the thread's composer: the text scrolls in
 /// its own bounds, and none of its choices is left out.
@@ -423,7 +423,7 @@ fn a_long_question_keeps_its_answers_in_reach(cx: &mut TestAppContext) {
     }
 }
 
-/// 3 (G15): a thread whose tab is behind another isn't seen: its news
+/// 3: a thread whose tab is behind another isn't seen: its news
 /// shows the new dot.
 #[gpui_kit::test]
 fn a_thread_behind_another_tab_isn_t_seen(cx: &mut TestAppContext) {

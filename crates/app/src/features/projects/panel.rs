@@ -4,8 +4,8 @@
 //! gear; Threads lists what the threads made and the threads by what they
 //! need (`row.rs`), with their questions (`asks.rs`).
 //!
-//! Context, Machines, the settings and custom views are the next slice's:
-//! their places are here, and they show what the view already says.
+//! Context, Machines, the settings and custom views are drawn in
+//! `context.rs`, `machines.rs` and `views.rs`, from what the view says.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -93,8 +93,8 @@ pub(crate) struct ProjectPanel {
     /// The custom view whose page this frame draws: a page of any other
     /// goes, since a native web view covers whatever is drawn under it.
     pub(super) page_shown: Option<String>,
-    /// The thread being renamed, with its new name.
-    rename: Option<(String, String, Entity<InputState>)>,
+    /// The thread being renamed, the field of its new name and what hears it.
+    rename: Option<(String, Entity<InputState>, Subscription)>,
     /// Each thread row's keyboard handle, and the rows in the order drawn.
     focus: std::cell::RefCell<HashMap<String, FocusHandle>>,
     order: std::cell::RefCell<Vec<String>>,
@@ -394,8 +394,7 @@ impl ProjectPanel {
                 _ => {}
             },
         );
-        self._subscriptions.push(subscription);
-        self.rename = Some((session.to_string(), String::new(), input));
+        self.rename = Some((session.to_string(), input, subscription));
         cx.notify();
     }
 
@@ -983,7 +982,7 @@ impl ProjectPanel {
                         .rename
                         .as_ref()
                         .filter(|(session, ..)| *session == thread.conversation)
-                        .map(|(_, _, input)| input.clone());
+                        .map(|(_, input, _)| input.clone());
                     let offline = of.and_then(|t| t.offline.clone());
                     section = section.child(row::render(
                         RowOf {
@@ -1248,7 +1247,7 @@ pub(super) fn step_tabs(
 mod sight_tests {
     use super::{step_tabs, tabs_in_sight};
 
-    /// F3: each press of More tabs brings a tab in, also where the one that
+    /// Each press of More tabs brings a tab in, also where the one that
     /// goes is narrower than the one that comes.
     #[test]
     fn more_tabs_always_brings_one_in() {

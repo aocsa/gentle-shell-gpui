@@ -7,12 +7,14 @@
 //! runs on a task by what its words say: `fail-run` fails, `ask-first` asks
 //! "Which color?" and answers with the choice, `ask-briefly` asks "Which
 //! size?" for 400 ms and answers "Nobody chose" after, `hold-run` runs until
-//! it is stopped or told `settle`, `note-it` sets its line first, anything
+//! it is stopped or told `settle`, `slower-boot` begins its run 3 s after
+//! it was given it, `note-it` sets its line first, `no-words`
+//! answers without text, anything
 //! else answers "Done: <task>"; told to go on after a crash, it does its last
 //! task again. Its answers go to its conversation too, as Pi writes them. A report or a `heard` that starts a turn is
 //! answered "Noted", unless it works already. `emit` writes the file `emit`
 //! of its folder, as the other stand-in does; `die-at-start` in its folder
-//! ends it as it starts. Everything it does goes to `project.log`, the
+//! ends it as it starts, and `die` ends it at once. Everything it does goes to `project.log`, the
 //! answers to its calls to `project.log.answers`, each with its file.
 
 use super::*;
@@ -69,7 +71,11 @@ behave() {
       printf '{"type":"extension_ui_request","id":"b-%s","method":"select","title":"Which size?","options":["S","L"],"timeout":400}\n' "$$"
       ( sleep 1.5; answer_run "Nobody chose" ) & ;;
     *slow-boot*) sleep 1; start_run ;;
+    *slower-boot*) sleep 3; start_run ;;
     *hold-run*) start_run ;;
+    *no-words*) start_run
+      printf '{"type":"message_end","message":{"role":"assistant","content":[],"stopReason":"stop"}}\n'
+      end_run false ;;
     *note-it*) start_run
       call tool '{\"tool\":\"project_note\",\"input\":{\"line\":\"Halfway there\"},\"call\":\"c1\"}'
       answer_run "Noted it" ;;
@@ -144,6 +150,7 @@ while IFS= read -r line; do
     *'"type":"emit"'*) cat emit ;;
     *'"type":"run"'*) start_run ;;
     *'"type":"settle"'*) answer_run "Settled" ;;
+    *'"type":"die"'*) exit 3 ;;
     *'"type":"abort"'*)
       printf 'abort %s\n' "$file" >> "$log"
       if [ -n "$running" ]; then asked=; end_run true; fi ;;
@@ -650,8 +657,8 @@ fn a_stop_by_a_person_is_told_and_one_by_the_orchestrator_is_not() {
         all.len(),
         "the orchestrator's stop says nothing"
     );
-    // A run of the orchestrator's task, stopped by a person: Pi Roam's own
-    // words for it (side A, cases A9 and G15).
+    // A run of the orchestrator's task, stopped by a person: Pi Roam reports
+    // it too; these words are ours.
     let report = all.iter().find(|one| one.0 == "report").unwrap();
     assert_eq!(
         report.3, "Thread \"Mine\" reported:\nA person stopped this thread.",
@@ -1073,8 +1080,8 @@ fn a_killed_server_sends_what_it_saved_goes_on_and_tells_nothing_twice() {
     wait("both told to go on", || {
         went_on(&scratch, &long_file) == 1 && went_on(&scratch, &asks_file) == 1
     });
-    // Going on is told by Projects, naming the thread (side A: `heard`,
-    // `pull` and going on come from "Projects").
+    // Going on is told by Projects, naming the thread, as in the original
+    // (`heard`, `pull` and going on come from "Projects").
     let told = raw_deliveries(&scratch, &long_file);
     let going = told
         .iter()
@@ -1676,7 +1683,7 @@ fn a_thread_makes_a_worktree_works_there_and_removes_it() {
         json!({"tool": "read", "input": {"path": "/etc/hosts"}}),
     );
     assert_eq!(checked, json!({"ok": true, "result": {}}));
-    // A thread's file tools are its own to aim, in the person's copy too.
+    // With a worktree of its own as well, the person's copy stays closed.
     let checked = call(
         &client,
         &scratch,
@@ -1684,7 +1691,7 @@ fn a_thread_makes_a_worktree_works_there_and_removes_it() {
         "check",
         json!({"tool": "edit", "input": {"path": repo.join("a.txt")}}),
     );
-    assert_eq!(checked, json!({"ok": true, "result": {}}));
+    assert!(checked["result"]["block"].is_string(), "{checked}");
     // While a thread works, the orchestrator makes none of its own: that is
     // no short task with nothing else going on.
     let made_by_main = tool(
@@ -1790,7 +1797,7 @@ fn persons_repository(scratch: &Scratch) -> (PathBuf, String) {
     (repo, status)
 }
 
-/// S10, C: one short task of the orchestrator's own goes in a worktree of
+/// One short task of the orchestrator's own goes in a worktree of
 /// its own, as a thread's does, until its run ends; the person's copy stays.
 #[test]
 fn the_orchestrator_works_in_a_worktree_of_its_own_until_its_run_ends() {
@@ -1922,7 +1929,7 @@ fn the_orchestrator_works_in_a_worktree_of_its_own_until_its_run_ends() {
     );
 }
 
-/// S10, C: the person's pick of [`CHANGE_MY_COPY`] in a question of the
+/// The person's pick of [`CHANGE_MY_COPY`] in a question of the
 /// orchestrator's lets it change their copy, until that run ends; words the
 /// agent could have written never do.
 #[test]
@@ -1983,6 +1990,63 @@ fn the_persons_pick_lets_the_orchestrator_change_their_copy_until_that_run_ends(
     wait("refused again", || {
         checked(&client, &scratch, &main, "edit", edit.clone())["result"]["block"] == OWN_COPY
     });
+}
+
+/// A thread's `edit` and `write` stay out of the person's copy as well: it
+/// works in a worktree of its own, or the person picks that it may, until
+/// that run ends.
+#[test]
+fn a_thread_changes_the_persons_copy_only_when_they_pick_that_it_may() {
+    let scratch = scratch("proj-thread-copy");
+    let (repo, _) = persons_repository(&scratch);
+    let client = scratch.client();
+    let (project, main) = create(&client, &scratch, "Shop");
+    attach(&client, &main);
+    start(&client, &scratch, &main, "Alpha", "hold-run alpha");
+    let alpha = thread(&client, &project, "Alpha")["session"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    attach(&client, &alpha);
+    let refused = |tool_name: &str| {
+        let input = json!({"path": repo.join("a.txt")});
+        let said = checked(&client, &scratch, &alpha, tool_name, input);
+        let why = said["result"]["block"].as_str().unwrap_or_default();
+        why.starts_with("projects: this file is in the person's own copy")
+            && !why.contains("project_start_thread")
+    };
+    assert!(refused("edit") && refused("write"), "without a worktree");
+    // A look, and a file outside any repository, are its own business.
+    let look = json!({"path": repo.join("a.txt")});
+    assert_eq!(
+        checked(&client, &scratch, &alpha, "read", look),
+        json!({"ok": true, "result": {}})
+    );
+    let apart = json!({"path": scratch.0.join("notes.md")});
+    assert_eq!(
+        checked(&client, &scratch, &alpha, "write", apart),
+        json!({"ok": true, "result": {}})
+    );
+    let asked = tool(
+        &client,
+        &scratch,
+        &alpha,
+        "project_ask",
+        json!({"question": "Change shop in place?", "choices": ["Yes, change my copy", "No"]}),
+    );
+    let said: Value = serde_json::from_str(asked["result"]["text"].as_str().unwrap()).unwrap();
+    let dialog = said["request"].as_str().unwrap();
+    let answered = ask(
+        &client,
+        json!({"type": "project_answer", "id": "a", "project": project, "thread": alpha,
+            "dialog": dialog, "value": "Yes, change my copy"}),
+    );
+    assert_eq!(answered["type"], "project_answered", "{answered}");
+    assert!(!refused("edit"), "the person picked that it may");
+    client
+        .send(&relay::request(&alpha, "s", json!({"type": "settle"})))
+        .unwrap();
+    wait("refused again after that run", || refused("edit"));
 }
 
 /// A stand-in `gh`, signed in as maya while the file `user` is there, which
@@ -2272,8 +2336,8 @@ fn opened_pull(file: &str, address: &str) {
     }
 }
 
-/// Side A, G3's sixth moment: news of a pull request a thread opened is told
-/// once whatever step a kill falls on: (1) after `gh pr create` printed its
+/// News of a pull request a thread opened is told once whatever step a kill
+/// of the server falls on: (1) after `gh pr create` printed its
 /// address, before the engine heard of it, the agent writing it to its
 /// conversation only after the restart (it outlives the server); (2) after
 /// it was recorded, while GitHub was being read. (3, saved and not sent, and
@@ -2610,8 +2674,8 @@ fn the_panel_gets_every_question_each_senders_session_and_the_artifacts() {
     assert_eq!(report["from"], "Docs");
 }
 
-/// Gentle AI's review question as the host asks it in a session (the words
-/// and choices of the scripted runs, scripts/projects-real/lib/choices.mjs).
+/// Gentle AI's review question as the host asks it in a session, its words
+/// and choices, in a shorter form with its target on the line after `Target:`.
 const REVIEW_TITLE: &str = "Gentle AI can review this change before you call it done.\n\nReason: Review can help identify potential security issues.\nValue: Reviewing takes a little longer and makes the result safer.\nRisk: high; 5 changed file(s), 770 changed line(s).\nTarget:\nsha256:7d383dd0acbe53911b959dab39f6583f0afc22c8b9453115e5d0c6abd0edd8c1\nProjection: workspace\nRisk evidence:\n- an executable permission change in cpp/build.sh\n\nOwnership: The first two actions are provider-owned and apply only to this candidate. The third action is owned by the Pi host. It runs the current provider grant for this frozen candidate and lets the host use one fresh validated provider grant for each later candidate while this exact Pi session and canonical Git repository identity, including sibling worktrees, remain active.";
 const REVIEW_OPTIONS: [&str; 3] = [
     "1. Review this change\nEffect: Reviews only this change; later medium- or high-risk changes ask again, and delivery needs separate approval.",
@@ -2678,7 +2742,7 @@ fn open_dialogs(client: &Connection, project: &str, name: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// S12: a review question waits for the person until they skip reviews in
+/// A review question waits for the person until they skip reviews in
 /// the project; then the open one and each later one, of a thread or of the
 /// orchestrator, gets the provider's own skip at once, word for word, and
 /// is never shown. Anything else still asks, and "ask" holds from the next
@@ -2856,7 +2920,7 @@ fn review_questions_are_skipped_only_once_the_person_chose_it_for_the_project() 
     );
 }
 
-/// S12: "skip" holds after a restart, and no question is answered twice.
+/// "Skip" holds after a restart, and no question is answered twice.
 #[test]
 fn skipping_reviews_holds_after_a_restart_and_answers_nothing_twice() {
     let scratch = scratch("proj-reviews-kill");
@@ -2920,7 +2984,7 @@ fn skipping_reviews_holds_after_a_restart_and_answers_nothing_twice() {
     assert_eq!(record["skipped"].as_array().unwrap().len(), 2, "{record}");
 }
 
-/// S12: no agent sets reviews, by any tool or call, and the person's choice
+/// No agent sets reviews, by any tool or call, and the person's choice
 /// reaches no agent: no news, the same section.
 #[test]
 fn no_agent_sets_reviews_and_none_is_told_of_them() {
@@ -2976,4 +3040,392 @@ fn no_agent_sets_reviews_and_none_is_told_of_them() {
     }
     let after = call(&client, &scratch, &main, "begin", json!({"fresh": false}));
     assert_eq!(before["result"]["section"], after["result"]["section"]);
+}
+
+/// A thread with two worktrees that removes the one it doesn't work in goes
+/// on in the other; removing that one takes it to the repository's own
+/// folder, whose copy stays closed to its `edit`.
+#[test]
+fn a_thread_that_removes_another_worktree_goes_on_in_its_own() {
+    let scratch = scratch("proj-two-trees");
+    let home = scratch.0.join("home");
+    let (repo, _) = persons_repository(&scratch);
+    let client = client_at_home(&scratch, &home);
+    let (project, main) = create(&client, &scratch, "Trees");
+    attach(&client, &main);
+    start(&client, &scratch, &main, "Fix", "hold-run fix");
+    let session = thread(&client, &project, "Fix")["session"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    attach(&client, &session);
+    let make = |branch: &str| {
+        let input = json!({"repo": repo, "branch": branch});
+        let made = tool(&client, &scratch, &session, "project_make_worktree", input);
+        assert_eq!(made["ok"], true, "{made}");
+        let made: Value = serde_json::from_str(made["result"]["text"].as_str().unwrap()).unwrap();
+        made["folder"].as_str().unwrap().to_string()
+    };
+    let remove = |folder: &str| {
+        let input = json!({"folder": folder});
+        let removed = tool(
+            &client,
+            &scratch,
+            &session,
+            "project_remove_worktree",
+            input,
+        );
+        assert_eq!(removed, json!({"ok": true, "result": {"text": "{}"}}));
+        assert!(!Path::new(folder).exists());
+    };
+    let first = make("threads/a");
+    let second = make("threads/b");
+    assert_eq!(thread(&client, &project, "Fix")["folder"], second.as_str());
+    remove(&first);
+    assert_eq!(
+        thread(&client, &project, "Fix")["folder"],
+        second.as_str(),
+        "it goes on where it works"
+    );
+    assert_eq!(
+        saved_thread(&saved(&scratch, &project), "Fix")["worktree"],
+        second.as_str()
+    );
+    let moved = checked(
+        &client,
+        &scratch,
+        &session,
+        "bash",
+        json!({"command": "ls"}),
+    );
+    let quoted = format!("'{}'", second.replace('\'', "'\\''"));
+    assert_eq!(
+        moved["result"]["input"]["command"],
+        format!("cd -- {quoted} || exit 1\nls")
+    );
+    remove(&second);
+    assert_eq!(
+        thread(&client, &project, "Fix")["folder"],
+        repo.display().to_string()
+    );
+    let edit = json!({"path": repo.join("a.txt")});
+    let refused = checked(&client, &scratch, &session, "edit", edit);
+    assert!(refused["result"]["block"].is_string(), "{refused}");
+}
+
+/// A run that ends without text gave no answer: never the run's before.
+/// The panel still shows the last answer there was.
+#[test]
+fn a_run_that_answers_without_text_is_reported_as_giving_none() {
+    let scratch = scratch("proj-no-words");
+    let client = scratch.client();
+    let (project, main) = create(&client, &scratch, "Quiet");
+    attach(&client, &main);
+    let main_file = file_of(&client, &main);
+    start(&client, &scratch, &main, "Quiet", "write docs");
+    reports(&scratch, &main_file, 1);
+    let message = json!({"to": "Quiet", "message": "no-words now"});
+    let sent = tool(&client, &scratch, &main, "project_message_thread", message);
+    assert_eq!(sent["ok"], true, "{sent}");
+    let all = reports(&scratch, &main_file, 2);
+    let report = all.iter().rfind(|one| one.0 == "report").unwrap();
+    assert_eq!(
+        report.3, "Thread \"Quiet\" reported:\nIt left no closing message.",
+        "{all:?}"
+    );
+    assert_eq!(
+        thread(&client, &project, "Quiet")["answer"],
+        "Done: write docs"
+    );
+}
+
+/// What waited for an agent that exits is told with its failure, and counts
+/// for no later run, also after a restart.
+#[test]
+fn words_waiting_for_an_agent_that_exits_are_told_with_its_failure() {
+    let scratch = scratch("proj-exit");
+    let server = Killable::run(&scratch, &[]);
+    let client = scratch.client();
+    let (project, main) = create(&client, &scratch, "Exits");
+    attach(&client, &main);
+    let main_file = file_of(&client, &main);
+    start(&client, &scratch, &main, "Dying", "hold-run dying");
+    let mut dying = Value::Null;
+    wait("it works", || {
+        dying = thread(&client, &project, "Dying");
+        dying["run"]["state"] == "busy"
+    });
+    let session = dying["session"].as_str().unwrap().to_string();
+    let file = file_of(&client, &session);
+    attach(&client, &session);
+    let words = json!({"type": "prompt", "message": "keep this too"});
+    client.send(&relay::request(&session, "p", words)).unwrap();
+    wait("its words reached it", || {
+        log(&scratch, false).contains(&format!("prompt {file} keep this too"))
+    });
+    client
+        .send(&relay::request(&session, "d", json!({"type": "die"})))
+        .unwrap();
+    let all = reports(&scratch, &main_file, 1);
+    let report = all.iter().find(|one| one.0 == "report").unwrap();
+    assert!(report.3.contains("Failed: exited"), "{all:?}");
+    let heard = all.iter().find(|one| one.0 == "heard");
+    assert!(
+        heard.is_some_and(|heard| heard.3.contains("\"keep this too\"")),
+        "the words that waited are named: {all:?}"
+    );
+    saved_where(&scratch, &project, "nothing left waiting", |state| {
+        let dying = saved_thread(state, "Dying");
+        dying["run"]["failed"] == "exited" && dying["later"].is_null()
+    });
+    drop(client);
+    let _server = restart(&scratch, server);
+    let client = scratch.client();
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(
+        delivered(&scratch, &main_file).len(),
+        all.len(),
+        "told once"
+    );
+    let state = saved(&scratch, &project);
+    let dying = saved_thread(&state, "Dying");
+    assert!(dying["later"].is_null(), "{dying}");
+    assert_eq!(dying["inputs"], json!([]), "{dying}");
+    assert_eq!(thread(&client, &project, "Dying")["run"]["state"], "failed");
+}
+
+/// A server killed before a thread's agent wrote its conversation gives it
+/// everything that came in again, in order, each as what it was, once.
+#[test]
+fn a_persons_words_come_again_after_a_kill_before_the_first_write() {
+    let scratch = scratch("proj-kill-unwritten");
+    let server = Killable::run(&scratch, &[]);
+    let client = scratch.client();
+    let (project, main) = create(&client, &scratch, "Unwritten");
+    attach(&client, &main);
+    start(&client, &scratch, &main, "Fresh", "hold-run fresh");
+    let mut fresh = Value::Null;
+    wait("it works", || {
+        fresh = thread(&client, &project, "Fresh");
+        fresh["run"]["state"] == "busy"
+    });
+    let session = fresh["session"].as_str().unwrap().to_string();
+    let file = file_of(&client, &session);
+    attach(&client, &session);
+    let words = json!({"type": "prompt", "message": "also the readme"});
+    client.send(&relay::request(&session, "p", words)).unwrap();
+    wait("its words reached it", || {
+        log(&scratch, false).contains(&format!("prompt {file} also the readme"))
+    });
+    // A save of the project, with the words in it.
+    let note = json!({"line": "Reading"});
+    assert_eq!(
+        tool(&client, &scratch, &session, "project_note", note)["ok"],
+        true
+    );
+    saved_where(&scratch, &project, "the words saved", |state| {
+        saved_thread(state, "Fresh")["later"].as_array().is_some()
+    });
+    drop(client);
+    let before = raw_deliveries(&scratch, &file).len();
+    server.kill();
+    // Pi writes a conversation with its first answer: none yet.
+    std::fs::write(&file, "").unwrap();
+    let server = Killable::run(&scratch, &[]);
+    let told = |count: usize| {
+        let mut again = Vec::new();
+        wait(&format!("{count} deliveries again"), || {
+            again = raw_deliveries(&scratch, &file)[before..]
+                .iter()
+                .map(|one| {
+                    (
+                        one["kind"].clone(),
+                        one["from"].clone(),
+                        one["text"].clone(),
+                    )
+                })
+                .collect();
+            again.len() >= count
+        });
+        std::thread::sleep(Duration::from_millis(800));
+        assert_eq!(
+            raw_deliveries(&scratch, &file).len() - before,
+            count,
+            "once"
+        );
+        again
+    };
+    let again = told(2);
+    assert_eq!(
+        again,
+        [
+            (json!("task"), json!("main"), json!("hold-run fresh")),
+            (json!("task"), json!("person"), json!("also the readme")),
+        ]
+    );
+    saved_where(&scratch, &project, "one cut counted", |state| {
+        let fresh = saved_thread(state, "Fresh");
+        fresh["cuts"] == 1
+            && fresh["later"].is_null()
+            && fresh["inputs"].as_array().unwrap().len() == 2
+    });
+    // Cut again before it wrote: both once more, and the cut counts.
+    let before = raw_deliveries(&scratch, &file).len();
+    server.kill();
+    std::fs::write(&file, "").unwrap();
+    let _server = Killable::run(&scratch, &[]);
+    let again_now: Vec<_> = {
+        let mut again = Vec::new();
+        wait("both again", || {
+            again = raw_deliveries(&scratch, &file)[before..].to_vec();
+            again.len() >= 2
+        });
+        again
+    };
+    assert_eq!(again_now.len(), 2, "{again_now:?}");
+    saved_where(&scratch, &project, "two cuts counted", |state| {
+        saved_thread(state, "Fresh")["cuts"] == 2
+    });
+}
+
+/// A thread stopped after it was given its task, before its agent began
+/// it, doesn't go on with it: the orchestrator's stop says so, and a
+/// person's is told.
+#[test]
+fn a_thread_stopped_before_its_run_began_does_not_work_on() {
+    let scratch = scratch("proj-stop-early");
+    let client = scratch.client();
+    let (project, main) = create(&client, &scratch, "Early");
+    attach(&client, &main);
+    let main_file = file_of(&client, &main);
+    start(&client, &scratch, &main, "Theirs", "slower-boot theirs");
+    start(&client, &scratch, &main, "Mine", "slower-boot mine");
+    let session = |name: &str| {
+        thread(&client, &project, name)["session"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let (theirs, mine) = (session("Theirs"), session("Mine"));
+    let files = [file_of(&client, &theirs), file_of(&client, &mine)];
+    wait("both given their task", || {
+        let log = log(&scratch, false);
+        files.iter().all(|file| {
+            log.iter()
+                .any(|line| line.starts_with(&format!("deliver {file} task")))
+        })
+    });
+    let stopped = tool(
+        &client,
+        &scratch,
+        &main,
+        "project_stop_thread",
+        json!({"name": "Theirs"}),
+    );
+    assert_eq!(
+        stopped["result"]["text"], "Stopped thread \"Theirs\".",
+        "{stopped}"
+    );
+    let done = ask(
+        &client,
+        json!({"type": "project_thread", "id": "s", "project": project,
+            "thread": mine, "do": "stop"}),
+    );
+    assert_eq!(done["type"], "project_thread_done", "{done}");
+    wait("both runs stopped as they began", || {
+        let log = log(&scratch, false);
+        files
+            .iter()
+            .all(|file| log.contains(&format!("abort {file}")))
+    });
+    let all = reports(&scratch, &main_file, 1);
+    std::thread::sleep(Duration::from_millis(800));
+    assert_eq!(delivered(&scratch, &main_file), all, "told once");
+    let told: Vec<_> = all.iter().filter(|one| one.0 == "report").collect();
+    assert_eq!(told.len(), 1, "{all:?}");
+    assert_eq!(
+        told[0].3, "Thread \"Mine\" reported:\nA person stopped this thread.",
+        "{all:?}"
+    );
+    wait("both rest", || {
+        ["Theirs", "Mine"]
+            .iter()
+            .all(|name| thread(&client, &project, name)["run"]["state"] == "idle")
+    });
+}
+
+/// A person's words in a thread are saved as they come, with no other
+/// change to carry them.
+#[test]
+fn a_persons_words_in_a_thread_are_saved_as_they_come() {
+    let scratch = scratch("proj-words-saved");
+    let client = scratch.client();
+    let (project, main) = create(&client, &scratch, "Saved words");
+    attach(&client, &main);
+    start(&client, &scratch, &main, "Busy", "hold-run busy");
+    let mut busy = Value::Null;
+    wait("it works", || {
+        busy = thread(&client, &project, "Busy");
+        busy["run"]["state"] == "busy"
+    });
+    let session = busy["session"].as_str().unwrap().to_string();
+    let file = file_of(&client, &session);
+    attach(&client, &session);
+    let words = json!({"type": "prompt", "message": "and the tests"});
+    client.send(&relay::request(&session, "p", words)).unwrap();
+    wait("its words reached it", || {
+        log(&scratch, false).contains(&format!("prompt {file} and the tests"))
+    });
+    saved_where(&scratch, &project, "the words saved", |state| {
+        saved_thread(state, "Busy")["later"][0]["words"] == "and the tests"
+    });
+}
+
+/// `project_update_thread` renames a thread and gives it a model only as
+/// `project_start_thread` would name it and give it one.
+#[test]
+fn a_thread_is_renamed_and_given_a_model_only_as_it_could_be_started() {
+    let scratch = scratch("proj-update-checked");
+    let client = scratch.client();
+    let (project, main) = create(&client, &scratch, "Checked");
+    attach(&client, &main);
+    start(&client, &scratch, &main, "One", "hold-run one");
+    start(&client, &scratch, &main, "Two", "hold-run two");
+    let name = "projects: `name` holds 1 to 120 characters";
+    for (input, refused) in [
+        (json!({"name": "One", "new_name": ""}), name.to_string()),
+        (
+            json!({"name": "One", "new_name": "x".repeat(121)}),
+            name.to_string(),
+        ),
+        (
+            json!({"name": "One", "new_name": "Two"}),
+            "projects: there is an open thread called \"Two\" already".to_string(),
+        ),
+        (
+            json!({"name": "One", "model": "gpt"}),
+            "projects: `model` is `provider/id`".to_string(),
+        ),
+    ] {
+        let answer = tool(&client, &scratch, &main, "project_update_thread", input);
+        assert_eq!(answer["ok"], false, "{answer}");
+        assert_eq!(answer["error"], refused.as_str(), "{answer}");
+    }
+    let names: Vec<Value> = view(&client, &project)["threads"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|thread| thread["name"].clone())
+        .collect();
+    assert_eq!(names.len(), 2);
+    assert!(names.contains(&json!("One")), "{names:?}");
+    let renamed = tool(
+        &client,
+        &scratch,
+        &main,
+        "project_update_thread",
+        json!({"name": "One", "new_name": "Uno", "model": "mock/mock"}),
+    );
+    assert_eq!(renamed["ok"], true, "{renamed}");
+    thread(&client, &project, "Uno");
 }

@@ -868,7 +868,7 @@ mod tests {
         ));
     }
 
-    /// S12: the person's choice for review questions, `ask` or `skip` and
+    /// The person's choice for review questions, `ask` or `skip` and
     /// nothing else, reads back as it was written.
     #[test]
     fn the_reviews_edit_is_ask_or_skip_and_reads_back() {

@@ -22,15 +22,27 @@ use serde::{Deserialize, Serialize};
 /// it (`HOST_REVIEW_SESSION_PERMISSION_OWNERSHIP`, after `Ownership: `).
 pub const OWNERSHIP: &str = "\nOwnership: The first two actions are provider-owned and apply only to this candidate. The third action is owned by the Pi host.";
 
+/// [`HOST_LABEL`] and [`HOST_EFFECT`], which [`HOST_OPTION`] is made of.
+macro_rules! host_label {
+    () => {
+        "Always allow (this session and repository)"
+    };
+}
+macro_rules! host_effect {
+    () => {
+        "Effect: Reviews this change and allows later reviews in this session and repository; revoke anytime."
+    };
+}
+
 /// The host's third option's label as it is sent over RPC
 /// (`DESKTOP_REVIEW_SESSION_PERMISSION_LABEL`).
-pub const HOST_LABEL: &str = "Always allow (this session and repository)";
+pub const HOST_LABEL: &str = host_label!();
 
 /// The host's third option's effect line (`HOST_REVIEW_SESSION_PERMISSION_EFFECT`).
-pub const HOST_EFFECT: &str = "Effect: Reviews this change and allows later reviews in this session and repository; revoke anytime.";
+pub const HOST_EFFECT: &str = host_effect!();
 
 /// The host's third option, whole, as it comes: `3. <label>\n<effect>`.
-pub const HOST_OPTION: &str = "3. Always allow (this session and repository)\nEffect: Reviews this change and allows later reviews in this session and repository; revoke anytime.";
+pub const HOST_OPTION: &str = concat!("3. ", host_label!(), "\n", host_effect!());
 
 /// The labels of the provider's option that skips this one change and grants
 /// nothing, as Gentle AI has written them.

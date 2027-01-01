@@ -328,27 +328,33 @@ test('check moves a call into the thread\'s own folder, and no call slips out of
   assert.equal((await pi.emit('tool_call', { toolName: 'bash', toolCallId: 'c3', input: { command: 'make' } }))?.block, true);
 });
 
-test('check that fails blocks project tools and lets the others through', async () => {
+test('check that fails blocks project tools and lets a look through', async () => {
   for (const reply of [no('the engine is down'), undefined, 'nonsense', ok({ block: 7 })]) {
     const pi = await fake({ engine: { check: () => reply } });
     const blocked = await pi.emit('tool_call', { toolName: 'project_note', toolCallId: 'c1', input: { line: 'x' } });
     assert.equal(blocked?.block, true, JSON.stringify(reply));
     assert.match(blocked.reason, reply?.error ? /^the engine is down$/ : /^projects: /);
-    assert.equal(await pi.emit('tool_call', { toolName: 'bash', toolCallId: 'c2', input: { command: 'ls' } }), undefined);
+    assert.equal(await pi.emit('tool_call', { toolName: 'read', toolCallId: 'c2', input: { path: '/w/a.txt' } }), undefined);
   }
 });
 
-test('check that fails blocks an orchestrator\'s edit and write, which the engine guards, and no thread\'s', async () => {
-  for (const reply of [no('the engine is down'), undefined]) {
-    const pi = await fake({ engine: { check: () => reply } });
-    for (const toolName of ['edit', 'write']) {
-      const blocked = await pi.emit('tool_call', { toolName, toolCallId: 'c1', input: { path: '/w/a.txt' } });
-      assert.equal(blocked?.block, true, `${toolName} ${JSON.stringify(reply)}`);
+// A call that isn't checked would work in the person's own copy.
+test('check that fails blocks what can change a file, for an orchestrator, a thread and before the role is known', async () => {
+  const roles = {
+    orchestrator: {},
+    thread: { hello: () => ok({ role: 'thread', tools: THREAD_TOOLS, off: [] }) },
+    unknown: { hello: () => no('the engine is down') },
+  };
+  for (const [who, engine] of Object.entries(roles)) {
+    for (const reply of [no('the engine is down'), undefined]) {
+      const pi = await fake({ engine: { ...engine, check: () => reply } });
+      for (const toolName of ['bash', 'bash_background', 'edit', 'write']) {
+        const blocked = await pi.emit('tool_call', { toolName, toolCallId: 'c1', input: { path: '/w/a.txt', command: 'ls' } });
+        assert.equal(blocked?.block, true, `${who} ${toolName} ${JSON.stringify(reply)}`);
+      }
+      assert.equal(await pi.emit('tool_call', { toolName: 'read', toolCallId: 'c2', input: { path: '/w/a.txt' } }), undefined, who);
     }
-    assert.equal(await pi.emit('tool_call', { toolName: 'read', toolCallId: 'c2', input: { path: '/w/a.txt' } }), undefined);
   }
-  const thread = await fake({ engine: { hello: () => ok({ role: 'thread', tools: THREAD_TOOLS, off: [] }), check: () => no('the engine is down') } });
-  assert.equal(await thread.emit('tool_call', { toolName: 'edit', toolCallId: 'c1', input: { path: 'a.txt' } }), undefined);
 });
 
 test('the worktree tool says where its answer tells what the worktree starts from', async () => {

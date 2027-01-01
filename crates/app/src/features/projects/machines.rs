@@ -9,7 +9,7 @@
 //! the last one threads can start on can't be unticked. A machine paired
 //! with this computer can't run threads: its key is the app's.
 
-use gentle_core::projects::model::Place;
+use gentle_core::projects::model::{NAME_MAX, Place};
 use gentle_core::remote_machines::THIS_MACHINE;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
@@ -117,24 +117,28 @@ fn home_place(view: &ProjectView, lines: &[Line]) -> Place {
         machine: HOME.into(),
         name: lines
             .first()
-            .map_or_else(String::new, |l| l.name.chars().take(200).collect()),
+            .map_or_else(String::new, |l| l.name.chars().take(NAME_MAX).collect()),
         folder: view.folder.clone(),
         vms: false,
     }
 }
 
+/// Whether `line` is ticked, and whether it is the last of `lines` threads
+/// can start on, which can't be unticked.
+fn ticked(lines: &[Line], line: &Line) -> (bool, bool) {
+    let on = |l: &Line| l.place.is_some() || l.implied;
+    let usable = lines.iter().filter(|l| on(l) && l.why.is_none()).count();
+    (on(line), on(line) && usable <= 1 && line.why.is_none())
+}
+
 /// What a tick of `line` changes: the edits to send, none when it can't.
 pub(crate) fn tick(view: &ProjectView, lines: &[Line], line: &Line) -> Vec<ProjectEdit> {
-    let ticked = line.place.is_some() || line.implied;
-    let usable = lines
-        .iter()
-        .filter(|l| (l.place.is_some() || l.implied) && l.why.is_none())
-        .count();
+    let (ticked, last) = ticked(lines, line);
     if line.never || (!ticked && line.why.is_some()) {
         return Vec::new();
     }
     if ticked {
-        if usable <= 1 && line.why.is_none() {
+        if last {
             // Threads need at least one machine.
             return Vec::new();
         }
@@ -155,7 +159,7 @@ pub(crate) fn tick(view: &ProjectView, lines: &[Line], line: &Line) -> Vec<Proje
         machine: line.id.clone(),
         place: Some(Place {
             machine: line.id.clone(),
-            name: line.name.chars().take(200).collect(),
+            name: line.name.chars().take(NAME_MAX).collect(),
             folder: "~".into(),
             vms: false,
         }),
@@ -171,15 +175,10 @@ fn check(on: bool) -> Div {
 /// The Machines tab.
 pub(super) fn render(view: &ProjectView, cx: &mut Context<ProjectPanel>) -> Div {
     let lines = lines(view, cx);
-    let usable = lines
-        .iter()
-        .filter(|l| (l.place.is_some() || l.implied) && l.why.is_none())
-        .count();
     let mut list = v_flex().gap_2();
     for line in &lines {
         let base = format!("project-machine-{}", line.id);
-        let ticked = line.place.is_some() || line.implied;
-        let last = ticked && usable <= 1 && line.why.is_none();
+        let (ticked, last) = ticked(&lines, line);
         let edits = tick(view, &lines, line);
         let project = view.id.clone();
         let tick_id = format!("{base}-tick");

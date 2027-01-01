@@ -112,9 +112,9 @@ pub(crate) struct Projects {
     unheard: HashMap<String, HashMap<String, i64>>,
     /// Why the last decision was refused, by project.
     refused: HashMap<String, String>,
-    /// By thread session, the person's own words waiting for the question
-    /// that asks for them, with the list question they chose them in.
-    words: HashMap<String, (String, String)>,
+    /// By agent's session, the person's own words for a list, on their way to
+    /// the question that asks for them.
+    words: HashMap<String, asks::Waiting>,
     /// By project, the threads the Working line showed last and since when
     /// none works: it stays a moment.
     linger: std::cell::RefCell<HashMap<String, Lingering>>,
@@ -392,8 +392,8 @@ pub(crate) fn working_threads(cx: &App) -> Vec<String> {
         .collect()
 }
 
-/// The person has the tab of `session` open with its last news `at`:
-/// a thread's new dot goes.
+/// The person has the tab of `session` open: a thread's new dot goes, up to
+/// its last news.
 pub(crate) fn seen_open(session: &str, cx: &mut App) {
     let Some((project, at)) = get(cx).and_then(|projects| {
         let (view, thread) = projects.thread(session)?;

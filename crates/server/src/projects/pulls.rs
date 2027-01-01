@@ -199,7 +199,11 @@ fn word_of_writer(watching: &Watching, gh: &Gh, url: &str, words: &[Word]) -> Op
         let may = match known {
             Some(may) => may,
             None => {
-                let may = may_write(gh_answer(gh, &permission_args(&path)).as_deref());
+                // What GitHub said is kept; a failed question is asked again.
+                let Some(answer) = gh_answer(gh, &permission_args(&path)) else {
+                    continue;
+                };
+                let may = may_write(Some(&answer));
                 let mut cache = watching.may_write.lock().unwrap();
                 cache.retain(|(one, ..)| *one != path);
                 cache.push((path, may, now() + MAY_WRITE_MS));

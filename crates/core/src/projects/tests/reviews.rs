@@ -4,8 +4,8 @@ use super::{
     was_skipped,
 };
 
-/// The question of the first real run of R6, side B (out-real/opus-R6, its
-/// picture): Gentle AI's words with the host's whole ownership text.
+/// The question as a real session showed it: Gentle AI's words with the
+/// host's whole ownership text.
 const REAL: &str = "Gentle AI can review this change before you call it done.
 
 Reason: Review can help identify potential security issues.
@@ -23,7 +23,7 @@ Ownership: The first two actions are provider-owned and apply only to this candi
 Off-path note: To turn reviews off for good, run 'gentle-ai review mode disable'.
 Off-path command: gentle-ai review mode disable";
 
-/// The scripted runs' question (scripts/projects-real/lib/choices.mjs), its
+/// The question in a shorter form, as a stand-in provider asks it: its
 /// target on the line after `Target:`.
 const SCRIPTED: &str = "Gentle AI can review this change before you call it done.
 

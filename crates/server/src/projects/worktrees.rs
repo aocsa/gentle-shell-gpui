@@ -9,7 +9,7 @@
 //! [`make`] and [`remove`] are the tools'. A thread's record keeps the folder
 //! it works in ([`Member::worktree`]); since its session keeps its process
 //! folder, `check` answers [`moved_input`] for each of its later calls. The
-//! orchestrator's is kept the same way, until its run ends (S10): it does a
+//! orchestrator's is kept the same way, until its run ends: it does a
 //! short task itself only in a worktree, and [`in_persons_copy`] says where
 //! its `edit` and `write` would change the person's own copy.
 
@@ -46,7 +46,8 @@ pub struct Made {
 /// `$1` a folder in the repository, or its address (cloned once per
 /// machine), `$2` the branch. Prints the worktree's folder, what it starts
 /// from, and whether that is fresh. The original's, word for word but for
-/// the folder (`@FOLDER@`) and the mark (`@MARK@`).
+/// the folder (`@FOLDER@`), the mark (`@MARK@`), and a clone that is made
+/// under a hidden name and takes its own once whole.
 const MAKE: &str = r#"set -e
 # The GitHub repository folder $1 was cloned from, as owner/name in small letters; nothing for any other.
 origin() {
@@ -64,11 +65,14 @@ case "$1" in https://github.com/*|git@github.com:*)
 		if [ "$(origin "$one")" = "$want" ]; then repo=$one; break; fi
 	done
 	if [ -z "$repo" ]; then
+		# Made where the search above never looks, so that one cut short is never used.
+		mkdir -p "$clones"
+		part=$(mktemp -d "$clones/.part-XXXXXX")
+		git clone --quiet -- "$1" "$part" >&2 || gh repo clone "$slug" "$part" -- --quiet >&2
 		taken="$clones/$(printf %s "$slug" | tr / -)" n=2
 		repo=$taken
 		while [ -e "$repo" ]; do repo="$taken-$n"; n=$((n + 1)); done
-		mkdir -p "$clones"
-		git clone --quiet -- "$1" "$repo" >&2 || gh repo clone "$slug" "$repo" -- --quiet >&2
+		mv "$part" "$repo"
 	fi ;;
 esac
 cd "$repo"
@@ -162,7 +166,7 @@ pub fn make_at(home: &Path, cwd: &Path, repo: &str, branch: &str) -> Result<Made
 /// the tool named it (from `cwd` when relative): its folder, the branch and
 /// commit it starts from, and, for a folder, the uncommitted changes of that
 /// repository, of which the worktree holds none, so that an agent doesn't
-/// spend a turn comparing them (S10). What git can't tell is left out.
+/// spend a turn comparing them. What git can't tell is left out.
 pub fn made_answer(home: &Path, cwd: &Path, repo: &str, made: &Made) -> Value {
     let mut answer = json!({"folder": made.folder, "base": made.base, "fresh": made.fresh});
     let Ok(printed) = run(home, cwd, START, &[&made.folder, repo]) else {
@@ -205,10 +209,22 @@ pub fn made_answer(home: &Path, cwd: &Path, repo: &str, made: &Made) -> Value {
 
 /// Whether `path` is in a git repository outside a worktree made here: the
 /// person's own copy, or one made by hand. A path not there yet counts where
-/// it would be made, and links are followed. One in no repository is not.
+/// it would be made, and links are followed, also those to nothing yet. Its
+/// `..` are undone by their words, as the tools do. One in no repository is
+/// not.
 pub fn in_persons_copy(path: &Path) -> bool {
-    let mut there = path.to_path_buf();
+    let mut there = plain(path);
+    let mut links = 0;
     while !there.exists() {
+        // A link to nothing yet: the file is made where it points.
+        if links < 40
+            && let Ok(to) = std::fs::read_link(&there)
+        {
+            links += 1;
+            let from = there.parent().map(Path::to_path_buf).unwrap_or_default();
+            there = plain(&from.join(to));
+            continue;
+        }
         if !there.pop() {
             return false;
         }
@@ -237,6 +253,22 @@ pub fn in_persons_copy(path: &Path) -> bool {
         };
     }
     false
+}
+
+/// `path` without `.` and with each `..` taking off the name before it, as
+/// Node's `path.resolve` does, whether or not that folder is there.
+fn plain(path: &Path) -> PathBuf {
+    let mut plain = PathBuf::new();
+    for part in path.components() {
+        match part {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                plain.pop();
+            }
+            part => plain.push(part),
+        }
+    }
+    plain
 }
 
 /// Removes the worktree at `folder` (from `cwd` when relative); its branch
@@ -420,9 +452,10 @@ pub fn make(server: &Arc<Server>, session: &str, input: &Value) -> Result<Value,
     Ok(made_answer(&home, &now.cwd, &repo, &made))
 }
 
-/// `project_remove_worktree` for session `session`. A thread works in the
-/// repository's own folder from its next call on; the orchestrator, when it
-/// removed the one it works in, in its own, which is never the person's copy.
+/// `project_remove_worktree` for session `session`. Only when it removed the
+/// one it works in does it move: a thread to the repository's own folder,
+/// from its next call on; the orchestrator to its own, which is never the
+/// person's copy.
 pub fn remove(server: &Arc<Server>, session: &str, input: &Value) -> Result<(), String> {
     let folder = input["folder"]
         .as_str()
@@ -430,11 +463,10 @@ pub fn remove(server: &Arc<Server>, session: &str, input: &Value) -> Result<(), 
         .ok_or("projects: `folder` is the worktree's folder")?;
     let now = working(server, session)?;
     let repo = remove_at(&home()?, &now.cwd, folder)?;
-    if now.thread {
-        move_to(server, session, &repo);
-    } else if !now.cwd.is_dir() {
-        move_to(server, session, &now.own);
+    if now.cwd.is_dir() {
+        return Ok(());
     }
+    move_to(server, session, if now.thread { &repo } else { &now.own });
     Ok(())
 }
 
@@ -442,7 +474,8 @@ pub fn remove(server: &Arc<Server>, session: &str, input: &Value) -> Result<(), 
 const PATH_TOOLS: [&str; 6] = ["read", "edit", "write", "grep", "find", "ls"];
 
 /// The arguments to change of call `tool` with `input` of `member`, when its
-/// record has a worktree: `bash` starts there, and a relative path of a file
+/// record has a worktree: a command starts there, in front or in the
+/// background, and a relative path of a file
 /// tool means one in it. None: the call goes as it is.
 ///
 /// A command runs whole in the worktree or not at all: the move is a line of
@@ -452,7 +485,7 @@ const PATH_TOOLS: [&str; 6] = ["read", "edit", "write", "grep", "find", "ls"];
 /// agent's own.
 pub fn moved_input(member: &Member, tool: &str, input: &Value) -> Option<Value> {
     let folder = member.worktree.as_deref()?;
-    if tool == "bash" {
+    if matches!(tool, "bash" | "bash_background" | "monitor") {
         let command = input["command"].as_str()?;
         return Some(
             json!({"command": format!("cd -- {} || exit 1\n{command}", shell_quoted(folder))}),
@@ -490,6 +523,21 @@ mod tests {
     }
 
     /// What `command` becomes in a thread working in `folder`.
+    /// A command in the background runs where one in front does.
+    #[test]
+    fn a_background_command_starts_in_the_worktree_too() {
+        let member = member(Some("/w/fix"));
+        for tool in ["bash_background", "monitor"] {
+            let input = json!({"command": "npm test", "label": "Tests"});
+            let moved = moved_input(&member, tool, &input).expect(tool);
+            assert_eq!(
+                moved,
+                json!({"command": "cd -- '/w/fix' || exit 1\nnpm test"}),
+                "{tool}"
+            );
+        }
+    }
+
     fn moved_bash(folder: &str, command: &str) -> String {
         let moved = moved_input(&member(Some(folder)), "bash", &json!({"command": command}));
         moved.unwrap()["command"].as_str().unwrap().to_string()

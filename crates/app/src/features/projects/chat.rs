@@ -750,7 +750,7 @@ pub(crate) fn shape(details: &serde_json::Value) -> Shape {
     let from = details["from"].as_str().unwrap_or_default();
     match details["kind"].as_str().unwrap_or_default() {
         "answer" => Shape::Answer,
-        "report" | "heard" if !from.is_empty() && from != "Projects" => Shape::Line,
+        "report" | "heard" if !from.is_empty() && from != ENGINE => Shape::Line,
         _ => Shape::Quote,
     }
 }
@@ -1495,7 +1495,7 @@ mod tests {
         }
     }
 
-    /// A4: only a call that worked hands work to a thread: one the engine
+    /// Only a call that worked hands work to a thread: one the engine
     /// refused (a start with `wait`) draws no line, as in the original.
     #[test]
     fn a_refused_call_hands_nothing() {
@@ -1575,7 +1575,7 @@ mod tests {
         }
     }
 
-    /// Polish 6: the session a delivery names wins over its name, which an
+    /// The session a delivery names wins over its name, which an
     /// older one carries alone.
     #[test]
     fn a_delivery_names_its_thread_by_session_when_it_can() {
@@ -1585,7 +1585,7 @@ mod tests {
         assert_eq!((name.as_str(), session), ("Docs", None));
     }
 
-    /// A8: what the engine notes for an agent draws nothing, as in the
+    /// What the engine notes for an agent draws nothing, as in the
     /// original: what came in while a thread ran (`heard` from Projects),
     /// with or without a report after it, and a "go on" (`task` from
     /// Projects). News of a pull request stays, as the original shows it.
@@ -1636,7 +1636,7 @@ mod tests {
         assert!(!heard_before_report(&apart, 0));
     }
 
-    /// B7: calls of one assistant message are one script and one line;
+    /// Calls of one assistant message are one script and one line;
     /// calls of separate messages are separate.
     #[test]
     fn each_script_has_its_own_line() {
@@ -1662,7 +1662,7 @@ mod tests {
         );
     }
 
-    /// Polish 3: thread calls are counted by their line, not as tools.
+    /// Thread calls are counted by their line, not as tools.
     #[test]
     fn a_run_of_thread_calls_is_only_their_line() {
         let calls = [
@@ -1754,7 +1754,7 @@ mod tests {
         }
     }
 
-    /// B1, G15: a question stays where it was asked, and says where it
+    /// A question stays where it was asked, and says where it
     /// stands: open while its agent still has it open; answered with the
     /// person's words or declined, by the answer later in the conversation;
     /// settled with no answer known; nothing said while its project isn't in

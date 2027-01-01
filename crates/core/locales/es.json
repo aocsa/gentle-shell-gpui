@@ -6383,6 +6383,8 @@
   "projects.search_files": "Buscar archivos",
   "projects.no_file_match": "Ningún archivo coincide.",
   "projects.canvas_unreadable": "Este lienzo no se puede dibujar aquí. Ábrelo en una pestaña.",
+  "projects.elsewhere": "Está en otra máquina, así que no se puede mostrar aquí.",
+  "projects.view_unreadable": "Este archivo no se puede leer en este equipo.",
   "projects.needs_count_one": "{} te necesita",
   "projects.failure.model_error": "El modelo no terminó su respuesta",
   "projects.failure.interrupted": "Se cortó demasiadas veces",

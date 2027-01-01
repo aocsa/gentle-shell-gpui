@@ -23,6 +23,10 @@ const PICTURES: [&str; 6] = ["png", "jpg", "jpeg", "gif", "webp", "bmp"];
 /// How many entries the cache keeps before it starts again.
 const KEPT: usize = 512;
 
+/// How many tokens one entry's look answers: rows that show one file with
+/// tokens of their own share it instead of asking again in turn.
+const TOKENS: usize = 8;
+
 /// What is wanted of a file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Want {
@@ -65,9 +69,10 @@ type Key = (String, Want, bool);
 
 /// What is known of one file, and for which turn of what names it.
 struct Entry {
-    /// What the last read was asked for: the artifact's version, or the
-    /// time of what shows the file. A new one reads the file again.
-    token: String,
+    /// What the last reads were asked for, newest last: the artifact's
+    /// version, or the time of what shows the file. A new one reads the
+    /// file again.
+    tokens: Vec<String>,
     look: Option<Arc<Look>>,
     reading: bool,
 }
@@ -99,17 +104,20 @@ pub(crate) fn look(path: &str, token: &str, want: Want, cx: &mut App) -> Option<
         previews.looks.clear();
     }
     let entry = previews.looks.entry(key.clone()).or_insert_with(|| Entry {
-        token: String::new(),
+        tokens: Vec::new(),
         look: None,
         reading: false,
     });
     let shown = entry.look.clone();
-    if entry.reading || (entry.token == token && shown.is_some()) {
+    if entry.reading || (entry.tokens.iter().any(|t| t == token) && shown.is_some()) {
         return shown;
     }
-    entry.token = token.to_string();
+    // One asked while reading isn't kept: the next draw looks once more.
+    entry.tokens.push(token.to_string());
+    if entry.tokens.len() > TOKENS {
+        entry.tokens.remove(0);
+    }
     entry.reading = true;
-    let asked = token.to_string();
     let file = std::path::PathBuf::from(path);
     let old = shown.clone();
     let read = cx
@@ -121,10 +129,6 @@ pub(crate) fn look(path: &str, token: &str, want: Want, cx: &mut App) -> Option<
             if let Some(entry) = cx.default_global::<Previews>().looks.get_mut(&key) {
                 entry.look = Some(look);
                 entry.reading = false;
-                // Asked again meanwhile: the next draw looks once more.
-                if entry.token != asked {
-                    entry.token.clear();
-                }
             }
             cx.refresh_windows();
         });
@@ -398,7 +402,30 @@ fn scaled(bytes: u64) -> (String, usize) {
 
 #[cfg(test)]
 mod tests {
-    use super::{Kind, canvas_doc, first_lines, is_picture, scaled};
+    use super::{Kind, Previews, Want, canvas_doc, first_lines, is_picture, look, scaled};
+
+    /// Two rows that show one file with tokens of their own share what was
+    /// read of it: drawing them in turn doesn't read it again and again.
+    #[gpui_kit::test]
+    fn rows_with_their_own_tokens_settle_on_one_look(cx: &mut gpui_kit::TestAppContext) {
+        let dir = std::env::temp_dir().join(format!("gentle-previews-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("notes.md");
+        std::fs::write(&file, "# Notes").unwrap();
+        let path = file.to_string_lossy().into_owned();
+        for token in ["a", "b"] {
+            cx.update(|cx| look(&path, token, Want::Small, cx));
+            cx.run_until_parked();
+        }
+        for token in ["a", "b", "a", "b"] {
+            cx.update(|cx| {
+                assert!(look(&path, token, Want::Small, cx).is_some());
+                let looks = &cx.default_global::<Previews>().looks;
+                assert!(!looks.values().any(|e| e.reading), "{token} read again");
+            });
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn sizes_read_as_the_original_writes_them() {

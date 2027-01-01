@@ -44,6 +44,9 @@ pub const CALL_WAIT: Duration = Duration::from_secs(25);
 /// extension waits for one.
 const TOOL_WAIT: Duration = Duration::from_secs(590);
 
+/// How long after a failed save of a journal it is tried again.
+const SAVE_AGAIN: Duration = Duration::from_secs(5);
+
 /// The most entries a journal keeps while its home doesn't take them.
 pub const JOURNAL_MAX: usize = 10_000;
 
@@ -52,6 +55,9 @@ const DELIVERED_KEPT: usize = 200;
 
 /// What an agent reads when its home can't be reached.
 pub const UNREACHED: &str = "projects: this thread's project lives on another machine, which can't be reached now. Go on with your work, and try again in a while.";
+
+/// What it reads when the link went after the home had been asked.
+pub const UNANSWERED: &str = "projects: this thread's project lives on another machine, which was asked but can't be reached now, so this call may have taken effect. Go on with your work, and check before you ask again.";
 
 const NOT_FOLLOWED: &str = "follow that home first";
 const NO_GUEST: &str = "there is no such guest";
@@ -101,6 +107,10 @@ struct Waiting {
     home: String,
     message: Value,
     sent: bool,
+    /// It went over a link that is gone: the home may have taken it.
+    asked: bool,
+    /// Since when it waits for a link.
+    unsent: Instant,
     answer: mpsc::Sender<Value>,
 }
 
@@ -160,8 +170,12 @@ pub(crate) struct Guests {
     inner: Mutex<Inner>,
     /// Held while a home's journal is saved and sent, so entries go in order.
     flushing: Mutex<HashMap<String, Arc<Mutex<()>>>>,
+    /// Held while a home is saved, so an older state is never written last.
+    saving: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     /// Held while deliveries go to a guest, one sender at a time.
     sending: Mutex<HashMap<String, Arc<Mutex<()>>>>,
+    /// Homes whose journal is to be saved and sent by a flush not begun yet.
+    due: Mutex<HashSet<String>>,
 }
 
 fn folder(state: &Path) -> PathBuf {
@@ -257,7 +271,22 @@ impl Guests {
                     .and_then(|value| home_of(&value));
                 match read {
                     Some(home) => homes.push(home),
-                    None => eprintln!("guests of {} can't be read, kept", path.display()),
+                    None => {
+                        // Moved aside, so nothing saved later writes over it.
+                        let aside = path
+                            .with_extension(format!("json.unreadable-{}", crate::saved::new_id()));
+                        match std::fs::rename(&path, &aside) {
+                            Ok(()) => eprintln!(
+                                "guests of {} can't be read, kept as {}",
+                                path.display(),
+                                aside.display()
+                            ),
+                            Err(error) => eprintln!(
+                                "guests of {} can't be read, nor moved aside: {error}",
+                                path.display()
+                            ),
+                        }
+                    }
                 }
             }
         }
@@ -308,21 +337,24 @@ impl Guests {
             .clone()
     }
 
-    /// Save home `home`'s guests and journal as they are now.
-    fn save(&self, home: &str) {
-        let text = {
+    /// Save home `home`'s guests and journal as they are now. Answers the
+    /// last entry the file covers; none when it couldn't be written.
+    fn save(&self, home: &str) -> Option<u64> {
+        let turn = Self::lock_of(&self.saving, home);
+        let _saving = turn.lock().unwrap();
+        let (text, last) = {
             let inner = self.inner.lock().unwrap();
             let Some(found) = inner.homes.iter().find(|one| one.id == home) else {
-                return;
+                return Some(0);
             };
             // A home that only followed leaves nothing behind.
             if found.guests.is_empty()
                 && found.journal.is_empty()
                 && !file(&self.state, home).exists()
             {
-                return;
+                return Some(found.next);
             }
-            home_json(found).to_string()
+            (home_json(found).to_string(), found.next)
         };
         let folder = folder(&self.state);
         let written = std::fs::create_dir_all(&folder)
@@ -340,7 +372,9 @@ impl Guests {
             });
         if let Err(error) = written {
             eprintln!("guests of {home}: could not save them: {error:#}");
+            return None;
         }
+        Some(last)
     }
 
     /// Whether `thread` is a guest here.
@@ -388,16 +422,33 @@ impl Guests {
                 .is_some_and(|(client, _)| *client == number)
         {
             inner.followers.remove(&home);
+            // Its calls wait for the next link, as any call waits for one.
+            for waiting in inner.calls.values_mut().filter(|one| one.home == home) {
+                waiting.asked |= waiting.sent;
+                waiting.sent = false;
+                waiting.unsent = Instant::now();
+            }
         }
     }
 }
 
-/// Save home `home`'s journal, then send its follower what it wasn't sent.
+/// Save home `home`'s journal, then send its follower what it wasn't sent:
+/// only entries that are saved. What can't be saved is tried again.
 pub fn flush(server: &Arc<Server>, home: &str) {
     let guests = &server.projects.guests;
     let turn = Guests::lock_of(&guests.flushing, home);
     let _flushing = turn.lock().unwrap();
-    guests.save(home);
+    guests.due.lock().unwrap().remove(home);
+    let Some(saved) = guests.save(home) else {
+        if guests.due.lock().unwrap().insert(home.to_string()) {
+            let (server, home) = (server.clone(), home.to_string());
+            apart("project-guest-journal", move || {
+                std::thread::sleep(SAVE_AGAIN);
+                flush(&server, &home);
+            });
+        }
+        return;
+    };
     let (client, entries) = {
         let mut inner = guests.inner.lock().unwrap();
         let Some(&(client, sent)) = inner.followers.get(home) else {
@@ -409,7 +460,7 @@ pub fn flush(server: &Arc<Server>, home: &str) {
         let entries: Vec<Entry> = found
             .journal
             .iter()
-            .filter(|one| one.entry > sent)
+            .filter(|one| one.entry > sent && one.entry <= saved)
             .cloned()
             .collect();
         if let Some(last) = entries.last() {
@@ -428,10 +479,14 @@ pub fn flush(server: &Arc<Server>, home: &str) {
 }
 
 /// [`flush`] on a thread of its own: for hooks that hold the host's lock.
+/// One already due and not begun does for this one too.
 fn flush_later(projects: &Projects, home: Option<String>) {
     let (Some(home), Some(server)) = (home, projects.server()) else {
         return;
     };
+    if !projects.guests.due.lock().unwrap().insert(home.clone()) {
+        return;
+    }
     apart("project-guest-journal", move || flush(&server, &home));
 }
 
@@ -446,7 +501,7 @@ fn journal(projects: &Projects, thread: &str, event: Value) {
 /// has the journal up to `after`.
 fn follow(server: &Arc<Server>, number: u64, id: &str, home: &str, after: u64) -> Value {
     let guests = &server.projects.guests;
-    let (states, resend) = {
+    let (resend, new) = {
         let mut inner = guests.inner.lock().unwrap();
         inner.bound.insert(number, home.to_string());
         if !inner.homes.iter().any(|one| one.id == home) {
@@ -460,7 +515,18 @@ fn follow(server: &Arc<Server>, number: u64, id: &str, home: &str, after: u64) -
             .iter()
             .position(|one| one.id == home)
             .expect("a home");
-        inner.homes[at].journal.retain(|one| one.entry > after);
+        // Numbered behind what the home took (this machine lost its saved
+        // guests, or has an older copy): it numbers on from there before
+        // anything new is numbered, and what it journalled meanwhile goes as
+        // new entries, never under a number the home took already.
+        let found = &mut inner.homes[at];
+        if found.next < after {
+            for (entry, one) in (after + 1..).zip(found.journal.iter_mut()) {
+                one.entry = entry;
+            }
+            found.next = after + found.journal.len() as u64;
+        }
+        found.journal.retain(|one| one.entry > after);
         let new = inner
             .followers
             .get(home)
@@ -470,19 +536,6 @@ fn follow(server: &Arc<Server>, number: u64, id: &str, home: &str, after: u64) -
             _ => after,
         };
         inner.followers.insert(home.to_string(), (number, sent));
-        let states: Vec<GuestState> = inner.homes[at]
-            .guests
-            .iter()
-            .map(|guest| GuestState {
-                thread: guest.thread.clone(),
-                busy: guest.busy,
-                questions: inner
-                    .questions
-                    .get(&guest.thread)
-                    .cloned()
-                    .unwrap_or_default(),
-            })
-            .collect();
         // A new link: the calls that waited for one go now.
         let mut resend = Vec::new();
         if new {
@@ -491,13 +544,27 @@ fn follow(server: &Arc<Server>, number: u64, id: &str, home: &str, after: u64) -
                 resend.push(waiting.message.clone());
             }
         }
-        (states, resend)
+        (resend, new)
     };
     for message in resend {
         server.send_to_client(number, &message);
     }
-    let (server, home) = (server.clone(), home.to_string());
-    apart("project-guest-journal", move || flush(&server, &home));
+    // A new link is sent the journal before this answer, so the home takes
+    // the guests' states after the entries that led to them.
+    if new {
+        flush(server, home);
+    } else {
+        flush_later(&server.projects, Some(home.to_string()));
+    }
+    let inner = guests.inner.lock().unwrap();
+    let states: Vec<GuestState> = (inner.homes.iter().filter(|one| one.id == home))
+        .flat_map(|one| &one.guests)
+        .map(|guest| GuestState {
+            thread: guest.thread.clone(),
+            busy: guest.busy,
+            questions: (inner.questions.get(&guest.thread).cloned()).unwrap_or_default(),
+        })
+        .collect();
     guest_following(id, &states)
 }
 
@@ -606,7 +673,14 @@ fn start(server: &Arc<Server>, number: u64, request: &GuestRequest) -> Result<Va
         });
     }
     guests.save(home);
-    if let Err(why) = server.start_project_session(thread, name, &folder, None) {
+    // A session this machine kept when it lost its guests runs as an ordinary
+    // one: it starts again on its conversation, as a guest's.
+    let started = if server.project_session(thread).is_some() {
+        server.restart_project_session(thread, Some(&folder), None)
+    } else {
+        server.start_project_session(thread, name, &folder, None)
+    };
+    if let Err(why) = started {
         let mut inner = guests.inner.lock().unwrap();
         for one in inner.homes.iter_mut() {
             one.guests.retain(|guest| guest.thread != thread);
@@ -645,12 +719,18 @@ fn act(
                 let known = guest.delivered.contains(&delivery.id)
                     || guest.queue.iter().any(|one| one.id == delivery.id);
                 if !known {
-                    guest.queue.push(delivery);
+                    guest.queue.push(delivery.clone());
                 }
                 !known
             };
             if new {
-                guests.save(&home);
+                // Its home gives it again when it isn't kept here.
+                if guests.save(&home).is_none() {
+                    if let Some(guest) = guests.inner.lock().unwrap().guest(thread) {
+                        guest.queue.retain(|one| one.id != delivery.id);
+                    }
+                    return Err("that machine could not save it".into());
+                }
                 let (server, thread) = (server.clone(), thread.to_string());
                 apart("project-guest-send", move || send(&server, &thread, false));
             }
@@ -677,7 +757,12 @@ fn act(
             server.answer_project_question(thread, &dialog, answer)?;
         }
         GuestAct::SetModel { model } => {
+            // The one it has, named again (as over a new link): what it runs
+            // with stays, a choice made here since too.
             if let Some(guest) = guests.inner.lock().unwrap().guest(thread) {
+                if guest.model.as_deref() == Some(model.as_str()) {
+                    return Ok(guest_done(id));
+                }
                 guest.model = Some(model.clone());
                 guest.model_due = true;
             }
@@ -694,6 +779,7 @@ fn act(
             let folder = server.project_folder(&folder)?;
             if let Some(guest) = guests.inner.lock().unwrap().guest(thread) {
                 guest.folder = folder.display().to_string();
+                guest.worktree = None;
             }
             guests.save(&home);
             if let Err(why) = server.restart_project_session(thread, Some(&folder), None) {
@@ -794,26 +880,36 @@ fn ask_home(server: &Arc<Server>, thread: &str, op: &str, args: &Value) -> Value
     let id = format!("g-{}", crate::saved::new_id());
     let message = guest_call(&id, thread, op, args);
     let (answer, answered) = mpsc::channel();
+    let home;
     let follower = {
         let mut inner = guests.inner.lock().unwrap();
         let Some(at) = inner.home_of(thread) else {
             return json!({"ok": false, "error": calls::NOT_OURS});
         };
-        let home = inner.homes[at].id.clone();
+        home = inner.homes[at].id.clone();
         let follower = inner.followers.get(&home).map(|(client, _)| *client);
         inner.calls.insert(
             id.clone(),
             Waiting {
-                home,
+                home: home.clone(),
                 message: message.clone(),
                 sent: follower.is_some(),
+                asked: false,
+                unsent: Instant::now(),
                 answer,
             },
         );
         follower
     };
-    if let Some(client) = follower {
-        server.send_to_client(client, &message);
+    if let Some(client) = follower
+        && !server.send_to_client(client, &message)
+    {
+        // Unless a new link took it meanwhile.
+        let mut inner = guests.inner.lock().unwrap();
+        let gone = (inner.followers.get(&home)).is_none_or(|(now, _)| *now == client);
+        if let Some(waiting) = inner.calls.get_mut(&id).filter(|_| gone) {
+            waiting.sent = false;
+        }
     }
     let asked = Instant::now();
     let limit = if op == "tool" { TOOL_WAIT } else { CALL_WAIT };
@@ -823,47 +919,61 @@ fn ask_home(server: &Arc<Server>, thread: &str, op: &str, args: &Value) -> Value
             Err(mpsc::RecvTimeoutError::Disconnected) => break None,
             Err(mpsc::RecvTimeoutError::Timeout) => {}
         }
-        let sent = guests
+        let unsent = guests
             .inner
             .lock()
             .unwrap()
             .calls
             .get(&id)
-            .is_some_and(|one| one.sent);
-        let waited = asked.elapsed();
-        if (!sent && waited >= CALL_WAIT) || waited >= limit {
+            .and_then(|one| (!one.sent).then_some(one.unsent));
+        if unsent.is_some_and(|since| since.elapsed() >= CALL_WAIT) || asked.elapsed() >= limit {
             break None;
         }
     };
-    guests.inner.lock().unwrap().calls.remove(&id);
+    // One no longer waiting was answered at this very moment.
+    let left = guests.inner.lock().unwrap().calls.remove(&id);
+    let asked = left.is_none_or(|one| one.asked || one.sent);
+    let reply = reply.or_else(|| answered.try_recv().ok());
     match reply {
         Some(reply) if reply["ok"] == true => {
             json!({"ok": true, "result": reply.get("result").cloned().unwrap_or(json!({}))})
         }
         Some(reply) => json!({"ok": false,
             "error": reply["error"].as_str().unwrap_or("projects: the home refused")}),
+        None if asked => json!({"ok": false, "error": UNANSWERED}),
         None => json!({"ok": false, "error": UNREACHED}),
     }
 }
 
-/// `check` of guest `thread`: an orchestrator's tool is refused, and a call
-/// goes into its worktree, as at home.
+/// Why a guest's `edit` or `write` into the copy of a repository somebody
+/// has here is refused. The person decides at home, so none of their picks
+/// opens it here.
+const GUESTS_COPY: &str = "projects: this file is in the copy of a repository that somebody works in on this machine, and it stays as it is: call project_make_worktree and work there.";
+
+/// `check` of guest `thread`: an orchestrator's tool is refused, a call goes
+/// into its worktree, and its edits stay out of anyone's own copy.
 fn check(server: &Server, thread: &str, args: &Value) -> Value {
     let tool = args["tool"].as_str().unwrap_or_default();
     if calls::ORCHESTRATORS_ONLY.contains(&tool) {
         return json!({"block": calls::thread_refusal(tool)});
     }
-    let worktree = server
+    let (worktree, folder) = server
         .projects
         .guests
         .inner
         .lock()
         .unwrap()
         .guest(thread)
-        .and_then(|guest| guest.worktree.clone());
+        .map(|guest| (guest.worktree.clone(), guest.folder.clone()))
+        .unwrap_or_default();
     let mut member = Member::new(thread, "", "", "", 0);
     member.worktree = worktree;
-    match worktrees::moved_input(&member, tool, &args["input"]) {
+    let moved = worktrees::moved_input(&member, tool, &args["input"]);
+    let path = moved.as_ref().unwrap_or(&args["input"])["path"].as_str();
+    if matches!(tool, "edit" | "write") && path.is_some_and(|path| calls::in_copy(&folder, path)) {
+        return json!({"block": GUESTS_COPY});
+    }
+    match moved {
         Some(input) => json!({"input": input}),
         None => json!({}),
     }
@@ -979,6 +1089,7 @@ pub fn send(server: &Arc<Server>, thread: &str, started: bool) {
             apart("project-guest-wake", move || {
                 if let Err(why) = server.wake_project_session(&thread) {
                     eprintln!("guest {thread}: could not wake it: {why}");
+                    agent_ended(&server, &thread, &why);
                 }
             });
         }
@@ -1269,7 +1380,7 @@ pub fn answered(projects: &Projects, thread: &str, dialog: &str, answer: Option<
 }
 
 /// Guest `thread`'s agent stopped failing, for `why`: what waited for it is
-/// dropped, as at home.
+/// dropped here; the home's report names it.
 pub fn agent_ended(server: &Arc<Server>, thread: &str, why: &str) {
     let home = {
         let mut inner = server.projects.guests.inner.lock().unwrap();
@@ -1328,6 +1439,102 @@ mod tests {
         assert_eq!(back.journal, home.journal);
         assert_eq!(back.next, 3);
         assert!(home_of(&json!({"version": 1, "home": "../x"})).is_none());
+    }
+
+    #[test]
+    fn a_file_of_guests_that_cant_be_read_is_moved_aside_as_it_was() {
+        let state = std::env::temp_dir().join(format!("gss-guests-{}", crate::saved::new_id()));
+        let saved = file(&state, "0123456789abcdef");
+        std::fs::create_dir_all(saved.parent().unwrap()).unwrap();
+        std::fs::write(&saved, "{not json").unwrap();
+        let guests = Guests::load(&state);
+        let names: Vec<String> = std::fs::read_dir(folder(&state))
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .collect();
+        let kept = names
+            .first()
+            .and_then(|name| std::fs::read_to_string(folder(&state).join(name)).ok());
+        let _ = std::fs::remove_dir_all(&state);
+        assert_eq!(kept.as_deref(), Some("{not json"));
+        assert!(guests.inner.lock().unwrap().homes.is_empty());
+        assert_eq!(names.len(), 1, "{names:?}");
+        assert!(
+            names[0].starts_with("0123456789abcdef.json.unreadable-"),
+            "{names:?}"
+        );
+    }
+
+    #[test]
+    fn a_save_never_puts_an_older_state_over_a_newer_one() {
+        let state = std::env::temp_dir().join(format!("gss-guests-{}", crate::saved::new_id()));
+        let guests = Arc::new(Guests::load(&state));
+        let (home, thread) = ("0123456789abcdef", "fedcba9876543210");
+        guests.inner.lock().unwrap().homes.push(Home {
+            id: home.into(),
+            guests: vec![Guest {
+                thread: thread.into(),
+                ..Guest::default()
+            }],
+            ..Home::default()
+        });
+        let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let others: Vec<_> = (0..4)
+            .map(|_| {
+                let (guests, done) = (guests.clone(), done.clone());
+                std::thread::spawn(move || {
+                    while !done.load(std::sync::atomic::Ordering::SeqCst) {
+                        guests.save(home);
+                        // Lets the others in.
+                        std::thread::sleep(Duration::from_micros(100));
+                    }
+                })
+            })
+            .collect();
+        let mut lost = Vec::new();
+        for n in 0..200 {
+            let name = format!("Docs {n}");
+            let of = |home: Home| home.guests[0].name.clone();
+            guests.inner.lock().unwrap().guest(thread).unwrap().name = name.clone();
+            guests.save(home);
+            let text = std::fs::read_to_string(file(&state, home)).unwrap();
+            let saved = home_of(&serde_json::from_str(&text).unwrap()).unwrap();
+            if of(saved) != name {
+                lost.push(n);
+            }
+        }
+        done.store(true, std::sync::atomic::Ordering::SeqCst);
+        for other in others {
+            other.join().unwrap();
+        }
+        let _ = std::fs::remove_dir_all(&state);
+        assert!(lost.is_empty(), "older again after its save: {lost:?}");
+    }
+
+    #[test]
+    fn what_cannot_be_saved_is_said() {
+        let state = std::env::temp_dir().join(format!("gss-guests-{}", crate::saved::new_id()));
+        std::fs::create_dir_all(&state).unwrap();
+        // No folder can be made where a file is.
+        std::fs::write(folder(&state), "").unwrap();
+        let mut inner = Inner::default();
+        inner.homes.push(Home {
+            id: "0123456789abcdef".into(),
+            next: 3,
+            guests: vec![Guest::default()],
+            ..Home::default()
+        });
+        let guests = Guests {
+            state: state.clone(),
+            inner: Mutex::new(inner),
+            ..Guests::default()
+        };
+        assert_eq!(guests.save("0123456789abcdef"), None);
+        std::fs::remove_file(folder(&state)).unwrap();
+        let saved = guests.save("0123456789abcdef");
+        let _ = std::fs::remove_dir_all(&state);
+        assert_eq!(saved, Some(3), "up to the last entry");
     }
 
     #[test]

@@ -9,6 +9,7 @@ use gentle_core::transcript::Item;
 use gpui_kit::component::v_flex;
 use gpui_kit::*;
 
+use super::super::message::Message;
 use super::SessionView;
 use super::transcript_list::GroupRow;
 use crate::features::projects::chat;
@@ -144,22 +145,15 @@ impl SessionView {
         }
         let weak = cx.entity().downgrade();
         let pick: chat::Pick = Rc::new(move |text, window, cx| {
-            let _ = weak.update(cx, |this, cx| {
-                let end = text.len();
-                this.set_composer_text(text, end, window, cx);
-                this.composer
-                    .update(cx, |input, cx| input.focus(window, cx));
-                cx.notify();
-            });
+            let _ = weak.update(cx, |this, cx| this.begin_with(text, window, cx));
         });
         chat::starters(self.served(), pick, cx)
     }
 
-    /// Puts `text` in the composer, ahead of the cursor's place at its end,
-    /// for the person to finish and send.
+    /// Puts `text` in the composer ahead of what the person had typed there,
+    /// a blank line apart, for them to finish and send.
     pub(crate) fn begin_with(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
-        let end = text.len();
-        self.set_composer_text(text, end, window, cx);
+        self.put_ahead(Message::only_words(&text), window, cx);
         self.composer
             .update(cx, |input, cx| input.focus(window, cx));
         cx.notify();

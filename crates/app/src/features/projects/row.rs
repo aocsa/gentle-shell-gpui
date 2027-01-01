@@ -258,8 +258,12 @@ pub(super) fn render(
             .map(|asks| div().w_full().pl(indent).child(asks)),
     );
     if let Some(quiet) = thread.quiet {
-        let stop = (thread.group == Group::Working && matches!(quiet, Quiet::Minutes(_)))
-            .then(|| stop_button(row.project, thread, cx));
+        // One nothing was heard of has Stop here unless its acts have it.
+        let stops = match quiet {
+            Quiet::Minutes(_) => thread.group == Group::Working,
+            Quiet::Unheard => !row.busy,
+        };
+        let stop = stops.then(|| stop_button(row.project, thread, cx));
         column = column.child(
             h_flex()
                 .pl(indent)
@@ -568,7 +572,8 @@ fn outputs(row: &RowOf<'_>, cx: &mut Context<ProjectPanel>) -> Option<Div> {
         let path = std::path::PathBuf::from(&file.path);
         let tip: SharedString = file.path.clone().into();
         let selector = format!("project-thread-{session}-file-{at}");
-        let picture = (file.machine == "local" && super::previews::is_picture(&file.path))
+        let here = file.machine == super::HOME;
+        let picture = (here && super::previews::is_picture(&file.path))
             .then(|| {
                 // Looked at again when the thread was active since.
                 let token = thread.at.to_string();
@@ -581,6 +586,24 @@ fn outputs(row: &RowOf<'_>, cx: &mut Context<ProjectPanel>) -> Option<Div> {
             move |_, _, _, cx| cx.emit(PanelEvent::OpenFile(path.clone()))
         });
         let label = language::text(cx, "projects.open_file").replace("{}", &name);
+        if !here {
+            // A file of another machine: named, not opened on this computer.
+            if others == OTHERS {
+                continue;
+            }
+            others += 1;
+            let said = format!("{name}: {}", language::text(cx, "projects.elsewhere"));
+            let tip: SharedString = format!("{}\n{said}", file.path).into();
+            chips = chips.child(
+                chip(Icon::new(IconName::FileText), name.clone(), ui::muted())
+                    .id(SharedString::from(selector.clone()))
+                    .role(Role::Note)
+                    .aria_label(said)
+                    .debug_selector(move || selector)
+                    .tooltip(move |window, cx| ui::tooltip(tip.clone()).build(window, cx)),
+            );
+            continue;
+        }
         if let Some(picture) = picture {
             if pictures == PICTURES {
                 continue;

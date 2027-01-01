@@ -983,7 +983,7 @@ mod tests {
     use serde_json::json;
 
     /// Each call follows the assistant item of its own message, live and
-    /// loaded alike: what groups a script's calls (B7).
+    /// loaded alike: what groups a script's calls.
     #[test]
     fn a_message_s_calls_follow_its_own_answer() {
         let message = |stamp: u64, ids: &[&str]| {

@@ -60,6 +60,12 @@ pub(crate) fn lost(cx: &mut App) {
 
 /// Sends `request`, to be answered as `pending`; why not when it can't go.
 fn send(request: ProjectRequest, pending: Pending, cx: &mut App) -> Result<(), String> {
+    tell(|id| request.to_json(id), pending, cx)
+}
+
+/// Sends the message `message` makes with a new id, to be answered as
+/// `pending`; why not when it can't go.
+fn tell(message: impl FnOnce(&str) -> Value, pending: Pending, cx: &mut App) -> Result<(), String> {
     let Some(projects) = cx.try_global::<Projects>() else {
         return Err(language::text(cx, "projects.not_connected"));
     };
@@ -69,8 +75,7 @@ fn send(request: ProjectRequest, pending: Pending, cx: &mut App) -> Result<(), S
     let projects = cx.global_mut::<Projects>();
     projects.next += 1;
     let id = format!("{PREFIX}{}", projects.next);
-    let message = request.to_json(&id);
-    remote::tell_this_machine(&message, cx)?;
+    remote::tell_this_machine(&message(&id), cx)?;
     cx.global_mut::<Projects>().pending.insert(id, pending);
     Ok(())
 }
@@ -133,27 +138,14 @@ pub(crate) fn answer_thread(
     answer: pi_rpc::UiAnswer,
     cx: &mut App,
 ) -> Result<async_channel::Receiver<Value>, String> {
-    let Some(projects) = cx.try_global::<Projects>() else {
-        return Err(language::text(cx, "projects.not_connected"));
-    };
-    if projects.support != Support::Yes {
-        return Err(language::text(cx, "projects.not_connected"));
-    }
-    let projects = cx.global_mut::<Projects>();
-    projects.next += 1;
-    let id = format!("{PREFIX}{}", projects.next);
     let message = ThreadAnswer {
         project: project.to_string(),
         thread: thread.to_string(),
         dialog: dialog.to_string(),
         answer,
-    }
-    .to_json(&id);
-    remote::tell_this_machine(&message, cx)?;
+    };
     let (said, hears) = async_channel::bounded(1);
-    cx.global_mut::<Projects>()
-        .pending
-        .insert(id, Pending::Answer(said));
+    tell(|id| message.to_json(id), Pending::Answer(said), cx)?;
     Ok(hears)
 }
 
@@ -295,8 +287,13 @@ fn listed(message: &Value, error: Option<String>, cx: &mut App) {
         eprintln!("projects: the list was refused: {why}");
         return;
     }
-    let list: Vec<ProjectSummary> =
-        serde_json::from_value(message["projects"].clone()).unwrap_or_default();
+    let list: Vec<ProjectSummary> = match serde_json::from_value(message["projects"].clone()) {
+        Ok(list) => list,
+        Err(why) => {
+            eprintln!("projects: the list can't be read: {why}");
+            return;
+        }
+    };
     let unreadable: Vec<Unreadable> =
         serde_json::from_value(message["unreadable"].clone()).unwrap_or_default();
     let projects = cx.global_mut::<Projects>();

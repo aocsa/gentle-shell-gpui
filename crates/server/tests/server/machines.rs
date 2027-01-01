@@ -770,6 +770,20 @@ fn a_worktree_is_made_where_the_thread_runs_and_its_calls_move_into_it() {
         checked["result"]["input"]["path"],
         format!("{folder}/a.txt")
     );
+    // Its edits go into the worktree, never into the copy somebody has there.
+    let edit = |path: Value| {
+        call(
+            &box_client,
+            &there.scratch,
+            &session,
+            "check",
+            json!({"tool": "edit", "input": {"path": path}}),
+        )
+    };
+    let own = edit(json!("a.txt"));
+    assert_eq!(own["result"]["input"]["path"], format!("{folder}/a.txt"));
+    let theirs = edit(json!(repo.join("a.txt")));
+    assert!(theirs["result"]["block"].is_string(), "{theirs}");
     // An orchestrator's tool is refused there too.
     let blocked = call(
         &box_client,
@@ -785,6 +799,26 @@ fn a_worktree_is_made_where_the_thread_runs_and_its_calls_move_into_it() {
             .starts_with("projects: "),
         "{blocked}"
     );
+    // Moved to another folder, its calls go there, not into the worktree.
+    std::os::unix::fs::symlink("../emit", repo.join("emit")).unwrap();
+    let moved = tool(
+        &client,
+        &home.scratch,
+        &main,
+        "project_update_thread",
+        json!({"name": "Fix", "folder": repo}),
+    );
+    assert_eq!(moved["ok"], true, "{moved}");
+    let box_client = there.client();
+    attach(&box_client, &session);
+    let checked = call(
+        &box_client,
+        &there.scratch,
+        &session,
+        "check",
+        json!({"tool": "bash", "input": {"command": "ls"}}),
+    );
+    assert_eq!(checked["result"], json!({}), "{checked}");
 }
 
 #[test]
@@ -1135,7 +1169,7 @@ fn a_thread_there_asks_is_answered_from_home_and_starts_in_the_projects_mode() {
     assert!(thread(&client, &project, "Far")["question"].is_null());
 }
 
-/// Side A, F2: a thread on another machine runs with the model its home
+/// A thread on another machine runs with the model its home
 /// names, the orchestrator's, when that machine has it; when it has no
 /// model at all, the thread fails at its start and says why.
 #[test]
@@ -1188,4 +1222,652 @@ fn a_thread_there_runs_with_the_model_its_home_names_or_says_there_is_none() {
             == "Thread \"Bare\" reported:\nFailed: start. box has no model to run it with: sign in to a provider there, or give the thread a model that machine has."),
         "{all:?}"
     );
+}
+
+/// How many of `all` are a thread's words to the orchestrator that hold
+/// `words`.
+fn heard_of(all: &[(String, String, String, String)], words: &str) -> usize {
+    all.iter()
+        .filter(|one| one.0 == "heard" && one.3.contains(words))
+        .count()
+}
+
+/// A thread's call that the home still decides when the link drops and comes
+/// back is sent again; it takes effect once and is answered. The home's
+/// orchestrator changes its model slowly as it starts, so what the thread
+/// writes to it waits there meanwhile.
+#[test]
+fn a_slow_call_while_the_link_drops_and_returns_takes_effect_once_and_is_answered() {
+    let world = World::new("mg11", 1);
+    let (home, there) = (&world.home, &world.boxes[0]);
+    let slow = super::projects::PROJECT_AGENT.replace(
+        "( sleep 0.4",
+        "( [ \"$model\" = acme/slow ] && sleep 9; sleep 0.4",
+    );
+    assert_ne!(slow, super::projects::PROJECT_AGENT);
+    std::fs::write(home.dir().join("project-agent"), slow).unwrap();
+    let _there = there.run();
+    let server_home = home.run();
+    let client = home.client();
+    let (project, main, main_file) = project(&client, home, "Slow");
+    tick(&client, &project, "box", &there.folder(), false);
+    start_on(&client, home, &main, "Far", "hold-run far", "box");
+    wait("it works", || {
+        thread(&client, &project, "Far")["run"]["state"] == "busy"
+    });
+    let session = thread(&client, &project, "Far")["session"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    drop(client);
+    server_home.kill();
+    // The orchestrator is given a model it takes 9 s to change to.
+    let file = home.dir().join(format!("state/projects/{project}.json"));
+    let mut saved: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    saved["orchestrator"]["model"] = json!("acme/slow");
+    saved["orchestrator"]["modelDue"] = json!(true);
+    std::fs::write(&file, saved.to_string()).unwrap();
+    let _server_home = home.run();
+    let client = home.client();
+    connected(&client, &project);
+    attach(&client, &main);
+    wait("the orchestrator changes its model", || {
+        log(&home.scratch, false)
+            .iter()
+            .any(|line| *line == format!("set_model {main_file} acme/slow"))
+    });
+    std::thread::scope(|scope| {
+        let written = scope.spawn(|| {
+            let box_client = there.client();
+            attach(&box_client, &session);
+            tool(
+                &box_client,
+                &there.scratch,
+                &session,
+                "project_message_thread",
+                json!({"to": "main", "message": "only once"}),
+            )
+        });
+        std::thread::sleep(Duration::from_millis(700));
+        there.cut();
+        wait("its rows say the link is down", || {
+            !thread(&client, &project, "Far")["offline"].is_null()
+        });
+        there.mend();
+        connected(&client, &project);
+        let written = written.join().unwrap();
+        assert_eq!(written["ok"], true, "{written}");
+        assert_eq!(written["result"]["text"], "Sent to the orchestrator.");
+    });
+    wait("the orchestrator heard it", || {
+        heard_of(&delivered(&home.scratch, &main_file), "only once") >= 1
+    });
+    std::thread::sleep(Duration::from_millis(2000));
+    let all = delivered(&home.scratch, &main_file);
+    assert_eq!(heard_of(&all, "only once"), 1, "{all:?}");
+    once_each(&home.scratch, &main_file);
+}
+
+/// The other machine lost the file of its guests while the home kept what it
+/// took of its journal: it numbers on from there, so what the thread says
+/// next reaches the home.
+#[test]
+fn a_machine_that_lost_its_saved_guests_is_heard_again() {
+    let world = World::new("mg12", 1);
+    let (home, there) = (&world.home, &world.boxes[0]);
+    let server_there = there.run();
+    let _home = home.run();
+    let client = home.client();
+    let (project, main, main_file) = project(&client, home, "Lost");
+    tick(&client, &project, "box", &there.folder(), false);
+    start_on(&client, home, &main, "Far", "quick one", "box");
+    reports(&home.scratch, &main_file, 1);
+    let sent = tool(
+        &client,
+        &home.scratch,
+        &main,
+        "project_message_thread",
+        json!({"to": "Far", "message": "quick two"}),
+    );
+    assert_eq!(sent["ok"], true, "{sent}");
+    reports(&home.scratch, &main_file, 2);
+    std::thread::sleep(Duration::from_millis(500));
+    there.cut();
+    server_there.kill();
+    let saved = there.dir().join("state/project-guests");
+    for entry in std::fs::read_dir(&saved).unwrap().flatten() {
+        std::fs::remove_file(entry.path()).unwrap();
+    }
+    let _server_there = there.run();
+    there.mend();
+    connected(&client, &project);
+    let sent = tool(
+        &client,
+        &home.scratch,
+        &main,
+        "project_message_thread",
+        json!({"to": "Far", "message": "quick again"}),
+    );
+    assert_eq!(sent["ok"], true, "{sent}");
+    let all = reports(&home.scratch, &main_file, 3);
+    assert!(
+        all.iter()
+            .any(|one| one.3 == "Thread \"Far\" reported:\nDone: quick again"),
+        "{all:?}"
+    );
+    once_each(&home.scratch, &main_file);
+}
+
+/// A thread's model changed while its machine can't be reached is taken
+/// there once the link is back, before what is sent next, and only once.
+#[test]
+fn a_model_set_while_the_machine_is_away_is_taken_once_when_it_is_back() {
+    let world = World::new("mg13", 1);
+    let (home, there) = (&world.home, &world.boxes[0]);
+    let _there = there.run();
+    let _home = home.run();
+    let client = home.client();
+    let (project, main, main_file) = project(&client, home, "Model");
+    tick(&client, &project, "box", &there.folder(), false);
+    start_on(&client, home, &main, "Far", "quick far", "box");
+    reports(&home.scratch, &main_file, 1);
+    let session = thread(&client, &project, "Far")["session"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let file = file_of(&there.client(), &session);
+    let set_lines = || {
+        log(&there.scratch, false)
+            .iter()
+            .filter(|line| **line == format!("set_model {file} acme/brain-2"))
+            .count()
+    };
+    there.cut();
+    wait("its rows say the link is down", || {
+        !thread(&client, &project, "Far")["offline"].is_null()
+    });
+    let updated = tool(
+        &client,
+        &home.scratch,
+        &main,
+        "project_update_thread",
+        json!({"name": "Far", "model": "acme/brain-2"}),
+    );
+    assert_eq!(updated["ok"], true, "{updated}");
+    there.mend();
+    connected(&client, &project);
+    wait("the model taken there", || set_lines() == 1);
+    let message = |words: &str, count: usize| {
+        let sent = tool(
+            &client,
+            &home.scratch,
+            &main,
+            "project_message_thread",
+            json!({"to": "Far", "message": words}),
+        );
+        assert_eq!(sent["ok"], true, "{sent}");
+        reports(&home.scratch, &main_file, count);
+    };
+    message("quick after", 2);
+    let lines = log(&there.scratch, false);
+    let set_at = lines
+        .iter()
+        .position(|line| *line == format!("set_model {file} acme/brain-2"))
+        .unwrap();
+    let delivered_at = lines
+        .iter()
+        .rposition(|line| line.starts_with(&format!("deliver {file} task ")))
+        .unwrap();
+    assert!(set_at < delivered_at, "before what came next: {lines:?}");
+    // Once: a link that drops and comes back doesn't give it again.
+    there.cut();
+    wait("its rows say the link is down", || {
+        !thread(&client, &project, "Far")["offline"].is_null()
+    });
+    there.mend();
+    connected(&client, &project);
+    message("quick later", 3);
+    assert_eq!(set_lines(), 1);
+    once_each(&home.scratch, &main_file);
+}
+
+/// A home whose orchestrator changes its model for 9 s as it starts, so
+/// what a thread there writes to it waits at home meanwhile, with thread
+/// "Far" at work on `box`: its server, client, project, orchestrator and its
+/// file, and the thread.
+struct SlowHome {
+    server: Running,
+    client: Connection,
+    project: String,
+    main: String,
+    main_file: String,
+    session: String,
+}
+
+fn slow_home(world: &World) -> SlowHome {
+    let (home, there) = (&world.home, &world.boxes[0]);
+    let slow = super::projects::PROJECT_AGENT.replace(
+        "( sleep 0.4",
+        "( [ \"$model\" = acme/slow ] && sleep 9; sleep 0.4",
+    );
+    std::fs::write(home.dir().join("project-agent"), slow).unwrap();
+    let server = home.run();
+    let client = home.client();
+    let (project, main, main_file) = project(&client, home, "Slow");
+    tick(&client, &project, "box", &there.folder(), false);
+    start_on(&client, home, &main, "Far", "hold-run far", "box");
+    wait("it works", || {
+        thread(&client, &project, "Far")["run"]["state"] == "busy"
+    });
+    let session = thread(&client, &project, "Far")["session"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    drop(client);
+    server.kill();
+    set_main_model(home, &project, json!("acme/slow"));
+    let server = home.run();
+    let client = home.client();
+    connected(&client, &project);
+    attach(&client, &main);
+    wait("the orchestrator changes its model", || {
+        log(&home.scratch, false)
+            .iter()
+            .any(|line| *line == format!("set_model {main_file} acme/slow"))
+    });
+    SlowHome {
+        server,
+        client,
+        project,
+        main,
+        main_file,
+        session,
+    }
+}
+
+/// The saved project `project` of `home`, whose server is stopped.
+fn saved_project(home: &Machine, project: &str) -> PathBuf {
+    home.dir().join(format!("state/projects/{project}.json"))
+}
+
+/// Names `model` for the orchestrator of `project`, to take as it starts.
+fn set_main_model(home: &Machine, project: &str, model: Value) {
+    let file = saved_project(home, project);
+    let mut saved: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    saved["orchestrator"]["modelDue"] = json!(!model.is_null());
+    saved["orchestrator"]["model"] = model;
+    std::fs::write(&file, saved.to_string()).unwrap();
+}
+
+/// Sends call `op` of the attached `session` of `machine` as its agent
+/// does: the id whose answer [`answer_to`] waits for.
+fn send_call(
+    client: &Connection,
+    machine: &Machine,
+    session: &str,
+    op: &str,
+    args: Value,
+) -> String {
+    let id = format!("s-{}", std::process::id());
+    let placeholder = json!({"v": 1, "op": op, "args": args}).to_string();
+    let request = json!({"type": "extension_ui_request", "id": id, "method": "input",
+        "title": "gentle-projects:call", "placeholder": placeholder});
+    std::fs::write(machine.dir().join("project/emit"), format!("{request}\n")).unwrap();
+    client
+        .send(&relay::request(session, &id, json!({"type": "emit"})))
+        .unwrap();
+    id
+}
+
+/// The answer to call `id`, within `limit`.
+fn answer_to(machine: &Machine, id: &str, limit: Duration) -> Value {
+    let deadline = Instant::now() + limit;
+    loop {
+        let found = log(&machine.scratch, true).into_iter().find_map(|line| {
+            let record: Value = serde_json::from_str(line.split_once(' ')?.1).ok()?;
+            (record["id"] == id).then_some(record)
+        });
+        if let Some(record) = found {
+            return serde_json::from_str(record["value"].as_str().unwrap()).unwrap();
+        }
+        assert!(Instant::now() < deadline, "no answer to {id}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// The home killed while it decides a thread's call, after the call's effect
+/// was saved, and started again: the call takes effect once, and its agent
+/// reads that it may have.
+#[test]
+fn a_home_killed_while_it_decides_a_call_decides_it_once_and_says_so() {
+    let world = World::new("mg14", 1);
+    let (home, there) = (&world.home, &world.boxes[0]);
+    let _there = there.run();
+    let slow = slow_home(&world);
+    let box_client = there.client();
+    attach(&box_client, &slow.session);
+    let id = send_call(
+        &box_client,
+        there,
+        &slow.session,
+        "tool",
+        json!({"tool": "project_message_thread",
+            "input": {"to": "main", "message": "only once"}, "call": "x"}),
+    );
+    let saved = saved_project(home, &slow.project);
+    wait("its effect saved", || {
+        std::fs::read_to_string(&saved).is_ok_and(|text| text.contains("only once"))
+    });
+    drop(slow.client);
+    slow.server.kill();
+    set_main_model(home, &slow.project, Value::Null);
+    let _server = home.run();
+    let client = home.client();
+    attach(&client, &slow.main);
+    let answer = answer_to(there, &id, Duration::from_secs(30));
+    assert_eq!(answer["ok"], false, "{answer}");
+    assert_eq!(
+        answer["error"],
+        "projects: the home's server restarted while it handled this call, so it may have taken effect. Check before you ask again."
+    );
+    wait("the orchestrator heard it", || {
+        heard_of(&delivered(&home.scratch, &slow.main_file), "only once") >= 1
+    });
+    std::thread::sleep(Duration::from_millis(2000));
+    let all = delivered(&home.scratch, &slow.main_file);
+    assert_eq!(heard_of(&all, "only once"), 1, "{all:?}");
+    once_each(&home.scratch, &slow.main_file);
+}
+
+/// A call the home was sent when its link dropped waits for a link as any
+/// call does, and then fails with words its agent reads.
+#[test]
+fn a_call_sent_before_the_link_dropped_waits_for_a_link_as_any_call() {
+    let world = World::new("mg15", 1);
+    let (home, there) = (&world.home, &world.boxes[0]);
+    let _there = there.run();
+    let SlowHome {
+        server: _home,
+        project,
+        session,
+        ..
+    } = slow_home(&world);
+    let box_client = there.client();
+    attach(&box_client, &session);
+    let id = send_call(
+        &box_client,
+        there,
+        &session,
+        "tool",
+        json!({"tool": "project_message_thread",
+            "input": {"to": "main", "message": "before the drop"}, "call": "x"}),
+    );
+    let saved = saved_project(home, &project);
+    wait("the home has it", || {
+        std::fs::read_to_string(&saved).is_ok_and(|text| text.contains("before the drop"))
+    });
+    there.cut();
+    let cut = Instant::now();
+    let answer = answer_to(there, &id, Duration::from_secs(45));
+    assert_eq!(
+        answer["error"],
+        "projects: this thread's project lives on another machine, which was asked but can't be reached now, so this call may have taken effect. Go on with your work, and check before you ask again.",
+        "{answer}"
+    );
+    assert!(
+        cut.elapsed() < Duration::from_secs(35),
+        "{:?}",
+        cut.elapsed()
+    );
+}
+
+/// A stop given while the thread's machine can't be reached stops its run
+/// once the link is back; one whose run ended meanwhile stops no other.
+#[test]
+fn a_stop_given_while_the_machine_is_away_stops_that_run_once_it_is_back() {
+    let world = World::new("mg16", 1);
+    let (home, there) = (&world.home, &world.boxes[0]);
+    let _there = there.run();
+    let _home = home.run();
+    let client = home.client();
+    let (project, main, main_file) = project(&client, home, "Stop");
+    tick(&client, &project, "box", &there.folder(), false);
+    start_on(&client, home, &main, "Long", "hold-run long", "box");
+    wait("it works", || {
+        thread(&client, &project, "Long")["run"]["state"] == "busy"
+    });
+    let session = thread(&client, &project, "Long")["session"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let box_client = there.client();
+    attach(&box_client, &session);
+    let file = file_of(&box_client, &session);
+    let aborts = || {
+        log(&there.scratch, false)
+            .iter()
+            .filter(|line| **line == format!("abort {file}"))
+            .count()
+    };
+    let stop = |id: &str| {
+        let stopped = ask(
+            &client,
+            json!({"type": "project_thread", "id": id, "project": project,
+                "thread": session, "do": "stop"}),
+        );
+        assert_eq!(stopped["type"], "project_thread_done", "{stopped}");
+    };
+    let away = || {
+        there.cut();
+        wait("its rows say the link is down", || {
+            !thread(&client, &project, "Long")["offline"].is_null()
+        });
+    };
+    away();
+    stop("s1");
+    there.mend();
+    connected(&client, &project);
+    let all = reports(&home.scratch, &main_file, 1);
+    assert!(
+        all.iter()
+            .any(|one| one.3 == "Thread \"Long\" reported:\nA person stopped this thread."),
+        "{all:?}"
+    );
+    assert_eq!(aborts(), 1);
+
+    let sent = tool(
+        &client,
+        &home.scratch,
+        &main,
+        "project_message_thread",
+        json!({"to": "Long", "message": "hold-run two"}),
+    );
+    assert_eq!(sent["ok"], true, "{sent}");
+    wait("it works again", || {
+        thread(&client, &project, "Long")["run"]["state"] == "busy"
+    });
+    away();
+    stop("s2");
+    // Meanwhile that run ends there, and a person there begins another.
+    box_client
+        .send(&relay::request(&session, "e", json!({"type": "settle"})))
+        .unwrap();
+    box_client
+        .send(&relay::request(
+            &session,
+            "p",
+            json!({"type": "prompt", "message": "hold-run three"}),
+        ))
+        .unwrap();
+    wait("the other run began there", || {
+        log(&there.scratch, false)
+            .iter()
+            .any(|line| *line == format!("prompt {file} hold-run three"))
+    });
+    there.mend();
+    connected(&client, &project);
+    reports(&home.scratch, &main_file, 2);
+    wait("the other run shows at home", || {
+        thread(&client, &project, "Long")["run"]["state"] == "busy"
+    });
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(aborts(), 1, "the other run goes on");
+    assert_eq!(thread(&client, &project, "Long")["run"]["state"], "busy");
+}
+
+/// The guests saved on `machine`, as text.
+fn guests_saved(machine: &Machine) -> String {
+    std::fs::read_dir(machine.dir().join("state/project-guests"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| std::fs::read_to_string(entry.path()).ok())
+        .collect()
+}
+
+/// A stop given while a machine can't be reached holds though the news that
+/// the run began comes only after it, with the link.
+#[test]
+fn a_stop_holds_when_the_run_s_beginning_is_heard_of_after_it() {
+    let world = World::new("mg19", 1);
+    let (home, there) = (&world.home, &world.boxes[0]);
+    let _there = there.run();
+    let _home = home.run();
+    let client = home.client();
+    let (project, main, main_file) = project(&client, home, "Late");
+    tick(&client, &project, "box", &there.folder(), false);
+    start_on(&client, home, &main, "Late", "quick first", "box");
+    reports(&home.scratch, &main_file, 1);
+    let session = (thread(&client, &project, "Late")["session"]
+        .as_str()
+        .unwrap())
+    .to_string();
+    let box_client = there.client();
+    attach(&box_client, &session);
+    let file = file_of(&box_client, &session);
+    let sent = tool(
+        &client,
+        &home.scratch,
+        &main,
+        "project_message_thread",
+        json!({"to": "Late", "message": "slower-boot second"}),
+    );
+    assert_eq!(sent["ok"], true, "{sent}");
+    wait("it was given there", || {
+        (log(&there.scratch, false).iter())
+            .filter(|line| line.starts_with(&format!("deliver {file} ")))
+            .count()
+            == 2
+    });
+    there.cut();
+    wait("its rows say the link is down", || {
+        !thread(&client, &project, "Late")["offline"].is_null()
+    });
+    let stopped = ask(
+        &client,
+        json!({"type": "project_thread", "id": "s1", "project": project,
+            "thread": session, "do": "stop"}),
+    );
+    assert_eq!(stopped["type"], "project_thread_done", "{stopped}");
+    // Its run begins 3 s after it was given.
+    std::thread::sleep(Duration::from_secs(4));
+    there.mend();
+    wait("it was stopped there", || {
+        log(&there.scratch, false).contains(&format!("abort {file}"))
+    });
+    reports(&home.scratch, &main_file, 2);
+}
+
+/// A stop given, and a thread moved away, while a machine can't be reached
+/// reach it though the home's server was killed meanwhile.
+#[test]
+fn what_waits_for_a_machine_outlives_the_home_s_server() {
+    let world = World::new("mg18", 2);
+    let home = &world.home;
+    let (one, two) = (&world.boxes[0], &world.boxes[1]);
+    let _one = one.run();
+    let _two = two.run();
+    let running = home.run();
+    let client = home.client();
+    let (project, main, main_file) = project(&client, home, "Waits");
+    tick(&client, &project, "box", &one.folder(), false);
+    tick(&client, &project, "box2", &two.folder(), false);
+    start_on(&client, home, &main, "One", "quick one", "box");
+    reports(&home.scratch, &main_file, 1);
+    start_on(&client, home, &main, "Long", "hold-run long", "box");
+    wait("it works", || {
+        thread(&client, &project, "Long")["run"]["state"] == "busy"
+    });
+    let of =
+        |name: &str| (thread(&client, &project, name)["session"].as_str().unwrap()).to_string();
+    let (moved, stopped) = (of("One"), of("Long"));
+    let box_client = one.client();
+    attach(&box_client, &stopped);
+    let file = file_of(&box_client, &stopped);
+    one.cut();
+    wait("its rows say the link is down", || {
+        !thread(&client, &project, "Long")["offline"].is_null()
+    });
+    let stop = ask(
+        &client,
+        json!({"type": "project_thread", "id": "s1", "project": project,
+            "thread": stopped, "do": "stop"}),
+    );
+    assert_eq!(stop["type"], "project_thread_done", "{stop}");
+    let went = tool(
+        &client,
+        &home.scratch,
+        &main,
+        "project_update_thread",
+        json!({"name": "One", "machine": "box2"}),
+    );
+    assert_eq!(went["ok"], true, "{went}");
+    drop(running);
+    one.mend();
+    let _again = home.run();
+    wait("the run was stopped there", || {
+        log(&one.scratch, false).contains(&format!("abort {file}"))
+    });
+    wait("the other ended there", || {
+        !guests_saved(one).contains(&moved)
+    });
+}
+
+/// A thread moved away from a machine that can't be reached ends there once
+/// it can.
+#[test]
+fn a_thread_moved_away_from_a_machine_away_ends_there_once_it_is_back() {
+    let world = World::new("mg17", 2);
+    let home = &world.home;
+    let (one, two) = (&world.boxes[0], &world.boxes[1]);
+    let _one = one.run();
+    let _two = two.run();
+    let _home = home.run();
+    let client = home.client();
+    let (project, main, main_file) = project(&client, home, "Away");
+    tick(&client, &project, "box", &one.folder(), false);
+    tick(&client, &project, "box2", &two.folder(), false);
+    start_on(&client, home, &main, "One", "quick one", "box");
+    reports(&home.scratch, &main_file, 1);
+    let session = thread(&client, &project, "One")["session"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(guests_saved(one).contains(&session));
+    one.cut();
+    wait("its rows say the link is down", || {
+        !thread(&client, &project, "One")["offline"].is_null()
+    });
+    let moved = tool(
+        &client,
+        &home.scratch,
+        &main,
+        "project_update_thread",
+        json!({"name": "One", "machine": "box2"}),
+    );
+    assert_eq!(moved["ok"], true, "{moved}");
+    one.mend();
+    wait("it ended on the first machine", || {
+        !guests_saved(one).contains(&session)
+    });
 }

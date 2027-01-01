@@ -135,12 +135,12 @@ impl Workspace {
         let space = &self.spaces[index];
         // A project's tab has no row here either: its workspace's row goes
         // back to the workspace's own tabs.
-        let elsewhere =
+        let not_its_own =
             |tab: &Tab| self.tab_machine(&tab.state, cx).is_some() || !self.tab_listed(tab, cx);
-        let shown_remote = space.tabs.get(space.active).is_some_and(elsewhere);
-        let local = space.tabs.iter().rposition(|tab| !elsewhere(tab));
-        match local {
-            Some(local) if shown_remote => self.activate(local, window, cx),
+        let shown_not_its_own = space.tabs.get(space.active).is_some_and(not_its_own);
+        let own = space.tabs.iter().rposition(|tab| !not_its_own(tab));
+        match own {
+            Some(own) if shown_not_its_own => self.activate(own, window, cx),
             _ if self.home.is_some() => self.switch_workspace(index, window, cx),
             _ => self.focus_active(window, cx),
         }

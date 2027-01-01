@@ -512,7 +512,7 @@ fn takes_the_first_project_made_in_whatever_order_they_are_listed() {
     assert_eq!(first_project::<&str>(&[], |one| one), None);
 }
 
-/// Side A, G9 (T12b): every text limit counts as the original's does. A
+/// Every text limit counts as the original's does. A
 /// schema's `max` counts characters (Unicode code points), so 160 `é`, or
 /// 159 `a` and an emoji, fit a line; the memory's total is JavaScript's
 /// `.length`, UTF-16 units, where an emoji is two.
@@ -572,7 +572,7 @@ fn every_text_limit_counts_as_the_original_at_its_edge() {
     );
 }
 
-/// S12: a file from before reviews reads as "ask", and "ask" with nothing
+/// A file from before reviews reads as "ask", and "ask" with nothing
 /// skipped writes nothing new; "skip" and what was skipped are kept.
 #[test]
 fn reviews_are_ask_in_old_files_and_kept_once_set() {
