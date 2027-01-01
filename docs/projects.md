@@ -83,7 +83,7 @@ All are registered by the extension; `hello` says which a role gets.
 
 The wording agents get is the original's, with a few lines of ours beside the sentences they bear on (`crates/core/src/projects/prompt.rs`):
 
-- For the orchestrator, that these rules come before Gentle Shell's own on working inline, and when it does a task itself: only one short task it understands (a few files, no long build or test, no wide research), while no thread works and nothing else waits. Anything else goes to threads, several independent pieces at once; a task that turns out longer than thought is handed to a thread, so the person's messages never wait long.
+- For the orchestrator, that these rules come before Gentle Shell's own on working inline, and when it does work itself: only one short task, or two or three tiny ones asked together (a few files in all, no long build or test, no wide research, about half a minute), while no thread works and nothing else waits. It says in a sentence what it is about to do. Anything else goes to threads, several bigger pieces at once; work that turns out longer than thought is handed to a thread, so the person's messages never wait long.
 - That it never changes the person's own copy of a repository unless they ask: it makes a worktree of its own, works and commits there, and says where the result is (see "Worktrees").
 - For small tasks: a brief that is short but complete (aim, limits, files, what to report), a thread's report of a few sentences (outcome, branch, what is open), no review assessment of Gentle Shell's and no note that says nothing new in such a thread, and an orchestrator that passes a clear report on in its own words and checks only the claims that matter.
 

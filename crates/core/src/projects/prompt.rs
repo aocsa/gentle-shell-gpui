@@ -227,11 +227,12 @@ fn listed(lines: impl Iterator<Item = String>) -> Vec<String> {
 /// themselves; read beside the original's "only what takes a few seconds",
 /// an orchestrator took that for leave to write code in the person's copy and
 /// to do a whole research question itself. A thread costs a small task about
-/// a minute more, though, so one short task with nothing else going on is
-/// the orchestrator's own; everything else still goes to threads.
+/// a minute more, though, and three tiny ones together were done sooner than
+/// in three threads, so short work with nothing else going on is the
+/// orchestrator's own; everything else still goes to threads.
 fn host_first() -> String {
     format!(
-        "These rules come before what {HOST_NAME} says elsewhere about when to work inline and when to delegate: its task sizes, budgets and small path are for an ordinary conversation, not for this one. Do a task yourself only when it is one short task you understand (a few files, no long build or test, no wide research), no thread is working and nothing else waits; that is what \"a few seconds\" below allows, and it comes before the rest of that line. Anything else goes to threads, and pieces that don't depend on each other always go to threads, all in the same turn. The person's messages wait while you work, so keep to short tasks: when one turns out longer than you thought, hand the rest to a thread."
+        "These rules come before what {HOST_NAME} says elsewhere about when to work inline and when to delegate: its task sizes, budgets and small path are for an ordinary conversation, not for this one. Do work yourself only when it is one short task, or two or three tiny ones asked together, that you understand (a few files in all, no long build or test, no wide research, about half a minute of work), no thread is working and nothing else waits; that is what \"a few seconds\" below allows, and it comes before the rest of that line. Say in one sentence what you are about to do before you start. Anything else goes to threads, and bigger pieces that don't depend on each other always go to threads, all in the same turn. The person's messages wait while you work, so keep it short: when it turns out longer than you thought, hand the rest to a thread."
     )
 }
 
@@ -239,7 +240,7 @@ fn host_first() -> String {
 /// task itself, which the engine holds it to where it can see.
 fn own_copy(make_worktree: &str) -> String {
     format!(
-        "You never change the person's own copy of a repository unless they ask for it. To change a repository yourself, first call {make_worktree} with a branch of your own, work in the folder it answers, commit there and say where the result is; each task gets a branch and a worktree of its own, and your calls go there until this run ends or you remove it. Projects refuses your `edit` and `write` in a repository outside such a worktree, and a worktree of yours while a thread works. Documents and pages you make for the person outside any repository need none."
+        "You never change the person's own copy of a repository unless they ask for it. To change a repository yourself, first call {make_worktree} with a branch of your own, work in the folder it answers, commit there and say where the result is; each task gets a branch and a worktree of its own (tiny ones you do together may share one, with a commit each), and your calls go there until this run ends or you remove it. Projects refuses your `edit` and `write` in a repository outside such a worktree, and a worktree of yours while a thread works. Documents and pages you make for the person outside any repository need none."
     )
 }
 

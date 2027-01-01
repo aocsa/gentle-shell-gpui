@@ -214,11 +214,12 @@ async function runOne(run, index) {
   const zero = result.files?.zeroFile ? Date.parse(result.files.zeroFile) : result.sent[0]?.at;
   result.right = { ...right, after: right.at && zero ? Math.round((right.at - zero) / 1000) : null };
   result.sessions = sessions.map((s) => ({ id: s.id, title: s.title, file: s.sessionFile }));
-  // How the work was placed, and whether that fits the rule (one short task and nothing else going on → itself; else threads).
+  // How the work was placed, and whether that fits the rule (one short task, or a few tiny ones asked together, and
+  // nothing else going on → itself; else threads).
   const f = result.files ?? {};
   const inMain = (f.main?.commits ?? 0) > 0 || (f.main?.worktrees ?? 0) > 0;
   result.placed = { main: inMain, threads: f.threadsStarted ?? 0 };
-  const ruleSaysMain = Object.keys(spec.pieces).length === 1;
+  const ruleSaysMain = spec.messages.filter((m) => !m.question).length === 1;
   result.placed.fitsRule = ruleSaysMain ? inMain && f.threadsStarted === 0 : !inMain && f.threadsStarted > 0;
   // Only I is set by words; T and N are what their builds do, whatever they choose.
   result.placed.followsPolicy = run.policy === "I" ? inMain && f.threadsStarted === 0 : null;
