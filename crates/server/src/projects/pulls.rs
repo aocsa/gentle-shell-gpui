@@ -291,6 +291,7 @@ pub fn news_told(engine: &Projects, id: &str, news: &News) -> Option<String> {
                 to: news.conversation.clone(),
                 kind: Kind::Pull,
                 from: ENGINE.into(),
+                session: None,
                 text,
                 outcome: None,
                 turn: true,

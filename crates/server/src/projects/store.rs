@@ -128,6 +128,9 @@ pub struct Member {
     /// its conversation, and how many entries it had at the last cut.
     pub cuts: u32,
     pub cut_at: Option<usize>,
+    /// For a thread on another machine: the last entry of that machine's
+    /// journal that was taken in ([`super::remote`]).
+    pub guest_entry: u64,
 }
 
 impl Member {
@@ -152,7 +155,13 @@ impl Member {
             stop: None,
             cuts: 0,
             cut_at: None,
+            guest_entry: 0,
         }
+    }
+
+    /// Whether it runs on another machine than this one.
+    pub fn is_remote(&self) -> bool {
+        self.machine != super::MACHINE
     }
 }
 
@@ -185,6 +194,9 @@ pub struct Delivery {
     pub to: String,
     pub kind: Kind,
     pub from: String,
+    /// The sender's session, when a member sent it: its line in the chat
+    /// finds its thread after a rename.
+    pub session: Option<String>,
     pub text: String,
     pub outcome: Option<Outcome>,
     /// Whether it starts a turn.
@@ -206,8 +218,19 @@ impl Delivery {
         if let Some(outcome) = self.outcome {
             delivery["outcome"] = json!(outcome_name(outcome));
         }
+        if let Some(session) = &self.session {
+            delivery["session"] = json!(session);
+        }
         delivery
     }
+}
+
+/// When a file was last added to a project, and, for one on another
+/// machine, the version its machine read of it then.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Added {
+    pub at: i64,
+    pub version: Option<String>,
 }
 
 /// A project as saved.
@@ -221,6 +244,8 @@ pub struct Saved {
     pub orchestrator: Member,
     pub threads: Vec<Member>,
     pub deliveries: Vec<Delivery>,
+    /// When each file was added, by its key (`file_key`).
+    pub added: std::collections::HashMap<String, Added>,
 }
 
 impl Saved {
@@ -248,6 +273,13 @@ impl Saved {
             "orchestrator": member_json(&self.orchestrator),
             "threads": self.threads.iter().map(member_json).collect::<Vec<_>>(),
             "deliveries": self.deliveries.iter().map(delivery_json).collect::<Vec<_>>(),
+            "added": self.added.iter().map(|(key, added)| {
+                let mut one = json!({"at": added.at});
+                if let Some(version) = &added.version {
+                    one["version"] = json!(version);
+                }
+                (key.clone(), one)
+            }).collect::<Map<String, Value>>(),
         })
     }
 
@@ -283,6 +315,20 @@ impl Saved {
                 .iter()
                 .map(delivery_of)
                 .collect::<Result<_, _>>()?,
+            added: value["added"]
+                .as_object()
+                .into_iter()
+                .flatten()
+                .map(|(key, added)| {
+                    (
+                        key.clone(),
+                        Added {
+                            at: added["at"].as_i64().unwrap_or(0),
+                            version: added["version"].as_str().map(str::to_string),
+                        },
+                    )
+                })
+                .collect(),
         })
     }
 }
@@ -381,6 +427,9 @@ fn member_json(member: &Member) -> Value {
         put("cuts", json!(member.cuts));
     }
     put("cutAt", json!(member.cut_at));
+    if member.guest_entry > 0 {
+        put("guestEntry", json!(member.guest_entry));
+    }
     put(
         "stop",
         match member.stop {
@@ -439,6 +488,7 @@ fn member_of(value: &Value) -> Result<Member, String> {
         answer: text("answer"),
         cuts: value["cuts"].as_u64().unwrap_or(0) as u32,
         cut_at: value["cutAt"].as_u64().map(|at| at as usize),
+        guest_entry: value["guestEntry"].as_u64().unwrap_or(0),
         stop: match value["stop"].as_str() {
             Some("person") => Some(Stopper::Person),
             Some("orchestrator") => Some(Stopper::Orchestrator),
@@ -498,6 +548,7 @@ fn delivery_of(value: &Value) -> Result<Delivery, String> {
             _ => return Err("a delivery's kind is not known".into()),
         },
         from: text("from")?,
+        session: value["session"].as_str().map(str::to_string),
         text: text("text")?,
         outcome: match value["outcome"].as_str() {
             Some("answered") => Some(Outcome::Answered),
@@ -601,6 +652,7 @@ mod tests {
         thread.stop = Some(Stopper::Person);
         thread.cuts = 2;
         thread.cut_at = Some(4);
+        thread.guest_entry = 9;
         thread.questions = vec![KeptQuestion {
             request: "q".into(),
             text: "\"Go?\"".into(),
@@ -618,10 +670,19 @@ mod tests {
                 to: "s1".into(),
                 kind: Kind::Report,
                 from: "Docs".into(),
+                session: Some("t1".into()),
                 text: "Done".into(),
                 outcome: Some(Outcome::Answered),
                 turn: true,
             }],
+            added: [(
+                "file:local:/w/a.md".to_string(),
+                Added {
+                    at: 7,
+                    version: None,
+                },
+            )]
+            .into(),
         };
         let value = saved.to_json();
         assert_eq!(value["version"], VERSION);

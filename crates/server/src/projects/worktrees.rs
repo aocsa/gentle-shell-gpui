@@ -248,7 +248,7 @@ pub fn asked(input: &Value) -> Result<(String, String), String> {
 }
 
 /// The home that keeps worktrees.
-fn home() -> Result<PathBuf, String> {
+pub(crate) fn home() -> Result<PathBuf, String> {
     dirs::home_dir().ok_or_else(|| "projects: this machine has no home folder".into())
 }
 
@@ -271,7 +271,7 @@ fn working(server: &Server, session: &str) -> Result<(PathBuf, bool), String> {
 
 /// Thread `session` works in `folder` from its next call on: its record
 /// keeps it, unless it is its own folder, and the panel shows it.
-fn move_to(server: &Arc<Server>, session: &str, folder: &str) {
+pub(crate) fn move_to(server: &Arc<Server>, session: &str, folder: &str) {
     let id = {
         let mut inner = server.projects.inner.lock().unwrap();
         let Some(at) = inner.of(session) else {

@@ -16,6 +16,8 @@ use serde_json::{Value, json};
 mod engines;
 #[path = "server/library.rs"]
 mod library;
+#[path = "server/machines.rs"]
+mod machines;
 #[path = "server/models.rs"]
 mod models;
 #[path = "server/profiles.rs"]
@@ -372,9 +374,14 @@ impl Drop for Scratch {
 
 /// The next message of `kind` (others skipped), within ten seconds.
 fn next(connection: &Connection, kind: &str) -> Value {
+    next_within(connection, kind, Duration::from_secs(10))
+}
+
+/// [`next`], with up to `limit` for each message.
+fn next_within(connection: &Connection, kind: &str, limit: Duration) -> Value {
     loop {
-        let message = plain::first_message(connection, Duration::from_secs(10))
-            .unwrap_or_else(|| panic!("no {kind} came"));
+        let message =
+            plain::first_message(connection, limit).unwrap_or_else(|| panic!("no {kind} came"));
         if message["type"] == kind {
             return message;
         }

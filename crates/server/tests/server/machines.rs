@@ -1,0 +1,1058 @@
+//! Threads on other machines (`docs/projects.md`, "Other machines"): a
+//! project's home runs a thread as a guest of another machine's own server,
+//! reached over SSH as the app reaches it. Each test runs real servers with
+//! state folders and homes of their own; the home's `ssh` is a stand-in on
+//! its PATH that runs the other machine's `gentle-shell-server stdio` in
+//! that machine's environment (`me@box`, `me@box2`), or answers as an older
+//! server (`me@old`). A file `ssh.block` in a machine's folder makes it
+//! unreachable, and killing the pids in its `ssh.pids` cuts the link.
+
+use super::projects::{
+    ask, attach, call, create, delivered, file_of, log, once_each, raw_deliveries, reports,
+    scratch, thread, tool, view, wait, went_on,
+};
+use super::*;
+
+use std::time::Instant;
+
+/// A machine of a test: a scratch with a home of its own, whose servers
+/// find the stand-in `ssh` in `bin` first.
+struct Machine {
+    scratch: Scratch,
+    bin: PathBuf,
+}
+
+impl Machine {
+    fn dir(&self) -> &Path {
+        &self.scratch.0
+    }
+
+    fn folder(&self) -> String {
+        self.dir().join("project").display().to_string()
+    }
+
+    fn command(&self, arg: &str) -> Command {
+        let mut command = self.scratch.command(arg);
+        command
+            .env("HOME", self.dir().join("home"))
+            .env("PATH", format!("{}:/usr/bin:/bin", self.bin.display()))
+            .env("SHELL", self.bin.join("login-shell"));
+        command
+    }
+
+    /// Its server, started and answering; its stderr in `server.log`.
+    fn run(&self) -> Running {
+        let spawn = || {
+            let err = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(self.dir().join("server.log"))
+                .unwrap();
+            self.command("run")
+                .stdout(Stdio::null())
+                .stderr(err)
+                .spawn()
+                .unwrap()
+        };
+        let mut child = spawn();
+        for _ in 0..400 {
+            let status = self.command("status").output().unwrap();
+            if status.stdout.starts_with(b"running;") {
+                return Running(Some(child));
+            }
+            if child.try_wait().unwrap().is_some() {
+                child = spawn();
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        panic!("the server did not start");
+    }
+
+    fn client(&self) -> Connection {
+        Scratch::greet(self.command("stdio")).0
+    }
+
+    /// Its link from the home cut: unreachable, and the bridge killed.
+    fn cut(&self) {
+        std::fs::write(self.dir().join("ssh.block"), "").unwrap();
+        let pids = std::fs::read_to_string(self.dir().join("ssh.pids")).unwrap_or_default();
+        for pid in pids.lines() {
+            let _ = Command::new("kill").args(["-9", pid]).output();
+        }
+    }
+
+    /// Reachable again.
+    fn mend(&self) {
+        let _ = std::fs::remove_file(self.dir().join("ssh.block"));
+    }
+}
+
+/// A server run by a test: killed when dropped.
+struct Running(Option<std::process::Child>);
+
+impl Running {
+    /// SIGKILL: it saves and says nothing.
+    fn kill(mut self) {
+        if let Some(mut child) = self.0.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.0.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+/// The folder of the stand-in `ssh`, with `gentle-shell-server` and the
+/// login shell the servers read their PATH from, in `home`'s scratch.
+fn stand_in_ssh(home: &Path, boxes: &[(&str, &Path)]) -> PathBuf {
+    let bin = home.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let _ = std::os::unix::fs::symlink(SERVER, bin.join("gentle-shell-server"));
+    let mut cases = String::new();
+    for (name, dir) in boxes {
+        cases.push_str(&format!(
+            "  *me@{name}\\ *|*me@{name}) dir='{}' ;;\n",
+            dir.display()
+        ));
+    }
+    let script = format!(
+        r#"#!/bin/sh
+for last; do :; done
+case "$*" in
+  *me@old\ *|*me@old)
+    read -r hello || exit 1
+    printf '%s\n' '{{"type":"hello","version":1,"server":"0.1.0"}}'
+    while read -r line; do [ -z "$line" ] && echo; done
+    exit 0 ;;
+{cases}  *) echo "ssh: Could not resolve hostname: nowhere" >&2; exit 255 ;;
+esac
+if [ -f "$dir/ssh.block" ]; then
+  echo "ssh: connect to host box port 22: Connection refused" >&2
+  exit 255
+fi
+printf '%s\n' "$$" >> "$dir/ssh.pids"
+export HOME="$dir/home" GENTLE_SHELL_SERVER_DIR="$dir/state" GENTLE_SHELL_BIN="$dir/gentle-shell" \
+  GENTLE_PI_CONFIG_HOME="$dir/gentle-ai" GENTLE_SHELL_SERVER_TEST_IDLE_FLOOR_SECS=1
+exec sh -c "$last"
+"#
+    );
+    let ssh = bin.join("ssh");
+    std::fs::write(&ssh, script).unwrap();
+    let shell = bin.join("login-shell");
+    std::fs::write(
+        &shell,
+        format!(
+            "#!/bin/sh\nprintf '__GENTLE_PATH_START__%s__GENTLE_PATH_END__' '{}:/usr/bin:/bin'\n",
+            bin.display()
+        ),
+    )
+    .unwrap();
+    use std::os::unix::fs::PermissionsExt as _;
+    for script in [&ssh, &shell] {
+        std::fs::set_permissions(script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    bin
+}
+
+/// A home and the other machines of a test, linked by the stand-in ssh: the
+/// machines' names are `box`, `box2`….
+struct World {
+    home: Machine,
+    boxes: Vec<Machine>,
+}
+
+impl World {
+    fn new(name: &str, boxes: usize) -> Self {
+        // The home's scratch holds the stand-in; it is made first.
+        let probe = scratch(&format!("{name}h"));
+        let names: Vec<String> = (0..boxes)
+            .map(|at| {
+                if at == 0 {
+                    "box".into()
+                } else {
+                    format!("box{}", at + 1)
+                }
+            })
+            .collect();
+        let others: Vec<Scratch> = (0..boxes)
+            .map(|at| scratch(&format!("{name}g{at}")))
+            .collect();
+        let pairs: Vec<(&str, &Path)> = names
+            .iter()
+            .zip(&others)
+            .map(|(name, scratch)| (name.as_str(), scratch.0.as_path()))
+            .collect();
+        let bin = stand_in_ssh(&probe.0, &pairs);
+        let wrap = |scratch: Scratch| {
+            std::fs::create_dir_all(scratch.0.join("home")).unwrap();
+            Machine {
+                scratch,
+                bin: bin.clone(),
+            }
+        };
+        Self {
+            home: wrap(probe),
+            boxes: others.into_iter().map(wrap).collect(),
+        }
+    }
+}
+
+/// `machine`'s id as the app saves it: its SSH address.
+fn ssh_id(name: &str) -> String {
+    format!("ssh://me@{name}")
+}
+
+/// Ticks machine `name` for the threads of `project`, at `folder`.
+fn tick(client: &Connection, project: &str, name: &str, folder: &str, vms: bool) -> Value {
+    let machine = ssh_id(name);
+    ask(
+        client,
+        json!({"type": "project_edit", "id": format!("tick-{name}"), "project": project,
+            "edit": {"do": "place", "machine": machine,
+                "place": {"machine": machine, "name": name, "folder": folder, "vms": vms}}}),
+    )
+}
+
+/// Unticks machine `machine` (an id).
+fn untick(client: &Connection, project: &str, machine: &str) -> Value {
+    ask(
+        client,
+        json!({"type": "project_edit", "id": format!("untick-{machine}"), "project": project,
+            "edit": {"do": "place", "machine": machine, "place": null}}),
+    )
+}
+
+fn instructions(client: &Connection, project: &str, text: &str) {
+    let edited = ask(
+        client,
+        json!({"type": "project_edit", "id": "i", "project": project,
+            "edit": {"do": "instructions", "text": text}}),
+    );
+    assert_eq!(edited["type"], "project_edited", "{edited}");
+}
+
+/// Starts thread `name` with `task` on machine `on` through the
+/// orchestrator's tool: its answer.
+fn start_on(
+    client: &Connection,
+    home: &Machine,
+    main: &str,
+    name: &str,
+    task: &str,
+    on: &str,
+) -> Value {
+    tool(
+        client,
+        &home.scratch,
+        main,
+        "project_start_thread",
+        json!({"name": name, "task": task, "machine": on}),
+    )
+}
+
+/// The reports of thread `name` among `all`.
+fn reports_of(all: &[(String, String, String, String)], name: &str) -> usize {
+    all.iter()
+        .filter(|one| one.0 == "report" && one.3.starts_with(&format!("Thread \"{name}\"")))
+        .count()
+}
+
+/// Waits until every other machine of `project` is connected.
+fn connected(client: &Connection, project: &str) {
+    wait("the links up", || {
+        view(client, project)["machines"]
+            .as_array()
+            .is_some_and(|all| all.iter().all(|one| one["link"] == "connected"))
+    });
+}
+
+/// A project with an orchestrator at `home`: its id, session and file.
+fn project(client: &Connection, home: &Machine, name: &str) -> (String, String, String) {
+    let (project, main) = create(client, &home.scratch, name);
+    attach(client, &main);
+    let file = file_of(client, &main);
+    (project, main, file)
+}
+
+#[test]
+fn a_thread_runs_on_another_machine_with_its_project_and_reports_home_once() {
+    let world = World::new("mg1", 1);
+    let (home, there) = (&world.home, &world.boxes[0]);
+    let _there = there.run();
+    let _home = home.run();
+    let client = home.client();
+    let (project, main, main_file) = project(&client, home, "Far");
+    instructions(&client, &project, "Write in short sentences.");
+    let ticked = tick(&client, &project, "box", &there.folder(), true);
+    assert_eq!(ticked["type"], "project_edited", "{ticked}");
+    // The project's own machine was ticked first, as the original's tab does.
+    let places = view(&client, &project)["places"].clone();
+    assert_eq!(places[0]["machine"], "local", "{places}");
+    assert_eq!(places[0]["folder"], home.folder().as_str());
+    assert_eq!(places[1]["machine"], ssh_id("box").as_str());
+
+    let started = start_on(&client, home, &main, "Far", "hold-run far", "box");
+    assert_eq!(started["ok"], true, "{started}");
+    let far = thread(&client, &project, "Far");
+    assert_eq!(far["machine"], ssh_id("box").as_str(), "{far}");
+    assert_eq!(far["folder"], there.folder().as_str());
+    let session = far["session"].as_str().unwrap().to_string();
+    // It runs there, with that server's own Projects extension, and nothing
+    // of the home's.
+    wait("the thread started there", || {
+        log(&there.scratch, false)
+            .iter()
+            .any(|line| line.starts_with("start ") && line.contains("env=1"))
+    });
+    let started = log(&there.scratch, false).join("\n");
+    assert!(started.contains("--extension"), "{started}");
+    assert!(
+        !started.contains(home.dir().to_str().unwrap()),
+        "nothing of the home's: {started}"
+    );
+    assert!(
+        log(&home.scratch, false)
+            .iter()
+            .all(|line| !line.contains(&session)),
+        "it doesn't run at home"
+    );
+    let box_client = there.client();
+    attach(&box_client, &session);
+    let hello = call(&box_client, &there.scratch, &session, "hello", json!({}));
+    assert_eq!(hello["result"]["role"], "thread", "{hello}");
+    // Its section is the home's: its role, the instructions, and the VMs its
+    // place says.
+    let begun = call(
+        &box_client,
+        &there.scratch,
+        &session,
+        "begin",
+        json!({"fresh": true}),
+    );
+    let section = begun["result"]["section"].as_str().unwrap_or_default();
+    assert!(
+        section.starts_with("You are a thread of a project"),
+        "{begun}"
+    );
+    assert!(section.contains("Write in short sentences."), "{section}");
+    assert!(
+        section.contains(
+            "builds, tests, dev servers, browsers and package installs run in a Boxery VM"
+        ),
+        "{section}"
+    );
+    // Its note and the memory cross to the home; news of the home crosses
+    // to it.
+    let noted = tool(
+        &box_client,
+        &there.scratch,
+        &session,
+        "project_note",
+        json!({"line": "Halfway there"}),
+    );
+    assert_eq!(noted["ok"], true, "{noted}");
+    assert_eq!(thread(&client, &project, "Far")["line"], "Halfway there");
+    let kept = tool(
+        &box_client,
+        &there.scratch,
+        &session,
+        "project_remember",
+        json!({"line": "Prices are in cents"}),
+    );
+    assert_eq!(kept["ok"], true, "{kept}");
+    let memory = view(&client, &project)["record"]["memory"].clone();
+    assert!(
+        memory.as_str().unwrap().contains("Prices are in cents"),
+        "{memory}"
+    );
+    instructions(&client, &project, "Write in long sentences.");
+    let news = call(
+        &box_client,
+        &there.scratch,
+        &session,
+        "news",
+        json!({"at": "tool"}),
+    );
+    let text = news["result"]["text"].as_str().unwrap_or_default();
+    assert!(text.starts_with("[Projects "), "{news}");
+    assert!(text.contains("Write in long sentences."), "{news}");
+
+    // Its run ends there: reported at home, once.
+    box_client
+        .send(&relay::request(&session, "s", json!({"type": "settle"})))
+        .unwrap();
+    let all = reports(&home.scratch, &main_file, 1);
+    assert!(
+        all.iter()
+            .any(|one| one.3 == "Thread \"Far\" reported:\nSettled"),
+        "{all:?}"
+    );
+    std::thread::sleep(Duration::from_millis(1500));
+    let all = delivered(&home.scratch, &main_file);
+    assert_eq!(reports_of(&all, "Far"), 1, "{all:?}");
+    once_each(&home.scratch, &main_file);
+    let far = thread(&client, &project, "Far");
+    assert_eq!(far["run"]["state"], "idle");
+    assert_eq!(far["answer"], "Settled");
+    let machines = view(&client, &project)["machines"].clone();
+    assert_eq!(machines[0]["machine"], ssh_id("box").as_str(), "{machines}");
+    assert_eq!(machines[0]["link"], "connected", "{machines}");
+    let told = raw_deliveries(&home.scratch, &main_file);
+    let report = told.iter().find(|one| one["kind"] == "report").unwrap();
+    assert_eq!(
+        report["session"],
+        session.as_str(),
+        "the sender's: {report}"
+    );
+    // An artifact is checked where the thread runs, and listed at home.
+    let plan = there.dir().join("project/plan.md").display().to_string();
+    let missing = tool(
+        &box_client,
+        &there.scratch,
+        &session,
+        "project_show_artifact",
+        json!({"artifact": plan}),
+    );
+    assert_eq!(
+        missing["error"],
+        format!("projects: there is no file \"{plan}\" on its machine"),
+        "{missing}"
+    );
+    std::fs::write(&plan, "# Plan\n").unwrap();
+    let forged = tool(
+        &box_client,
+        &there.scratch,
+        &session,
+        "project_show_artifact",
+        json!({"artifact": plan, "checked": {"version": "forged"}}),
+    );
+    assert_eq!(forged["ok"], true, "{forged}");
+    let artifact = view(&client, &project)["artifacts"][0].clone();
+    assert_eq!(artifact["id"], plan.as_str(), "{artifact}");
+    assert_eq!(artifact["machine"], ssh_id("box").as_str());
+    assert_eq!(artifact["kind"], "document");
+    assert_eq!(artifact["thread"], session.as_str());
+    assert!(
+        artifact["version"].is_string() && artifact["version"] != "forged",
+        "read there: {artifact}"
+    );
+
+    // Neither another client of that machine nor another home touches it.
+    let refused = ask(
+        &box_client,
+        json!({"type": "project_guest_do", "id": "x1", "thread": session, "do": "stop"}),
+    );
+    assert_eq!(refused["message"], "follow that home first", "{refused}");
+    let followed = ask(
+        &box_client,
+        json!({"type": "project_guest_follow", "id": "x2", "home": "aaaaaaaaaaaaaaaa",
+            "after": 0}),
+    );
+    assert_eq!(followed["type"], "project_guest_following", "{followed}");
+    assert_eq!(
+        followed["guests"],
+        json!([]),
+        "none of its guests: {followed}"
+    );
+    let refused = ask(
+        &box_client,
+        json!({"type": "project_guest_do", "id": "x3", "thread": session, "do": "stop"}),
+    );
+    assert_eq!(refused["message"], "there is no such guest", "{refused}");
+    let refused = ask(
+        &box_client,
+        json!({"type": "project_guest_start", "id": "x4", "home": "aaaaaaaaaaaaaaaa",
+            "thread": session, "name": "Mine now"}),
+    );
+    assert_eq!(
+        refused["message"], "that thread is another home's",
+        "{refused}"
+    );
+    // Bounded as the neighbours are.
+    let refused = ask(
+        &box_client,
+        json!({"type": "project_guest_start", "id": "x5", "home": "aaaaaaaaaaaaaaaa",
+            "thread": "bbbbbbbbbbbbbbbb", "name": "x".repeat(121)}),
+    );
+    assert_eq!(refused["type"], "error", "{refused}");
+    let saved = there.dir().join("state/project-guests");
+    let names: Vec<_> = std::fs::read_dir(&saved)
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.file_name())
+        .collect();
+    assert_eq!(names.len(), 1, "one home's guests: {names:?}");
+    use std::os::unix::fs::PermissionsExt as _;
+    let file = saved.join(&names[0]);
+    assert_eq!(
+        std::fs::metadata(file).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+}
+
+#[test]
+fn unticked_machines_an_older_server_and_the_last_place_are_refused() {
+    let world = World::new("mg2", 0);
+    let home = &world.home;
+    let _home = home.run();
+    let client = home.client();
+    let (project, main, _) = project(&client, home, "Rules");
+    let refused = start_on(&client, home, &main, "Far", "x", "box");
+    let why = refused["error"].as_str().unwrap_or_default();
+    assert!(
+        why.starts_with("projects: this project's threads run only on its own machine until the person ticks others."),
+        "{refused}"
+    );
+    assert!(
+        view(&client, &project)["threads"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    let ticked = tick(&client, &project, "box", "/srv/work", false);
+    assert_eq!(ticked["type"], "project_edited", "{ticked}");
+    let refused = start_on(&client, home, &main, "Far", "x", "faraway");
+    let why = refused["error"].as_str().unwrap_or_default();
+    assert!(
+        why.starts_with("projects: the person chose where this project's threads run. Start it with one of these: "),
+        "{refused}"
+    );
+    assert!(
+        why.contains("box: `location: { machine: \"ssh://me@box\", folder: \"/srv/work\" }`"),
+        "{why}"
+    );
+    assert!(
+        why.ends_with("If the work can only be done elsewhere, ask the person to tick that machine in the project's Machines tab (beside Context)."),
+        "{why}"
+    );
+    // The last machine threads start on stays ticked.
+    let unticked = untick(&client, &project, "local");
+    assert_eq!(unticked["type"], "project_edited", "{unticked}");
+    let kept = untick(&client, &project, &ssh_id("box"));
+    assert_eq!(
+        kept["message"], "Threads need at least one machine",
+        "{kept}"
+    );
+    let places = view(&client, &project)["places"].clone();
+    assert_eq!(places.as_array().unwrap().len(), 1, "{places}");
+    assert_eq!(places[0]["machine"], ssh_id("box").as_str());
+    // A paired machine's key can't be used here.
+    let paired = ask(
+        &client,
+        json!({"type": "project_edit", "id": "p", "project": project,
+            "edit": {"do": "place", "machine": "0f3a9c",
+                "place": {"machine": "0f3a9c", "name": "phone", "folder": "/", "vms": false}}}),
+    );
+    assert_eq!(paired["type"], "error", "{paired}");
+    // An older server says why it can't.
+    let ticked = tick(&client, &project, "old", "/srv", false);
+    assert_eq!(ticked["type"], "project_edited", "{ticked}");
+    let refused = start_on(&client, home, &main, "Old", "x", "old");
+    let why = refused["error"].as_str().unwrap_or_default();
+    assert!(
+        why.starts_with("projects: old can't run threads: that machine's gentle-shell-server is too old to run threads of projects; update it there (it runs 0.1.0)"),
+        "{refused}"
+    );
+    assert!(
+        view(&client, &project)["threads"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn questions_are_answered_from_home_and_stops_and_words_come_from_both_ends() {
+    let world = World::new("mg3", 1);
+    let (home, there) = (&world.home, &world.boxes[0]);
+    let _there = there.run();
+    let _home = home.run();
+    let client = home.client();
+    let (project, main, main_file) = project(&client, home, "Both");
+    tick(&client, &project, "box", &there.folder(), false);
+    let asks = start_on(&client, home, &main, "Asks", "ask-first colors", "box");
+    assert_eq!(asks["ok"], true, "{asks}");
+    let mut question = Value::Null;
+    wait("its question at home", || {
+        question = thread(&client, &project, "Asks")["question"].clone();
+        !question.is_null()
+    });
+    assert_eq!(question["text"], "Which color?");
+    assert_eq!(question["options"], json!(["Red", "Blue"]));
+    let asks = thread(&client, &project, "Asks")["session"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let answered = ask(
+        &client,
+        json!({"type": "project_answer", "id": "a1", "project": project, "thread": asks,
+            "dialog": question["dialog"], "value": "Red"}),
+    );
+    assert_eq!(answered["type"], "project_answered", "{answered}");
+    let all = reports(&home.scratch, &main_file, 1);
+    assert!(all.iter().any(|one| one.3.contains("Chose Red")), "{all:?}");
+
+    // Stopped from home: a person's stop, told.
+    start_on(&client, home, &main, "Long", "hold-run long", "box");
+    let mut long = Value::Null;
+    wait("it works", || {
+        long = thread(&client, &project, "Long");
+        long["run"]["state"] == "busy"
+    });
+    let long_session = long["session"].as_str().unwrap().to_string();
+    let stopped = ask(
+        &client,
+        json!({"type": "project_thread", "id": "s1", "project": project,
+            "thread": long_session, "do": "stop"}),
+    );
+    assert_eq!(stopped["type"], "project_thread_done", "{stopped}");
+    let all = reports(&home.scratch, &main_file, 2);
+    assert!(
+        all.iter()
+            .any(|one| one.3 == "Thread \"Long\" reported:\nStopped before it answered."),
+        "{all:?}"
+    );
+    // Stopped by a person there.
+    let box_client = there.client();
+    attach(&box_client, &long_session);
+    let sent = tool(
+        &client,
+        &home.scratch,
+        &main,
+        "project_message_thread",
+        json!({"to": "Long", "message": "hold-run again"}),
+    );
+    assert_eq!(sent["ok"], true, "{sent}");
+    wait("it works again", || {
+        thread(&client, &project, "Long")["run"]["state"] == "busy"
+    });
+    box_client
+        .send(&relay::request(
+            &long_session,
+            "ab",
+            json!({"type": "abort"}),
+        ))
+        .unwrap();
+    let all = reports(&home.scratch, &main_file, 3);
+    assert_eq!(reports_of(&all, "Long"), 2, "{all:?}");
+    // What a person writes there reaches the orchestrator.
+    box_client
+        .send(&relay::request(
+            &long_session,
+            "p",
+            json!({"type": "prompt", "message": "also tidy the docs"}),
+        ))
+        .unwrap();
+    let all = reports(&home.scratch, &main_file, 4);
+    let heard: Vec<_> = all
+        .iter()
+        .filter(|one| one.0 == "heard" && one.3.contains("also tidy the docs"))
+        .collect();
+    assert_eq!(heard.len(), 1, "{all:?}");
+    assert!(
+        all.iter()
+            .any(|one| one.3 == "Thread \"Long\" reported:\nDone: also tidy the docs"),
+        "{all:?}"
+    );
+    // Renamed from home, there too.
+    let renamed = ask(
+        &client,
+        json!({"type": "project_thread", "id": "r", "project": project,
+            "thread": long_session, "do": "rename", "name": "Longer"}),
+    );
+    assert_eq!(renamed["type"], "project_thread_done", "{renamed}");
+    wait("renamed there", || {
+        box_client.send(&json!({"type": "list"})).unwrap();
+        next(&box_client, "sessions")["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["id"] == long_session.as_str() && entry["title"] == "Longer")
+    });
+    std::thread::sleep(Duration::from_millis(1000));
+    once_each(&home.scratch, &main_file);
+    let all = delivered(&home.scratch, &main_file);
+    assert_eq!(reports_of(&all, "Asks"), 1, "{all:?}");
+}
+
+/// `git` with `args` in `cwd`.
+fn git(cwd: &Path, args: &[&str]) -> String {
+    let output = Command::new("git")
+        .args(["-c", "user.name=T", "-c", "user.email=t@t"])
+        .args(args)
+        .current_dir(cwd)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "git {args:?}: {output:?}");
+    String::from_utf8_lossy(&output.stdout).trim().to_string()
+}
+
+#[test]
+fn a_worktree_is_made_where_the_thread_runs_and_its_calls_move_into_it() {
+    let world = World::new("mg4", 1);
+    let (home, there) = (&world.home, &world.boxes[0]);
+    let repo = there.dir().join("project/shop");
+    std::fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    std::fs::write(repo.join("a.txt"), "one\n").unwrap();
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-qm", "one"]);
+    let _there = there.run();
+    let _home = home.run();
+    let client = home.client();
+    let (project, main, _) = project(&client, home, "Code");
+    tick(&client, &project, "box", &there.folder(), false);
+    start_on(&client, home, &main, "Fix", "hold-run fix", "box");
+    let session = thread(&client, &project, "Fix")["session"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let box_client = there.client();
+    attach(&box_client, &session);
+    let made = tool(
+        &box_client,
+        &there.scratch,
+        &session,
+        "project_make_worktree",
+        json!({"repo": repo, "branch": "threads/fix"}),
+    );
+    assert_eq!(made["ok"], true, "{made}");
+    let folder = there
+        .dir()
+        .join("home/.gentle-shell-projects/shop/threads-fix")
+        .display()
+        .to_string();
+    let made: Value = serde_json::from_str(made["result"]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        made["folder"],
+        folder.as_str(),
+        "made in that machine's home"
+    );
+    assert!(
+        !home.dir().join("home/.gentle-shell-projects").exists(),
+        "nothing made at home"
+    );
+    wait("the home shows where it works", || {
+        thread(&client, &project, "Fix")["folder"] == folder.as_str()
+    });
+    let checked = call(
+        &box_client,
+        &there.scratch,
+        &session,
+        "check",
+        json!({"tool": "bash", "input": {"command": "ls"}}),
+    );
+    assert_eq!(
+        checked["result"]["input"]["command"],
+        format!("cd -- '{folder}' || exit 1\nls"),
+        "{checked}"
+    );
+    let checked = call(
+        &box_client,
+        &there.scratch,
+        &session,
+        "check",
+        json!({"tool": "read", "input": {"path": "a.txt"}}),
+    );
+    assert_eq!(
+        checked["result"]["input"]["path"],
+        format!("{folder}/a.txt")
+    );
+    // An orchestrator's tool is refused there too.
+    let blocked = call(
+        &box_client,
+        &there.scratch,
+        &session,
+        "check",
+        json!({"tool": "project_start_thread", "input": {"name": "C", "task": "d"}}),
+    );
+    assert!(
+        blocked["result"]["block"]
+            .as_str()
+            .unwrap_or_default()
+            .starts_with("projects: "),
+        "{blocked}"
+    );
+}
+
+#[test]
+fn a_cut_link_loses_nothing_and_tells_nothing_twice() {
+    let world = World::new("mg5", 1);
+    let (home, there) = (&world.home, &world.boxes[0]);
+    let _there = there.run();
+    let _home = home.run();
+    let client = home.client();
+    let (project, main, main_file) = project(&client, home, "Cut");
+    tick(&client, &project, "box", &there.folder(), false);
+    start_on(&client, home, &main, "Work", "hold-run work", "box");
+    start_on(&client, home, &main, "Asks", "ask-first colors", "box");
+    wait("one works and one asks", || {
+        thread(&client, &project, "Work")["run"]["state"] == "busy"
+            && !thread(&client, &project, "Asks")["question"].is_null()
+    });
+    let work = thread(&client, &project, "Work")["session"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let box_client = there.client();
+    attach(&box_client, &work);
+
+    there.cut();
+    wait("its rows say the link is down", || {
+        !thread(&client, &project, "Work")["offline"].is_null()
+    });
+    // While it is down the run ends there, and the report waits there.
+    box_client
+        .send(&relay::request(&work, "s", json!({"type": "settle"})))
+        .unwrap();
+    let work_file = file_of(&box_client, &work);
+    wait("it ended there", || {
+        std::fs::read_to_string(&work_file).is_ok_and(|text| text.contains("Settled"))
+    });
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(reports_of(&delivered(&home.scratch, &main_file), "Work"), 0);
+    // A call made now waits for the link.
+    let mended = std::thread::spawn({
+        let dir = there.dir().to_path_buf();
+        move || {
+            std::thread::sleep(Duration::from_millis(1500));
+            let _ = std::fs::remove_file(dir.join("ssh.block"));
+        }
+    });
+    let asked = Instant::now();
+    let noted = tool(
+        &box_client,
+        &there.scratch,
+        &work,
+        "project_note",
+        json!({"line": "During the cut"}),
+    );
+    assert_eq!(noted["ok"], true, "{noted}");
+    assert!(asked.elapsed() >= Duration::from_millis(1400), "it waited");
+    mended.join().unwrap();
+    let all = reports(&home.scratch, &main_file, 1);
+    assert!(
+        all.iter()
+            .any(|one| one.3 == "Thread \"Work\" reported:\nSettled"),
+        "{all:?}"
+    );
+    assert_eq!(thread(&client, &project, "Work")["line"], "During the cut");
+    connected(&client, &project);
+    assert!(thread(&client, &project, "Work")["offline"].is_null());
+
+    // Cut while it asks: the question stays, and is answered once back.
+    there.cut();
+    std::thread::sleep(Duration::from_millis(500));
+    there.mend();
+    let mut question = Value::Null;
+    connected(&client, &project);
+    wait("the question again at home", || {
+        question = thread(&client, &project, "Asks")["question"].clone();
+        !question.is_null()
+    });
+    let asks = thread(&client, &project, "Asks")["session"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let answered = ask(
+        &client,
+        json!({"type": "project_answer", "id": "a1", "project": project, "thread": asks,
+            "dialog": question["dialog"], "value": "Blue"}),
+    );
+    assert_eq!(answered["type"], "project_answered", "{answered}");
+    let all = reports(&home.scratch, &main_file, 2);
+    assert!(
+        all.iter().any(|one| one.3.contains("Chose Blue")),
+        "{all:?}"
+    );
+
+    // Cut while a report is on its way: it arrives once, in order.
+    let sent = tool(
+        &client,
+        &home.scratch,
+        &main,
+        "project_message_thread",
+        json!({"to": "Work", "message": "quick one"}),
+    );
+    assert_eq!(sent["ok"], true, "{sent}");
+    there.cut();
+    std::thread::sleep(Duration::from_millis(800));
+    there.mend();
+    let all = reports(&home.scratch, &main_file, 3);
+    std::thread::sleep(Duration::from_millis(1500));
+    let all_now = delivered(&home.scratch, &main_file);
+    assert_eq!(all_now.len(), all.len(), "nothing more: {all_now:?}");
+    assert_eq!(reports_of(&all_now, "Work"), 2, "{all_now:?}");
+    assert_eq!(reports_of(&all_now, "Asks"), 1, "{all_now:?}");
+    once_each(&home.scratch, &main_file);
+    let order: Vec<_> = all_now
+        .iter()
+        .filter(|one| one.0 == "report")
+        .map(|one| one.3.clone())
+        .collect();
+    assert!(order[0].contains("Settled"), "{order:?}");
+    assert!(order[1].contains("Chose Blue"), "{order:?}");
+    assert!(order[2].contains("Done: quick one"), "{order:?}");
+}
+
+#[test]
+fn the_other_machine_killed_and_started_again_goes_on_and_reports_once() {
+    let world = World::new("mg6", 1);
+    let (home, there) = (&world.home, &world.boxes[0]);
+    let server_there = there.run();
+    let _home = home.run();
+    let client = home.client();
+    let (project, main, main_file) = project(&client, home, "Kill");
+    tick(&client, &project, "box", &there.folder(), false);
+    start_on(&client, home, &main, "Long", "hold-run long", "box");
+    wait("it works", || {
+        thread(&client, &project, "Long")["run"]["state"] == "busy"
+    });
+    let session = thread(&client, &project, "Long")["session"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let box_client = there.client();
+    let file = file_of(&box_client, &session);
+    drop(box_client);
+    there.cut();
+    server_there.kill();
+    let _server_there = there.run();
+    there.mend();
+    wait("told to go on there", || {
+        went_on(&there.scratch, &file) == 1
+    });
+    let box_client = there.client();
+    attach(&box_client, &session);
+    box_client
+        .send(&relay::request(&session, "s", json!({"type": "settle"})))
+        .unwrap();
+    let all = reports(&home.scratch, &main_file, 1);
+    std::thread::sleep(Duration::from_millis(1500));
+    let all_now = delivered(&home.scratch, &main_file);
+    assert_eq!(all_now.len(), all.len(), "{all_now:?}");
+    assert_eq!(reports_of(&all_now, "Long"), 1, "{all_now:?}");
+    assert!(
+        !all_now.iter().any(|one| one.3.contains("Failed")),
+        "{all_now:?}"
+    );
+    assert_eq!(went_on(&there.scratch, &file), 1);
+    once_each(&home.scratch, &main_file);
+}
+
+#[test]
+fn the_home_killed_and_started_again_hears_what_happened_once() {
+    let world = World::new("mg7", 1);
+    let (home, there) = (&world.home, &world.boxes[0]);
+    let _there = there.run();
+    let server_home = home.run();
+    let client = home.client();
+    let (project, main, main_file) = project(&client, home, "Home");
+    tick(&client, &project, "box", &there.folder(), false);
+    start_on(&client, home, &main, "Long", "hold-run long", "box");
+    wait("it works", || {
+        thread(&client, &project, "Long")["run"]["state"] == "busy"
+    });
+    let session = thread(&client, &project, "Long")["session"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    drop(client);
+    server_home.kill();
+    // The home is gone: the thread goes on there, and ends.
+    let box_client = there.client();
+    attach(&box_client, &session);
+    box_client
+        .send(&relay::request(&session, "s", json!({"type": "settle"})))
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(800));
+    let _server_home = home.run();
+    let client = home.client();
+    let all = reports(&home.scratch, &main_file, 1);
+    assert!(
+        all.iter()
+            .any(|one| one.3 == "Thread \"Long\" reported:\nSettled"),
+        "{all:?}"
+    );
+    std::thread::sleep(Duration::from_millis(1500));
+    let all_now = delivered(&home.scratch, &main_file);
+    assert_eq!(reports_of(&all_now, "Long"), 1, "{all_now:?}");
+    once_each(&home.scratch, &main_file);
+    assert_eq!(thread(&client, &project, "Long")["run"]["state"], "idle");
+}
+
+#[test]
+fn two_machines_at_once_and_a_thread_moved_between_them() {
+    let world = World::new("mg8", 2);
+    let home = &world.home;
+    let (one, two) = (&world.boxes[0], &world.boxes[1]);
+    let _one = one.run();
+    let _two = two.run();
+    let _home = home.run();
+    let client = home.client();
+    let (project, main, main_file) = project(&client, home, "Two");
+    tick(&client, &project, "box", &one.folder(), false);
+    tick(&client, &project, "box2", &two.folder(), false);
+    let first = start_on(&client, home, &main, "One", "quick one", "box");
+    let second = start_on(&client, home, &main, "Two", "quick two", "box2");
+    assert_eq!(
+        (first["ok"].clone(), second["ok"].clone()),
+        (json!(true), json!(true))
+    );
+    let all = reports(&home.scratch, &main_file, 2);
+    assert!(
+        all.iter()
+            .any(|one| one.3 == "Thread \"One\" reported:\nDone: quick one")
+    );
+    assert!(
+        all.iter()
+            .any(|one| one.3 == "Thread \"Two\" reported:\nDone: quick two")
+    );
+    assert_eq!(
+        thread(&client, &project, "One")["machine"],
+        ssh_id("box").as_str()
+    );
+    assert_eq!(
+        thread(&client, &project, "Two")["machine"],
+        ssh_id("box2").as_str()
+    );
+    let machines = view(&client, &project)["machines"].clone();
+    assert_eq!(machines.as_array().unwrap().len(), 2, "{machines}");
+    // Moved from one machine to the other, it runs there next.
+    let moved = tool(
+        &client,
+        &home.scratch,
+        &main,
+        "project_update_thread",
+        json!({"name": "One", "machine": "box2"}),
+    );
+    assert_eq!(moved["ok"], true, "{moved}");
+    assert_eq!(
+        thread(&client, &project, "One")["machine"],
+        ssh_id("box2").as_str()
+    );
+    let sent = tool(
+        &client,
+        &home.scratch,
+        &main,
+        "project_message_thread",
+        json!({"to": "One", "message": "quick moved"}),
+    );
+    assert_eq!(sent["ok"], true, "{sent}");
+    let all = reports(&home.scratch, &main_file, 3);
+    assert!(
+        all.iter()
+            .any(|one| one.3 == "Thread \"One\" reported:\nDone: quick moved"),
+        "{all:?}"
+    );
+    let raw = std::fs::read_to_string(two.dir().join("project.log.raw")).unwrap_or_default();
+    assert!(raw.contains("quick moved"), "it ran on the second machine");
+    once_each(&home.scratch, &main_file);
+}

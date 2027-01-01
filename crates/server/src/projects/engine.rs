@@ -5,16 +5,16 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 
-use gentle_core::projects::model::{Pin, ProjectFile};
+use gentle_core::projects::model::{EditError, NAME_MAX, Pin, Place, ProjectFile};
 use gentle_core::projects::prompt::{
     ContextItem, PlaceNow, ProjectContext, Role, ToolNames, file_words, location_words,
 };
-use gentle_core::projects::steps::{file_key, pin_key, quoted, same_pin};
+use gentle_core::projects::steps::{file_key, file_name, pin_key, quoted, same_file, same_pin};
 use gentle_core::projects::threads::{Clock, Run as RowRun, ThreadRow, ThreadSource, is_working};
 use pi_rpc::remote::relay::Launch;
 use pi_rpc::remote::relay::projects::{
-    ProjectEdit, ProjectSettings, ProjectSummary, ProjectView, PullView, RunView, ThreadAct,
-    ThreadView,
+    ArtifactView, ProjectEdit, ProjectSettings, ProjectSummary, ProjectView, PullView, RunView,
+    ThreadAct, ThreadView, artifact_kind,
 };
 
 use super::store::{Member, Run, Saved, Stopper};
@@ -38,9 +38,16 @@ pub fn tool_names() -> ToolNames {
     }
 }
 
-/// The machines' names by id, as agents are told of files.
-pub fn names(machine: &str) -> HashMap<String, String> {
-    HashMap::from([(MACHINE.to_string(), machine.to_string())])
+/// The machines' names by id, as agents are told of files: this one's, and
+/// those the person ticked in `project`.
+pub fn names(machine: &str, project: &Saved) -> HashMap<String, String> {
+    let mut names = HashMap::from([(MACHINE.to_string(), machine.to_string())]);
+    for place in &project.record.places {
+        names
+            .entry(place.machine.clone())
+            .or_insert_with(|| place.name.clone());
+    }
+    names
 }
 
 /// Whom session `session` of `project` is: its orchestrator, or a thread.
@@ -55,7 +62,7 @@ pub fn role(project: &Saved, session: &str) -> Role {
 /// How `project` stands for its member `member`, as agents are told it
 /// (the original's `worker.ts` render).
 pub fn context(project: &Saved, member: &Member, machine: &str) -> ProjectContext {
-    let names = names(machine);
+    let names = names(machine, project);
     let record = &project.record;
     let open_on = |on: &str| {
         project
@@ -185,11 +192,90 @@ pub fn summary(inner: &Inner, project: &Saved) -> ProjectSummary {
             .max()
             .unwrap_or(0)
             .max(project.created),
+        sessions: project
+            .threads
+            .iter()
+            .map(|thread| thread.session.clone())
+            .collect(),
     }
 }
 
-/// Project `project` as the panel draws it.
-pub fn view(inner: &Inner, project: &Saved, machine: &str) -> ProjectView {
+/// The files of `project` the app can show, newest last, as the record
+/// knows them: their version and whether they are gone are read after, off
+/// the engine's lock ([`stat_artifacts`]).
+pub fn artifacts(project: &Saved) -> Vec<ArtifactView> {
+    let record = &project.record;
+    let outputs = record.outputs_shown();
+    record
+        .files
+        .iter()
+        .filter_map(|file| {
+            let kind = artifact_kind(&file.path)?;
+            let added = project.added.get(&file_key(file));
+            let thread = outputs
+                .iter()
+                .filter(|(conversation, _)| *conversation != project.orchestrator.session)
+                .find(|(_, output)| output.files.iter().any(|one| same_file(one, file)))
+                .map(|(conversation, _)| conversation.to_string());
+            Some(ArtifactView {
+                id: file.path.clone(),
+                machine: file.machine.clone(),
+                name: file_name(&file.path),
+                kind: kind.into(),
+                thread,
+                added: added.map_or(0, |added| added.at),
+                version: added.and_then(|added| added.version.clone()),
+                missing: false,
+            })
+        })
+        .collect()
+}
+
+/// The version of the file at `path` here, from its time and size; none
+/// when it isn't there.
+pub fn file_version(path: &str) -> Option<String> {
+    let meta = std::fs::metadata(path).ok().filter(|meta| meta.is_file())?;
+    let at = meta
+        .modified()
+        .ok()
+        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |since| since.as_millis());
+    Some(format!("{at}-{}", meta.len()))
+}
+
+/// The version of `thing`, a file an agent shows as an artifact on this
+/// machine; refused when it isn't one the app shows, or isn't there.
+pub fn check_artifact(thing: &str) -> Result<String, String> {
+    if !Path::new(thing).is_absolute() {
+        return Err(format!("projects: \"{thing}\" is not a full path"));
+    }
+    if artifact_kind(thing).is_none() {
+        return Err(format!(
+            "projects: \"{thing}\" is no document, widget or board: give a Markdown file, an HTML page or a canvas"
+        ));
+    }
+    file_version(thing)
+        .ok_or_else(|| format!("projects: there is no file \"{thing}\" on its machine"))
+}
+
+/// Reads the version of each artifact on this machine, and whether it went
+/// away; one on another machine keeps the version it had when added. Call
+/// it with no lock held: it reads the files.
+pub fn stat_artifacts(artifacts: &mut [ArtifactView]) {
+    for artifact in artifacts.iter_mut().filter(|one| one.machine == MACHINE) {
+        artifact.version = file_version(&artifact.id);
+        artifact.missing = artifact.version.is_none();
+    }
+}
+
+/// Project `project` as the panel draws it; `links`: how the links to the
+/// other machines stand.
+pub fn view(
+    inner: &Inner,
+    project: &Saved,
+    machine: &str,
+    links: &super::remote::Statuses,
+) -> ProjectView {
     let record = &project.record;
     let outputs = record.outputs_shown();
     let threads = project
@@ -225,6 +311,11 @@ pub fn view(inner: &Inner, project: &Saved, machine: &str) -> ProjectView {
                     .get(&thread.session)
                     .and_then(|live| live.questions.first())
                     .cloned(),
+                questions: inner
+                    .live
+                    .get(&thread.session)
+                    .map(|live| live.questions.clone())
+                    .unwrap_or_default(),
                 pulls: output
                     .map(|output| {
                         output
@@ -241,6 +332,10 @@ pub fn view(inner: &Inner, project: &Saved, machine: &str) -> ProjectView {
                     .map(|output| output.files.clone())
                     .unwrap_or_default(),
                 answer: thread.answer.clone(),
+                offline: thread
+                    .is_remote()
+                    .then(|| super::remote::offline(links, &thread.machine))
+                    .flatten(),
             }
         })
         .collect();
@@ -259,6 +354,8 @@ pub fn view(inner: &Inner, project: &Saved, machine: &str) -> ProjectView {
         settings: ProjectSettings {
             reacts: record.reacts,
         },
+        machines: super::remote::machines_view(links, project),
+        artifacts: artifacts(project),
     }
 }
 
@@ -308,6 +405,7 @@ pub fn create(
         orchestrator: Member::new(&session, &folder.display().to_string(), MACHINE, name, at),
         threads: Vec::new(),
         deliveries: Vec::new(),
+        added: Default::default(),
     };
     add(server, saved);
     if let Err(why) = server.start_project_session(&session, name, folder, launch) {
@@ -330,19 +428,19 @@ fn add(server: &Arc<Server>, saved: Saved) {
     server.projects.persist(&id);
 }
 
-/// Forgets project `id` and its file.
-fn remove_record(server: &Arc<Server>, id: &str) -> Vec<String> {
+/// Forgets project `id` and its file: its sessions, and their machines.
+fn remove_record(server: &Arc<Server>, id: &str) -> Vec<(String, String)> {
     let sessions = {
         let mut inner = server.projects.inner.lock().unwrap();
         let Some(at) = inner.project(id) else {
             return Vec::new();
         };
         let project = inner.projects.remove(at);
-        let sessions: Vec<String> = std::iter::once(&project.orchestrator)
+        let sessions: Vec<(String, String)> = std::iter::once(&project.orchestrator)
             .chain(&project.threads)
-            .map(|member| member.session.clone())
+            .map(|member| (member.session.clone(), member.machine.clone()))
             .collect();
-        for session in &sessions {
+        for (session, _) in &sessions {
             inner.live.remove(session);
         }
         sessions
@@ -389,6 +487,7 @@ pub fn adopt(
             orchestrator,
             threads: Vec::new(),
             deliveries: Vec::new(),
+            added: Default::default(),
         },
     );
     if look.process.is_some()
@@ -407,8 +506,12 @@ pub fn remove(server: &Arc<Server>, id: &str) -> Result<(), String> {
     if sessions.is_empty() {
         return Err(NO_PROJECT.into());
     }
-    for session in sessions {
-        server.close_project_session(&session);
+    for (session, machine) in sessions {
+        if machine == MACHINE {
+            server.close_project_session(&session);
+        } else {
+            super::remote::close_on(server, &machine, &session);
+        }
     }
     changed(server, id);
     Ok(())
@@ -419,10 +522,27 @@ const NO_THREAD: &str = "that project has no such thread";
 
 /// A person's change of project `id`: its new revision.
 pub fn edit(server: &Arc<Server>, id: &str, edit: ProjectEdit) -> Result<u64, String> {
+    let here = server.projects.machine.clone();
+    let mut return_early: Result<(), String> = Ok(());
+    // An artifact a view is to show exists, and is of a kind the app shows:
+    // read before the lock.
+    if let ProjectEdit::View {
+        artifact: Some(artifact),
+        ..
+    } = &edit
+    {
+        shown_exists(server, id, &artifact.thing)?;
+    }
     let revision = {
         let mut inner = server.projects.inner.lock().unwrap();
         let at = inner.project(id).ok_or(NO_PROJECT)?;
         let project = &mut inner.projects[at];
+        let own = Place {
+            machine: project.orchestrator.machine.clone(),
+            name: here.chars().take(NAME_MAX).collect(),
+            folder: project.orchestrator.folder.clone(),
+            vms: false,
+        };
         let record = &mut project.record;
         let done = match edit {
             ProjectEdit::Name { name } => {
@@ -432,7 +552,10 @@ pub fn edit(server: &Arc<Server>, id: &str, edit: ProjectEdit) -> Result<u64, St
             }
             ProjectEdit::Instructions { text } => record.set_instructions(&text),
             ProjectEdit::Memory { memory, was } => record.set_memory(&memory, &was),
-            ProjectEdit::Place { machine, place } => record.set_place(&machine, place),
+            ProjectEdit::Place { machine, place } => {
+                return_early = tick(record, &machine, place, own);
+                Ok(())
+            }
             ProjectEdit::Reacts { on } => {
                 record.set_reacts(on);
                 Ok(())
@@ -441,24 +564,117 @@ pub fn edit(server: &Arc<Server>, id: &str, edit: ProjectEdit) -> Result<u64, St
                 record.remove_file(&file);
                 Ok(())
             }
+            ProjectEdit::AddFiles { files } => {
+                let done = record.add_files(&files, None);
+                if done.is_ok() {
+                    let at = now();
+                    for file in &files {
+                        project
+                            .added
+                            .insert(file_key(file), super::store::Added { at, version: None });
+                    }
+                }
+                done
+            }
             ProjectEdit::Pin { pin, pinned } => {
                 record.set_pin(pin, pinned);
                 Ok(())
             }
             ProjectEdit::AddView => record.add_view(&view_id()).map(drop),
-            ProjectEdit::View { view, name } => record.set_view(&view, name.as_deref(), None),
+            ProjectEdit::View {
+                view,
+                name,
+                artifact,
+            } => record.set_view(&view, name.as_deref(), artifact),
             ProjectEdit::RemoveView { view } => {
                 record.remove_view(&view);
                 Ok(())
             }
         };
         done.map_err(|error| error.agent_text())?;
+        return_early?;
         inner.touch(at, true);
         inner.projects[at].revision
     };
     server.projects.persist(id);
     changed(server, id);
     Ok(revision)
+}
+
+/// Refused unless `thing` is a file the app can show, there: one on this
+/// machine is read; one on another must be among project `id`'s files.
+fn shown_exists(server: &Server, id: &str, thing: &str) -> Result<(), String> {
+    let invalid = || EditError::Invalid { field: "artifact" }.agent_text();
+    artifact_kind(thing).ok_or_else(invalid)?;
+    let machine = {
+        let inner = server.projects.inner.lock().unwrap();
+        let at = inner.project(id).ok_or(NO_PROJECT)?;
+        inner.projects[at]
+            .record
+            .files
+            .iter()
+            .find(|file| file.path == thing)
+            .map(|file| file.machine.clone())
+    };
+    match machine {
+        Some(machine) if machine != MACHINE => Ok(()),
+        _ => file_version(thing).map(drop).ok_or_else(invalid),
+    }
+}
+
+/// What a person reads when the last machine threads run on would be
+/// unticked (the original's words): it stays.
+pub const LAST_PLACE: &str = "Threads need at least one machine";
+
+/// Ticks `machine` for threads as `place` says, or unticks it (none). The
+/// machine must be this one or one reached over SSH or the tailnet; the
+/// last one threads may start on stays. With none ticked, threads run where
+/// the project does: that machine, `own`, is ticked first, as the original's
+/// Machines tab does.
+fn tick(
+    record: &mut gentle_core::projects::model::Project,
+    machine: &str,
+    place: Option<Place>,
+    own: Place,
+) -> Result<(), String> {
+    if place.is_some() && machine != MACHINE && crate::hub::Target::of_machine(machine).is_none() {
+        return Err(format!(
+            "projects: threads run on this machine or on one reached over SSH or the tailnet, and {machine} is neither: a paired machine's key is the app's"
+        ));
+    }
+    let implied = record.places.is_empty();
+    match place {
+        None => {
+            let left = if implied {
+                usize::from(machine != own.machine)
+            } else {
+                record
+                    .places
+                    .iter()
+                    .filter(|one| one.machine != machine)
+                    .count()
+            };
+            if left == 0 {
+                return Err(LAST_PLACE.into());
+            }
+            if implied {
+                record.set_place(&own.machine.clone(), Some(own)).ok();
+            }
+            record
+                .set_place(machine, None)
+                .map_err(|error| error.agent_text())
+        }
+        Some(place) => {
+            if implied && machine != own.machine {
+                record
+                    .set_place(&own.machine.clone(), Some(own))
+                    .map_err(|error| error.agent_text())?;
+            }
+            record
+                .set_place(machine, Some(place))
+                .map_err(|error| error.agent_text())
+        }
+    }
 }
 
 /// A new custom view's id: 8 hex digits.
@@ -502,11 +718,34 @@ pub fn thread_act(
     };
     server.projects.persist(id);
     if abort {
-        server.abort_project_session(thread);
+        super::remote::abort(server, thread);
     }
     if let Some(title) = title {
-        server.rename_project_session(thread, &title);
+        super::remote::rename(server, thread, &title);
     }
     changed(server, id);
     Ok(revision)
+}
+
+/// A person's answer, from home, to question `dialog` of thread `thread` of
+/// project `id`, wherever the thread runs.
+pub fn answer(
+    server: &Arc<Server>,
+    id: &str,
+    thread: &str,
+    dialog: &str,
+    answer: pi_rpc::UiAnswer,
+) -> Result<(), String> {
+    {
+        let inner = server.projects.inner.lock().unwrap();
+        let at = inner.project(id).ok_or(NO_PROJECT)?;
+        if !inner.projects[at]
+            .threads
+            .iter()
+            .any(|one| one.session == thread)
+        {
+            return Err(NO_THREAD.into());
+        }
+    }
+    super::remote::answer(server, thread, dialog, answer)
 }

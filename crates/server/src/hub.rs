@@ -51,9 +51,9 @@ pub const THIS: &str = "this";
 const THIS_MACHINE: &str = "local://this-machine";
 
 /// The first wait before a machine is tried again, doubled each time.
-const FIRST_RETRY: Duration = Duration::from_secs(1);
+pub(crate) const FIRST_RETRY: Duration = Duration::from_secs(1);
 /// The longest wait before a machine is tried again.
-const LAST_RETRY: Duration = Duration::from_secs(60);
+pub(crate) const LAST_RETRY: Duration = Duration::from_secs(60);
 
 /// How long a machine has to answer what the phone asks.
 const ANSWER_DEADLINE: Duration = Duration::from_secs(30);
@@ -71,9 +71,10 @@ const HELLO_DEADLINE: Duration = Duration::from_secs(10);
 /// How many records may wait for a phone viewing a session.
 const VIEW_BACKLOG: usize = 256;
 
-/// How the hub reaches a machine.
+/// How the hub reaches a machine; the Projects engine reaches the machines
+/// its threads run on the same way ([`connect`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum Target {
+pub(crate) enum Target {
     This,
     Ssh {
         destination: String,
@@ -88,7 +89,7 @@ enum Target {
 impl Target {
     /// How to reach `entry` of the machine list, as the app saves it
     /// (`name`, `host`, `port`, `fingerprint`); none for a paired machine.
-    fn of(entry: &Value) -> Option<Self> {
+    pub(crate) fn of(entry: &Value) -> Option<Self> {
         let fingerprint = entry["fingerprint"].as_str()?;
         let host = entry["host"].as_str().filter(|host| !host.is_empty())?;
         let port = entry["port"].as_u64().and_then(|p| u16::try_from(p).ok())?;
@@ -108,6 +109,41 @@ impl Target {
         } else {
             None
         }
+    }
+
+    /// How to reach the machine whose id in the app's list is `machine`: an
+    /// SSH (`ssh://[user@]host[:port]`) or tailnet (`tailscale://host:port`)
+    /// address, which is the id of such a machine
+    /// (`gentle_core::remote_machines::Machine`); none for any other, a
+    /// paired machine's key fingerprint included.
+    pub(crate) fn of_machine(machine: &str) -> Option<Self> {
+        use gentle_core::remote_machines::{SshAddress, TailnetAddress};
+        if machine.starts_with("ssh://") {
+            let address = SshAddress::parse(machine).ok()?;
+            return Some(Self::Ssh {
+                destination: address.destination,
+                port: address.port,
+            });
+        }
+        if machine.starts_with("tailscale://") || machine.starts_with("ts://") {
+            let address = TailnetAddress::parse(machine).ok()?;
+            return Some(Self::Tailnet {
+                host: address.host,
+                port: address.port,
+            });
+        }
+        None
+    }
+}
+
+/// Connect to the server of another machine, `target`, as the app reaches
+/// it: the connection past `hello`, and the server's. This machine's own is
+/// [`Hub`]'s alone.
+pub(crate) fn connect(target: &Target) -> Result<(Connection, Value)> {
+    match target {
+        Target::This => Err(anyhow!("this machine is reached through its own endpoint")),
+        Target::Ssh { destination, port } => pi_rpc::remote::ssh::connect(destination, *port),
+        Target::Tailnet { host, port } => pi_rpc::remote::tailnet::connect(host, *port),
     }
 }
 
@@ -1311,8 +1347,7 @@ impl Hub {
                     .ok_or_else(|| anyhow!("this machine's server did not answer"))?;
                 Ok((connection, hello))
             }
-            Target::Ssh { destination, port } => pi_rpc::remote::ssh::connect(destination, *port),
-            Target::Tailnet { host, port } => pi_rpc::remote::tailnet::connect(host, *port),
+            other => connect(other),
         }
     }
 }
@@ -2025,6 +2060,34 @@ mod tests {
                 serde_json::to_string(wanted).unwrap()
             );
         }
+    }
+
+    #[test]
+    fn a_machine_id_is_reached_as_its_list_entry_is() {
+        for (entry, id) in [
+            (
+                json!({"name": "box", "host": "me@box", "port": 2222, "fingerprint": "ssh://me@box:2222"}),
+                "ssh://me@box:2222",
+            ),
+            (
+                json!({"name": "box", "host": "me@box", "port": 22, "fingerprint": "ssh://me@box"}),
+                "ssh://me@box",
+            ),
+            (
+                json!({"name": "ts", "host": "ts", "port": 47471, "fingerprint": "tailscale://ts:47471"}),
+                "tailscale://ts:47471",
+            ),
+        ] {
+            assert_eq!(Target::of_machine(id), Target::of(&entry), "{id}");
+            assert!(Target::of_machine(id).is_some());
+        }
+        assert_eq!(
+            Target::of_machine("0f3a9c1e"),
+            None,
+            "a paired machine's key"
+        );
+        assert_eq!(Target::of_machine("local"), None);
+        assert_eq!(Target::of_machine("ssh://-oProxyCommand=x"), None);
     }
 
     #[test]

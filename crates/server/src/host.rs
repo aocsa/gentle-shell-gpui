@@ -639,8 +639,11 @@ pub fn hello(terminals: bool) -> Value {
     hello["holdsAsleep"] = json!(true);
     // It runs sessions on other agents (wire::supports_agents).
     hello["agents"] = json!(true);
-    // It runs projects for its owner (wire::projects::supports_projects).
+    // It runs projects for its owner (wire::projects::supports_projects),
+    // and threads of other machines' projects for them
+    // (wire::project_guests::supports_project_guests).
     hello["projects"] = json!(1);
+    hello["project_guests"] = json!(1);
     if terminals {
         hello["terminalSessions"] = json!(true);
     }
@@ -654,11 +657,13 @@ pub fn hello(terminals: bool) -> Value {
 }
 
 /// The `hello` its pairing host answers paired devices with: [`hello`]
-/// without `projects`, which are the machine's owner's alone.
+/// without `projects` and `project_guests`, which are the machine's owner's
+/// alone.
 fn paired_hello(terminals: bool) -> Value {
     let mut hello = hello(terminals);
     if let Some(fields) = hello.as_object_mut() {
         fields.remove("projects");
+        fields.remove("project_guests");
     }
     hello
 }
@@ -2510,6 +2515,7 @@ impl Server {
             .clients
             .retain(|client| client.number != number);
         crate::intercom::left(&self, number);
+        self.projects.client_left(number);
     }
 
     /// Listen for paired devices as `setting` says (saved), or as the saved
@@ -3105,6 +3111,34 @@ impl Server {
                 })
                 .map(|()| None)
                 .map_err(|error| Refusal::from(format!("could not do it: {error}")))
+            }
+            DeviceMessage::ProjectAnswer { id, answer } => {
+                owner("use its projects")?;
+                let server = self.clone();
+                self.answer_apart(number, "project", move |_| {
+                    crate::projects::client::answer_thread(&server, &id, answer)
+                })
+                .map(|()| None)
+                .map_err(|error| Refusal::from(format!("could not do it: {error}")))
+            }
+            // A project's home about its threads here: the owner's alone,
+            // as its projects are. Nothing it sends chooses how an agent
+            // starts (CHOOSES_START): a guest starts as any project's
+            // session of this server, with what this server carries.
+            DeviceMessage::ProjectGuest(request) => {
+                owner("use its projects")?;
+                let wire::project_guests::GuestRequest::Answer { .. } = request else {
+                    let server = self.clone();
+                    return self
+                        .answer_apart(number, "project-guest", move |_| {
+                            crate::projects::guests::request(&server, number, request)
+                                .unwrap_or_default()
+                        })
+                        .map(|()| None)
+                        .map_err(|error| Refusal::from(format!("could not do it: {error}")));
+                };
+                crate::projects::guests::request(self, number, request);
+                Ok(None)
             }
             DeviceMessage::List => Ok(Some(self.state.lock().unwrap().sessions())),
             DeviceMessage::IdleTimeout { id, seconds } => {
@@ -8567,6 +8601,19 @@ mod tests {
         task.join().unwrap();
     }
 
+    /// A paired device is never told of projects or guests.
+    #[test]
+    fn a_paired_device_is_not_offered_projects_or_guests() {
+        let own = hello(false);
+        assert_eq!(
+            (own["projects"].clone(), own["project_guests"].clone()),
+            (json!(1), json!(1))
+        );
+        let paired = paired_hello(false);
+        assert!(paired.get("projects").is_none(), "{paired}");
+        assert!(paired.get("project_guests").is_none(), "{paired}");
+    }
+
     /// Projects are the machine's owner's: a paired device and someone the
     /// tailnet only identifies are refused each request, under its id, and
     /// nothing is listed or made for them.
@@ -8585,6 +8632,14 @@ mod tests {
             for request in [
                 json!({"type": "project_list", "id": "p1"}),
                 json!({"type": "project_create", "id": "p2", "name": "Shop", "folder": "/"}),
+                json!({"type": "project_answer", "id": "p3", "project": "p", "thread": "t",
+                    "dialog": "q", "value": "Red"}),
+                json!({"type": "project_guest_follow", "id": "p4",
+                    "home": "0123456789abcdef", "after": 0}),
+                json!({"type": "project_guest_start", "id": "p5",
+                    "home": "0123456789abcdef", "thread": "fedcba9876543210", "name": "A"}),
+                json!({"type": "project_guest_do", "id": "p6",
+                    "thread": "fedcba9876543210", "do": "stop"}),
             ] {
                 client.send(&request).unwrap();
                 assert_eq!(
@@ -8596,9 +8651,14 @@ mod tests {
             task.join().unwrap();
         }
         assert!(!server.projects.is_member("anything"));
+        assert!(!server.projects.is_member("fedcba9876543210"));
         assert!(
             !server.paths.dir.join("projects").exists(),
             "nothing was made"
+        );
+        assert!(
+            !server.paths.dir.join("project-guests").exists(),
+            "no guest was made"
         );
     }
 

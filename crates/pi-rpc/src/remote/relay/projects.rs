@@ -12,23 +12,33 @@
 //! | `project_create {name, folder?, launch?}` | `project_created` `{project, session}` |
 //! | `project_adopt {session, name?, launch?}` | `project_adopted` `{project, session}` |
 //! | `project_get {project}` | `project` `{project: ProjectView}` |
-//! | `project_edit {project, edit}` | `project_edited` `{revision}` |
+//! | `project_edit {project, edit}` | `project_edited` `{revision}`; `edit` is one [`ProjectEdit`], among them `{"do":"add_files","files":[{machine, path}]}` and `{"do":"view","view","name?","artifact?":{thing, name}}` |
 //! | `project_thread {project, thread, do, name?}` | `project_thread_done` `{revision}` |
 //! | `project_refresh_pulls {project}` | `project_pulls_refreshed` `{}` |
 //! | `project_remove {project}` | `project_removed` `{}` |
 //!
+//! | `project_answer {project, thread, dialog, value\|confirmed\|cancelled}` | `project_answered` `{}` |
+//!
 //! A client that sent `project_list` gets `projects_changed {project,
 //! revision}` on every later change, and asks again for what it shows.
+//! `project_answer` answers a thread's question wherever the thread runs,
+//! on this machine or another ([`ThreadAnswer`]).
 
-use gentle_core::projects::model::{Pin, Place, Plan, Project, ProjectFile, PullState, View};
+use gentle_core::projects::model::{
+    Pin, Place, Plan, Project, ProjectFile, PullState, View, ViewArtifact,
+};
 use gentle_core::projects::prompt::ProjectContext;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::{ID_LIMIT, Launch, id, launch};
+use super::{ID_LIMIT, Launch, PATH_LIMIT, id, launch};
 
 /// The longest name of a project or a thread.
 pub const NAME_LIMIT: usize = 120;
+
+/// The most files one `add_files` edit may carry before core's own limit
+/// (`FILES_AT_ONCE`) is applied: a bound on the input.
+pub const FILES_LIMIT: usize = 1_000;
 
 /// Whether a server's `hello` says it runs projects for its owner.
 pub fn supports_projects(hello: &Value) -> bool {
@@ -102,12 +112,21 @@ pub enum ProjectEdit {
     Reacts { on: bool },
     /// `{"do":"remove_file","file"}`.
     RemoveFile { file: ProjectFile },
+    /// `{"do":"add_files","files":[{machine, path}]}`: files or folders a
+    /// person adds; one there already moves to the end.
+    AddFiles { files: Vec<ProjectFile> },
     /// `{"do":"pin","pin","pinned"}`.
     Pin { pin: Pin, pinned: bool },
     /// `{"do":"add_view"}`: an empty custom view, the last tab.
     AddView,
-    /// `{"do":"view","view","name?"}`: renames a custom view.
-    View { view: String, name: Option<String> },
+    /// `{"do":"view","view","name?","artifact?":{thing, name}}`: renames a
+    /// custom view, or has it show another artifact of the project (its
+    /// `thing` the file's full path), or both.
+    View {
+        view: String,
+        name: Option<String>,
+        artifact: Option<ViewArtifact>,
+    },
     /// `{"do":"remove_view","view"}`.
     RemoveView { view: String },
 }
@@ -263,6 +282,23 @@ impl ProjectEdit {
             Some("remove_file") => Self::RemoveFile {
                 file: of(edit, "file")?,
             },
+            Some("add_files") => {
+                let files: Vec<ProjectFile> = of(edit, "files")?;
+                // Core keeps to its own limits; this only bounds the input.
+                if files.len() > FILES_LIMIT
+                    || files.iter().any(|file| {
+                        file.path.is_empty()
+                            || file.path.len() > PATH_LIMIT
+                            || file.machine.is_empty()
+                            || file.machine.len() > ID_LIMIT
+                    })
+                {
+                    return Err(format!(
+                        "edit's files are at most {FILES_LIMIT}, each a machine and a path of 1 to {PATH_LIMIT} bytes"
+                    ));
+                }
+                Self::AddFiles { files }
+            }
             Some("pin") => Self::Pin {
                 pin: of(edit, "pin")?,
                 pinned: edit["pinned"].as_bool().ok_or("edit needs pinned")?,
@@ -271,6 +307,18 @@ impl ProjectEdit {
             Some("view") => Self::View {
                 view: id(edit, "view")?,
                 name: text(edit, "name")?,
+                artifact: match &edit["artifact"] {
+                    Value::Null => None,
+                    _ => {
+                        let artifact: ViewArtifact = of(edit, "artifact")?;
+                        if artifact.thing.is_empty() || artifact.thing.len() > PATH_LIMIT {
+                            return Err(format!(
+                                "edit's artifact needs a thing of 1 to {PATH_LIMIT} bytes"
+                            ));
+                        }
+                        Some(artifact)
+                    }
+                },
             },
             Some("remove_view") => Self::RemoveView {
                 view: id(edit, "view")?,
@@ -289,9 +337,23 @@ impl ProjectEdit {
             }
             Self::Reacts { on } => json!({"do": "reacts", "on": on}),
             Self::RemoveFile { file } => json!({"do": "remove_file", "file": file}),
+            Self::AddFiles { files } => json!({"do": "add_files", "files": files}),
             Self::Pin { pin, pinned } => json!({"do": "pin", "pin": pin, "pinned": pinned}),
             Self::AddView => json!({"do": "add_view"}),
-            Self::View { view, name } => json!({"do": "view", "view": view, "name": name}),
+            Self::View {
+                view,
+                name,
+                artifact,
+            } => {
+                let mut edit = json!({"do": "view", "view": view});
+                if let Some(name) = name {
+                    edit["name"] = json!(name);
+                }
+                if let Some(artifact) = artifact {
+                    edit["artifact"] = json!(artifact);
+                }
+                edit
+            }
             Self::RemoveView { view } => json!({"do": "remove_view", "view": view}),
         }
     }
@@ -339,6 +401,10 @@ pub struct ProjectSummary {
     pub working: usize,
     /// When something last happened in it (Unix ms).
     pub last_activity: i64,
+    /// The sessions of its threads, resolved ones too; none from an older
+    /// server.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sessions: Vec<String>,
 }
 
 /// A saved project the server can't read: kept as it is.
@@ -409,11 +475,19 @@ pub struct ThreadView {
     pub steps: Option<Plan>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub question: Option<QuestionView>,
+    /// Every question it waits on a person for, in the order asked:
+    /// `question` is the first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub questions: Vec<QuestionView>,
     pub pulls: Vec<PullView>,
     pub files: Vec<ProjectFile>,
     /// Its last answer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub answer: Option<String>,
+    /// Why its machine can't be reached now, while it can't: what is shown
+    /// of it is what was last known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offline: Option<String>,
 }
 
 /// The settings of a project.
@@ -442,6 +516,112 @@ pub struct ProjectView {
     pub places: Vec<Place>,
     pub views: Vec<View>,
     pub settings: ProjectSettings,
+    /// The other machines its threads run on, and how their link stands.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub machines: Vec<MachineView>,
+    /// The project's files the app can show: documents, widgets and boards,
+    /// newest last.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub artifacts: Vec<ArtifactView>,
+}
+
+/// A file of a project the app can show (`docs/projects.md`, "Artifacts").
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArtifactView {
+    /// Its full path, which with its machine is its id.
+    pub id: String,
+    pub machine: String,
+    /// Its file's name.
+    pub name: String,
+    /// `document` (Markdown), `widget` (an HTML page) or `board` (a canvas).
+    pub kind: String,
+    /// The session of the thread that added it; none: the orchestrator or a
+    /// person.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread: Option<String>,
+    /// When it was last added (Unix ms); 0 when not known.
+    #[serde(default)]
+    pub added: i64,
+    /// Changes with the file (its time and size); none while not known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    /// The file went away.
+    #[serde(default)]
+    pub missing: bool,
+}
+
+/// The kind of artifact the file at `path` is, by its name: `document`,
+/// `widget` or `board`; none for any other file.
+pub fn artifact_kind(path: &str) -> Option<&'static str> {
+    let name = path
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(path)
+        .to_ascii_lowercase();
+    if name.ends_with(".md") || name.ends_with(".markdown") {
+        Some("document")
+    } else if name.ends_with(".html") || name.ends_with(".htm") {
+        Some("widget")
+    } else if name.ends_with(".canvas") || name.ends_with(".canvas.json") {
+        Some("board")
+    } else {
+        None
+    }
+}
+
+/// Another machine threads of a project run on, as its home reaches it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MachineView {
+    /// Its id, as a place names it (`ssh://…`, `tailscale://…`).
+    pub machine: String,
+    pub name: String,
+    /// `connecting`, `connected` or `down`; `idle` while no link is kept
+    /// to it (no open thread there).
+    pub link: String,
+    /// Why it is down, or was refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// `project_answer`: a person's answer, from the project's home, to the
+/// question thread `thread` of project `project` waits on, wherever it runs.
+#[derive(Debug, Clone)]
+pub struct ThreadAnswer {
+    pub project: String,
+    pub thread: String,
+    pub dialog: String,
+    pub answer: crate::UiAnswer,
+}
+
+impl ThreadAnswer {
+    /// `message`, a `project_answer`, validated; with its id.
+    pub fn parse(message: &Value) -> Result<(String, Self), String> {
+        Ok((
+            id(message, "id")?,
+            Self {
+                project: id(message, "project")?,
+                thread: id(message, "thread")?,
+                dialog: id(message, "dialog")?,
+                answer: super::answer(message)?,
+            },
+        ))
+    }
+
+    /// The request as a client sends it, under `id`.
+    pub fn to_json(&self, id: &str) -> Value {
+        let mut message = super::project_guests::answer_json(&self.answer);
+        message["type"] = json!("project_answer");
+        message["id"] = json!(id);
+        message["project"] = json!(self.project);
+        message["thread"] = json!(self.thread);
+        message["dialog"] = json!(self.dialog);
+        message
+    }
+}
+
+/// `project_answered`: the answer to `project_answer`.
+pub fn project_answered(id: &str) -> Value {
+    json!({"type": "project_answered", "id": id})
 }
 
 impl ProjectView {
@@ -531,6 +711,34 @@ mod tests {
                     place: None,
                 },
             },
+            ProjectRequest::Edit {
+                project: "p1".into(),
+                edit: ProjectEdit::AddFiles {
+                    files: vec![ProjectFile {
+                        machine: "local".into(),
+                        path: "/w/plan.md".into(),
+                    }],
+                },
+            },
+            ProjectRequest::Edit {
+                project: "p1".into(),
+                edit: ProjectEdit::View {
+                    view: "0123abcd".into(),
+                    name: None,
+                    artifact: Some(ViewArtifact {
+                        thing: "/w/plan.md".into(),
+                        name: "plan.md".into(),
+                    }),
+                },
+            },
+            ProjectRequest::Edit {
+                project: "p1".into(),
+                edit: ProjectEdit::View {
+                    view: "0123abcd".into(),
+                    name: Some("Plan".into()),
+                    artifact: None,
+                },
+            },
             ProjectRequest::Thread {
                 project: "p1".into(),
                 thread: "t1".into(),
@@ -573,9 +781,55 @@ mod tests {
                 json!({"id": "r", "project": "p", "thread": "t", "do": "fly"}),
             ),
             ("project_list", json!({})),
+            (
+                "project_edit",
+                json!({"id": "r", "project": "p", "edit": {"do": "add_files", "files": "x"}}),
+            ),
+            (
+                "project_edit",
+                json!({"id": "r", "project": "p", "edit": {"do": "add_files",
+                    "files": [{"machine": "local", "path": ""}]}}),
+            ),
+            (
+                "project_edit",
+                json!({"id": "r", "project": "p", "edit": {"do": "view", "view": "0123abcd",
+                    "artifact": {"thing": "", "name": "x"}}}),
+            ),
         ] {
             assert!(ProjectRequest::parse(kind, &message).is_err(), "{message}");
         }
+    }
+
+    #[test]
+    fn the_apps_edits_of_files_and_views_are_read() {
+        let (_, request) = ProjectRequest::parse(
+            "project_edit",
+            &json!({"type": "project_edit", "id": "r", "project": "p",
+                "edit": {"do": "add_files", "files": [{"machine": "local", "path": "/w/a.md"}]}}),
+        )
+        .unwrap();
+        assert!(matches!(
+            request,
+            ProjectRequest::Edit { edit: ProjectEdit::AddFiles { ref files }, .. } if files.len() == 1
+        ));
+        let (_, request) = ProjectRequest::parse(
+            "project_edit",
+            &json!({"type": "project_edit", "id": "r", "project": "p",
+                "edit": {"do": "view", "view": "0123abcd",
+                    "artifact": {"thing": "/w/a.md", "name": "a.md"}}}),
+        )
+        .unwrap();
+        assert!(matches!(
+            request,
+            ProjectRequest::Edit {
+                edit: ProjectEdit::View {
+                    name: None,
+                    artifact: Some(_),
+                    ..
+                },
+                ..
+            }
+        ));
     }
 
     #[test]
@@ -607,15 +861,37 @@ mod tests {
                     options: vec!["Yes".into(), "No".into()],
                     ..QuestionView::default()
                 }),
+                questions: vec![QuestionView {
+                    dialog: "d1".into(),
+                    text: "Go?".into(),
+                    ..QuestionView::default()
+                }],
                 pulls: vec![],
                 files: vec![],
                 answer: None,
+                offline: Some("box is not reachable".into()),
             }],
             record: Project::default(),
             context: ProjectContext::default(),
             places: vec![],
             views: vec![],
             settings: ProjectSettings { reacts: true },
+            machines: vec![MachineView {
+                machine: "ssh://me@box".into(),
+                name: "box".into(),
+                link: "down".into(),
+                error: Some("box is not reachable".into()),
+            }],
+            artifacts: vec![ArtifactView {
+                id: "/w/plan.md".into(),
+                machine: "local".into(),
+                name: "plan.md".into(),
+                kind: "document".into(),
+                thread: Some("t1".into()),
+                added: 4,
+                version: Some("9-120".into()),
+                missing: false,
+            }],
         };
         let answer = project_answer("r1", &view);
         assert_eq!(answer["project"]["threads"][0]["run"]["state"], "failed");
@@ -629,5 +905,48 @@ mod tests {
         assert_eq!(ProjectView::parse(&answer), Some(view));
         assert!(supports_projects(&json!({"projects": 1})));
         assert!(!supports_projects(&json!({})));
+        // From an older server, without them.
+        let older: ThreadView = serde_json::from_value(json!({"session": "t", "name": "A",
+            "archived": false, "run": {"state": "idle"}, "lastActivity": 0, "started": 0,
+            "machine": "local", "folder": "/w", "pulls": [], "files": []}))
+        .unwrap();
+        assert_eq!(older.offline, None);
+        assert!(older.questions.is_empty());
+        let summary: ProjectSummary = serde_json::from_value(json!({"id": "p", "name": "P",
+            "session": "s", "revision": 1, "threads": 0, "needs": 0, "working": 0,
+            "lastActivity": 0}))
+        .unwrap();
+        assert!(summary.sessions.is_empty());
+        for (path, kind) in [
+            ("/w/Plan.MD", Some("document")),
+            ("/w/notes.markdown", Some("document")),
+            ("/w/page.html", Some("widget")),
+            ("C:\\w\\page.HTM", Some("widget")),
+            ("/w/flow.canvas.json", Some("board")),
+            ("/w/flow.canvas", Some("board")),
+            ("/w/data.json", None),
+            ("/w/md", None),
+        ] {
+            assert_eq!(artifact_kind(path), kind, "{path}");
+        }
+    }
+
+    #[test]
+    fn an_answer_from_home_reads_back() {
+        let asked = ThreadAnswer {
+            project: "p1".into(),
+            thread: "t1".into(),
+            dialog: "q1".into(),
+            answer: crate::UiAnswer::Value("Red".into()),
+        };
+        let message = asked.to_json("r1");
+        let (id, parsed) = ThreadAnswer::parse(&message).unwrap();
+        assert_eq!(id, "r1");
+        assert_eq!(parsed.to_json("r1"), message);
+        assert!(
+            ThreadAnswer::parse(&json!({"id": "r", "project": "p", "thread": "t",
+            "dialog": "q"}))
+            .is_err()
+        );
     }
 }

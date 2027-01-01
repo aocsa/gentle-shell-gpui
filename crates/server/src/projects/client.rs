@@ -6,7 +6,8 @@
 use std::sync::Arc;
 
 use pi_rpc::remote::relay::projects::{
-    ProjectRequest, project_answer, project_done, project_revised, project_started, projects_answer,
+    ProjectRequest, ThreadAnswer, project_answer, project_answered, project_done, project_revised,
+    project_started, projects_answer,
 };
 use serde_json::{Value, json};
 
@@ -58,9 +59,12 @@ fn act(
             Ok(project_started(id, true, &project, &session))
         }
         ProjectRequest::Get { project } => {
+            let links = engine.remote.statuses();
             let inner = engine.inner.lock().unwrap();
             let at = inner.project(&project).ok_or(engine::NO_PROJECT)?;
-            let view = engine::view(&inner, &inner.projects[at], &engine.machine);
+            let mut view = engine::view(&inner, &inner.projects[at], &engine.machine, &links);
+            drop(inner);
+            engine::stat_artifacts(&mut view.artifacts);
             Ok(project_answer(id, &view))
         }
         ProjectRequest::Edit { project, edit } => {
@@ -86,5 +90,20 @@ fn act(
             engine::remove(server, &project)?;
             Ok(project_done(id, true))
         }
+    }
+}
+
+/// The answer to `project_answer` `id`: a person's answer to a thread's
+/// question, wherever the thread runs.
+pub fn answer_thread(server: &Arc<Server>, id: &str, asked: ThreadAnswer) -> Value {
+    let ThreadAnswer {
+        project,
+        thread,
+        dialog,
+        answer,
+    } = asked;
+    match engine::answer(server, &project, &thread, &dialog, answer) {
+        Ok(()) => project_answered(id),
+        Err(why) => json!({"type": "error", "id": id, "message": why}),
     }
 }
