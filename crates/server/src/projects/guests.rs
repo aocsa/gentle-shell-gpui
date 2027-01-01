@@ -63,6 +63,9 @@ struct Guest {
     name: String,
     folder: String,
     model: Option<String>,
+    effort: Option<String>,
+    /// Its agent is still to be given both (`store::Member::model_due`).
+    model_due: bool,
     /// The permission mode its home's orchestrator had when it started.
     mode: Option<String>,
     worktree: Option<String>,
@@ -171,7 +174,7 @@ fn file(state: &Path, home: &str) -> PathBuf {
 
 fn guest_json(guest: &Guest) -> Value {
     json!({"thread": guest.thread, "name": guest.name, "folder": guest.folder,
-        "model": guest.model, "mode": guest.mode, "worktree": guest.worktree, "file": guest.file,
+        "model": guest.model, "effort": guest.effort, "modelDue": guest.model_due, "mode": guest.mode, "worktree": guest.worktree, "file": guest.file,
         "busy": guest.busy,
         "queue": guest.queue.iter().map(GuestDelivery::to_json).collect::<Vec<_>>(),
         "delivered": guest.delivered})
@@ -184,6 +187,8 @@ fn guest_of(value: &Value) -> Option<Guest> {
         name: text("name").unwrap_or_default(),
         folder: text("folder").unwrap_or_default(),
         model: text("model"),
+        effort: text("effort"),
+        model_due: value["modelDue"] == true,
         mode: text("mode")
             .filter(|mode| mode.parse::<pi_rpc::desktop_rpc::PermissionMode>().is_ok()),
         worktree: text("worktree"),
@@ -545,6 +550,7 @@ fn start(server: &Arc<Server>, number: u64, request: &GuestRequest) -> Result<Va
         name,
         folder: asked,
         model,
+        effort,
         mode,
     } = request
     else {
@@ -593,6 +599,8 @@ fn start(server: &Arc<Server>, number: u64, request: &GuestRequest) -> Result<Va
             name: name.into(),
             folder: shown.clone(),
             model: model.map(str::to_string),
+            effort: effort.clone(),
+            model_due: true,
             mode: mode.clone(),
             ..Guest::default()
         });
@@ -671,6 +679,7 @@ fn act(
         GuestAct::SetModel { model } => {
             if let Some(guest) = guests.inner.lock().unwrap().guest(thread) {
                 guest.model = Some(model.clone());
+                guest.model_due = true;
             }
             guests.save(&home);
             if let (Some((provider, id)), Some(process)) = (
@@ -941,7 +950,7 @@ pub fn send(server: &Arc<Server>, thread: &str, started: bool) {
     let turn = Guests::lock_of(&guests.sending, thread);
     let _sending = turn.lock().unwrap();
     let look = server.project_session(thread);
-    let (pending, scanned, model) = {
+    let (pending, scanned, (model, effort)) = {
         let mut inner = guests.inner.lock().unwrap();
         let sent = inner.sent.get(thread).cloned().unwrap_or_default();
         let scanned = inner.scanned.contains(thread);
@@ -957,7 +966,9 @@ pub fn send(server: &Arc<Server>, thread: &str, started: bool) {
             .filter(|one| !sent.contains(&one.id))
             .cloned()
             .collect();
-        (pending, scanned, guest.model.clone())
+        let given =
+            (started && guest.model_due).then(|| (guest.model.clone(), guest.effort.clone()));
+        (pending, scanned, given.unwrap_or_default())
     };
     let Some(look) = look else {
         return;
@@ -986,6 +997,9 @@ pub fn send(server: &Arc<Server>, thread: &str, started: bool) {
             flush(server, &home);
         }
         return;
+    }
+    if started {
+        super::remote::give(&process, None, effort.as_deref());
     }
     if pending.is_empty() {
         return;
@@ -1119,6 +1133,10 @@ pub fn heard_event(server: &Arc<Server>, thread: &str, event: &Value) {
             json!({"type": "agent_start"})
         }
         Some("message_end") if event["message"]["role"] == "assistant" => {
+            // Its conversation has its model and effort from here on.
+            if let Some(guest) = guests.inner.lock().unwrap().guest(thread) {
+                guest.model_due = false;
+            }
             json!({"type": "message_end", "message": trimmed(&event["message"])})
         }
         // It takes words it queued: the home ends the run that answered.
@@ -1286,6 +1304,8 @@ mod tests {
                 name: "Docs".into(),
                 folder: "/w".into(),
                 model: Some("p/m".into()),
+                effort: Some("high".into()),
+                model_due: true,
                 mode: Some("auto".into()),
                 worktree: None,
                 file: Some("/w/c.jsonl".into()),

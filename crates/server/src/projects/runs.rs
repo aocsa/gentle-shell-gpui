@@ -284,6 +284,9 @@ pub fn heard_event(server: &Arc<Server>, session: &str, event: &Value) {
         }
         "message_end" if event["message"]["role"] == "assistant" => {
             let message = &event["message"];
+            // Its conversation has its model and effort from here on.
+            let member = inner.projects[at].member_mut(session).expect("a member");
+            member.model_due = false;
             if message["stopReason"] == "error" {
                 let why = message["errorMessage"]
                     .as_str()
@@ -1094,7 +1097,8 @@ pub fn send(server: &Arc<Server>, session: &str, started: bool) {
             .collect();
         let model = project
             .member(session)
-            .and_then(|member| member.model.clone());
+            .filter(|member| member.model_due)
+            .map(|member| (member.model.clone(), member.effort.clone()));
         (pending, live.is_some_and(|live| live.scanned), model)
     };
     let Some(look) = look else {
@@ -1111,10 +1115,8 @@ pub fn send(server: &Arc<Server>, session: &str, started: bool) {
         }
         return;
     };
-    if started
-        && let Some((provider, id)) = model.as_deref().and_then(|model| model.split_once('/'))
-    {
-        let _ = process.relay(json!({"type": "set_model", "provider": provider, "modelId": id}));
+    if started && let Some((model, effort)) = model {
+        super::remote::give(&process, model.as_deref(), effort.as_deref());
     }
     if pending.is_empty() {
         return;

@@ -10,7 +10,7 @@
 //! | From the home | Answer |
 //! | --- | --- |
 //! | `project_guest_follow {id, home, after}` | `project_guest_following {id, guests:[GuestState]}`, then each entry of the journal after `after` |
-//! | `project_guest_start {id, home, thread, name, folder?, model?}` | `project_guest_started {id, session, folder}` |
+//! | `project_guest_start {id, home, thread, name, folder?, model?, effort?}` | `project_guest_started {id, session, folder}` |
 //! | `project_guest_do {id, thread, do, …}` | `project_guest_done {id}` |
 //! | `project_guest_answer {call, ok, result?, error?}` | none |
 //!
@@ -69,6 +69,8 @@ pub enum GuestRequest {
         name: String,
         folder: Option<String>,
         model: Option<String>,
+        /// The thinking effort its orchestrator has.
+        effort: Option<String>,
         /// The permission mode its orchestrator's session has: it starts in
         /// it, as far as its machine allows.
         mode: Option<String>,
@@ -241,6 +243,17 @@ impl GuestRequest {
                 name: name(message, "name")?,
                 folder: folder(message, "folder")?,
                 model: model(message, "model")?,
+                effort: match message.get("effort") {
+                    None | Some(Value::Null) => None,
+                    Some(Value::String(effort))
+                        if !effort.is_empty()
+                            && effort.len() <= 32
+                            && effort.bytes().all(|b| b.is_ascii_alphanumeric()) =>
+                    {
+                        Some(effort.clone())
+                    }
+                    Some(_) => return Err("effort must be a word".into()),
+                },
                 mode: match message.get("mode") {
                     None | Some(Value::Null) => None,
                     Some(Value::String(mode))
@@ -317,9 +330,10 @@ impl GuestRequest {
                 name,
                 folder,
                 model,
+                effort,
                 mode,
             } => json!({"type": "project_guest_start", "id": id, "home": home,
-                "thread": thread, "name": name, "folder": folder, "model": model, "mode": mode}),
+                "thread": thread, "name": name, "folder": folder, "model": model, "effort": effort, "mode": mode}),
             Self::Do { id, thread, act } => {
                 let mut message = json!({"type": "project_guest_do", "id": id, "thread": thread});
                 let (what, fields) = match act {
@@ -495,6 +509,7 @@ mod tests {
                 name: "Docs".into(),
                 folder: Some("/w".into()),
                 model: Some("p/m".into()),
+                effort: Some("high".into()),
                 mode: Some("super-yolo".into()),
             },
             GuestRequest::Do {

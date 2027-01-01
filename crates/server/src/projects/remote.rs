@@ -434,7 +434,7 @@ pub fn machine_of(server: &Server, session: &str) -> Option<String> {
 /// Starts thread `session`'s guest on its machine, or finds the one it has,
 /// and sends it what waits for it.
 pub fn start_guest(server: &Arc<Server>, session: &str) -> Result<(), String> {
-    let (machine, name, folder, model, main_file) = {
+    let (machine, name, folder, model, effort, main_file) = {
         let inner = server.projects.inner.lock().unwrap();
         let at = inner.of(session).ok_or(calls::NOT_OURS)?;
         let member = inner.projects[at].member(session).ok_or(calls::NOT_OURS)?;
@@ -443,12 +443,14 @@ pub fn start_guest(server: &Arc<Server>, session: &str) -> Result<(), String> {
             member.name.clone(),
             member.folder.clone(),
             member.model.clone(),
+            member.effort.clone(),
             inner.projects[at].orchestrator.file.clone(),
         )
     };
     // The thread's own model, else the one its orchestrator runs with: that
     // machine takes it when it has it, else runs with its own default.
     let model = model.or_else(|| model_in(main_file.as_deref()));
+    let effort = effort.or_else(|| effort_in(main_file.as_deref()));
     let link = ready(server, &machine)?;
     let mode = server
         .projects
@@ -461,6 +463,7 @@ pub fn start_guest(server: &Arc<Server>, session: &str) -> Result<(), String> {
         name,
         folder: Some(folder).filter(|folder| !folder.is_empty()),
         model,
+        effort,
         mode,
     };
     let started = link.ask(&request.to_json())?;
@@ -501,6 +504,34 @@ pub fn model_in(file: Option<&str>) -> Option<String> {
         };
         Some(format!("{provider}/{id}"))
     })
+}
+
+/// The thinking effort the conversation in `file` has now.
+pub fn effort_in(file: Option<&str>) -> Option<String> {
+    let text = std::fs::read_to_string(file?).ok()?;
+    text.lines().rev().find_map(|line| {
+        let entry: Value = serde_json::from_str(line).ok()?;
+        (entry["type"] == "thinking_level_change")
+            .then(|| entry["thinkingLevel"].as_str().map(str::to_string))?
+    })
+}
+
+/// How long an agent has to change its model.
+const MODEL_WAIT: Duration = Duration::from_secs(15);
+
+/// Gives an agent `model` (`provider/id`) and `effort` to go on with. Waits
+/// for the model: the agent takes other commands while it changes it, and the
+/// change ends with that model's own default effort.
+pub fn give(process: &pi_rpc::PiProcess, model: Option<&str>, effort: Option<&str>) {
+    if let Some((provider, id)) = model.and_then(|model| model.split_once('/')) {
+        let set = json!({"type": "set_model", "provider": provider, "modelId": id});
+        if let Err(why) = process.request_blocking(set, MODEL_WAIT) {
+            eprintln!("project agent: keeps its model, not {provider}/{id}: {why}");
+        }
+    }
+    if let Some(level) = effort {
+        let _ = process.relay(json!({"type": "set_thinking_level", "level": level}));
+    }
 }
 
 /// Does `act` to thread `session` on its machine.
