@@ -4363,10 +4363,9 @@ impl Server {
             return Ok(());
         }
         found.sync_work();
-        // A person's words or stop, in a thread of a project: the words reach
-        // it at its next turn, as the original's do.
-        let command = self.projects.client_wrote(session, command);
         found.told.asked(&command);
+        // A person's words or stop, in a thread of a project.
+        self.projects.client_wrote(session, &command);
         let wrote = letters::written(&command);
         let is_model = command["type"] == "set_model";
         let unheard = profiles::unheard_in(&command).filter(|_| found.bot_id.is_none());

@@ -155,6 +155,15 @@ pub(crate) struct Live {
     /// its next turn counts from then, so that threads given work one after
     /// another stand in that order, however fast each agent starts.
     pub came_at: Option<i64>,
+    /// How long its agent took to take up what came last: its later turns
+    /// count that much earlier, so that an agent slow to start keeps its
+    /// place.
+    pub lag: i64,
+    /// Its conversation file is being asked for.
+    pub asking_file: bool,
+    /// Its section was written as it was started, and its agent hasn't asked
+    /// for it yet: it gets that one, with what changed since as news.
+    pub section_at_start: bool,
     /// How many of those queued words still belong to the run they began:
     /// the agent reads them one after another, answering each, yet what came
     /// while one run went on makes one run, as in the original.
@@ -347,22 +356,11 @@ impl Projects {
 
     /// What a client wrote to `session`'s agent: a prompt is a person's words,
     /// an `abort` a person's stop. The host holds its state lock.
-    pub(crate) fn client_wrote(&self, session: &str, command: Value) -> Value {
-        let thread = self.guests.is_guest(session) || {
-            let inner = self.inner.lock().unwrap();
-            inner.is_thread(session)
-        };
-        let command = if thread {
-            runs::at_next_turn(command)
-        } else {
-            command
-        };
+    pub(crate) fn client_wrote(&self, session: &str, command: &Value) {
         if self.guests.is_guest(session) {
-            guests::client_wrote(self, session, &command);
-        } else {
-            runs::client_wrote(self, session, &command);
+            return guests::client_wrote(self, session, command);
         }
-        command
+        runs::client_wrote(self, session, command);
     }
 
     /// A client answered `session`'s dialog `dialog`. The host holds its
@@ -403,6 +401,7 @@ pub(crate) fn heard_call(server: &Arc<Server>, session: &str, request: UiRequest
     if !guest {
         // Confirmed by the next call of any kind: this one.
         calls::confirm_news(server, session);
+        learn_file(server, session);
     }
     let answer = move |server: &Arc<Server>, session: &str, request: &UiRequest| {
         if guest {
@@ -449,6 +448,37 @@ pub(crate) fn heard_call(server: &Arc<Server>, session: &str, request: UiRequest
                 }
             };
             answer(&server, &session, &next);
+        }
+    });
+}
+
+/// While the engine doesn't know `session`'s conversation file, each call of
+/// its agent asks for it again, one at a time: under load the agent may not
+/// say it in time as it starts, and a run a crash cuts short is read, and
+/// resumed, there.
+fn learn_file(server: &Arc<Server>, session: &str) {
+    {
+        let mut inner = server.projects.inner.lock().unwrap();
+        let Some(at) = inner.of(session) else {
+            return;
+        };
+        if inner.projects[at]
+            .member(session)
+            .is_none_or(|member| member.file.is_some())
+        {
+            return;
+        }
+        let live = inner.live.entry(session.to_string()).or_default();
+        if std::mem::replace(&mut live.asking_file, true) {
+            return;
+        }
+    }
+    let (server, session) = (server.clone(), session.to_string());
+    apart("project-file", move || {
+        server.learn_project_file(&session);
+        let mut inner = server.projects.inner.lock().unwrap();
+        if let Some(live) = inner.live.get_mut(&session) {
+            live.asking_file = false;
         }
     });
 }

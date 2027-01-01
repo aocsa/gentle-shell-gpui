@@ -48,9 +48,17 @@ impl Server {
         cwd: &Path,
         launch: Option<Launch>,
     ) -> Result<(), String> {
+        // Its conversation as the project knows it, else as this server does.
+        let known = {
+            let mut state = self.state.lock().unwrap();
+            state
+                .session(id)
+                .and_then(|session| session.session_file.clone())
+        };
         let resume = self
             .projects
             .file_of(id)
+            .or(known)
             .filter(|file| Path::new(file).is_file());
         // A thread starts in the mode its orchestrator's session has now: a
         // person who chose one for the project's chat means its threads too.
@@ -76,6 +84,17 @@ impl Server {
             profile: None,
             interrupted: false,
         })
+    }
+
+    /// Asks session `id`'s agent for its conversation file again, waiting for
+    /// the answer: one not learned as the agent started (it didn't answer in
+    /// time) would be lost to a crash, the session starting a new one.
+    pub(crate) fn learn_project_file(self: &Arc<Self>, id: &str) {
+        self.remember_file(id);
+        // Known to the server already: the project learns it too.
+        if let Some(file) = self.project_session(id).and_then(|look| look.file) {
+            crate::projects::file_learned(self, id, &file);
+        }
     }
 
     /// The permission mode session `id` has now, when it is known.

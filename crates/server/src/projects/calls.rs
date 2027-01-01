@@ -185,9 +185,16 @@ fn begin(server: &Arc<Server>, session: &str, fresh: bool) -> Result<Value, Stri
         let role = role(project, session);
         let now = context(project, member, &machine);
         let names = tool_names();
+        // A new thread's first section is the one written as it was started.
+        let at_start = inner
+            .live
+            .get_mut(session)
+            .is_some_and(|live| std::mem::take(&mut live.section_at_start));
+        let project = &inner.projects[at];
+        let member = project.member(session).expect("a member");
         let shown = Shown {
             section: member.section.as_deref(),
-            started_anew: fresh,
+            started_anew: fresh && !at_start,
             last_news: member.told.as_ref().and_then(|told| told.last),
         };
         let tell = what_to_tell(member.told.as_ref(), &shown, role, &names, &now);
@@ -691,11 +698,27 @@ fn start_thread(server: &Arc<Server>, session: &str, input: &Value) -> Result<St
         let folder = folder.unwrap_or_else(|| start_folder(inner, at, &machine));
         let mut member = Member::new(&thread, &folder, &machine, &name, now());
         member.model = model;
+        // It knows the project as it stands now, when it is started, however
+        // long its agent takes to ask: what changes later reaches it as news,
+        // as with the original, whose threads begin at once.
+        let (section, told) = Told::written(
+            Role::Thread,
+            &tool_names(),
+            &context(&inner.projects[at], &member, &server.projects.machine),
+            &mark(),
+        );
+        member.section = Some(section);
+        member.told = Some(told);
         member.inputs.push(Input::Words {
             from: From::Main,
             words: task.clone(),
         });
         inner.projects[at].threads.push(member);
+        inner
+            .live
+            .entry(thread.clone())
+            .or_default()
+            .section_at_start = true;
         queue(inner, at, &thread, "main", runs::task(task.clone()));
         Ok(inner.touch(at, true).0)
     })?;

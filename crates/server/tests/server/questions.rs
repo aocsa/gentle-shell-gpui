@@ -6,7 +6,7 @@
 
 use super::projects::{
     ask, attach, call, create, delivered, file_of, log, raw_deliveries, reports, saved, scratch,
-    start, thread, tool, view, wait,
+    start, thread, tool, view, wait, went_on,
 };
 use super::*;
 
@@ -650,9 +650,9 @@ fn an_answer_while_the_asking_run_goes_on_makes_a_run_of_its_own() {
     );
 }
 
-/// Side A, G6: words a person writes while the thread works on the
-/// orchestrator's task reach it as the original's do (at its next turn), and
-/// those it read before its answer are told with that run's report.
+/// Side A, G6: words a person steers into a thread while it works on the
+/// orchestrator's task are read before its answer, and told with that run's
+/// report; how they are sent is the person's choice, never changed.
 #[test]
 fn words_read_before_the_answer_are_told_with_that_run() {
     let scratch = scratch("q-read");
@@ -674,7 +674,7 @@ fn words_read_before_the_answer_are_told_with_that_run() {
         .send(&relay::request(
             &alpha,
             "p",
-            json!({"type": "prompt", "message": words, "streamingBehavior": "followUp"}),
+            json!({"type": "prompt", "message": words, "streamingBehavior": "steer"}),
         ))
         .unwrap();
     let alpha_file = file_of(&client, &alpha);
@@ -685,7 +685,7 @@ fn words_read_before_the_answer_are_told_with_that_run() {
     });
     assert!(
         log(&scratch, false).contains(&format!("how {alpha_file} steer")),
-        "at its next turn, as the original: {:?}",
+        "as the person sent them: {:?}",
         log(&scratch, false)
     );
     // It reads them after a tool's result, then answers.
@@ -809,4 +809,291 @@ fn threads_started_together_stand_in_the_order_they_were_started() {
     });
     let newest_first: Vec<String> = names.iter().rev().cloned().collect();
     assert_eq!(order_in(&client, &project, "busy"), newest_first);
+}
+
+/// A follow-up a person queues while the thread works stays one: it is read
+/// after the run's answer, and makes the next run.
+#[test]
+fn a_follow_up_is_sent_as_queued_and_makes_the_next_run() {
+    let scratch = scratch("q-follow");
+    let client = scratch.client();
+    let (project, main) = create(&client, &scratch, "Follow");
+    attach(&client, &main);
+    let main_file = file_of(&client, &main);
+    start(&client, &scratch, &main, "Alpha", "hold-run alpha");
+    let alpha = thread(&client, &project, "Alpha")["session"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    attach(&client, &alpha);
+    wait("it works", || {
+        thread(&client, &project, "Alpha")["run"]["state"] == "busy"
+    });
+    let words = "After that, tidy up";
+    client
+        .send(&relay::request(
+            &alpha,
+            "p",
+            json!({"type": "prompt", "message": words, "streamingBehavior": "followUp"}),
+        ))
+        .unwrap();
+    let alpha_file = file_of(&client, &alpha);
+    wait("written", || {
+        log(&scratch, false).contains(&format!("how {alpha_file} followUp"))
+    });
+    emit(
+        &client,
+        &scratch,
+        &alpha,
+        &[
+            json!({"type": "message_end", "message": {"role": "assistant", "stopReason": "stop",
+                "content": [{"type": "text", "text": "Did the task"}]}}),
+            json!({"type": "message_end", "message": {"role": "user",
+                "content": [{"type": "text", "text": words}]}}),
+            json!({"type": "turn_start"}),
+            json!({"type": "message_end", "message": {"role": "assistant", "stopReason": "stop",
+                "content": [{"type": "text", "text": "Tidied"}]}}),
+            json!({"type": "agent_settled", "aborted": false}),
+        ],
+    );
+    let all = reports(&scratch, &main_file, 2);
+    let kinds: Vec<(&str, &str)> = all
+        .iter()
+        .map(|one| (one.0.as_str(), one.3.as_str()))
+        .collect();
+    assert_eq!(
+        kinds[0],
+        ("report", "Thread \"Alpha\" reported:\nDid the task")
+    );
+    assert_eq!(kinds[1].0, "heard");
+    assert!(
+        kinds[1]
+            .1
+            .starts_with("Thread \"Alpha\" ran without you asking.")
+    );
+    assert_eq!(kinds[2], ("report", "Thread \"Alpha\" reported:\nTidied"));
+}
+
+/// Side A, G3 under load: an agent that doesn't say its conversation file
+/// in time as it starts is asked again; a run a kill cuts short then goes on
+/// in its own conversation, never in a new one.
+#[test]
+fn a_conversation_not_known_in_time_is_learned_later_and_resumed_after_a_kill() {
+    let scratch = scratch("q-late");
+    let server = Killable::run(&scratch, &[]);
+    let client = scratch.client();
+    let (project, main) = create(&client, &scratch, "Late");
+    attach(&client, &main);
+    wait("the orchestrator's file", || {
+        saved(&scratch, &project)["orchestrator"]["file"].is_string()
+    });
+    std::fs::write(scratch.0.join("project/state-late"), "").unwrap();
+    start(&client, &scratch, &main, "Slow", "hold-run slow");
+    let slow = thread(&client, &project, "Slow")["session"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    // Longer than the server waits for it as it starts.
+    std::thread::sleep(Duration::from_millis(6000));
+    assert!(saved(&scratch, &project)["threads"][0]["file"].is_null());
+    std::fs::remove_file(scratch.0.join("project/state-late")).unwrap();
+    // Its next call (here the one that confirms a delivery) asks again.
+    tool(
+        &client,
+        &scratch,
+        &main,
+        "project_message_thread",
+        json!({"to": "Slow", "message": "more"}),
+    );
+    let _ = &slow;
+    let mut file = String::new();
+    wait("learned", || {
+        file = saved(&scratch, &project)["threads"][0]["file"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        !file.is_empty()
+    });
+    drop(client);
+    server.kill();
+    let _server = Killable::run(&scratch, &[]);
+    wait("it goes on in its own conversation", || {
+        log(&scratch, false)
+            .iter()
+            .any(|line| line.starts_with(&format!("go-on {file} ")))
+    });
+}
+
+/// Side A, G3's first moment under load: a thread killed before its agent
+/// wrote its conversation (Pi writes it with the first answer) has nothing to
+/// go on with: it is given its task again, not told to go on.
+#[test]
+fn a_thread_killed_before_its_conversation_was_written_gets_its_task_again() {
+    let scratch = scratch("q-nofile");
+    let server = Killable::run(&scratch, &[]);
+    let client = scratch.client();
+    let (project, main) = create(&client, &scratch, "Nofile");
+    attach(&client, &main);
+    start(&client, &scratch, &main, "Lazy", "hold-run lazy");
+    let lazy = thread(&client, &project, "Lazy")["session"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let file = file_of(&client, &lazy);
+    wait("it works", || {
+        saved(&scratch, &project)["threads"][0]["run"] == "busy"
+    });
+    drop(client);
+    server.kill();
+    std::fs::remove_file(&file).unwrap();
+    let _server = Killable::run(&scratch, &[]);
+    let client = scratch.client();
+    let mut told = Vec::new();
+    wait("told again", || {
+        let lazy_file = file_of(&client, &lazy);
+        told = raw_deliveries(&scratch, &lazy_file);
+        told.iter().any(|one| one["kind"] == "task")
+    });
+    let task = told.iter().find(|one| one["kind"] == "task").unwrap();
+    assert_eq!(task["text"], "hold-run lazy", "{task}");
+    assert_eq!(task["from"], "main", "{task}");
+    assert_eq!(went_on(&scratch, &file), 0, "nothing to go on with");
+}
+
+/// Side A, G1: a thread knows the project as it stood when it was started,
+/// however long its agent takes to start; what changed since reaches it as
+/// news.
+#[test]
+fn a_thread_knows_the_project_as_it_stood_when_it_was_started() {
+    let scratch = scratch("q-spawned");
+    let client = scratch.client();
+    let (project, main) = create(&client, &scratch, "Spawned");
+    attach(&client, &main);
+    start(&client, &scratch, &main, "Colour", "hold-run colour");
+    let colour = thread(&client, &project, "Colour")["session"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    // Another agent notes something before this one's agent asks for its
+    // section.
+    let noted = tool(
+        &client,
+        &scratch,
+        &main,
+        "project_remember",
+        json!({"line": "Docs: the API has three endpoints"}),
+    );
+    assert_eq!(noted["ok"], true, "{noted}");
+    attach(&client, &colour);
+    let begun = call(&client, &scratch, &colour, "begin", json!({"fresh": true}));
+    let section = begun["result"]["section"].as_str().unwrap_or_default();
+    assert!(!section.contains("three endpoints"), "{section}");
+    let news = begun["result"]["news"].as_str().unwrap_or_default();
+    assert!(
+        news.contains("Docs: the API has three endpoints"),
+        "{begun}"
+    );
+    // Later begins keep what they said.
+    let again = call(&client, &scratch, &colour, "begin", json!({"fresh": false}));
+    assert_eq!(again["result"]["section"], begun["result"]["section"]);
+}
+
+/// Side A, A9: threads started together keep their order through the turns
+/// that follow, however long each agent took to start: an agent's turns
+/// count from when its work came, not from when its process was ready.
+#[test]
+fn an_agent_slow_to_start_keeps_its_place_through_its_turns() {
+    let scratch = scratch("q-lag");
+    let client = scratch.client();
+    let (project, main) = create(&client, &scratch, "Lag");
+    attach(&client, &main);
+    start(&client, &scratch, &main, "Alpha", "slow-boot alpha");
+    start(&client, &scratch, &main, "Beta", "hold-run beta");
+    wait("both at work", || {
+        order_in(&client, &project, "busy").len() == 2
+    });
+    assert_eq!(order_in(&client, &project, "busy"), ["Beta", "Alpha"]);
+    let session = |name: &str| {
+        thread(&client, &project, name)["session"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let (alpha, beta) = (session("Alpha"), session("Beta"));
+    // Each ran a tool and asked the model again: Alpha, a second behind
+    // from the start, does so a moment after Beta.
+    attach(&client, &beta);
+    emit(&client, &scratch, &beta, &[json!({"type": "turn_start"})]);
+    std::thread::sleep(Duration::from_millis(200));
+    attach(&client, &alpha);
+    emit(&client, &scratch, &alpha, &[json!({"type": "turn_start"})]);
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(order_in(&client, &project, "busy"), ["Beta", "Alpha"]);
+}
+
+/// Side A, G3's third moment: a thread answered its task ("Asked."), its
+/// answer to the question came in after, and the server was killed before
+/// the run that reads it ended: the run that answered is reported once, and
+/// the answer goes with the run that goes on.
+#[test]
+fn a_run_that_answered_before_a_kill_is_reported_and_the_answer_goes_on() {
+    let scratch = scratch("q-answered-kill");
+    let server = Killable::run(&scratch, &[]);
+    let client = scratch.client();
+    let (project, main) = create(&client, &scratch, "Moment");
+    attach(&client, &main);
+    let main_file = file_of(&client, &main);
+    start(&client, &scratch, &main, "Three", "hold-run three");
+    let three = thread(&client, &project, "Three")["session"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    attach(&client, &three);
+    let file = file_of(&client, &three);
+    let id = asks(&client, &scratch, &three, json!({"question": "Go ahead?"}));
+    // It answered its task; Pi keeps the run going for what comes after.
+    let said = json!({"type": "message", "message": {"role": "assistant", "stopReason": "stop",
+        "content": [{"type": "text", "text": "Asked."}]}});
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(&file)
+        .and_then(|mut conversation| {
+            use std::io::Write as _;
+            writeln!(conversation, "{said}")
+        })
+        .unwrap();
+    let answered = answer(&client, &project, &three, &id, json!({"value": "Yes"}));
+    assert_eq!(answered["type"], "project_answered", "{answered}");
+    wait("the answer in its conversation", || {
+        raw_deliveries(&scratch, &file)
+            .iter()
+            .any(|one| one["kind"] == "answer")
+    });
+    drop(client);
+    server.kill();
+    let _server = Killable::run(&scratch, &[]);
+    let client = scratch.client();
+    let all = reports(&scratch, &main_file, 1);
+    assert!(
+        all.iter()
+            .any(|one| one.3 == "Thread \"Three\" reported:\nAsked."),
+        "{all:?}"
+    );
+    attach(&client, &three);
+    wait("it goes on", || {
+        thread(&client, &project, "Three")["run"]["state"] == "busy"
+    });
+    client
+        .send(&relay::request(&three, "s", json!({"type": "settle"})))
+        .unwrap();
+    let all = reports(&scratch, &main_file, 2);
+    let heard: Vec<_> = all.iter().filter(|one| one.0 == "heard").collect();
+    assert_eq!(heard.len(), 1, "{all:?}");
+    assert!(
+        heard[0]
+            .3
+            .starts_with("Thread \"Three\" ran without you asking.")
+            && heard[0].3.contains("with \"Yes\""),
+        "{all:?}"
+    );
 }

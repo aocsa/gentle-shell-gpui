@@ -279,6 +279,7 @@ impl Guests {
                         json!({"type": "cut", "stopped": true, "entries": entries})
                     }
                     runs::Cut::Going { entries } => json!({"type": "cut", "entries": entries}),
+                    runs::Cut::Nothing => json!({"type": "cut", "nothing": true}),
                 };
                 if let Some(guest) = inner.guest(&thread) {
                     guest.busy = false;
