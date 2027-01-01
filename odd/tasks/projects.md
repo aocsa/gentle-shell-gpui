@@ -15,9 +15,9 @@ Plan with slices, rules, limits and A/B cases: `docs/projects-plan.html`. Source
 T1 · S2 · map Pi Roam, the plugin and GPUI · explorers · done
 T2 · S3 · isolated Pi Roam 1.12.0 with the plugin installed and pinned · parent · done
 T3 · S2 · plan as an HTML document · parent · done
-T4 · S1,S5 · slice 1, rules: `crates/core/src/projects/`, pure functions checked with the plugin's own test tables · worker · in progress
-T5 · S1,S5 · slice 2, engine in `gentle-shell-server`: saved projects, threads, reports once, restart · pending
-T6 · S1,S5 · slice 3, agent tools, role prompt, news · pending
+T4 · S1,S5 · slice 1, rules: `crates/core/src/projects/`, pure functions checked with the plugin's own test tables · worker · done · 92 tests, 50 of 51 differential inputs byte-identical (the other is our product name)
+T5 · S1,S5 · slice 2, engine in `gentle-shell-server`: saved projects, threads, reports once, restart · worker · in progress
+T6 · S1,S5 · slice 3, agent tools, role prompt, news · extension: worker, in progress; its server half comes with T5
 T7 · S1,S5 · slice 4, worktrees · pending
 T8 · S1,S5 · slice 5, sidebar section and Threads tab · pending
 T9 · S1,S5 · slice 6, Context tab and custom views · pending

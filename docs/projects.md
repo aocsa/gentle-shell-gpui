@@ -47,7 +47,7 @@ Request: `{"v":1,"op":"…","args":{…}}`. Answer, as the dialog's `value`: `{"
 
 `begin` returns the same bytes every time until the section must be written anew. News already given is not given again. `news` is confirmed by the next call of any kind, so a call lost to a crash is repeated.
 
-**Engine to agent.** The engine sends the prompt `/gentle-projects:deliver <JSON>` with `{id, kind, from, text, outcome?, when:"steer"|"followUp"}`. Pi runs an extension's command at once, also while the agent works. The extension adds it with `pi.sendMessage`, `customType: "gentle-projects"`, `details: {id, kind, from, outcome}`, `triggerTurn: true`, and then calls `delivered`.
+**Engine to agent.** The engine sends the prompt `/gentle-projects:deliver <JSON>` with `{id, kind, from, text, outcome?, when:"steer"|"followUp", turn}`. Pi runs an extension's command at once, also while the agent works. The extension adds it with `pi.sendMessage`, `customType: "gentle-projects"`, `details: {id, kind, from, outcome}` and `triggerTurn: turn`, and then calls `delivered`.
 
 | `kind` | To | What |
 | --- | --- | --- |
@@ -85,14 +85,14 @@ A run goes from an agent's start to `agent_settled`. For each run of a thread th
 
 - only the orchestrator's task came in: `report`;
 - only other things came in: `heard`, then `report`;
-- both: `heard` ("while it worked on what you gave it"), then `report`;
+- both: `heard` ("while it worked on what you gave it") with `turn: false`, so that it waits in the conversation, then `report`;
 - stopped by the orchestrator: nothing. Stopped by a person, or failed: `report` with that outcome.
 
 At start the engine ends the runs a crash cut short, as failed, and tells of each once.
 
 ## Worktrees
 
-Under `~/.gentle-projects/<repository folder>/<branch with / as ->`, numbered from `-2` when taken. Clones go to `~/.gentle-projects/.clones/<owner>-<name>`. A marker file `gentle-projects` in the worktree's git dir says that we made it. Removal follows the plan's rules, and the branch always stays.
+Under `~/.gentle-shell-projects/<repository folder>/<branch with / as ->`, numbered from `-2` when taken. Clones go to `~/.gentle-shell-projects/.clones/<owner>-<name>`. A marker file `gentle-shell-projects` in the worktree's git dir says that we made it. Removal follows the plan's rules, and the branch always stays.
 
 A session keeps its process folder when it gets a worktree. The tool's answer names the new folder, later `bash` calls of that thread start there, and the panel shows it.
 
