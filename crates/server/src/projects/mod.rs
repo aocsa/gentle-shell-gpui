@@ -15,6 +15,8 @@
 //! - [`worktrees`] and [`pulls`]: the seams the next slices fill.
 //! - [`remote`]: threads on other machines, as their home sees them, and
 //!   [`guests`]: threads of other machines' projects that run here.
+//! - [`reviews`]: Gentle AI's review questions, skipped for the person once
+//!   they chose so for the project.
 //!
 //! How the server learns what happened: a session's agent stream is read by
 //! the host's `follow`, which hands the engine each call
@@ -38,6 +40,7 @@ pub(crate) mod guests;
 pub(crate) mod pulls;
 pub(crate) mod questions;
 pub(crate) mod remote;
+pub(crate) mod reviews;
 pub(crate) mod runs;
 pub(crate) mod store;
 pub(crate) mod worktrees;
@@ -176,6 +179,9 @@ pub(crate) struct Live {
     /// change their copy until its run ends. Never saved: after a restart it
     /// asks again.
     pub own_copy: bool,
+    /// Gentle AI's review questions open in it, asked of the person: given
+    /// their skip once the person skips reviews in the project.
+    pub reviews: Vec<reviews::Open>,
 }
 
 impl Inner {
@@ -359,7 +365,27 @@ impl Projects {
         if self.guests.is_guest(session) {
             return guests::heard_dialog(self, session, request);
         }
+        reviews::heard(self, session, request);
         runs::heard_dialog(self, session, request);
+    }
+
+    /// The answer the engine gives for the person to the dialog `request`
+    /// opened in `session`, before anyone sees it: the skip of Gentle AI's
+    /// review question, once the person skips reviews in its project
+    /// ([`reviews`]). The host holds its state lock; when it sent the
+    /// answer it says so with [`Self::review_skipped`].
+    pub(crate) fn skips_review(
+        &self,
+        session: &str,
+        request: &UiRequest,
+    ) -> Option<pi_rpc::UiAnswer> {
+        reviews::skips(self, session, request)
+    }
+
+    /// The answer of [`Self::skips_review`] went to `session`'s agent. The
+    /// host holds its state lock.
+    pub(crate) fn review_skipped(&self, session: &str, request: &UiRequest) {
+        reviews::skipped(self, session, request);
     }
 
     /// What a client wrote to `session`'s agent: a prompt is a person's words,
@@ -374,6 +400,7 @@ impl Projects {
     /// A client answered `session`'s dialog `dialog`. The host holds its
     /// state lock.
     pub(crate) fn answered(&self, session: &str, dialog: &str, answer: &pi_rpc::UiAnswer) {
+        reviews::gone(self, session, dialog);
         if self.guests.is_guest(session) {
             return guests::answered(self, session, dialog, Some(answer));
         }
@@ -383,6 +410,7 @@ impl Projects {
     /// `session`'s dialog `dialog` went unanswered in its time. The host
     /// holds its state lock.
     pub(crate) fn expired(&self, session: &str, dialog: &str) {
+        reviews::gone(self, session, dialog);
         if self.guests.is_guest(session) {
             return guests::answered(self, session, dialog, None);
         }

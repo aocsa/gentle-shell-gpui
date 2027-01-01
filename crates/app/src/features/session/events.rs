@@ -95,6 +95,7 @@ impl SessionView {
                 self.transcript.interrupt();
                 self.extension.dialogs.clear();
                 self.extension.asked_before.clear();
+                self.extension.held.clear();
                 // Nothing the dead backend said or numbered applies any more.
                 self.desktop.reset();
                 let dropped = self.permission.reset(self.desktop.session());
@@ -203,6 +204,8 @@ impl SessionView {
             }
             Some(pi_rpc::remote::RESOLVED) => {
                 let id = event["id"].as_str().unwrap_or_default();
+                // Answered while held back: it never shows.
+                self.extension.held.retain(|held| held.id != id);
                 if let Some(index) = self.extension.dialogs.iter().position(|d| d.id == id) {
                     let closed = self.extension.dialogs.remove(index);
                     self.dialog_closed(closed);
@@ -319,6 +322,16 @@ impl SessionView {
         // Every other widget keeps the handling below unchanged.
         if desktop::is_desktop_widget(&request) {
             self.handle_desktop_ui(&request, cx);
+            return;
+        }
+        // Gentle AI's review question, which its server answers at once in a
+        // project that skips reviews: held back a moment, so that it
+        // doesn't flash or notify; unanswered by then, it shows.
+        if request.method.is_dialog()
+            && !self.extension.released.contains(&request.id)
+            && crate::features::projects::reviews::holds(self.served(), &request, cx)
+        {
+            self.hold_review(request, window, cx);
             return;
         }
         if request.method.is_dialog() {
@@ -884,6 +897,51 @@ impl SessionView {
         delivered
     }
 
+    /// Holds back review question `request` for
+    /// [`crate::features::projects::reviews::HOLD`]; still open then, it
+    /// shows as any other.
+    fn hold_review(&mut self, request: UiRequest, window: &mut Window, cx: &mut Context<Self>) {
+        let id = request.id.clone();
+        self.extension.held.push(request);
+        cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor()
+                .timer(crate::features::projects::reviews::HOLD)
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                let Some(at) = this.extension.held.iter().position(|held| held.id == id) else {
+                    return;
+                };
+                let request = this.extension.held.remove(at);
+                this.extension.released.insert(id);
+                this.handle_ui(request, window, cx);
+                this.sync_chrome(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// The person answered review question `dialog` with `answer` while
+    /// "Don't ask for code reviews in this project" was on: with its skip, that
+    /// goes to its project too.
+    fn skip_project_with(&mut self, dialog: &Dialog, answer: &UiAnswer, cx: &mut Context<Self>) {
+        if self.live.skip_project.take().as_deref() != Some(dialog.id.as_str()) {
+            return;
+        }
+        let UiMethod::Select { title, options } = &dialog.method else {
+            return;
+        };
+        let reviews = crate::features::projects::reviews::skip_of(title, options);
+        let skips =
+            reviews.is_some_and(|at| matches!(answer, UiAnswer::Value(v) if *v == options[at]));
+        let home = self
+            .served()
+            .and_then(|session| crate::features::projects::reviews::home_of(session, cx));
+        if skips && let Some((project, _)) = home {
+            crate::features::projects::reviews::skip_project(&project, cx);
+        }
+    }
+
     fn answer_dialog_at(
         &mut self,
         index: usize,
@@ -894,6 +952,7 @@ impl SessionView {
         let Some(dialog) = self.extension.dialogs.remove(index) else {
             return;
         };
+        self.skip_project_with(&dialog, &answer, cx);
         if let Some(link) = self.link()
             && let Err(error) = link.respond_ui(&dialog.id, answer)
         {

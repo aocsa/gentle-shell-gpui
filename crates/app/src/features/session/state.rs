@@ -463,6 +463,10 @@ pub(super) struct ExtensionUi {
     /// When the ones a reconnection took away came, by id, and whether that is
     /// known: it asks again those still open.
     pub(super) asked_before: HashMap<String, (u64, bool)>,
+    /// Review questions held back a moment while their server answers them
+    /// for the person (`projects::reviews::HOLD`), and those shown after it.
+    pub(super) held: Vec<pi_rpc::UiRequest>,
+    pub(super) released: std::collections::HashSet<String>,
     /// Something came after what the tab attached to: a question from here
     /// on is a new one. Until then it was already waiting there.
     pub(super) live: bool,

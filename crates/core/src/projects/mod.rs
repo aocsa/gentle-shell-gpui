@@ -24,12 +24,15 @@
 //! - [`changes`]: news of what changed, and when the section is written anew.
 //! - [`reports`]: what came into a thread's run, and who is told of it.
 //! - [`pulls`]: pull request addresses, their news, and reading `gh`.
+//! - [`reviews`]: Gentle AI's review question, and skipping it for a whole
+//!   project once the person chose so.
 
 pub mod changes;
 pub mod model;
 pub mod prompt;
 pub mod pulls;
 pub mod reports;
+pub mod reviews;
 pub mod steps;
 pub mod threads;
 

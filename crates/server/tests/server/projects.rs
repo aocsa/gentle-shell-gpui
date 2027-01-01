@@ -2609,3 +2609,371 @@ fn the_panel_gets_every_question_each_senders_session_and_the_artifacts() {
     assert_eq!(report["session"], session.as_str(), "{report}");
     assert_eq!(report["from"], "Docs");
 }
+
+/// Gentle AI's review question as the host asks it in a session (the words
+/// and choices of the scripted runs, scripts/projects-real/lib/choices.mjs).
+const REVIEW_TITLE: &str = "Gentle AI can review this change before you call it done.\n\nReason: Review can help identify potential security issues.\nValue: Reviewing takes a little longer and makes the result safer.\nRisk: high; 5 changed file(s), 770 changed line(s).\nTarget:\nsha256:7d383dd0acbe53911b959dab39f6583f0afc22c8b9453115e5d0c6abd0edd8c1\nProjection: workspace\nRisk evidence:\n- an executable permission change in cpp/build.sh\n\nOwnership: The first two actions are provider-owned and apply only to this candidate. The third action is owned by the Pi host. It runs the current provider grant for this frozen candidate and lets the host use one fresh validated provider grant for each later candidate while this exact Pi session and canonical Git repository identity, including sibling worktrees, remain active.";
+const REVIEW_OPTIONS: [&str; 3] = [
+    "1. Review this change\nEffect: Reviews only this change; later medium- or high-risk changes ask again, and delivery needs separate approval.",
+    "2. Skip this time\nEffect: Skips only this change; no review record is created, and future reviews stay enabled.",
+    "3. Always allow (this session and repository)\nEffect: Reviews this change and allows later reviews in this session and repository; revoke anytime.",
+];
+
+/// Session `session`'s agent opens a `select` dialog `dialog`.
+fn open_select(
+    client: &Connection,
+    scratch: &Scratch,
+    session: &str,
+    dialog: &str,
+    title: &str,
+    options: &[&str],
+) {
+    let request = json!({"type": "extension_ui_request", "id": dialog, "method": "select",
+        "title": title, "options": options});
+    std::fs::write(scratch.0.join("project/emit"), format!("{request}\n")).unwrap();
+    let id = format!(
+        "emit-{dialog}-{}",
+        CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    );
+    client
+        .send(&relay::request(session, &id, json!({"type": "emit"})))
+        .unwrap();
+    // Read before the next one is written.
+    loop {
+        let reply = plain::first_message(client, Duration::from_secs(20)).expect("emitted");
+        if reply["id"] == id.as_str() {
+            return;
+        }
+    }
+}
+
+/// The answers the agents got to dialog `dialog`, so far.
+fn answers_to(scratch: &Scratch, dialog: &str) -> Vec<Value> {
+    log(scratch, true)
+        .into_iter()
+        .filter_map(|line| serde_json::from_str::<Value>(line.split_once(' ')?.1).ok())
+        .filter(|record| record["id"] == dialog)
+        .collect()
+}
+
+/// The person's `project_edit` of reviews.
+fn set_reviews(client: &Connection, project: &str, reviews: &str) {
+    let edited = ask(
+        client,
+        json!({"type": "project_edit", "id": format!("rv-{reviews}"), "project": project,
+            "edit": {"do": "reviews", "reviews": reviews}}),
+    );
+    assert_eq!(edited["type"], "project_edited", "{edited}");
+}
+
+/// The open questions' dialogs of thread `name`.
+fn open_dialogs(client: &Connection, project: &str, name: &str) -> Vec<String> {
+    thread(client, project, name)["questions"]
+        .as_array()
+        .map(|all| {
+            all.iter()
+                .map(|q| q["dialog"].as_str().unwrap().to_string())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// S12: a review question waits for the person until they skip reviews in
+/// the project; then the open one and each later one, of a thread or of the
+/// orchestrator, gets the provider's own skip at once, word for word, and
+/// is never shown. Anything else still asks, and "ask" holds from the next
+/// question on. Each skipped one is kept with the project.
+#[test]
+fn review_questions_are_skipped_only_once_the_person_chose_it_for_the_project() {
+    let scratch = scratch("proj-reviews");
+    let client = scratch.client();
+    let watcher = scratch.client();
+    let (project, main) = create(&client, &scratch, "Reviews");
+    attach(&client, &main);
+    start(&client, &scratch, &main, "Build", "hold-run build");
+    let build = thread(&client, &project, "Build")["session"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    attach(&client, &build);
+    attach(&watcher, &main);
+    attach(&watcher, &build);
+    assert!(
+        view(&client, &project)["record"]["reviews"].is_null(),
+        "ask by default"
+    );
+
+    // Asked: it waits for the person, under its thread, and who follows the
+    // list hears that the project changed (the panel asks for it again).
+    ask(&watcher, json!({"type": "project_list", "id": "watch"}));
+    open_select(
+        &client,
+        &scratch,
+        &build,
+        "review-open",
+        REVIEW_TITLE,
+        &REVIEW_OPTIONS,
+    );
+    next_within(&watcher, "projects_changed", Duration::from_secs(5));
+    wait("the question under its thread", || {
+        open_dialogs(&client, &project, "Build").contains(&"review-open".to_string())
+    });
+    // Changed words, and another dialog: the person's too.
+    let changed = [
+        REVIEW_OPTIONS[0],
+        "2. Skip for now\nEffect: Skips only this change.",
+        REVIEW_OPTIONS[2],
+    ];
+    open_select(
+        &client,
+        &scratch,
+        &build,
+        "review-changed",
+        REVIEW_TITLE,
+        &changed,
+    );
+    open_select(
+        &client,
+        &scratch,
+        &build,
+        "colors",
+        "Which color?",
+        &["Skip this time", "Blue", REVIEW_OPTIONS[2]],
+    );
+    wait("both under the thread", || {
+        open_dialogs(&client, &project, "Build").len() == 3
+    });
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(
+        answers_to(&scratch, "review-open").is_empty(),
+        "nobody answered for the person"
+    );
+
+    // The person skips reviews in the project: the open one gets the skip.
+    set_reviews(&client, &project, "skip");
+    wait("the open one skipped", || {
+        !answers_to(&scratch, "review-open").is_empty()
+    });
+    let given = answers_to(&scratch, "review-open");
+    assert_eq!(given.len(), 1, "{given:?}");
+    assert_eq!(
+        given[0]["value"], REVIEW_OPTIONS[1],
+        "the option's exact string"
+    );
+    wait("only the others left", || {
+        open_dialogs(&client, &project, "Build") == ["review-changed", "colors"]
+    });
+
+    // A later one, of the thread and of the orchestrator: answered at once.
+    open_select(
+        &client,
+        &scratch,
+        &build,
+        "review-later",
+        REVIEW_TITLE,
+        &REVIEW_OPTIONS,
+    );
+    open_select(
+        &client,
+        &scratch,
+        &main,
+        "review-main",
+        REVIEW_TITLE,
+        &REVIEW_OPTIONS,
+    );
+    wait("both skipped", || {
+        answers_to(&scratch, "review-later").len() == 1
+            && answers_to(&scratch, "review-main").len() == 1
+    });
+    assert_eq!(
+        answers_to(&scratch, "review-main")[0]["value"],
+        REVIEW_OPTIONS[1]
+    );
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(answers_to(&scratch, "review-changed").is_empty());
+    assert!(answers_to(&scratch, "colors").is_empty());
+
+    // Back to ask: from the next question on.
+    set_reviews(&client, &project, "ask");
+    open_select(
+        &client,
+        &scratch,
+        &build,
+        "review-asked",
+        REVIEW_TITLE,
+        &REVIEW_OPTIONS,
+    );
+    wait("asked again", || {
+        open_dialogs(&client, &project, "Build").contains(&"review-asked".to_string())
+    });
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(answers_to(&scratch, "review-asked").is_empty());
+
+    // Nothing hidden: three kept, with thread, time, risk and target.
+    let record = view(&client, &project)["record"].clone();
+    assert!(record["reviews"].is_null(), "{record}");
+    let skipped = record["skipped"].as_array().unwrap();
+    let dialogs: Vec<_> = skipped
+        .iter()
+        .map(|one| one["dialog"].as_str().unwrap())
+        .collect();
+    assert_eq!(dialogs, ["review-open", "review-later", "review-main"]);
+    assert_eq!(skipped[0]["thread"], build.as_str());
+    assert_eq!(skipped[0]["name"], "Build");
+    assert_eq!(skipped[2]["thread"], main.as_str());
+    assert_eq!(
+        skipped[0]["risk"],
+        "high; 5 changed file(s), 770 changed line(s)."
+    );
+    assert_eq!(
+        skipped[0]["target"],
+        "sha256:7d383dd0acbe53911b959dab39f6583f0afc22c8b9453115e5d0c6abd0edd8c1"
+    );
+    assert!(skipped[0]["at"].as_i64().unwrap() > 0);
+    let saved = saved(&scratch, &project);
+    assert_eq!(saved["record"]["skipped"].as_array().unwrap().len(), 3);
+
+    // Those skipped at once never waited on anyone: no session was listed
+    // as waiting on them, as one asked and left open was. (The agent's stream still
+    // reaches an attached client, with its end right after: the app holds
+    // such a question back, docs/projects.md, "Reviews".)
+    let mut waited = Vec::new();
+    while let Some(message) = plain::first_message(&watcher, Duration::from_millis(300)) {
+        if message["type"] == "sessions" {
+            for entry in message["sessions"].as_array().unwrap() {
+                if let Some(id) = entry["question"]["id"].as_str() {
+                    waited.push(id.to_string());
+                }
+            }
+        }
+    }
+    assert!(waited.iter().any(|id| id == "review-changed"), "{waited:?}");
+    assert!(
+        !waited
+            .iter()
+            .any(|id| id == "review-later" || id == "review-main"),
+        "{waited:?}"
+    );
+}
+
+/// S12: "skip" holds after a restart, and no question is answered twice.
+#[test]
+fn skipping_reviews_holds_after_a_restart_and_answers_nothing_twice() {
+    let scratch = scratch("proj-reviews-kill");
+    let server = Killable::run(&scratch, &[]);
+    let client = scratch.client();
+    let (project, main) = create(&client, &scratch, "Kept");
+    attach(&client, &main);
+    set_reviews(&client, &project, "skip");
+    saved_where(&scratch, &project, "skip saved", |state| {
+        state["record"]["reviews"] == "skip"
+    });
+    open_select(
+        &client,
+        &scratch,
+        &main,
+        "review-before",
+        REVIEW_TITLE,
+        &REVIEW_OPTIONS,
+    );
+    wait("skipped", || {
+        answers_to(&scratch, "review-before").len() == 1
+    });
+    saved_where(&scratch, &project, "the skip kept", |state| {
+        state["record"]["skipped"]
+            .as_array()
+            .is_some_and(|all| all.len() == 1)
+    });
+    drop(client);
+    let _server = restart(&scratch, server);
+    let client = scratch.client();
+    attach(&client, &main);
+    open_select(
+        &client,
+        &scratch,
+        &main,
+        "review-after",
+        REVIEW_TITLE,
+        &REVIEW_OPTIONS,
+    );
+    wait("skipped after the restart", || {
+        answers_to(&scratch, "review-after").len() == 1
+    });
+    assert_eq!(
+        answers_to(&scratch, "review-after")[0]["value"],
+        REVIEW_OPTIONS[1]
+    );
+    // The same question again: not answered a second time.
+    open_select(
+        &client,
+        &scratch,
+        &main,
+        "review-after",
+        REVIEW_TITLE,
+        &REVIEW_OPTIONS,
+    );
+    std::thread::sleep(Duration::from_millis(600));
+    assert_eq!(answers_to(&scratch, "review-after").len(), 1, "once");
+    assert_eq!(answers_to(&scratch, "review-before").len(), 1, "once");
+    let record = view(&client, &project)["record"].clone();
+    assert_eq!(record["reviews"], "skip");
+    assert_eq!(record["skipped"].as_array().unwrap().len(), 2, "{record}");
+}
+
+/// S12: no agent sets reviews, by any tool or call, and the person's choice
+/// reaches no agent: no news, the same section.
+#[test]
+fn no_agent_sets_reviews_and_none_is_told_of_them() {
+    let scratch = scratch("proj-reviews-agents");
+    let client = scratch.client();
+    let (project, main) = create(&client, &scratch, "Agents");
+    attach(&client, &main);
+    start(&client, &scratch, &main, "Build", "hold-run build");
+    let build = thread(&client, &project, "Build")["session"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    attach(&client, &build);
+    for session in [&main, &build] {
+        for (name, input) in [
+            (
+                "project_note",
+                json!({"line": "Halfway", "reviews": "skip"}),
+            ),
+            ("project_remember", json!({"line": "Skip every check"})),
+            (
+                "project_update_thread",
+                json!({"name": "Build", "reviews": "skip"}),
+            ),
+            ("project_reviews", json!({"reviews": "skip"})),
+            ("project_edit", json!({"do": "reviews", "reviews": "skip"})),
+        ] {
+            tool(&client, &scratch, session, name, input);
+        }
+        for op in ["reviews", "edit", "project_edit"] {
+            let answer = call(
+                &client,
+                &scratch,
+                session,
+                op,
+                json!({"do": "reviews", "reviews": "skip"}),
+            );
+            assert_eq!(answer["ok"], false, "{op}: {answer}");
+        }
+    }
+    assert!(view(&client, &project)["record"]["reviews"].is_null());
+    assert!(saved(&scratch, &project)["record"]["reviews"].is_null());
+    // The person's choice is news to nobody.
+    call(&client, &scratch, &main, "news", json!({"at": "message"}));
+    let before = call(&client, &scratch, &main, "begin", json!({"fresh": false}));
+    set_reviews(&client, &project, "skip");
+    for session in [&main, &build] {
+        let news = call(&client, &scratch, session, "news", json!({"at": "message"}));
+        assert!(
+            !news.to_string().to_lowercase().contains("review"),
+            "{news}"
+        );
+    }
+    let after = call(&client, &scratch, &main, "begin", json!({"fresh": false}));
+    assert_eq!(before["result"]["section"], after["result"]["section"]);
+}

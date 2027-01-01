@@ -449,7 +449,9 @@ fn tells_the_orchestrator_alone_to_do_short_work_itself_only_when_nothing_else_g
     assert!(before.contains("threads do the work"), "stands at the top");
     let line = line_of(&orchestrator, rule);
     for words in [
-        "Do work yourself only when it is one short task, or two or three tiny ones asked together, that you understand (a few files in all, no long build or test, no wide research, about half a minute of work), no thread is working and nothing else waits",
+        "Do work yourself only when it is one short task, or two or three tiny ones asked together, that you understand (a few files in all, no wide research, about half a minute of work of your own), no thread is working and nothing else waits",
+        "A long build or test doesn't make a task long: run it with `bash_background`, go on or end your turn, and finish when it reports",
+        "while only such a command of yours runs you are free, also for another short task",
         "Say in one sentence what you are about to do before you start",
         "bigger pieces that don't depend on each other always go to threads, all in the same turn",
         "keep it short: when it turns out longer than you thought, hand the rest to a thread",

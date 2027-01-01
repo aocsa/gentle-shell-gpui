@@ -401,8 +401,13 @@ fn home_relative(folder: &str) -> String {
 }
 
 /// The settings behind the gear: whether threads follow up on their pull
-/// requests.
-pub(super) fn settings(view: &ProjectView, cx: &mut Context<ProjectPanel>) -> Div {
+/// requests, and whether Gentle AI's review questions ask each time; a
+/// change the server refused says why.
+pub(super) fn settings(
+    view: &ProjectView,
+    refused: Option<String>,
+    cx: &mut Context<ProjectPanel>,
+) -> Div {
     let on = view.settings.reacts;
     let project = view.id.clone();
     v_flex()
@@ -442,4 +447,14 @@ pub(super) fn settings(view: &ProjectView, cx: &mut Context<ProjectPanel>) -> Di
                 .whitespace_normal()
                 .child(language::text(cx, "projects.reacts_hint")),
         )
+        .child(div().pt_3().child(super::reviews::settings(view, cx)))
+        .children(refused.map(|why| {
+            div()
+                .debug_selector(|| "project-settings-refused".into())
+                .pt_2()
+                .text_xs()
+                .text_color(ui::danger())
+                .whitespace_normal()
+                .child(why)
+        }))
 }

@@ -107,6 +107,8 @@ pub(crate) struct ProjectPanel {
     /// The custom view whose ⋯ menu is open.
     pub(super) view_menu: Option<String>,
     pub(super) menu_focus: FocusHandle,
+    /// The list of skipped reviews is open in the Threads tab.
+    pub(super) reviews_open: bool,
     scroll: ScrollHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -158,6 +160,7 @@ impl ProjectPanel {
             covered: false,
             view_menu: None,
             menu_focus: cx.focus_handle(),
+            reviews_open: false,
             scroll: ScrollHandle::new(),
             _subscriptions: subscriptions,
         }
@@ -924,6 +927,7 @@ impl ProjectPanel {
         }
         if !searching {
             list = list.children(super::views::strip(&view, folded["artifacts"], cx));
+            list = list.children(super::reviews::skipped_line(&view, self.reviews_open, cx));
         }
         let mut any = false;
         for (group, members) in groups.iter() {
@@ -1061,7 +1065,10 @@ impl ProjectPanel {
                     None => self.threads_tab(window, cx).into_any_element(),
                 }
             }
-            _ => super::machines::settings(&view, cx).into_any_element(),
+            _ => {
+                let refused = super::get(cx).and_then(|p| p.refused(&view.id).map(str::to_string));
+                super::machines::settings(&view, refused, cx).into_any_element()
+            }
         }
     }
 }

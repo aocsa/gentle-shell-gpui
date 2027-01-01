@@ -9,6 +9,7 @@ use gentle_core::projects::model::{EditError, NAME_MAX, Pin, Place, ProjectFile}
 use gentle_core::projects::prompt::{
     ContextItem, PlaceNow, ProjectContext, Role, ToolNames, file_words, location_words,
 };
+use gentle_core::projects::reviews::Reviews;
 use gentle_core::projects::steps::{file_key, file_name, pin_key, quoted, same_file, same_pin};
 use gentle_core::projects::threads::{Clock, Run as RowRun, ThreadRow, ThreadSource, is_working};
 use pi_rpc::remote::relay::Launch;
@@ -555,6 +556,8 @@ const NO_THREAD: &str = "that project has no such thread";
 pub fn edit(server: &Arc<Server>, id: &str, edit: ProjectEdit) -> Result<u64, String> {
     let here = server.projects.machine.clone();
     let mut return_early: Result<(), String> = Ok(());
+    // Skipping from now on: the review questions open already get theirs too.
+    let skipping = matches!(edit, ProjectEdit::Reviews { skip: true });
     // An artifact a view is to show exists, and is of a kind the app shows:
     // read before the lock.
     if let ProjectEdit::View {
@@ -589,6 +592,10 @@ pub fn edit(server: &Arc<Server>, id: &str, edit: ProjectEdit) -> Result<u64, St
             }
             ProjectEdit::Reacts { on } => {
                 record.set_reacts(on);
+                Ok(())
+            }
+            ProjectEdit::Reviews { skip } => {
+                record.set_reviews(if skip { Reviews::Skip } else { Reviews::Ask });
                 Ok(())
             }
             ProjectEdit::RemoveFile { file } => {
@@ -629,6 +636,9 @@ pub fn edit(server: &Arc<Server>, id: &str, edit: ProjectEdit) -> Result<u64, St
     };
     server.projects.persist(id);
     changed(server, id);
+    if skipping {
+        super::reviews::skip_open(server, id);
+    }
     Ok(revision)
 }
 

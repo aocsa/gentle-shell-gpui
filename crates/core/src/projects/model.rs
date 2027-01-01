@@ -21,6 +21,7 @@ use super::pulls::{
     PullNow, Word, followed, new_words, news_of, next_asked, outputs_once, pull_addresses, told,
     watched_once,
 };
+use super::reviews::{Reviews, SkippedReview};
 use super::steps::{js_trim, js_trim_end, one_line, planned, same_file, same_pin, utf16_len};
 use serde::de::{DeserializeOwned, MapAccess, Visitor};
 use serde::ser::SerializeMap;
@@ -437,6 +438,18 @@ pub struct Project {
     /// How often reviews and comments woke a thread, by address.
     #[serde(deserialize_with = "lenient")]
     pub heard_words: Keyed<u32>,
+    /// What the person decided for Gentle AI's review questions of its
+    /// sessions (ours: the original has no reviews). Only a person's
+    /// `project_edit` changes it; agents are never told of it.
+    #[serde(deserialize_with = "lenient", skip_serializing_if = "Reviews::is_ask")]
+    pub reviews: Reviews,
+    /// The review questions answered with their skip for the person, the
+    /// newest last, at most [`super::reviews::SKIPPED_MAX`].
+    #[serde(
+        deserialize_with = "lenient_list",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub skipped: Vec<SkippedReview>,
 }
 
 impl Default for Project {
@@ -455,6 +468,8 @@ impl Default for Project {
             views: Vec::new(),
             watch: Keyed::default(),
             heard_words: Keyed::default(),
+            reviews: Reviews::Ask,
+            skipped: Vec::new(),
         }
     }
 }
@@ -778,6 +793,17 @@ impl Project {
     /// Whether threads hear of their pull requests.
     pub fn set_reacts(&mut self, on: bool) {
         self.reacts = on;
+    }
+
+    /// What the person decided for review questions, from the next one on.
+    pub fn set_reviews(&mut self, reviews: Reviews) {
+        self.reviews = reviews;
+    }
+
+    /// Keeps `one`, a review answered with its skip; false when that
+    /// question was kept already.
+    pub fn review_skipped(&mut self, one: SkippedReview) -> bool {
+        super::reviews::keep_skipped(&mut self.skipped, one)
     }
 
     /// Takes a file off the project, its threads' outputs and its pins; the

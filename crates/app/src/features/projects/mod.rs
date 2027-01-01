@@ -16,6 +16,8 @@
 //! - `panel.rs`, `row.rs`, `asks.rs`: the Project panel of the right rail.
 //! - `new_project.rs`: the sheet of the sidebar's +.
 //! - `chat.rs`: what a project's conversation shows of its threads.
+//! - `reviews.rs`: Gentle AI's review questions, skipped in a whole project
+//!   once the person chose so.
 //!
 //! The sidebar's section lives with the workspace
 //! (`workspace/sidebars/projects.rs`), which opens tabs.
@@ -32,6 +34,7 @@ mod new_project;
 mod own;
 mod panel;
 mod previews;
+pub(crate) mod reviews;
 mod row;
 pub(crate) mod threads;
 mod tips;

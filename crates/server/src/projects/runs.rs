@@ -445,7 +445,18 @@ pub fn heard_dialog(engine: &Projects, session: &str, request: &UiRequest) {
             options,
             why: None,
         });
-    inner.touch(at, true);
+    let id = inner.touch(at, true).0;
+    drop(inner);
+    told_later(engine, &id);
+}
+
+/// Project `id` is saved, and who follows it told, on a thread of their
+/// own: a question opened or settled in a thread changes its panel, with no
+/// other news of the thread to carry it.
+fn told_later(engine: &Projects, id: &str) {
+    if let Some(server) = engine.server() {
+        super::engine::save_later(&server, id);
+    }
 }
 
 /// What a client wrote to `session`'s agent.
@@ -508,7 +519,9 @@ pub fn answered(engine: &Projects, session: &str, dialog: &str, answer: Option<&
         end,
         answer: words,
     });
-    inner.touch(at, true);
+    let id = inner.touch(at, true).0;
+    drop(inner);
+    told_later(engine, &id);
 }
 
 /// Thread `session`'s agent stopped failing, for `why`: a run it had going,

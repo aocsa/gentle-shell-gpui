@@ -571,3 +571,33 @@ fn every_text_limit_counts_as_the_original_at_its_edge() {
         "the bar and a line break count"
     );
 }
+
+/// S12: a file from before reviews reads as "ask", and "ask" with nothing
+/// skipped writes nothing new; "skip" and what was skipped are kept.
+#[test]
+fn reviews_are_ask_in_old_files_and_kept_once_set() {
+    let old: Project = serde_json::from_str(r#"{"memory": "- Use bun"}"#).unwrap();
+    assert_eq!(old.reviews, Reviews::Ask);
+    assert!(old.skipped.is_empty());
+    let odd: Project = serde_json::from_str(r#"{"reviews": "always", "skipped": 7}"#).unwrap();
+    assert_eq!(odd.reviews, Reviews::Ask, "an unknown value is no skip");
+    let written = serde_json::to_value(Project::default()).unwrap();
+    assert!(written.get("reviews").is_none() && written.get("skipped").is_none());
+    let mut project = Project::default();
+    project.set_reviews(Reviews::Skip);
+    assert!(
+        project.review_skipped(crate::projects::reviews::SkippedReview {
+            thread: "t1".into(),
+            name: "Build".into(),
+            dialog: "d1".into(),
+            at: 5,
+            risk: "high".into(),
+            target: "sha256:1".into(),
+        })
+    );
+    let written = serde_json::to_value(&project).unwrap();
+    assert_eq!(written["reviews"], "skip");
+    assert_eq!(written["skipped"][0]["dialog"], "d1");
+    let read: Project = serde_json::from_value(written).unwrap();
+    assert_eq!(read, project);
+}

@@ -110,6 +110,10 @@ pub enum ProjectEdit {
     },
     /// `{"do":"reacts","on"}`: whether threads hear of their pull requests.
     Reacts { on: bool },
+    /// `{"do":"reviews","reviews":"ask"|"skip"}`: whether Gentle AI's
+    /// review questions of the project's sessions wait for the person or get
+    /// their own skip (`docs/projects.md`, "Code reviews").
+    Reviews { skip: bool },
     /// `{"do":"remove_file","file"}`.
     RemoveFile { file: ProjectFile },
     /// `{"do":"add_files","files":[{machine, path}]}`: files or folders a
@@ -279,6 +283,13 @@ impl ProjectEdit {
                     .as_bool()
                     .ok_or("edit needs on as true or false")?,
             },
+            Some("reviews") => Self::Reviews {
+                skip: match edit["reviews"].as_str() {
+                    Some("ask") => false,
+                    Some("skip") => true,
+                    _ => return Err("edit needs reviews as ask or skip".into()),
+                },
+            },
             Some("remove_file") => Self::RemoveFile {
                 file: of(edit, "file")?,
             },
@@ -336,6 +347,9 @@ impl ProjectEdit {
                 json!({"do": "place", "machine": machine, "place": place})
             }
             Self::Reacts { on } => json!({"do": "reacts", "on": on}),
+            Self::Reviews { skip } => {
+                json!({"do": "reviews", "reviews": if *skip { "skip" } else { "ask" }})
+            }
             Self::RemoveFile { file } => json!({"do": "remove_file", "file": file}),
             Self::AddFiles { files } => json!({"do": "add_files", "files": files}),
             Self::Pin { pin, pinned } => json!({"do": "pin", "pin": pin, "pinned": pinned}),
@@ -852,6 +866,33 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    /// S12: the person's choice for review questions, `ask` or `skip` and
+    /// nothing else, reads back as it was written.
+    #[test]
+    fn the_reviews_edit_is_ask_or_skip_and_reads_back() {
+        for (reviews, skip) in [("ask", false), ("skip", true)] {
+            let message = json!({"type": "project_edit", "id": "r", "project": "p",
+                "edit": {"do": "reviews", "reviews": reviews}});
+            let (_, request) = ProjectRequest::parse("project_edit", &message).unwrap();
+            assert_eq!(
+                request,
+                ProjectRequest::Edit {
+                    project: "p".into(),
+                    edit: ProjectEdit::Reviews { skip },
+                }
+            );
+            assert_eq!(request.to_json("r"), message);
+        }
+        for reviews in [json!("Skip"), json!("always"), json!(true), json!(null)] {
+            let message = json!({"type": "project_edit", "id": "r", "project": "p",
+                "edit": {"do": "reviews", "reviews": reviews}});
+            assert!(
+                ProjectRequest::parse("project_edit", &message).is_err(),
+                "{message}"
+            );
+        }
     }
 
     #[test]

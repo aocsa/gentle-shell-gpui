@@ -5802,6 +5802,17 @@ impl Server {
                         if session.answers_itself(&request) {
                             continue;
                         }
+                        // Gentle AI's review question, in a project whose
+                        // person skips reviews: its skip goes at once, and
+                        // no one is asked (`projects::reviews`).
+                        if let Some(answer) = self.projects.skips_review(id, &request)
+                            && (session.process.as_ref()).is_some_and(|process| {
+                                process.respond_ui(&request.id, answer).is_ok()
+                            })
+                        {
+                            self.projects.review_skipped(id, &request);
+                            continue;
+                        }
                         if let Some(timeout) = request.timeout {
                             self.expire_later(id, request.id.clone(), timeout);
                         }

@@ -20,6 +20,7 @@
 use std::collections::{HashMap, HashSet};
 
 use gentle_core::command_center::own_words;
+use gentle_core::projects::reviews::Reviews;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{Sizable as _, h_flex, v_flex};
@@ -64,6 +65,9 @@ pub(super) struct Ask {
     pub text: String,
     pub method: Method,
     pub options: Vec<String>,
+    /// Gentle AI's review question: the option that skips it
+    /// (`super::reviews`).
+    pub skip: Option<usize>,
 }
 
 impl Ask {
@@ -130,11 +134,16 @@ pub(super) fn ask_of(question: &QuestionView, cx: &App) -> Ask {
         Some(under) => format!("{}\n{under}", question.text),
         None => question.text.clone(),
     };
+    let skip = match &method {
+        Method::Select { own: None } => super::reviews::skip_of(&question.text, &options),
+        _ => None,
+    };
     Ask {
         dialog: question.dialog.clone(),
         text,
         method,
         options,
+        skip,
     }
 }
 
@@ -222,6 +231,9 @@ pub(crate) struct AskView {
     said: HashMap<String, String>,
     /// Where each question's words are scrolled, by dialog.
     scrolls: HashMap<String, ScrollHandle>,
+    /// The review questions whose "Don't ask for code reviews in this project" is
+    /// on, by dialog.
+    skip_project: HashSet<String>,
 }
 
 impl AskView {
@@ -239,6 +251,7 @@ impl AskView {
             sending: HashSet::new(),
             said: HashMap::new(),
             scrolls: HashMap::new(),
+            skip_project: HashSet::new(),
         }
     }
 
@@ -290,10 +303,28 @@ impl AskView {
                         .words
                         .insert(self.session.clone(), (ask.dialog.clone(), later));
                 }
+                let skips_project = self.skips_project(ask, cx);
                 self.give(ask, given, cx);
+                if skips_project {
+                    super::reviews::skip_project(&self.project, cx);
+                }
             }
         }
         cx.notify();
+    }
+
+    /// The skip of review question `ask` is chosen, in a session whose
+    /// project asks, so our control counts: whether it does.
+    fn skip_counts(&self, ask: &Ask, cx: &App) -> bool {
+        ask.skip.is_some()
+            && self.chosen.get(&ask.dialog).copied() == ask.skip
+            && super::reviews::home_of(&self.session, cx)
+                .is_some_and(|(_, reviews)| reviews == Reviews::Ask)
+    }
+
+    /// Whether the answer to `ask` also skips reviews in the whole project.
+    fn skips_project(&self, ask: &Ask, cx: &App) -> bool {
+        self.skip_counts(ask, cx) && self.skip_project.contains(&ask.dialog)
     }
 
     /// Declines `ask`: allowed at any time.
@@ -461,6 +492,10 @@ impl AskView {
         // Many long choices, shown whole, scroll in theirs the same way.
         let mut choices = v_flex()
             .id(SharedString::from(id("choices")))
+            .debug_selector({
+                let id = id("choices");
+                move || id
+            })
             .max_h(rems(CHOICES_MAX_REMS))
             .overflow_y_scroll()
             .gap_px()
@@ -501,7 +536,29 @@ impl AskView {
                 ),
             );
         }
-        column = column.child(choices).children(more_after_choices);
+        // Ours, under the provider's choices: it counts only with the skip.
+        let control =
+            (ask.skip.is_some()
+                && super::reviews::home_of(&self.session, cx)
+                    .is_some_and(|(_, reviews)| reviews == Reviews::Ask))
+            .then(|| {
+                let active = self.skip_counts(ask, cx);
+                let on = active && self.skip_project.contains(&ask.dialog);
+                let dialog = ask.dialog.clone();
+                super::reviews::control(SharedString::from(id("skip-project")), on, active, cx)
+                    .when(active, |this| {
+                        this.on_click(cx.listener(move |this, _, _, cx| {
+                            if !this.skip_project.remove(&dialog) {
+                                this.skip_project.insert(dialog.clone());
+                            }
+                            cx.notify();
+                        }))
+                    })
+            });
+        column = column
+            .child(choices)
+            .children(control)
+            .children(more_after_choices);
         if let Some(input) = self.words.get(&ask.dialog) {
             column = column.child(
                 ui::field()
@@ -715,7 +772,7 @@ pub(super) fn pass_words(cx: &mut App) {
 }
 
 /// A choice's round mark, filled once chosen.
-fn radio(picked: bool) -> Div {
+pub(super) fn radio(picked: bool) -> Div {
     div()
         .flex_none()
         .size(rems(14. / 16.))
@@ -746,6 +803,7 @@ mod tests {
             text: text.into(),
             method,
             options: (0..options).map(|n| format!("choice {n}")).collect(),
+            skip: None,
         }
     }
 
