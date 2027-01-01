@@ -58,7 +58,8 @@ test("the receipt", () => {
 
 test("nothing of dollars is left in the sources", () => {
   for (const name of readdirSync("src")) {
-    const text = readFileSync(join("src", name), "utf8");
+    // A "$" that ends a search pattern ("$)", "$/", "$|") means the end of the text, not dollars.
+    const text = readFileSync(join("src", name), "utf8").replace(/\\$(?=[)|]|\\/[dgimsuvy]*[,;.)\\s])/g, "");
     assert.doesNotMatch(text, /USD|"\\$|'\\$|\\$\\d|\\$(?!\\{)[^\\s{]/, name);
   }
 });

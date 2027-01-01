@@ -415,7 +415,8 @@ async function runOne(spec, side, index, out) {
     turnEndedWhileWorking: result.turnEndedWhileWorking ?? false,
     threadsResting: (result.threadsAtEnd ?? []).every((t) => t.group !== "working"),
     lost: resting.filter((n) => (result.reports?.[n] ?? 0) === 0),
-    doubled: threads.filter((n) => (result.reports?.[n] ?? 0) > Math.max(1, result.handed?.[n] ?? 0)),
+    // An answer a person gave the thread starts a run of its own, with a report of its own.
+    doubled: threads.filter((n) => (result.reports?.[n] ?? 0) > Math.max(1, (result.handed?.[n] ?? 0) + (result.questions?.answered?.from === n ? 1 : 0))),
     finalSentences: sentences(finalAnswer).length,
     finalAnswer,
     limitHit: result.limitHit === true,
