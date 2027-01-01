@@ -1129,3 +1129,51 @@ fn a_thread_there_asks_is_answered_from_home_and_starts_in_the_projects_mode() {
     );
     assert!(thread(&client, &project, "Far")["question"].is_null());
 }
+
+/// Side A, F2: a thread on another machine runs with the model its home
+/// names, the orchestrator's, when that machine has it; when it has no
+/// model at all, the thread fails at its start and says why.
+#[test]
+fn a_thread_there_runs_with_the_model_its_home_names_or_says_there_is_none() {
+    let world = World::new("mg10", 1);
+    let (home, there) = (&world.home, &world.boxes[0]);
+    let _there = there.run();
+    let _home = home.run();
+    let client = home.client();
+    let (project, main, main_file) = project(&client, home, "Model");
+    // The orchestrator runs with a model of its provider's.
+    let said = json!({"type": "message", "message": {"role": "assistant", "stopReason": "stop",
+        "provider": "acme", "model": "brain-1", "content": [{"type": "text", "text": "Hi"}]}});
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(&main_file)
+        .and_then(|mut file| {
+            use std::io::Write as _;
+            writeln!(file, "{said}")
+        })
+        .unwrap();
+    tick(&client, &project, "box", &there.folder(), false);
+    let started = start_on(&client, home, &main, "Far", "hold-run far", "box");
+    assert_eq!(started["ok"], true, "{started}");
+    let session = thread(&client, &project, "Far")["session"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let box_client = there.client();
+    let file = file_of(&box_client, &session);
+    wait("the home's model named there", || {
+        log(&there.scratch, false)
+            .iter()
+            .any(|line| *line == format!("set_model {file} acme/brain-1"))
+    });
+    // A machine with no model at all: the thread says so.
+    std::fs::write(there.dir().join("project/no-models"), "").unwrap();
+    let started = start_on(&client, home, &main, "Bare", "hold-run bare", "box");
+    assert_eq!(started["ok"], true, "{started}");
+    let all = reports(&home.scratch, &main_file, 1);
+    assert!(
+        all.iter().any(|one| one.3
+            == "Thread \"Bare\" reported:\nFailed: start. box has no model to run it with: sign in to a provider there, or give the thread a model that machine has."),
+        "{all:?}"
+    );
+}

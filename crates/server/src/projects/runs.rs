@@ -74,6 +74,7 @@ pub fn queue_from(
     told: Told,
 ) {
     let (kind, text, outcome, turn) = told;
+    inner.came(to);
     inner.projects[at].deliveries.push(Delivery {
         id: delivery_id(),
         to: to.into(),
@@ -127,7 +128,11 @@ pub fn end_run(inner: &mut Inner, at: usize, session: &str, end: End) {
     thread.stop = None;
     thread.cuts = 0;
     thread.cut_at = None;
-    thread.last_activity = now();
+    // Its time stays when its agent last asked the model; one that never did
+    // rests all the same.
+    if thread.last_activity == 0 {
+        thread.last_activity = now();
+    }
     thread.run = match &end {
         End::Failed { reason, .. } => Run::Failed(reason.clone()),
         _ => Run::Idle,
@@ -235,11 +240,7 @@ pub fn heard_event(server: &Arc<Server>, session: &str, event: &Value) {
     let kind = event["type"].as_str().unwrap_or_default();
     if !matches!(
         kind,
-        "agent_start"
-            | "message_end"
-            | "agent_settled"
-            | "extension_ui_response"
-            | "tool_execution_end"
+        "agent_start" | "turn_start" | "message_end" | "agent_settled" | "extension_ui_response"
     ) {
         return;
     }
@@ -254,9 +255,20 @@ pub fn heard_event(server: &Arc<Server>, session: &str, event: &Value) {
             let live = inner.live.entry(session.into()).or_default();
             live.error = None;
             live.answered = false;
+            live.batch = 0;
             let member = inner.projects[at].member_mut(session).expect("a member");
             member.run = Run::Busy;
-            member.last_activity = now();
+            save = Some(inner.touch(at, true));
+        }
+        // A thread's time is when its agent last asked the model, as the
+        // original's: not when a run ends, nor a stop, a note or resolving.
+        "turn_start" => {
+            let came = inner
+                .live
+                .get_mut(session)
+                .and_then(|live| live.came_at.take());
+            let member = inner.projects[at].member_mut(session).expect("a member");
+            member.last_activity = came.unwrap_or_else(now);
             save = Some(inner.touch(at, true));
         }
         "message_end" if event["message"]["role"] == "assistant" => {
@@ -274,12 +286,6 @@ pub fn heard_event(server: &Arc<Server>, session: &str, event: &Value) {
                     inner.live.entry(session.into()).or_default().answered = true;
                 }
             }
-            let member = inner.projects[at].member_mut(session).expect("a member");
-            member.last_activity = now();
-        }
-        "tool_execution_end" => {
-            let member = inner.projects[at].member_mut(session).expect("a member");
-            member.last_activity = now();
         }
         "extension_ui_response" => {
             // The agent took back its question itself.
@@ -299,37 +305,48 @@ pub fn heard_event(server: &Arc<Server>, session: &str, event: &Value) {
                 save = Some(inner.touch(at, true));
             }
         }
-        "message_end" if thread && event["message"]["role"] == "user" => {
-            // The agent takes words it queued while it worked: the run that
-            // answered ends here, and they make the next one.
-            let answered = inner.live.get(session).is_some_and(|live| live.answered);
+        "message_end"
+            if thread && matches!(event["message"]["role"].as_str(), Some("user" | "custom")) =>
+        {
+            // The agent reads what came while it worked, the oldest first:
+            // before its answer, it counts for the run under way; after it,
+            // the run that answered ends here and this makes the next one.
+            let (answered, batch) = inner
+                .live
+                .get(session)
+                .map_or((false, 0), |live| (live.answered, live.batch));
             let member = inner.projects[at].member(session).expect("a member");
-            if member.run != Run::Busy || member.later.is_empty() || !answered {
+            if member.run != Run::Busy || member.later.is_empty() {
                 return;
             }
-            let end = End::Answered(member.answer.clone());
-            end_run(&mut inner, at, session, end);
-            inner.live.entry(session.into()).or_default().answered = false;
-            let member = inner.projects[at].member_mut(session).expect("a member");
-            member.inputs = std::mem::take(&mut member.later);
-            member.run = Run::Busy;
-            member.last_activity = now();
-            save = Some(inner.touch(at, true));
-            let main = inner.projects[at].orchestrator.session.clone();
-            drop(inner);
-            let (server, id) = (server.clone(), save.take().expect("saved").0);
-            apart("project-report", move || {
-                server.projects.persist(&id);
-                super::engine::changed(&server, &id);
-                send(&server, &main, false);
+            let (last, waiting) = (member.answer.clone(), member.later.len());
+            let split = (answered && batch == 0).then(|| {
+                let end = End::Answered(last);
+                end_run(&mut inner, at, session, end);
+                let live = inner.live.entry(session.into()).or_default();
+                live.answered = false;
+                live.batch = waiting;
+                inner.projects[at].orchestrator.session.clone()
             });
-            return;
+            let live = inner.live.entry(session.into()).or_default();
+            live.batch = live.batch.saturating_sub(1);
+            let member = inner.projects[at].member_mut(session).expect("a member");
+            member.run = Run::Busy;
+            let read = member.later.remove(0);
+            member.inputs.push(read);
+            save = Some(inner.touch(at, split.is_some()));
+            if let Some(main) = split {
+                drop(inner);
+                let (server, id) = (server.clone(), save.take().expect("saved").0);
+                apart("project-report", move || {
+                    server.projects.persist(&id);
+                    super::engine::changed(&server, &id);
+                    send(&server, &main, false);
+                });
+                return;
+            }
         }
         "agent_settled" => {
-            // Words queued that the agent took in this run after all.
-            let member = inner.projects[at].member_mut(session).expect("a member");
-            let later = std::mem::take(&mut member.later);
-            member.inputs.extend(later);
             let member = inner.projects[at].member(session).expect("a member");
             let was_running = member.run == Run::Busy;
             if !thread {
@@ -390,7 +407,6 @@ pub fn heard_dialog(engine: &Projects, session: &str, request: &UiRequest) {
     let member = inner.projects[at].member_mut(session).expect("a member");
     let words = question_words(title, message.filter(|message| !message.is_empty()));
     keep_question(&mut member.questions, &request.id, &words);
-    member.last_activity = now();
     inner
         .live
         .entry(session.into())
@@ -429,19 +445,13 @@ pub fn client_wrote(engine: &Projects, session: &str, command: &Value) {
             {
                 return;
             }
-            let input = Input::Words {
+            let _ = kind;
+            // While its run goes on, it counts from when the agent reads it.
+            member.came_in(Input::Words {
                 from: From::Person(person()),
                 words: words.into(),
-            };
-            // Queued by the agent for after the run under way, as the
-            // original queues a person's message: it makes the next run.
-            let queued = kind == "follow_up"
-                || (kind == "prompt" && command["streamingBehavior"] == "followUp");
-            if queued && member.run == Run::Busy {
-                member.later.push(input);
-            } else {
-                member.inputs.push(input);
-            }
+            });
+            inner.came(session);
         }
         Some("abort") if member.run == Run::Busy && member.stop.is_none() => {
             member.stop = Some(Stopper::Person);
@@ -449,6 +459,20 @@ pub fn client_wrote(engine: &Projects, session: &str, command: &Value) {
         _ => return,
     }
     inner.touch(at, false);
+}
+
+/// `command`, a person's words to a thread, as they reach it: at its next
+/// turn while it works (Pi's `steer`), as the original's reach its agent,
+/// not only once it has answered.
+pub fn at_next_turn(mut command: Value) -> Value {
+    match command["type"].as_str() {
+        Some("follow_up") => command["type"] = json!("steer"),
+        Some("prompt") if command["streamingBehavior"] == "followUp" => {
+            command["streamingBehavior"] = json!("steer");
+        }
+        _ => {}
+    }
+    command
 }
 
 /// A client answered `session`'s dialog `dialog` with `answer`; none: its
@@ -475,7 +499,6 @@ pub fn answered(engine: &Projects, session: &str, dialog: &str, answer: Option<&
         end,
         answer: words,
     });
-    member.last_activity = now();
     inner.touch(at, true);
 }
 
@@ -647,8 +670,89 @@ pub fn after_crash(inner: &mut Inner) -> Vec<usize> {
 /// [`after_crash`] of member `session` of project `at`.
 fn after_cut(inner: &mut Inner, at: usize, session: &str, thread: bool) {
     let member = inner.projects[at].member(session).expect("a member");
-    let cut = cut_in(member.file.as_deref());
+    let file = member.file.clone();
+    let cut = cut_in(file.as_deref());
+    if thread {
+        follow_opened(inner, at, session, file.as_deref());
+        // Its file may be known only once its agent starts again.
+        inner.rescan.insert(session.to_string());
+    }
     after_cut_as(inner, at, session, thread, cut);
+}
+
+/// A pull request thread `session` of project `at` opened as the stop
+/// came, before the engine heard of the command (`ran`), is its own all the
+/// same: it is followed, so its news is told. Whether one was added.
+pub fn follow_opened(inner: &mut Inner, at: usize, session: &str, file: Option<&str>) -> bool {
+    let known: Vec<String> = inner.projects[at]
+        .record
+        .outputs
+        .get(session)
+        .map(|output| output.pulls.clone())
+        .unwrap_or_default();
+    let opened: Vec<String> = opened_in(file)
+        .into_iter()
+        .filter(|url| !known.contains(url))
+        .collect();
+    if opened.is_empty() {
+        return false;
+    }
+    match inner.projects[at].record.add_pulls(session, &opened, true) {
+        Ok(()) => true,
+        Err(error) => {
+            eprintln!("project session {session}: {}", error.agent_text());
+            false
+        }
+    }
+}
+
+/// The pull requests `gh pr create` opened in conversation `file`, as the
+/// `ran` calls would have told them.
+pub fn opened_in(file: Option<&str>) -> Vec<String> {
+    let text = file
+        .and_then(|file| std::fs::read_to_string(file).ok())
+        .unwrap_or_default();
+    let mut commands = std::collections::HashMap::new();
+    let mut opened = Vec::new();
+    for line in text.lines() {
+        if !line.contains("bash") {
+            continue;
+        }
+        let Ok(entry) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        let message = &entry["message"];
+        match message["role"].as_str() {
+            Some("assistant") => {
+                for part in message["content"].as_array().into_iter().flatten() {
+                    if part["type"] == "toolCall" && part["name"] == "bash" {
+                        commands.insert(
+                            part["id"].as_str().unwrap_or_default().to_string(),
+                            part["arguments"]["command"].clone(),
+                        );
+                    }
+                }
+            }
+            Some("toolResult") if message["toolName"] == "bash" => {
+                let call = message["toolCallId"].as_str().unwrap_or_default();
+                let Some(command) = commands.get(call) else {
+                    continue;
+                };
+                let found = gentle_core::projects::pulls::pulls_in(
+                    "bash",
+                    &json!({"command": command}),
+                    &json!({"content": message["content"]}),
+                );
+                for url in found {
+                    if !opened.contains(&url) {
+                        opened.push(url);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    opened
 }
 
 /// Member `session` of project `at`, whose run a stop cut short as `cut`
@@ -679,7 +783,6 @@ fn after_cut_as(inner: &mut Inner, at: usize, session: &str, thread: bool, cut: 
     let member = inner.projects[at].member_mut(session).expect("a member");
     member.cuts = 0;
     member.cut_at = None;
-    member.last_activity = now();
     member.run = match end {
         End::Failed { reason, .. } => Run::Failed(reason),
         _ => Run::Idle,
@@ -808,6 +911,14 @@ pub fn send(server: &Arc<Server>, session: &str, started: bool) {
             if member.file.as_ref() != Some(&file) {
                 member.file = Some(file);
                 inner.touch(at, false);
+            }
+        }
+        // A thread a stop cut short: what it did then that the engine missed.
+        if started && inner.rescan.remove(session) {
+            let file = look.as_ref().and_then(|look| look.file.clone());
+            if follow_opened(&mut inner, at, session, file.as_deref()) {
+                let id = inner.touch(at, true).0;
+                super::engine::save_later(server, &id);
             }
         }
         let project = &inner.projects[at];

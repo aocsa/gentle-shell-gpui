@@ -434,7 +434,7 @@ pub fn machine_of(server: &Server, session: &str) -> Option<String> {
 /// Starts thread `session`'s guest on its machine, or finds the one it has,
 /// and sends it what waits for it.
 pub fn start_guest(server: &Arc<Server>, session: &str) -> Result<(), String> {
-    let (machine, name, folder, model) = {
+    let (machine, name, folder, model, main_file) = {
         let inner = server.projects.inner.lock().unwrap();
         let at = inner.of(session).ok_or(calls::NOT_OURS)?;
         let member = inner.projects[at].member(session).ok_or(calls::NOT_OURS)?;
@@ -443,8 +443,12 @@ pub fn start_guest(server: &Arc<Server>, session: &str) -> Result<(), String> {
             member.name.clone(),
             member.folder.clone(),
             member.model.clone(),
+            inner.projects[at].orchestrator.file.clone(),
         )
     };
+    // The thread's own model, else the one its orchestrator runs with: that
+    // machine takes it when it has it, else runs with its own default.
+    let model = model.or_else(|| model_in(main_file.as_deref()));
     let link = ready(server, &machine)?;
     let mode = server
         .projects
@@ -478,6 +482,25 @@ pub fn start_guest(server: &Arc<Server>, session: &str) -> Result<(), String> {
     }
     send(server, session);
     Ok(())
+}
+
+/// The model the conversation in `file` last ran with, as `provider/id`.
+pub fn model_in(file: Option<&str>) -> Option<String> {
+    let text = std::fs::read_to_string(file?).ok()?;
+    text.lines().rev().find_map(|line| {
+        let entry: Value = serde_json::from_str(line).ok()?;
+        let (provider, id) = if entry["type"] == "model_change" {
+            (entry["provider"].as_str()?, entry["modelId"].as_str()?)
+        } else if entry["message"]["role"] == "assistant" {
+            (
+                entry["message"]["provider"].as_str()?,
+                entry["message"]["model"].as_str()?,
+            )
+        } else {
+            return None;
+        };
+        Some(format!("{provider}/{id}"))
+    })
 }
 
 /// Does `act` to thread `session` on its machine.
@@ -787,7 +810,13 @@ fn apply(server: &Arc<Server>, link: &Arc<Link>, event: &GuestEvent) {
 fn take(server: &Arc<Server>, link: &Link, thread: &str, event: &Value) {
     let projects = &server.projects;
     match event["type"].as_str() {
-        Some("agent_start" | "message_end" | "agent_settled" | "extension_ui_response") => {
+        Some(
+            "agent_start"
+            | "turn_start"
+            | "message_end"
+            | "agent_settled"
+            | "extension_ui_response",
+        ) => {
             runs::heard_event(server, thread, event);
         }
         Some("dialog") => match serde_json::from_value::<UiRequest>(event["request"].clone()) {
@@ -824,6 +853,14 @@ fn take(server: &Arc<Server>, link: &Link, thread: &str, event: &Value) {
             }
         }
         Some("cut") => runs::guest_cut(server, thread, event),
+        Some("unstartable") => {
+            let machine = link.machine.clone();
+            let why = format!(
+                "{} has no model to run it with: sign in to a provider there, or give the thread a model that machine has.",
+                name_of(server, &machine)
+            );
+            runs::failed_start(server, thread, &why);
+        }
         _ => {}
     }
 }

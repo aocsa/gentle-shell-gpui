@@ -972,8 +972,19 @@ pub fn send(server: &Arc<Server>, thread: &str, started: bool) {
         }
         return;
     };
-    if started && let Some((provider, id)) = model.as_deref().and_then(|m| m.split_once('/')) {
-        let _ = process.relay(json!({"type": "set_model", "provider": provider, "modelId": id}));
+    if started && !has_a_model(&process, model.as_deref()) {
+        // Nothing it could run with: its home says so, and nothing is sent.
+        let home = {
+            let mut inner = guests.inner.lock().unwrap();
+            if let Some(guest) = inner.guest(thread) {
+                guest.queue.clear();
+            }
+            inner.journal(thread, json!({"type": "unstartable", "why": "no_model"}))
+        };
+        if let Some(home) = home {
+            flush(server, &home);
+        }
+        return;
     }
     if pending.is_empty() {
         return;
@@ -1041,6 +1052,29 @@ pub fn resume(server: &Arc<Server>) {
     }
 }
 
+/// How long the agent has to say which models it has.
+const MODELS_WAIT: Duration = Duration::from_secs(15);
+
+/// Sets `model` (`provider/id`), the one its home names, when this machine
+/// has it; else the agent keeps this machine's own default. False when this
+/// machine has no model at all.
+fn has_a_model(process: &pi_rpc::PiProcess, model: Option<&str>) -> bool {
+    if let Some((provider, id)) = model.and_then(|model| model.split_once('/')) {
+        let set = json!({"type": "set_model", "provider": provider, "modelId": id});
+        if process.request_blocking(set, MODELS_WAIT).is_ok() {
+            return true;
+        }
+    }
+    let asked = json!({"type": "get_available_models"});
+    match process.request_blocking(asked, MODELS_WAIT) {
+        Ok(answer) => answer.data["models"]
+            .as_array()
+            .is_none_or(|models| !models.is_empty()),
+        // Not known: it is tried.
+        Err(_) => true,
+    }
+}
+
 /// Guest `thread`'s agent started: what waits for it goes now.
 pub fn agent_started(server: &Arc<Server>, thread: &str) {
     {
@@ -1087,9 +1121,13 @@ pub fn heard_event(server: &Arc<Server>, thread: &str, event: &Value) {
             json!({"type": "message_end", "message": trimmed(&event["message"])})
         }
         // It takes words it queued: the home ends the run that answered.
-        Some("message_end") if event["message"]["role"] == "user" => {
-            json!({"type": "message_end", "message": {"role": "user"}})
+        Some("message_end")
+            if matches!(event["message"]["role"].as_str(), Some("user" | "custom")) =>
+        {
+            json!({"type": "message_end", "message": {"role": event["message"]["role"]}})
         }
+        // When its agent last asked the model: the home orders threads by it.
+        Some("turn_start") => json!({"type": "turn_start"}),
         Some("agent_settled") => {
             if let Some(guest) = guests.inner.lock().unwrap().guest(thread) {
                 guest.busy = false;

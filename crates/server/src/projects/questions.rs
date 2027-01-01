@@ -82,7 +82,6 @@ pub fn ask(server: &Arc<Server>, session: &str, input: &Value) -> Result<String,
         });
         let member = project.member_mut(session).expect("a member");
         keep_question(&mut member.questions, &id, &words);
-        member.last_activity = now();
         inner.touch(at, true).0
     };
     server.projects.persist(&project);
@@ -163,8 +162,9 @@ pub fn answer(
         inner.settled.insert(asked.id.clone());
         let thread = inner.is_thread(session);
         if thread {
+            // Read after the run under way, when one goes on.
             let member = inner.projects[at].member_mut(session).expect("a member");
-            member.inputs.push(Input::Settled {
+            member.came_in(Input::Settled {
                 request: asked.id.clone(),
                 end: if words.is_some() {
                     RequestEnd::Resolved
