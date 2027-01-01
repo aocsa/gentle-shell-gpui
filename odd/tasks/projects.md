@@ -22,8 +22,9 @@ T7 · S1,S5 · slice 4, worktrees, and work going on after a crash · worker · 
 T8 · S1,S5 · slice 5, sidebar section and Threads tab · worker · done, polish goes with T9
 T9 · S1,S5 · slice 6, Context tab, custom views, and the Machines tab of T11 · worker · in progress
 T10 · S1,S5 · slice 7, pull requests · worker, with T7 · done
-T11 · S1,S5 · slice 8, machines: contract in docs/projects.md, "Other machines" · worker · in progress
+T11 · S1,S5 · slice 8, machines: contract in docs/projects.md, "Other machines" · worker · server side done, the tab comes with T9
 T12 · S3,S4,S6 · A/B harness: one scripted model for both sides, same actions, compared traces, screenshots · worker · in progress: all cases run on the original, side B being built
+T12b · S3,S5 · gaps of the first run of both sides: questions that end the turn (`project_ask`), two threads of one name and messages to a resolved one, failure words, limits · worker · in progress
 T13 · S3,S4,S6 · run all 56 cases (A to F, and the complex ones in G), close every gap, report in `docs/projects-ab.html` · pending
 T14 · S4 · the one final review. Native review needs the human's own consent: leave it ready if they are asleep · pending
 
@@ -46,3 +47,5 @@ L15. After a crash the original goes on with a run; the first engine reported it
 L16. `engines::one_that_comes_back_and_refuses_the_mode_does_not_go_on` failed once in four full runs of the server suite and never alone (6 runs). Not a project session; taken as intermittent, watch it.
 L17. The app's 8 failing tests (5 `terminal::links`, 1 `terminal::pane_tests`, 2 `workflows::session::guided_tests::side`) fail on untouched `main` too, checked name by name on a copy.
 L18. `8ff88f45` (app) uses message types committed later with machines: check that each commit builds before the review, and reorder if not.
+L19. First run of both sides, through the protocol: 76 of 105 entries match, 29 gaps. The real one: the original's `ask` ends the thread's turn; ours waited inside Gentle Shell's `ask_user_question`. Changed to `project_ask` (docs/projects.md, "Questions").
+L20. `projects::live_…hears_both` failed now and then: 10 s for the real gentle-shell to start, which takes 7 to 13 s. The test now gives it 60 s. Three full runs clean under load.

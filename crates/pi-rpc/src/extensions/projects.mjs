@@ -29,7 +29,7 @@ const CALL_MS = 30_000;
 /** The most a tool waits: making a worktree can clone a repository first. */
 const TOOL_MS = 600_000;
 const ROLES = ['orchestrator', 'thread'];
-const KINDS = ['task', 'heard', 'report', 'pull'];
+const KINDS = ['task', 'heard', 'report', 'pull', 'answer'];
 const WHEN = ['steer', 'followUp'];
 
 // The limits of the original's contract.
@@ -38,6 +38,9 @@ const STEP_MAX = 80;
 const STEPS_MAX = 10;
 const FILES_AT_ONCE = 50;
 const MEMORY_LINE_MAX = 1_000;
+const QUESTION_MAX = 4_000;
+const CHOICE_MAX = 400;
+const CHOICES_MAX = 10;
 const PULL_PATTERN = 'https://github\\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/pull/[0-9]+';
 const BRANCH_PATTERN = '^[A-Za-z0-9][A-Za-z0-9._-]*(/[A-Za-z0-9][A-Za-z0-9._-]*)*$';
 
@@ -124,6 +127,15 @@ const TOOLS = [
     name: 'project_edit_memory',
     description: 'Corrects the project\'s shared memory: replaces `old`, which must occur exactly once in it, by `new` (empty: drops it). Leave out the bar your prompt has before each line.',
     parameters: object({ old: text('The text to replace.', { minLength: 1 }), new: text('What replaces it.') }, ['old', 'new']),
+  },
+  {
+    name: 'project_ask',
+    description: 'Asks the person something only they can decide. The call answers at once: end your turn then, and their answer, or that they decline, comes to you as a message. Ask one thing at a time, in words that stand alone, since they may read it in a list and not in this conversation. `choices` are short answers to pick from; they can always write their own. `why` says in a sentence what hangs on it.',
+    parameters: object({
+      question: text('What you ask.', { minLength: 1, maxLength: QUESTION_MAX }),
+      choices: { type: 'array', items: { type: 'string', minLength: 1, maxLength: CHOICE_MAX }, minItems: 2, maxItems: CHOICES_MAX },
+      why: text('What hangs on the answer.', { minLength: 1, maxLength: CHOICE_MAX }),
+    }, ['question']),
   },
   {
     name: 'project_make_worktree',

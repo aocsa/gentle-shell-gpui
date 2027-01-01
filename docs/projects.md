@@ -55,6 +55,7 @@ Request: `{"v":1,"op":"…","args":{…}}`. Answer, as the dialog's `value`: `{"
 | `heard` | orchestrator | What came into a thread without the orchestrator asking, in quotes |
 | `report` | orchestrator | A thread's answer. `outcome`: `answered`, `failed` or `stopped` |
 | `pull` | thread | News of its pull request |
+| `answer` | both | A person's answer to its question, or that they declined |
 
 **Once.** A delivery is saved before it is sent and dropped once `delivered` arrives. After a restart the engine looks for the id in the session file (`details.id`) before it sends again. Order within one target is kept: one with `turn: false` waits for those before it, and those after it wait until it is in the conversation.
 
@@ -74,10 +75,19 @@ All are registered by the extension; `hello` says which a role gets.
 | `project_show_artifact` | both | `artifact` |
 | `project_remember` | both | `line` |
 | `project_edit_memory` | both | `old`, `new` |
+| `project_ask` | both | `question`, `choices?`, `why?` |
 | `project_make_worktree` | both | `repo`, `branch` |
 | `project_remove_worktree` | both | `folder` |
 
-`wait` exists only to be refused with the reason, as in the original. Questions to a person use Gentle Shell's own `ask_user_question`, which waits inside the call. Gentle Shell's subagent and `orchestrator_*` tools are off for an orchestrator, since they compete with threads.
+`wait` exists only to be refused with the reason, as in the original. Gentle Shell's subagent and `orchestrator_*` tools are off for an orchestrator, since they compete with threads, and its `ask_user_question` and `ask_user_choice` are off for both.
+
+## Questions
+
+`project_ask {question, choices?, why?}` answers at once with the question's id, and the agent ends its turn, as in the original: so the orchestrator hears that a thread waits, several questions can be open, and none is lost with a restart. The engine saves each question with the project until it is settled. `question` and the answer have 1 to 4000 characters; `choices` are 2 to 10 of up to 400 each, and a person may always answer in their own words.
+
+A person answers or declines with `project_answer`, from the panel or from a card in the agent's own chat. The first one counts; a later one is told that it is settled. The view has them as `ThreadView.questions` and, for the orchestrator's own, `ProjectView.questions`, each with `options` and `why` and without a `method`; a dialog of Gentle Shell has its `method`. For the orchestrator's, `project_answer` takes its session as `thread`. Both count in `ProjectSummary.needs`. The answer goes to the agent as a delivery of kind `answer`, which starts a run or joins the one going on, and counts as come into that run, so the next report quotes question and answer.
+
+A dialog of Gentle Shell itself in a thread, such as the permission for a guarded command, waits inside its call as in any chat. It too puts the thread under "Waiting on you", and is answered by the same `project_answer`.
 
 ## Runs and reports
 
@@ -98,35 +108,35 @@ A session keeps its process folder when it gets a worktree, so `check` puts each
 
 ## Artifacts
 
-Pi Roam has documents, widgets and boards. Here an artifact is a **file** of one of the kinds the app can show: a Markdown file (`document`), an HTML page (`widget`) or a canvas (`board`). Agents make them as files and name them to `project_add_files` or `project_show_artifact`; the full path, with its machine, is the id. `project_show_artifact` refuses one that doesn't exist or is of another kind, and adds it to the project's files. The view lists them with name, kind, machine, who added it, when, and a `version` that changes with the file (its time and size), so that a changed page waits for a press again. A file that went away stays in the list as missing. A page runs in the app's sandbox for agent-written HTML, and only once it was opened.
+Pi Roam has documents, widgets and boards. Here an artifact is a **file** of one of the kinds the app can show: a Markdown file (`document`), an HTML page (`widget`) or a canvas (`board`: `.canvas`, `.canvas.json`). Agents make them as files and name them to `project_add_files` or `project_show_artifact`; the full path, with its machine, is the id. `project_show_artifact` refuses one that doesn't exist or is of another kind, and adds it to the project's files. The view lists them with name, kind, machine, who added it, when, and a `version` that changes with the file (its time and size), so that a changed page waits for a press again. A file that went away stays in the list as missing. A page runs in the app's sandbox for agent-written HTML, and only once it was opened.
 
 ## Other machines
 
 A project lives on one computer, its **home**. A thread on another machine is a session of that machine's own `gentle-shell-server`, started with the Projects extension that server carries. So both need a version with this feature; an older one is refused with that reason. `CHOOSES_START` stays as it is: the home never sends extensions, a prompt or an environment.
 
-**Places.** A new project may use only its home. The Machines tab ticks others: `place` edits with the machine's name, a folder there, and whether builds run in Boxery VMs. Starting or moving a thread anywhere else is refused with the original's words. The last place threads can start on can't be unticked.
+**Places.** A new project may use only its home. The Machines tab ticks others: `place` edits with the machine's name, a folder there, and whether builds run in Boxery VMs. Starting or moving a thread anywhere else is refused with the original's words. The last place threads can start on can't be unticked, and the first tick of another machine ticks the home as well, as in the original.
 
-**Link.** The home's engine keeps one relay connection to each machine that has open threads, over the address the app's list has for it (`pi_rpc::remote::ssh` or `tailnet`, as the hub does; a paired machine can't be used, since its key is the app's). It tries again, waiting longer each time, while threads are open there.
+**Link.** The home's engine keeps one relay connection to each machine that has open threads, over SSH or the tailnet, with the hub's code. A place's machine id is the one in the app's list, which is the address (`ssh://[user@]host[:port]`, `tailscale://host:port`), so the app tells the server nothing more and no key crosses. A paired machine can't be used, since its key is the app's. It tries again, waiting longer each time, while threads are open there.
 
-**Guest sessions.** Behind the capability `"project_guests": 1`, for the machine's owner only:
+**Guest sessions.** Behind the capability `"project_guests": 1`, for the machine's owner only. `home` is a random id of the home's server (`<state>/project-home.json`), and a connection reaches only the guests of the home it follows:
 
 | From the home | Meaning |
 | --- | --- |
-| `project_guest_start {id, home, thread, name, folder?, model?}` | Starts a session for thread `thread` of project `home`. Given again with the same `thread`, it answers with the session it has |
-| `project_guest_follow {id, home, after}` | From now on, news of all guests of that home, from entry `after` of its journal on |
+| `project_guest_start {id, home, thread, name, folder?, model?}` | Starts a session for thread `thread` of project `home`. Given again with the same `thread`, it answers with the session it has: `project_guest_started {session, folder}` |
+| `project_guest_follow {id, home, after}` | From now on, news of all guests of that home, from entry `after` of its journal on. Sent again with a later `after` it says what the home has. Answer: `project_guest_following {guests:[{thread, busy, questions}]}` |
 | `project_guest_answer {call, ok, result?, error?}` | The answer to an agent's call |
-| `project_guest_do {id, thread, do, …}` | `deliver`, `stop`, `rename`, `close`, `answer` a question, `set_model`, `move` |
+| `project_guest_do {id, thread, do, …}` | `deliver`, `stop`, `rename`, `close`, `answer` a question, `set_model`, `move`. Answer: `project_guest_done` |
 
 | To the home | Meaning |
 | --- | --- |
 | `project_guest_call {call, thread, op, args}` | An agent's call, for the home's engine to decide |
-| `project_guest_event {entry, thread, event}` | One entry of the journal: a run began or ended and how, with its answer; words a person wrote there; a question opened or settled; a stop |
+| `project_guest_event {entry, thread, event}` | One entry of the journal: a run began, its messages and its end, words a person wrote there, a question opened or settled, a delivery that arrived, a worktree, or a run cut short by a crash |
 
-The machine saves its **journal** before it sends an entry, and keeps it until the home says it has it (`after`). So a run that ends while the link is down is told once it is back, once and in order. An agent's call made while the link is down waits up to 30 seconds for it, then fails with words the agent can read.
+The machine saves its **journal** before it sends an entry, and keeps it until the home says it has it (`after`). So a run that ends while the link is down is told once it is back, once and in order. It keeps at most 10,000 entries. An agent's call made while the link is down waits up to 25 seconds for it, less than the extension's own limit, then fails with words the agent can read.
 
 Worktrees are made where the thread is: the guest's server runs `make` and `remove` itself and tells the home the folder. `moved_input` runs there too. Pull requests are followed from the home with the home's `gh`, as in the original.
 
-A machine whose link is down shows so on its threads' rows. Their last known state stays.
+A machine whose link is down shows so on its threads' rows. Their last known state stays. A thread moved to another machine starts a new conversation there, and can't be moved while it works.
 
 ## Client messages
 
@@ -140,6 +150,7 @@ Behind the capability `"projects": 1` in `hello`, for the machine's owner. Every
 | `project_get {project}` | `{project: view}`: the record, and each thread with what the groups need |
 | `project_edit {project, edit}` | `{revision}`; `edit` is one change of the record, tagged by `do`: `name`, `instructions`, `memory`, `add_files`, `remove_file`, `pin`, `place`, `reacts`, `add_view`, `view`, `remove_view` |
 | `project_thread {project, thread, do}` | `{revision}`; `stop`, `resolve`, `reopen`, `rename` |
+| `project_answer {project, thread, dialog, value\|confirmed\|cancelled}` | `{}`. Answers a thread's question wherever the thread runs |
 | `project_refresh_pulls {project}` | `{}` |
 | `project_remove {project}` | `{}`. Ends its sessions. Conversations, files and branches stay |
 
