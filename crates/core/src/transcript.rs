@@ -982,6 +982,56 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    /// Each call follows the assistant item of its own message, live and
+    /// loaded alike: what groups a script's calls (B7).
+    #[test]
+    fn a_message_s_calls_follow_its_own_answer() {
+        let message = |stamp: u64, ids: &[&str]| {
+            let calls: Vec<Value> = ids
+                .iter()
+                .map(|id| json!({"type": "toolCall", "id": id, "name": "bash", "arguments": {}}))
+                .collect();
+            json!({"role": "assistant", "content": calls, "timestamp": stamp})
+        };
+        let owner = |items: &[Item]| -> Vec<(String, usize)> {
+            let mut answers = 0;
+            let mut out = Vec::new();
+            for item in items {
+                match item {
+                    Item::Assistant { .. } => answers += 1,
+                    Item::Tool { call_id, .. } => out.push((call_id.clone(), answers)),
+                    _ => {}
+                }
+            }
+            out
+        };
+        let expected = vec![
+            ("a".to_string(), 1),
+            ("b".to_string(), 2),
+            ("c".to_string(), 2),
+        ];
+        let mut live = Transcript::default();
+        for (stamp, ids) in [(1, vec!["a"]), (2, vec!["b", "c"])] {
+            let m = message(stamp, &ids);
+            live.apply(&json!({"type": "message_start", "message": m}));
+            live.apply(&json!({"type": "message_end", "message": m}));
+            for id in ids {
+                live.apply(&json!({"type": "tool_execution_start", "toolCallId": id, "toolName": "bash", "args": {}}));
+                live.apply(&json!({"type": "tool_execution_end", "toolCallId": id, "result": {"content": []}}));
+            }
+        }
+        assert_eq!(owner(&live.items), expected);
+        let mut loaded = Transcript::default();
+        loaded.load_messages(&[
+            message(1, &["a"]),
+            json!({"role": "toolResult", "toolCallId": "a", "content": []}),
+            message(2, &["b", "c"]),
+            json!({"role": "toolResult", "toolCallId": "b", "content": []}),
+            json!({"role": "toolResult", "toolCallId": "c", "content": []}),
+        ]);
+        assert_eq!(owner(&loaded.items), expected);
+    }
+
     #[test]
     fn an_image_the_server_sent_by_reference_is_kept_to_fetch() {
         let images = content_images(&json!([

@@ -77,6 +77,10 @@ struct Edited {
     /// A text saved that the project's view doesn't say yet: the field keeps
     /// it until the view catches up.
     saved: Option<String>,
+    /// The project's text last put in the field. A field that no longer
+    /// holds it has keys in it, maybe not heard of yet (a frame can draw
+    /// between a key and the field's change event): it is never replaced.
+    placed: String,
 }
 
 pub(crate) struct ContextTab {
@@ -132,6 +136,7 @@ impl ContextTab {
             saving: false,
             said: None,
             saved: None,
+            placed: String::new(),
         };
         Self {
             project: project.into(),
@@ -272,12 +277,18 @@ impl ContextTab {
                 edited.saved = None;
             }
             let input = edited.input.clone();
+            let shown = input.read(cx).value().to_string();
+            let now = field.of(&view);
             if edited.was.is_none()
                 && edited.saved.is_none()
-                && input.read(cx).value() != field.of(&view)
+                && shown == edited.placed
+                && shown != now
             {
-                let text = field.of(&view).to_string();
+                let text = now.to_string();
+                edited.placed = text.clone();
                 input.update(cx, |input, cx| input.set_value(text, window, cx));
+            } else if shown == now {
+                edited.placed = shown;
             }
         }
     }

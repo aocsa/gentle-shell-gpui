@@ -468,7 +468,12 @@ fn a_heard_before_its_report_draws_nothing(cx: &mut TestAppContext) {
     hear(
         &workspace,
         vec![
-            delivered("heard", "Alpha", "t1", "Alpha heard you"),
+            delivered(
+                "heard",
+                "Projects",
+                "t1",
+                "Thread Alpha ran without you asking.",
+            ),
             delivered("report", "Alpha", "t1", "Alpha is done"),
         ],
         &mut cx,
@@ -798,4 +803,470 @@ fn a_long_thread_line_stays_in_the_chat(cx: &mut TestAppContext) {
     let line = bounds(&mut cx, "project-line-t1");
     let panel = bounds(&mut cx, "project-panel");
     assert!(line.right() <= panel.left(), "{line:?} before {panel:?}");
+}
+
+/// G9: a thread's row has its own line, also while it works, and never its
+/// steps: those are on its card, as in the original.
+#[gpui_kit::test]
+fn a_row_says_the_thread_s_line_and_leaves_steps_to_its_card(cx: &mut TestAppContext) {
+    let scratch = Scratch::new("fit-row-steps");
+    let now = projects::now_ms();
+    let mut shown = view("p1", "o1", vec![thread("t1", RunView::Busy, now - 1000)]);
+    shown.record.notes.insert(
+        "t1".into(),
+        gentle_core::projects::model::Note {
+            line: "Measuring on the index".into(),
+            at: now,
+        },
+    );
+    shown.record.plans.insert(
+        "t1".into(),
+        gentle_core::projects::model::Plan {
+            steps: vec!["Read the index".into(), "Ship it".into()],
+            done: 1,
+        },
+    );
+    let (_workspace, mut cx, _relay) = opened_at(cx, &scratch, shown, 1280.);
+    redraw_until(&mut cx, |cx| drawn(cx, "project-thread-t1"));
+    let rows: Vec<String> =
+        super::super::command_center::tests::nodes("project-thread-t1", &mut cx)
+            .into_iter()
+            .filter(|n| n["aria"]["role"] == "ListItem")
+            .map(|n| n["aria"]["label"].as_str().unwrap_or_default().to_string())
+            .collect();
+    assert!(rows[0].contains("Measuring on the index"), "{rows:?}");
+    assert!(!rows[0].contains("of 2"), "{rows:?}");
+    assert!(!drawn(&mut cx, "project-thread-t1-steps"));
+}
+
+/// G18: an answer that came after the person left the thread has the dot,
+/// though the thread did nothing else since; one seen as it came has none.
+#[gpui_kit::test]
+fn an_answer_that_came_after_leaving_a_thread_is_news(cx: &mut TestAppContext) {
+    let scratch = Scratch::new("fit-news");
+    let now = projects::now_ms();
+    let mut rests = thread("t1", RunView::Idle, now - 9000);
+    rests.ended = now - 5000;
+    let mut calm = thread("t2", RunView::Idle, now - 9500);
+    calm.ended = now - 5000;
+    let shown = view("p1", "o1", vec![rests, calm]);
+    let (_workspace, mut cx, _relay) = opened_at(cx, &scratch, shown, 1280.);
+    cx.update(|_, cx| {
+        projects::change_own(cx, |own| {
+            own.see("p1", "t1", now - 9000) | own.see("p1", "t2", now - 5000)
+        })
+    });
+    redraw_until(&mut cx, |cx| drawn(cx, "project-thread-t1"));
+    let mut row = |id: &str| -> String {
+        super::super::command_center::tests::nodes(id, &mut cx)
+            .into_iter()
+            .find(|n| n["aria"]["role"] == "ListItem")
+            .map(|n| n["aria"]["label"].as_str().unwrap_or_default().to_string())
+            .unwrap()
+    };
+    let (left, seen) = (row("project-thread-t1"), row("project-thread-t2"));
+    assert!(left.contains("New activity"), "{left}");
+    assert!(!seen.contains("New activity"), "{seen}");
+}
+
+/// B7: each step of a thread's card reads with its state.
+#[gpui_kit::test]
+fn a_card_s_steps_read_with_their_state(cx: &mut TestAppContext) {
+    let scratch = Scratch::new("fit-card-steps");
+    let mut alpha = thread("t1", RunView::Busy, projects::now_ms() - 1000);
+    alpha.name = "Alpha".into();
+    let (workspace, mut cx, relay) = opened_at(cx, &scratch, view("p1", "o1", vec![alpha]), 1280.);
+    relay.send(&wire::sessions(&[])).unwrap();
+    let mut planned = view(
+        "p1",
+        "o1",
+        vec![thread("t1", RunView::Busy, projects::now_ms())],
+    );
+    planned.threads[0].name = "Alpha".into();
+    planned.revision = 2;
+    planned.record.plans.insert(
+        "t1".into(),
+        gentle_core::projects::model::Plan {
+            steps: vec![
+                "Read the index".into(),
+                "Measure search".into(),
+                "Ship it".into(),
+            ],
+            done: 1,
+        },
+    );
+    relay
+        .send(&json!({"type": "projects_changed", "project": "p1", "revision": 2}))
+        .unwrap();
+    let get = next_of(&mut cx, &relay, "project_get");
+    relay
+        .send(&project_answer(get["id"].as_str().unwrap(), &planned))
+        .unwrap();
+    hear(
+        &workspace,
+        vec![delivered("heard", "Alpha", "t1", "Alpha heard")],
+        &mut cx,
+    );
+    redraw_until(&mut cx, |cx| drawn(cx, "project-line-t1"));
+    for _ in 0..80 {
+        cx.simulate_keystrokes("shift-tab");
+        redraw_until(&mut cx, |_| true);
+        if drawn(&mut cx, "project-thread-card") {
+            break;
+        }
+    }
+    let steps: Vec<String> =
+        super::super::command_center::tests::nodes("project-card-step", &mut cx)
+            .into_iter()
+            .filter(|n| n["aria"]["role"] == "ListItem")
+            .map(|n| n["aria"]["label"].as_str().unwrap_or_default().to_string())
+            .collect();
+    assert_eq!(
+        steps,
+        [
+            "Done: Read the index",
+            "Now: Measure search",
+            "To come: Ship it"
+        ],
+        "{steps:?}"
+    );
+}
+
+/// G15: a thread that asks while its run goes on can be stopped from its
+/// row; Resolve waits until it rests, as the original offers it.
+#[gpui_kit::test]
+fn a_working_thread_with_a_question_has_stop(cx: &mut TestAppContext) {
+    let scratch = Scratch::new("fit-stop-asking");
+    let mut asking = thread("t1", RunView::Busy, projects::now_ms() - 1000);
+    asking.questions = vec![pi_rpc::remote::relay::projects::QuestionView {
+        dialog: "q1".into(),
+        text: "Stop me?".into(),
+        options: vec!["Yes".into(), "No".into()],
+        ..Default::default()
+    }];
+    let (_workspace, mut cx, relay) =
+        opened_at(cx, &scratch, view("p1", "o1", vec![asking]), 1280.);
+    redraw_until(&mut cx, |cx| drawn(cx, "project-thread-t1-stop"));
+    assert!(!drawn(&mut cx, "project-thread-t1-resolve"));
+    click(&mut cx, "project-thread-t1-stop");
+    let act = next_of(&mut cx, &relay, "project_thread");
+    assert_eq!(act["do"], "stop");
+}
+
+/// A project whose thread `t1` has pull requests `pulls` (number, state,
+/// checks).
+fn with_pulls(
+    pulls: &[(
+        u32,
+        gentle_core::projects::model::PullStateKind,
+        gentle_core::projects::model::Checks,
+    )],
+) -> ProjectView {
+    use gentle_core::projects::model::{Output, PullSeen, PullState};
+    let mut shown = view(
+        "p1",
+        "o1",
+        vec![thread("t1", RunView::Idle, projects::now_ms() - 1000)],
+    );
+    let urls: Vec<String> = pulls
+        .iter()
+        .map(|(n, ..)| format!("https://github.com/acme/sample/pull/{n}"))
+        .collect();
+    shown.record.outputs.insert(
+        "t1".into(),
+        Output {
+            status: None,
+            files: vec![],
+            pulls: urls.clone(),
+        },
+    );
+    for ((_, state, checks), url) in pulls.iter().zip(urls) {
+        shown.record.pulls.insert(
+            url,
+            PullSeen {
+                is: PullState {
+                    state: *state,
+                    checks: *checks,
+                    title: "Fix".into(),
+                },
+                at: 1,
+            },
+        );
+    }
+    shown
+}
+
+/// 7: a pull request's checks have a mark that can't be taken for a close
+/// button, and words in its label.
+#[gpui_kit::test]
+fn checks_have_a_mark_with_words(cx: &mut TestAppContext) {
+    use gentle_core::projects::model::{Checks, PullStateKind};
+    let scratch = Scratch::new("fit-checks");
+    let shown = with_pulls(&[
+        (7, PullStateKind::Open, Checks::Failed),
+        (8, PullStateKind::Open, Checks::Running),
+        (9, PullStateKind::Draft, Checks::Passed),
+    ]);
+    let (_workspace, mut cx, _relay) = opened_at(cx, &scratch, shown, 1280.);
+    redraw_until(&mut cx, |cx| drawn(cx, "project-thread-t1-pull-0"));
+    let marks: Vec<String> = super::super::command_center::tests::nodes("-checks", &mut cx)
+        .into_iter()
+        .map(|n| n["aria"]["label"].as_str().unwrap_or_default().to_string())
+        .collect();
+    assert_eq!(marks.len(), 3, "{marks:?}");
+    for words in ["checks failed", "checks running", "checks passed"] {
+        assert!(marks.iter().any(|m| m == words), "{words} in {marks:?}");
+    }
+}
+
+/// 8: the row reads its pull requests in the order they are drawn.
+#[gpui_kit::test]
+fn pull_requests_read_in_the_order_drawn(cx: &mut TestAppContext) {
+    use gentle_core::projects::model::{Checks, PullStateKind};
+    let scratch = Scratch::new("fit-pull-order");
+    let shown = with_pulls(&[
+        (7, PullStateKind::Open, Checks::None),
+        (20, PullStateKind::Merged, Checks::None),
+        (30, PullStateKind::Closed, Checks::None),
+    ]);
+    let (_workspace, mut cx, _relay) = opened_at(cx, &scratch, shown, 1280.);
+    redraw_until(&mut cx, |cx| drawn(cx, "project-thread-t1-pull-2"));
+    let drawn_order: Vec<String> = (0..3)
+        .map(|n| label(&format!("project-thread-t1-pull-{n}"), &mut cx))
+        .map(|l| l.split(',').next().unwrap_or_default().to_string())
+        .collect();
+    let row = label("project-thread-t1", &mut cx);
+    let at = |words: &str| {
+        row.find(words)
+            .unwrap_or_else(|| panic!("{words} in {row}"))
+    };
+    let read: Vec<usize> = drawn_order.iter().map(|w| at(w)).collect();
+    assert!(
+        read.windows(2).all(|w| w[0] < w[1]),
+        "{drawn_order:?} in {row}"
+    );
+}
+
+/// 7: Resolve stands apart from the next group by the design system's
+/// space between sections.
+#[gpui_kit::test]
+fn a_row_s_words_stand_apart_from_the_next_group(cx: &mut TestAppContext) {
+    let scratch = Scratch::new("fit-group-space");
+    let now = projects::now_ms();
+    let mut failed = thread(
+        "t1",
+        RunView::Failed {
+            reason: "model_error".into(),
+        },
+        now - 1000,
+    );
+    failed.name = "Broke".into();
+    let idle = thread("t2", RunView::Idle, now - 2000);
+    let (_workspace, mut cx, _relay) =
+        opened_at(cx, &scratch, view("p1", "o1", vec![failed, idle]), 1280.);
+    redraw_until(&mut cx, |cx| drawn(cx, "project-thread-t1-resolve"));
+    let resolve = bounds(&mut cx, "project-thread-t1-resolve");
+    let heading = bounds(&mut cx, "project-group-idle");
+    assert!(
+        heading.top() - resolve.bottom() >= px(12.),
+        "{resolve:?} then {heading:?}"
+    );
+}
+
+/// 7: "Show more" stands where a cut question's text ends, and Submit says
+/// why it waits.
+#[gpui_kit::test]
+fn a_cut_question_shows_more_where_it_ends(cx: &mut TestAppContext) {
+    let scratch = Scratch::new("fit-cut-question");
+    let mut asking = thread("t1", RunView::Idle, projects::now_ms() - 1000);
+    asking.questions = vec![pi_rpc::remote::relay::projects::QuestionView {
+        dialog: "q1".into(),
+        text: "Search is instant if the index ships with the app. ".repeat(8),
+        options: vec!["Ship".into(), "Wait".into()],
+        ..Default::default()
+    }];
+    let (_workspace, mut cx, _relay) =
+        opened_at(cx, &scratch, view("p1", "o1", vec![asking]), 1280.);
+    redraw_until(&mut cx, |cx| drawn(cx, "project-thread-t1-more"));
+    let more = bounds(&mut cx, "project-thread-t1-more");
+    let first = bounds(&mut cx, "project-thread-t1-answer-0");
+    assert!(more.bottom() <= first.top(), "{more:?} before {first:?}");
+    redraw_until(&mut cx, |cx| drawn(cx, "project-thread-t1-waits"));
+    let why = label("project-thread-t1-waits", &mut cx);
+    assert!(!why.is_empty());
+    click(&mut cx, "project-thread-t1-more");
+    click(&mut cx, "project-thread-t1-answer-0");
+    redraw_until(&mut cx, |cx| !drawn(cx, "project-thread-t1-waits"));
+}
+
+/// A8: the engine's note of what came in draws nothing, with no report
+/// after it either; a pull request's news still shows.
+#[gpui_kit::test]
+fn the_engine_s_note_draws_nothing_alone(cx: &mut TestAppContext) {
+    let scratch = Scratch::new("fit-engine-note");
+    let (workspace, mut cx) = chat(cx, &scratch);
+    hear(
+        &workspace,
+        vec![
+            delivered(
+                "heard",
+                "Projects",
+                "t1",
+                "Thread Alpha ran without you asking.",
+            ),
+            delivered(
+                "pull",
+                "Projects",
+                "t1",
+                "Pull request #7 failed its checks.",
+            ),
+        ],
+        &mut cx,
+    );
+    redraw_until(&mut cx, |_| true);
+    let shown: Vec<bool> = (0..8)
+        .map(|ix| drawn(&mut cx, &format!("project-delivery-{ix}")))
+        .collect();
+    assert_eq!(
+        shown.iter().filter(|s| **s).count(),
+        1,
+        "only the pull's: {shown:?}"
+    );
+    assert!(!drawn(&mut cx, "project-line-t1"));
+}
+
+/// One assistant message's calls, each starting thread `name` as `id`.
+fn script(stamp: u64, calls: &[(&str, &str)]) -> Vec<Value> {
+    let blocks: Vec<Value> = calls
+        .iter()
+        .map(|(id, name)| {
+            json!({"type": "toolCall", "id": id, "name": "project_start_thread",
+                "arguments": {"name": name, "task": "go"}})
+        })
+        .collect();
+    let message = json!({"role": "assistant", "content": blocks, "timestamp": stamp, "stopReason": "toolUse"});
+    let mut events = vec![
+        json!({"type": "message_start", "message": message}),
+        json!({"type": "message_end", "message": message}),
+    ];
+    for (id, name) in calls {
+        events.push(json!({"type": "tool_execution_start", "toolCallId": id,
+            "toolName": "project_start_thread", "args": {"name": name, "task": "go"}}));
+        events.push(json!({"type": "tool_execution_end", "toolCallId": id,
+            "toolName": "project_start_thread", "isError": false,
+            "result": {"content": [{"type": "text", "text": "Started."}]}}));
+    }
+    events
+}
+
+/// B7: each script that starts threads has a line of its own: calls of one
+/// assistant message share one, calls of separate messages don't.
+#[gpui_kit::test]
+fn two_scripts_make_two_lines(cx: &mut TestAppContext) {
+    let scratch = Scratch::new("fit-scripts");
+    let now = projects::now_ms();
+    let mut alpha = thread("t1", RunView::Busy, now - 1000);
+    alpha.name = "Alpha".into();
+    let mut beta = thread("t2", RunView::Busy, now - 1000);
+    beta.name = "Beta".into();
+    let mut gamma = thread("t3", RunView::Busy, now - 1000);
+    gamma.name = "Gamma".into();
+    let (workspace, mut cx, relay) = opened_at(
+        cx,
+        &scratch,
+        view("p1", "o1", vec![alpha, beta, gamma]),
+        1280.,
+    );
+    relay.send(&wire::sessions(&[])).unwrap();
+    let mut events = vec![json!({"type": "agent_start"})];
+    events.extend(script(1, &[("c1", "Alpha")]));
+    events.extend(script(2, &[("c2", "Beta"), ("c3", "Gamma")]));
+    hear(&workspace, events, &mut cx);
+    redraw_until(&mut cx, |cx| drawn(cx, "project-line-t1"));
+    assert!(
+        drawn(&mut cx, "project-lines-2"),
+        "Beta and Gamma, one script"
+    );
+    assert!(!drawn(&mut cx, "project-lines-3"), "never all three");
+}
+
+/// Every tab whole in the strip now.
+fn tabs_in_sight(cx: &mut VisualTestContext, all: &[String]) -> Vec<String> {
+    redraw_until(cx, |_| true);
+    let row = bounds(cx, "project-tabs");
+    all.iter()
+        .filter(|tab| {
+            cx.debug_bounds(sel(format!("project-tab-{tab}")))
+                .is_some_and(|at| {
+                    at.left() >= row.left() - px(0.5) && at.right() <= row.right() + px(0.5)
+                })
+        })
+        .cloned()
+        .collect()
+}
+
+/// F3: with twelve custom views every tab is reached at 1280 × 820: with
+/// the arrows, each press bringing one in, with the wheel and with the
+/// keyboard.
+#[gpui_kit::test]
+fn twelve_views_are_all_reached(cx: &mut TestAppContext) {
+    let scratch = Scratch::new("fit-twelve");
+    let mut shown = view("p1", "o1", vec![]);
+    shown.views = (0..12)
+        .map(|n| View {
+            id: format!("v{n:02}"),
+            name: None,
+            artifact: None,
+        })
+        .collect();
+    let mut all: Vec<String> = ["threads", "context", "machines"]
+        .map(String::from)
+        .to_vec();
+    all.extend(shown.views.iter().map(|v| v.id.clone()));
+    let (_workspace, mut cx, _relay) = opened_at(cx, &scratch, shown, 1280.);
+    cx.simulate_resize(gpui_kit::size(px(1280.), px(820.)));
+    let mut seen = std::collections::BTreeSet::new();
+    seen.extend(tabs_in_sight(&mut cx, &all));
+    for _ in 0..20 {
+        if !drawn(&mut cx, "project-tabs-next") {
+            break;
+        }
+        let before = tabs_in_sight(&mut cx, &all);
+        click(&mut cx, "project-tabs-next");
+        let after = tabs_in_sight(&mut cx, &all);
+        assert!(
+            after.iter().any(|t| !before.contains(t)),
+            "More tabs brings one in: {before:?} → {after:?}"
+        );
+        seen.extend(after);
+    }
+    assert_eq!(seen.len(), all.len(), "every tab: {seen:?}");
+    assert!(tabs_in_sight(&mut cx, &all).contains(&"v11".to_string()));
+    // The wheel goes back to the first.
+    let row = bounds(&mut cx, "project-tabs");
+    for _ in 0..20 {
+        cx.simulate_event(gpui_kit::ScrollEvent {
+            position: row.center(),
+            delta: gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(60.))),
+            ..Default::default()
+        });
+        redraw_until(&mut cx, |_| true);
+    }
+    assert!(
+        tabs_in_sight(&mut cx, &all).contains(&"threads".to_string()),
+        "wheel back"
+    );
+    // By keyboard: on a tab, the arrows choose the next one, which comes
+    // into sight.
+    click(&mut cx, "project-tab-threads");
+    for tab in all.iter().skip(1) {
+        cx.simulate_keystrokes("right");
+        let now = tabs_in_sight(&mut cx, &all);
+        assert!(now.contains(tab), "{tab} chosen and in sight: {now:?}");
+    }
+    let chosen = super::super::command_center::tests::nodes("project-tab-v11", &mut cx);
+    assert!(
+        chosen.iter().any(|n| n["aria"]["selected"] == true),
+        "{chosen:?}"
+    );
 }

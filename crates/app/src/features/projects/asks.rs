@@ -381,6 +381,44 @@ impl AskView {
                     .whitespace_normal()
                     .child(text),
             );
+        // "Show more" stands where what is cut ends: under the text, or
+        // under the choices when only they are cut.
+        let more = (words_cut || choices_cut || whole).then(|| {
+            let dialog = ask.dialog.clone();
+            let label = language::text(
+                cx,
+                if whole {
+                    "projects.less"
+                } else {
+                    "projects.more"
+                },
+            );
+            h_flex().child(ui::tab_stop(
+                ActionButton::new(SharedString::from(id("more")))
+                    .ghost()
+                    .xsmall()
+                    .label(label)
+                    .debug_selector({
+                        let id = id("more");
+                        move || id
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if whole {
+                            this.whole.remove(&dialog);
+                        } else {
+                            this.whole.insert(dialog.clone());
+                            this.seen.insert(dialog.clone());
+                        }
+                        cx.notify();
+                    })),
+            ))
+        });
+        let (more_after_text, more_after_choices) = if words_cut {
+            (more, None)
+        } else {
+            (None, more)
+        };
+        column = column.children(more_after_text);
         let chosen = self.chosen.get(&ask.dialog).copied();
         let count = if choices_cut && !whole {
             CUT_CHOICES
@@ -427,7 +465,7 @@ impl AskView {
                 ),
             );
         }
-        column = column.child(choices);
+        column = column.child(choices).children(more_after_choices);
         if let Some(input) = self.words.get(&ask.dialog) {
             column = column.child(
                 ui::field()
@@ -475,37 +513,32 @@ impl AskView {
         let sending = self.sending.contains(&ask.dialog);
         let given = self.ready(ask, cx);
         let mut actions = h_flex().w_full().gap_2();
-        if words_cut || choices_cut || whole {
-            let dialog = ask.dialog.clone();
-            let label = language::text(
-                cx,
-                if whole {
-                    "projects.less"
-                } else {
-                    "projects.more"
-                },
-            );
-            actions = actions.child(ui::tab_stop(
-                ActionButton::new(SharedString::from(id("more")))
-                    .ghost()
-                    .xsmall()
-                    .label(label)
-                    .debug_selector({
-                        let id = id("more");
-                        move || id
-                    })
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if whole {
-                            this.whole.remove(&dialog);
-                        } else {
-                            this.whole.insert(dialog.clone());
-                            this.seen.insert(dialog.clone());
-                        }
-                        cx.notify();
-                    })),
-            ));
-        }
-        actions = actions.child(div().flex_1());
+        // Why Submit waits, where it waits.
+        let waits = (!given && !sending).then(|| {
+            let (words_cut, choices_cut) = cut(ask);
+            let key = if (words_cut || choices_cut) && !self.seen.contains(&ask.dialog) {
+                "projects.ask.waits_whole"
+            } else {
+                "projects.ask.waits_answer"
+            };
+            let words = language::text(cx, key);
+            div()
+                .id(SharedString::from(id("waits")))
+                .debug_selector({
+                    let id = id("waits");
+                    move || id
+                })
+                .role(Role::Note)
+                .aria_label(words.clone())
+                .flex_1()
+                .min_w_0()
+                .text_xs()
+                .text_color(ui::faint())
+                .whitespace_normal()
+                .child(words)
+        });
+        let spacer = waits.is_none().then(|| div().flex_1());
+        actions = actions.children(waits).children(spacer);
         let (declined, submitted) = (ask.clone(), ask.clone());
         let actions = actions
             .child(ui::tab_stop(

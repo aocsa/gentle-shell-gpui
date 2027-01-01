@@ -116,6 +116,37 @@ pub fn run_gh(gh: &Gh, args: &[String], timeout_ms: u64) -> Option<String> {
     None
 }
 
+/// The address of the pull request of the branch checked out in `cwd`, as
+/// GitHub says it: for a `gh pr create` a kill cut before its answer was
+/// kept anywhere.
+pub fn branch_pull(cwd: &std::path::Path) -> Option<String> {
+    let gh = Gh::found();
+    let _slot = Slot::take();
+    let args = ["pr", "view", "--json", "url"];
+    for program in &gh.places {
+        let exec = Exec {
+            cwd: cwd.display().to_string(),
+            argv: std::iter::once(program.as_str())
+                .chain(args)
+                .map(str::to_string)
+                .collect(),
+            env: vec![("GH_PROMPT_DISABLED".into(), "1".into())],
+            timeout_ms: Some(GH_TIMEOUT_MS),
+        };
+        match crate::exec::run(&exec, || false) {
+            Err(error) if error.starts_with("program not found") => continue,
+            Ok(ran) if ran.code == Some(0) && !ran.truncated => {
+                let answer: serde_json::Value = serde_json::from_str(&ran.stdout).ok()?;
+                return answer["url"]
+                    .as_str()
+                    .and_then(gentle_core::projects::pulls::pull_address);
+            }
+            _ => return None,
+        }
+    }
+    None
+}
+
 fn gh_answer(gh: &Gh, args: &[String]) -> Option<String> {
     run_gh(gh, args, GH_TIMEOUT_MS)
 }
@@ -233,6 +264,16 @@ fn look(engine: &Projects, gh: &Gh, id: &str) -> (Vec<News>, bool) {
         engine.persist(id);
     }
     let mut news = Vec::new();
+    // Following turned off while GitHub was read: what it found wakes nobody.
+    let reacts = {
+        let inner = engine.inner.lock().unwrap();
+        inner
+            .project(id)
+            .is_some_and(|at| inner.projects[at].record.reacts)
+    };
+    if !reacts {
+        return (news, changed);
+    }
     for (url, now) in &read {
         let words = {
             let inner = engine.inner.lock().unwrap();
@@ -271,6 +312,10 @@ pub fn news_told(engine: &Projects, id: &str, news: &News) -> Option<String> {
     let mut inner = engine.inner.lock().unwrap();
     let at = inner.project(id)?;
     let project = &mut inner.projects[at];
+    // Nobody hears of pull requests while following is off.
+    if !project.record.reacts {
+        return None;
+    }
     let open = project
         .threads
         .iter()

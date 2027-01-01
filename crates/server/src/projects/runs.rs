@@ -133,6 +133,12 @@ pub fn end_run(inner: &mut Inner, at: usize, session: &str, end: End) {
     if thread.last_activity == 0 {
         thread.last_activity = now();
     }
+    // Its answer is news for a person who left the thread meanwhile (the
+    // original's dot, A/B case G18); a stop isn't.
+    thread.ended = match &end {
+        End::Stopped { .. } => 0,
+        _ => now(),
+    };
     thread.run = match &end {
         End::Failed { reason, .. } => Run::Failed(reason.clone()),
         _ => Run::Idle,
@@ -263,12 +269,17 @@ pub fn heard_event(server: &Arc<Server>, session: &str, event: &Value) {
         // A thread's time is when its agent last asked the model, as the
         // original's: not when a run ends, nor a stop, a note or resolving.
         "turn_start" => {
-            let came = inner
-                .live
-                .get_mut(session)
-                .and_then(|live| live.came_at.take());
+            let at_now = now();
+            let live = inner.live.entry(session.into()).or_default();
+            let at_turn = match live.came_at.take() {
+                Some(came) => {
+                    live.lag = (at_now - came).max(0);
+                    came
+                }
+                None => at_now - live.lag,
+            };
             let member = inner.projects[at].member_mut(session).expect("a member");
-            member.last_activity = came.unwrap_or_else(now);
+            member.last_activity = member.last_activity.max(at_turn);
             save = Some(inner.touch(at, true));
         }
         "message_end" if event["message"]["role"] == "assistant" => {
@@ -368,6 +379,8 @@ pub fn heard_event(server: &Arc<Server>, session: &str, event: &Value) {
                 let main = inner.projects[at].orchestrator.session.clone();
                 drop(inner);
                 let (server, id) = (server.clone(), save.take().expect("saved").0);
+                // What the run did that the engine may not have heard of.
+                look_back_later(&server, session);
                 apart("project-report", move || {
                     server.projects.persist(&id);
                     super::engine::changed(&server, &id);
@@ -459,20 +472,6 @@ pub fn client_wrote(engine: &Projects, session: &str, command: &Value) {
         _ => return,
     }
     inner.touch(at, false);
-}
-
-/// `command`, a person's words to a thread, as they reach it: at its next
-/// turn while it works (Pi's `steer`), as the original's reach its agent,
-/// not only once it has answered.
-pub fn at_next_turn(mut command: Value) -> Value {
-    match command["type"].as_str() {
-        Some("follow_up") => command["type"] = json!("steer"),
-        Some("prompt") if command["streamingBehavior"] == "followUp" => {
-            command["streamingBehavior"] = json!("steer");
-        }
-        _ => {}
-    }
-    command
 }
 
 /// A client answered `session`'s dialog `dialog` with `answer`; none: its
@@ -593,6 +592,9 @@ pub enum Cut {
     Stopped { entries: usize },
     /// The run was under way; the conversation has `entries` messages.
     Going { entries: usize },
+    /// There is no conversation: its agent hadn't written it yet (Pi does so
+    /// with its first answer), so there is nothing to go on with.
+    Nothing,
 }
 
 /// How the run of the conversation in `file` stands: its last message (or
@@ -601,6 +603,9 @@ pub fn cut_in(file: Option<&str>) -> Cut {
     let text = file
         .and_then(|file| std::fs::read_to_string(file).ok())
         .unwrap_or_default();
+    if text.trim().is_empty() {
+        return Cut::Nothing;
+    }
     let mut entries = 0;
     let mut last = Value::Null;
     for line in text.lines() {
@@ -673,24 +678,67 @@ fn after_cut(inner: &mut Inner, at: usize, session: &str, thread: bool) {
     let file = member.file.clone();
     let cut = cut_in(file.as_deref());
     if thread {
-        follow_opened(inner, at, session, file.as_deref());
+        follow_opened(inner, at, session, opened_in(file.as_deref()).urls);
         // Its file may be known only once its agent starts again.
         inner.rescan.insert(session.to_string());
+        // It gave its final answer, and then read what came after it (Pi
+        // keeps one run for both): the run that answered ended there, and
+        // what it read after makes the run that goes on.
+        // Only while that run is still open: one reported already left
+        // nothing of itself.
+        let member = inner.projects[at].member(session).expect("a member");
+        let later = !member.later.is_empty() && !member.inputs.is_empty();
+        if later
+            && matches!(cut, Cut::Going { .. })
+            && let Some(answer) = answered_then_more(file.as_deref())
+        {
+            end_run(inner, at, session, End::Answered(answer));
+            let member = inner.projects[at].member_mut(session).expect("a member");
+            member.inputs = std::mem::take(&mut member.later);
+            member.run = Run::Busy;
+        }
     }
     after_cut_as(inner, at, session, thread, cut);
+}
+
+/// The final answer conversation `file` ends with before the deliveries
+/// that follow it, when nothing else came after them.
+fn answered_then_more(file: Option<&str>) -> Option<Option<String>> {
+    let text = std::fs::read_to_string(file?).ok()?;
+    let mut answer = None;
+    let mut then_more = false;
+    for line in text.lines() {
+        let Ok(entry) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        match entry["type"].as_str() {
+            Some("message") => {
+                let message = &entry["message"];
+                then_more = false;
+                answer = (message["role"] == "assistant"
+                    && matches!(message["stopReason"].as_str(), Some("stop" | "length")))
+                .then(|| text_of(&message["content"]));
+            }
+            Some("custom_message") if entry["customType"] == PROJECT_DELIVERY => {
+                then_more |= answer.is_some();
+            }
+            _ => {}
+        }
+    }
+    answer.filter(|_| then_more)
 }
 
 /// A pull request thread `session` of project `at` opened as the stop
 /// came, before the engine heard of the command (`ran`), is its own all the
 /// same: it is followed, so its news is told. Whether one was added.
-pub fn follow_opened(inner: &mut Inner, at: usize, session: &str, file: Option<&str>) -> bool {
+pub fn follow_opened(inner: &mut Inner, at: usize, session: &str, opened: Vec<String>) -> bool {
     let known: Vec<String> = inner.projects[at]
         .record
         .outputs
         .get(session)
         .map(|output| output.pulls.clone())
         .unwrap_or_default();
-    let opened: Vec<String> = opened_in(file)
+    let opened: Vec<String> = opened
         .into_iter()
         .filter(|url| !known.contains(url))
         .collect();
@@ -706,9 +754,70 @@ pub fn follow_opened(inner: &mut Inner, at: usize, session: &str, file: Option<&
     }
 }
 
+/// Reads thread `session`'s conversation, on a thread of its own, for pull
+/// requests it opened that the engine didn't hear of: the agent outlives a
+/// server that is killed, and its `ran` call is lost then, while what
+/// `gh pr create` printed is in its conversation. Those are followed, and
+/// their news told, once.
+pub fn look_back_later(server: &Arc<Server>, session: &str) {
+    let (server, session) = (server.clone(), session.to_string());
+    apart("project-look-back", move || {
+        let file = server
+            .project_session(&session)
+            .and_then(|look| look.file)
+            .or_else(|| server.projects.file_of(&session));
+        let Opened {
+            urls: mut opened,
+            unanswered,
+        } = opened_in(file.as_deref());
+        // `gh pr create` ran, but its answer reached nothing: a kill cut the
+        // command. GitHub knows the branch's pull request.
+        if unanswered {
+            let cwd = {
+                let inner = server.projects.inner.lock().unwrap();
+                inner.of(&session).and_then(|at| {
+                    let member = inner.projects[at].member(&session)?;
+                    Some(member.worktree.clone().unwrap_or(member.folder.clone()))
+                })
+            };
+            if let Some(url) =
+                cwd.and_then(|cwd| super::pulls::branch_pull(std::path::Path::new(&cwd)))
+                && !opened.contains(&url)
+            {
+                opened.push(url);
+            }
+        }
+        if opened.is_empty() {
+            return;
+        }
+        let id = {
+            let mut inner = server.projects.inner.lock().unwrap();
+            let Some(at) = inner.of(&session) else {
+                return;
+            };
+            if !follow_opened(&mut inner, at, &session, opened) {
+                return;
+            }
+            inner.touch(at, true).0
+        };
+        eprintln!("project session {session}: follows a pull request it opened unheard");
+        server.projects.persist(&id);
+        super::engine::changed(&server, &id);
+    });
+}
+
+/// What a conversation says of the pull requests it opened.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Opened {
+    /// Those `gh pr create` printed.
+    pub urls: Vec<String>,
+    /// A `gh pr create` whose answer isn't there: the command was cut.
+    pub unanswered: bool,
+}
+
 /// The pull requests `gh pr create` opened in conversation `file`, as the
 /// `ran` calls would have told them.
-pub fn opened_in(file: Option<&str>) -> Vec<String> {
+pub fn opened_in(file: Option<&str>) -> Opened {
     let text = file
         .and_then(|file| std::fs::read_to_string(file).ok())
         .unwrap_or_default();
@@ -735,7 +844,7 @@ pub fn opened_in(file: Option<&str>) -> Vec<String> {
             }
             Some("toolResult") if message["toolName"] == "bash" => {
                 let call = message["toolCallId"].as_str().unwrap_or_default();
-                let Some(command) = commands.get(call) else {
+                let Some(command) = commands.remove(call) else {
                     continue;
                 };
                 let found = gentle_core::projects::pulls::pulls_in(
@@ -752,7 +861,18 @@ pub fn opened_in(file: Option<&str>) -> Vec<String> {
             _ => {}
         }
     }
-    opened
+    let creates = |command: &Value| {
+        !gentle_core::projects::pulls::pulls_in(
+            "bash",
+            &json!({"command": command}),
+            &json!({"content": [{"type": "text", "text": "https://github.com/o/r/pull/1"}]}),
+        )
+        .is_empty()
+    };
+    Opened {
+        unanswered: commands.values().any(creates),
+        urls: opened,
+    }
 }
 
 /// Member `session` of project `at`, whose run a stop cut short as `cut`
@@ -766,6 +886,7 @@ fn after_cut_as(inner: &mut Inner, at: usize, session: &str, thread: bool, cut: 
             by_person: stop != Some(Stopper::Orchestrator),
         }),
         Cut::Stopped { entries } | Cut::Going { entries } => going(inner, at, session, entries),
+        Cut::Nothing => anew(inner, at, session, thread),
     };
     let Some(end) = end else {
         eprintln!("project session {session}: a stop cut its run short, it goes on");
@@ -824,6 +945,49 @@ fn going(inner: &mut Inner, at: usize, session: &str, entries: usize) -> Option<
     None
 }
 
+/// Member `session` of project `at`, cut short before its agent wrote its
+/// conversation: a thread is given its last task again, from the
+/// orchestrator; anything else is told to go on.
+fn anew(inner: &mut Inner, at: usize, session: &str, thread: bool) -> Option<End> {
+    let task = thread
+        .then(|| {
+            let member = inner.projects[at].member(session)?;
+            member.inputs.iter().rev().find_map(|input| match input {
+                Input::Words {
+                    from: From::Main,
+                    words,
+                } => Some(words.clone()),
+                _ => None,
+            })
+        })
+        .flatten();
+    let Some(words) = task else {
+        return going(inner, at, session, 0);
+    };
+    let member = inner.projects[at].member_mut(session).expect("a member");
+    member.cuts = if member.cut_at == Some(0) {
+        member.cuts + 1
+    } else {
+        1
+    };
+    member.cut_at = Some(0);
+    if member.cuts >= CUTS_MAX {
+        return Some(End::Failed {
+            reason: "interrupted".into(),
+            detail: Some(CUT_TOO_OFTEN.into()),
+        });
+    }
+    member.run = Run::Busy;
+    let waits = inner.projects[at]
+        .deliveries
+        .iter()
+        .any(|one| one.to == session && one.kind == Kind::Task);
+    if !waits {
+        queue(inner, at, session, "main", self::task(words));
+    }
+    None
+}
+
 /// Thread `session` on another machine, whose run a stop of that machine's
 /// server cut short, as its journal says (`event`: `{"type":"cut",
 /// "answered"?, "answer"?, "stopped"?, "entries"}`): ended, or told to go
@@ -833,7 +997,9 @@ pub fn guest_cut(server: &Arc<Server>, session: &str, event: &Value) {
         Cut::Answered(event["answer"].as_str().map(str::to_string))
     } else {
         let entries = event["entries"].as_u64().unwrap_or(0) as usize;
-        if event["stopped"] == true {
+        if event["nothing"] == true {
+            Cut::Nothing
+        } else if event["stopped"] == true {
             Cut::Stopped { entries }
         } else {
             Cut::Going { entries }
@@ -915,11 +1081,7 @@ pub fn send(server: &Arc<Server>, session: &str, started: bool) {
         }
         // A thread a stop cut short: what it did then that the engine missed.
         if started && inner.rescan.remove(session) {
-            let file = look.as_ref().and_then(|look| look.file.clone());
-            if follow_opened(&mut inner, at, session, file.as_deref()) {
-                let id = inner.touch(at, true).0;
-                super::engine::save_later(server, &id);
-            }
+            look_back_later(server, session);
         }
         let project = &inner.projects[at];
         let live = inner.live.get(session);
@@ -1125,11 +1287,8 @@ mod tests {
             cut_in(Some(&file(&[user, aborted]))),
             Cut::Stopped { entries: 2 }
         );
-        assert_eq!(
-            cut_in(Some("/nowhere/at/all.jsonl")),
-            Cut::Going { entries: 0 }
-        );
-        assert_eq!(cut_in(None), Cut::Going { entries: 0 });
+        assert_eq!(cut_in(Some("/nowhere/at/all.jsonl")), Cut::Nothing);
+        assert_eq!(cut_in(None), Cut::Nothing);
     }
 
     /// A project whose orchestrator is `main` and whose threads are
@@ -1165,6 +1324,30 @@ mod tests {
             .iter()
             .map(|one| (one.to.clone(), one.kind, one.text.clone()))
             .collect()
+    }
+
+    /// A/B, G18: an answer that came after the person left the thread is
+    /// news; a stop is none. Its place in the list stays either way.
+    #[test]
+    fn the_end_of_a_run_is_news_unless_it_was_stopped() {
+        let failed = End::Failed {
+            reason: MODEL_ERROR.into(),
+            detail: None,
+        };
+        let stopped = End::Stopped { by_person: true };
+        for (end, news) in [
+            (End::Answered(Some("Done".into())), true),
+            (failed, true),
+            (stopped, false),
+        ] {
+            let mut thread = busy("t1", "Docs", None);
+            thread.last_activity = 7;
+            let mut inner = inner_with(busy("m", "Shop", None), vec![thread]);
+            end_run(&mut inner, 0, "t1", end.clone());
+            let thread = &inner.projects[0].threads[0];
+            assert_eq!(thread.last_activity, 7, "{end:?}");
+            assert_eq!(thread.ended > 7, news, "{end:?}");
+        }
     }
 
     #[test]
@@ -1208,7 +1391,8 @@ mod tests {
                     "Thread \"Done\" reported:\nShipped it".into()
                 ),
                 ("t2".into(), Kind::Task, GO_ON.into()),
-                ("t3".into(), Kind::Task, GO_ON.into()),
+                // No conversation yet: its task again.
+                ("t3".into(), Kind::Task, "begin".into()),
             ]
         );
         let project = &inner.projects[0];

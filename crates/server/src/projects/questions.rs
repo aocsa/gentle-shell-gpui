@@ -22,7 +22,7 @@ use serde_json::Value;
 use super::calls::NOT_OURS;
 use super::runs::{self, queue_from};
 use super::store::{Asked, Input, Kind, Saved};
-use super::{engine, now};
+use super::{Projects, engine, now};
 use crate::host::Server;
 
 /// The longest question and answer, in characters.
@@ -67,29 +67,40 @@ pub fn ask(server: &Arc<Server>, session: &str, input: &Value) -> Result<String,
     };
     let why = bounded(input["why"].as_str(), "why", CHOICE_MAX)?;
     let id = format!("q-{}", crate::saved::new_id());
-    let project = {
-        let mut inner = server.projects.inner.lock().unwrap();
-        let at = inner.of(session).ok_or(NOT_OURS)?;
-        let words = question_words(&question, why.as_deref());
-        let project = &mut inner.projects[at];
-        project.questions.push(Asked {
-            id: id.clone(),
-            session: session.into(),
-            question,
-            choices,
-            why,
-            at: now(),
-        });
-        let member = project.member_mut(session).expect("a member");
-        keep_question(&mut member.questions, &id, &words);
-        inner.touch(at, true).0
+    let asked = Asked {
+        id: id.clone(),
+        session: session.into(),
+        question,
+        choices,
+        why,
+        at: now(),
     };
-    server.projects.persist(&project);
+    let project = keep(&server.projects, asked)?;
     engine::changed(server, &project);
     Ok(format!(
         "{{\"request\":{},\"status\":\"open\"}}",
         json_string(&id)
     ))
+}
+
+/// Saves `asked` with its project and only then lets it be shown: its
+/// project's id.
+fn keep(projects: &Projects, asked: Asked) -> Result<String, String> {
+    let (id, session) = (asked.id.clone(), asked.session.clone());
+    let project = {
+        let mut inner = projects.inner.lock().unwrap();
+        let at = inner.of(&session).ok_or(NOT_OURS)?;
+        let words = question_words(&asked.question, asked.why.as_deref());
+        let project = &mut inner.projects[at];
+        project.questions.push(asked);
+        let member = project.member_mut(&session).expect("a member");
+        keep_question(&mut member.questions, &id, &words);
+        inner.unsaved.insert(id.clone());
+        inner.touch(at, true).0
+    };
+    projects.persist(&project);
+    projects.inner.lock().unwrap().unsaved.remove(&id);
+    Ok(project)
 }
 
 /// The questions member `session` of `project` asked that are still open,
@@ -189,4 +200,67 @@ pub fn answer(
     engine::changed(server, &id);
     runs::send(server, &to, false);
     Some(Ok(()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::store::Member;
+    use super::*;
+
+    /// A/B case G3: the server was killed between showing a question and
+    /// saving it, so the question was gone and the person had seen it.
+    #[test]
+    fn a_question_is_shown_only_once_it_is_saved() {
+        let state = std::env::temp_dir().join(format!("gss-ask-{}", crate::saved::new_id()));
+        std::fs::create_dir_all(&state).unwrap();
+        let projects = Arc::new(Projects::load(&state));
+        let saved = Saved {
+            id: "p1".into(),
+            name: "Shop".into(),
+            created: 1,
+            revision: 1,
+            record: Default::default(),
+            orchestrator: Member::new("main", "/w", "local", "Shop", 1),
+            threads: vec![Member::new("t1", "/w", "local", "Five", 2)],
+            deliveries: Vec::new(),
+            added: Default::default(),
+            questions: Vec::new(),
+        };
+        projects.inner.lock().unwrap().projects.push(saved);
+        let shown = |projects: &Projects| {
+            let inner = projects.inner.lock().unwrap();
+            engine::questions_of(&inner, &inner.projects[0], "t1").len()
+        };
+        // The write is held: nothing reaches the file yet.
+        let held = projects.written.lock().unwrap();
+        let asking = {
+            let projects = projects.clone();
+            std::thread::spawn(move || {
+                keep(
+                    &projects,
+                    Asked {
+                        id: "q-1".into(),
+                        session: "t1".into(),
+                        question: "Still there?".into(),
+                        choices: Vec::new(),
+                        why: None,
+                        at: 3,
+                    },
+                )
+            })
+        };
+        while projects.inner.lock().unwrap().projects[0]
+            .questions
+            .is_empty()
+        {
+            std::thread::yield_now();
+        }
+        assert_eq!(shown(&projects), 0, "not in the file yet");
+        drop(held);
+        assert_eq!(asking.join().unwrap(), Ok("p1".to_string()));
+        assert_eq!(shown(&projects), 1);
+        let again = Projects::load(&state);
+        assert_eq!(shown(&again), 1, "a start after a kill has it");
+        let _ = std::fs::remove_dir_all(&state);
+    }
 }

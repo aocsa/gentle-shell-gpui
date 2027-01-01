@@ -172,10 +172,38 @@ pub fn source(inner: &Inner, project: &Saved, archived: bool) -> ThreadSource {
     }
 }
 
+/// A thread's pull requests `urls` (in the order it added them) as the panel
+/// lists them, as the original's does: by state, what is open first, each
+/// state's the newest first (core's `pull_groups`).
+pub fn pulls_shown(
+    record: &gentle_core::projects::model::Project,
+    urls: &[String],
+) -> Vec<PullView> {
+    use gentle_core::projects::threads::{ThreadPull, pull_groups};
+    let own: Vec<ThreadPull> = urls
+        .iter()
+        .rev()
+        .map(|url| ThreadPull {
+            url: url.clone(),
+            number: url.rsplit('/').next().unwrap_or_default().to_string(),
+            is: record.pulls.get(url).map(|seen| seen.is.clone()),
+        })
+        .collect();
+    pull_groups(&own)
+        .into_iter()
+        .flat_map(|group| group.pulls)
+        .map(|pull| PullView {
+            url: pull.url,
+            is: pull.is,
+        })
+        .collect()
+}
+
 /// Every open question of member `session` of `project`, in order: those it
 /// asked with `project_ask`, then the dialogs its agent waits on.
 pub fn questions_of(inner: &Inner, project: &Saved, session: &str) -> Vec<QuestionView> {
     let mut all = super::questions::open_of(project, session);
+    all.retain(|one| !inner.unsaved.contains(&one.dialog));
     if let Some(live) = inner.live.get(session) {
         all.extend(live.questions.iter().cloned());
     }
@@ -309,6 +337,7 @@ pub fn view(
                     },
                 },
                 last_activity: thread.last_activity,
+                ended: thread.ended,
                 started: thread.started,
                 machine: thread.machine.clone(),
                 folder: thread
@@ -325,16 +354,7 @@ pub fn view(
                     .next(),
                 questions: questions_of(inner, project, &thread.session),
                 pulls: output
-                    .map(|output| {
-                        output
-                            .pulls
-                            .iter()
-                            .map(|url| PullView {
-                                url: url.clone(),
-                                is: record.pulls.get(url).map(|seen| seen.is.clone()),
-                            })
-                            .collect()
-                    })
+                    .map(|output| pulls_shown(record, &output.pulls))
                     .unwrap_or_default(),
                 files: output
                     .map(|output| output.files.clone())
@@ -760,4 +780,30 @@ pub fn answer(
         return done;
     }
     super::remote::answer(server, thread, dialog, answer)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gentle_core::projects::model::{PullSeen, PullState, PullStateKind};
+
+    /// Side A, G16: a thread's pull requests stand by state (open, draft,
+    /// closed, merged, unknown), each state's the newest first, as core's
+    /// `pull_groups` draws them.
+    #[test]
+    fn a_threads_pull_requests_stand_by_state_the_newest_first() {
+        let mut record = gentle_core::projects::model::Project::default();
+        let url = |n: u32| format!("https://github.com/acme/sample/pull/{n}");
+        let open = PullState {
+            state: PullStateKind::Open,
+            ..PullState::default()
+        };
+        record.pulls.insert(url(7), PullSeen { is: open, at: 1 });
+        let shown = pulls_shown(&record, &[url(7), url(20), url(30)]);
+        let order: Vec<&str> = shown.iter().map(|one| one.url.as_str()).collect();
+        assert_eq!(order, [url(7), url(30), url(20)]);
+        let shown = pulls_shown(&record, &[url(20), url(7), url(30)]);
+        let order: Vec<&str> = shown.iter().map(|one| one.url.as_str()).collect();
+        assert_eq!(order, [url(7), url(30), url(20)]);
+    }
 }

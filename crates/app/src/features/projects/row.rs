@@ -1,11 +1,11 @@
 //! One thread in the panel's list: how it stands, its name and line, its
-//! time or the dot while it has something new, its steps, and, under it,
+//! time or the dot while it has something new, and, under it,
 //! what it made: the machine it runs on when that isn't the project's own,
 //! its pull requests by their state on GitHub with their checks, its files.
 //! Its question stands under it, whole; its acts beside its name.
 
 use gentle_core::projects::model::{Checks, PullStateKind};
-use gentle_core::projects::steps::{file_name, says_line};
+use gentle_core::projects::steps::file_name;
 use gentle_core::projects::threads::{Group, Quiet, Thread, pull_groups};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::Input;
@@ -43,32 +43,33 @@ pub(super) struct RowOf<'a> {
     pub focus: FocusHandle,
     /// Its menu is open, with what gives its first item the keyboard.
     pub menu: Option<FocusHandle>,
+    /// Its run goes on (it may ask meanwhile).
+    pub busy: bool,
 }
 
 /// What a row says, in one line: name, state (with its quiet time), line,
-/// steps, machine and its link, pull requests, news and time.
+/// machine and its link, pull requests, news and time.
 fn summary(row: &RowOf<'_>, line: Option<&str>, cx: &App) -> String {
     let thread = row.thread;
     let mut parts = vec![thread.name.clone(), threads::stand(thread, cx)];
     parts.extend(line.map(str::to_string));
-    if let Some(plan) = &thread.plan {
-        parts.push(
-            language::text(cx, "projects.steps_done")
-                .replacen("{}", &plan.done.to_string(), 1)
-                .replacen("{}", &plan.steps.len().to_string(), 1),
-        );
-    }
     parts.extend(row.machine.clone());
     if let Some(why) = &row.offline {
         parts.push(format!("{}: {why}", language::text(cx, "projects.offline")));
     }
-    for pull in &thread.pulls {
-        let (_, _, words) = threads::pull_words(pull, cx);
-        parts.push(
-            language::text(cx, "projects.pull")
-                .replacen("{}", &pull.number, 1)
-                .replacen("{}", &words, 1),
-        );
+    // In the order the chips are drawn.
+    for group in pull_groups(&thread.pulls) {
+        match group.pulls.as_slice() {
+            [pull] => {
+                let (_, _, words) = threads::pull_words(pull, cx);
+                parts.push(
+                    language::text(cx, "projects.pull")
+                        .replacen("{}", &pull.number, 1)
+                        .replacen("{}", &words, 1),
+                );
+            }
+            pulls => parts.push(threads::pull_count(group.state, pulls.len(), cx)),
+        }
     }
     if row.is_new {
         parts.push(language::text(cx, "projects.new_activity"));
@@ -114,11 +115,9 @@ pub(super) fn render(
             .as_deref()
             .map(|reason| threads::failure(reason, cx))
             .or_else(|| thread.line.clone())
-    } else if says_line(thread.plan.as_ref(), thread.group) {
-        thread.line.clone()
     } else {
-        // Its steps tell what goes on: the one it is at.
-        (thread.plan.as_ref()).and_then(|plan| plan.steps.get(plan.done).cloned())
+        // Its steps are on its card, as in the original.
+        thread.line.clone()
     };
     let name: AnyElement = match row.renaming.clone() {
         Some(input) => ui::field()
@@ -253,45 +252,6 @@ pub(super) fn render(
                 .child(line),
         );
     }
-    if let Some(plan) = &thread.plan {
-        let count = plan.steps.len().max(1);
-        let fraction = plan.done.min(count) as f32 / count as f32;
-        column = column.child(
-            h_flex()
-                .pl(indent)
-                .pr_1()
-                .gap_2()
-                .debug_selector({
-                    let id = id("steps");
-                    move || id
-                })
-                .child(
-                    div()
-                        .flex_1()
-                        .max_w(rems(120. / 16.))
-                        .h(rems(4. / 16.))
-                        .rounded_full()
-                        .bg(ui::well())
-                        .child(div().h_full().w(relative(fraction)).rounded_full().bg(
-                            if thread.group == Group::Working {
-                                ui::info()
-                            } else {
-                                ui::success()
-                            },
-                        )),
-                )
-                .child(
-                    div()
-                        .text_size(rems(ui::SIDEBAR_METADATA_SIZE / 16.))
-                        .text_color(ui::faint())
-                        .child(
-                            language::text(cx, "projects.steps_done")
-                                .replacen("{}", &plan.done.to_string(), 1)
-                                .replacen("{}", &plan.steps.len().to_string(), 1),
-                        ),
-                ),
-        );
-    }
     column = column.children(
         row.asks
             .take()
@@ -376,6 +336,9 @@ fn acts(row: &RowOf<'_>, _window: &mut Window, cx: &mut Context<ProjectPanel>) -
         Group::Resolved => ("reopen", "projects.reopen", ThreadAct::Reopen),
         Group::Working if thread.quiet.is_some() => return h_flex(),
         Group::Working => ("stop", "projects.stop", ThreadAct::Stop),
+        // One that asks while its run goes on stops from its row too:
+        // resolving waits until it rests, as the original offers it.
+        _ if row.busy => ("stop", "projects.stop", ThreadAct::Stop),
         _ => ("resolve", "projects.resolve", ThreadAct::Resolve),
     };
     let project = row.project.to_string();
@@ -532,6 +495,7 @@ fn outputs(row: &RowOf<'_>, cx: &mut Context<ProjectPanel>) -> Option<Div> {
         let color = pull_color(group.state);
         let icon = Icon::new(pull_icon(group.state));
         let selector = format!("project-thread-{session}-pull-{at}");
+        let checks_id = format!("{selector}-checks");
         if let [pull] = group.pulls.as_slice() {
             let (_, checks, words) = threads::pull_words(pull, cx);
             let label = language::text(cx, "projects.pull")
@@ -560,7 +524,7 @@ fn outputs(row: &RowOf<'_>, cx: &mut Context<ProjectPanel>) -> Option<Div> {
                         .tooltip(move |window, cx| ui::tooltip(tip.clone()).build(window, cx))
                         .on_click(move |_, _, cx| cx.open_url(&url)),
                 )
-                .children(check_mark(checks)),
+                .children(check_mark(checks, checks_id.clone(), cx)),
             );
         } else {
             let failed =
@@ -588,7 +552,11 @@ fn outputs(row: &RowOf<'_>, cx: &mut Context<ProjectPanel>) -> Option<Div> {
                 .id(SharedString::from(selector.clone()))
                 .debug_selector(move || selector)
                 .tooltip(move |window, cx| ui::tooltip(listed.clone()).build(window, cx))
-                .children(failed.then(|| check_mark(Checks::Failed)).flatten()),
+                .children(
+                    failed
+                        .then(|| check_mark(Checks::Failed, checks_id.clone(), cx))
+                        .flatten(),
+                ),
             );
         }
     }
@@ -700,13 +668,36 @@ fn pull_color(state: PullStateKind) -> Hsla {
     }
 }
 
-/// Failed checks cross a pull request; running ones dot it.
-fn check_mark(checks: Checks) -> Option<Div> {
-    match checks {
-        Checks::Failed => {
-            Some(div().child(Icon::new(IconName::X).xsmall().text_color(ui::danger())))
-        }
-        Checks::Running => Some(div().size(rems(6. / 16.)).rounded_full().bg(ui::warning())),
-        Checks::Passed | Checks::None => None,
-    }
+/// A pull request's checks: a mark that can't be taken for a close button
+/// (an alert, a spinning circle, a ticked circle), with its words in the
+/// label and the tooltip.
+fn check_mark(checks: Checks, id: String, cx: &App) -> Option<Stateful<Div>> {
+    let (icon, color, key) = match checks {
+        Checks::Failed => (
+            IconName::TriangleAlert,
+            ui::danger(),
+            "projects.checks.failed",
+        ),
+        Checks::Running => (
+            IconName::LoaderCircle,
+            ui::warning(),
+            "projects.checks.running",
+        ),
+        Checks::Passed => (
+            IconName::CircleCheck,
+            ui::success(),
+            "projects.checks.passed",
+        ),
+        Checks::None => return None,
+    };
+    let words = language::text(cx, key);
+    Some(
+        div()
+            .id(SharedString::from(id))
+            .flex_none()
+            .role(Role::Image)
+            .aria_label(words.clone())
+            .tooltip(super::tips::tip(words))
+            .child(Icon::new(icon).xsmall().text_color(color)),
+    )
 }

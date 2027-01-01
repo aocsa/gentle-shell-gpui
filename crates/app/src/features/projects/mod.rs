@@ -332,12 +332,12 @@ pub(crate) fn working_threads(cx: &App) -> Vec<String> {
         .collect()
 }
 
-/// The person has the tab of `session` open with its last activity `at`:
+/// The person has the tab of `session` open with its last news `at`:
 /// a thread's new dot goes.
 pub(crate) fn seen_open(session: &str, cx: &mut App) {
     let Some((project, at)) = get(cx).and_then(|projects| {
         let (view, thread) = projects.thread(session)?;
-        Some((view.id.clone(), thread.last_activity))
+        Some((view.id.clone(), thread.news()))
     }) else {
         return;
     };

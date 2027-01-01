@@ -68,6 +68,7 @@ behave() {
     *ask-briefly*) start_run
       printf '{"type":"extension_ui_request","id":"b-%s","method":"select","title":"Which size?","options":["S","L"],"timeout":400}\n' "$$"
       ( sleep 1.5; answer_run "Nobody chose" ) & ;;
+    *slow-boot*) sleep 1; start_run ;;
     *hold-run*) start_run ;;
     *note-it*) start_run
       call tool '{\"tool\":\"project_note\",\"input\":{\"line\":\"Halfway there\"},\"call\":\"c1\"}'
@@ -92,7 +93,10 @@ while IFS= read -r line; do
   id=$(printf '%s' "$line" | sed -n 's/.*"id":"\([^"]*\)".*/\1/p')
   data='{}'
   case "$line" in
-    *'"type":"get_state"'*) data="{\"isStreaming\":false,\"sessionFile\":\"$file\"}" ;;
+    *'"type":"get_state"'*)
+      # Slow to say where it keeps its conversation while `state-late` is there.
+      if [ -f state-late ]; then continue; fi
+      data="{\"isStreaming\":false,\"sessionFile\":\"$file\"}" ;;
     *'"type":"get_messages"'*) data='{"messages":[]}' ;;
     *gentle-projects:deliver*)
       did=$(printf '%s' "$line" | sed -n 's/.*\\"id\\":\\"\([^\\]*\)\\".*/\1/p')
@@ -1732,12 +1736,16 @@ fn a_thread_makes_a_worktree_works_there_and_removes_it() {
 /// answers from a file for each pull request (`tr / _` of its address), and
 /// hangs past its time for one in a repository named `slow`.
 const STAND_IN_GH: &str = r#"#!/bin/sh
+here=$PWD
 cd "$(dirname "$0")"
 echo "+ $*" >> calls
 case "$1 $2" in
 "api --hostname") f=$(printf %s "$4" | tr / _); [ -f "$f" ] && cat "$f" ;;
 "pr view")
+  # The pull request of the branch checked out where it runs.
+  case "$3" in --*) [ -f "$here/.pull" ] && cat "$here/.pull"; exit ;; esac
   case "$3" in *slow*) exec sleep 20 ;; esac
+  [ -f hold ] && exec sleep 30
   f=$(printf %s "$3" | tr / _); [ -f "$f" ] && cat "$f" ;;
 esac
 "#;
@@ -1981,6 +1989,130 @@ fn pull_request_news_saved_but_not_sent_when_the_server_was_killed_goes_once() {
     assert_eq!(pull_news(&scratch, &fix_file).len(), 1, "once");
     once_each(&scratch, &fix_file);
     once_each(&scratch, &main_file);
+}
+
+/// A run of `file`'s agent that ran `gh pr create`, cut before its result
+/// was written.
+fn opening_pull(file: &str) {
+    let line = json!({"type": "message", "message": {"role": "assistant", "stopReason": "toolUse",
+        "content": [{"type": "toolCall", "id": "c-cut", "name": "bash",
+            "arguments": {"command": "gh pr create --fill"}}]}});
+    let mut conversation = std::fs::OpenOptions::new().append(true).open(file).unwrap();
+    use std::io::Write as _;
+    writeln!(conversation, "{line}").unwrap();
+}
+
+/// A run of `file`'s agent that ran `gh pr create` and saw it print
+/// `address`, as Pi writes it in the conversation.
+fn opened_pull(file: &str, address: &str) {
+    let lines = [
+        json!({"type": "message", "message": {"role": "assistant", "stopReason": "toolUse",
+            "content": [{"type": "toolCall", "id": "c-pr", "name": "bash",
+                "arguments": {"command": "git push -q && gh pr create --fill"}}]}}),
+        json!({"type": "message", "message": {"role": "toolResult", "toolCallId": "c-pr",
+            "toolName": "bash", "content": [{"type": "text", "text": format!("{address}\n")}]}}),
+    ];
+    let mut conversation = std::fs::OpenOptions::new().append(true).open(file).unwrap();
+    use std::io::Write as _;
+    for line in lines {
+        writeln!(conversation, "{line}").unwrap();
+    }
+}
+
+/// Side A, G3's sixth moment: news of a pull request a thread opened is told
+/// once whatever step a kill falls on: (1) after `gh pr create` printed its
+/// address, before the engine heard of it, the agent writing it to its
+/// conversation only after the restart (it outlives the server); (2) after
+/// it was recorded, while GitHub was being read. (3, saved and not sent, and
+/// 4, sent and not confirmed, have tests of their own.)
+#[test]
+fn pull_request_news_is_told_once_whatever_step_a_kill_falls_on() {
+    let scratch = scratch("proj-kill-steps");
+    let bin = scratch.0.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::write(bin.join("gh"), STAND_IN_GH).unwrap();
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::set_permissions(bin.join("gh"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::write(bin.join("user"), "maya\n").unwrap();
+    let address = "https://github.com/maya/films/pull/1";
+    on_github(&bin, address, failing("aaaaaaaa"));
+    let home = scratch.0.join("home");
+    let server = server_with_gh(&scratch, &bin, &home);
+    let client = scratch.client();
+    let (project, main) = create(&client, &scratch, "Steps");
+    attach(&client, &main);
+    start(&client, &scratch, &main, "Six", "hold-run six");
+    let six = thread(&client, &project, "Six")["session"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let six_file = file_of(&client, &six);
+    wait("it works", || {
+        saved(&scratch, &project)["threads"][0]["run"] == "busy"
+    });
+    // (1) Killed before the engine heard of it.
+    drop(client);
+    server.kill();
+    let server = server_with_gh(&scratch, &bin, &home);
+    let client = scratch.client();
+    wait("it goes on", || went_on(&scratch, &six_file) == 1);
+    opened_pull(&six_file, address);
+    attach(&client, &six);
+    client
+        .send(&relay::request(&six, "s", json!({"type": "settle"})))
+        .unwrap();
+    wait("the news told", || {
+        pull_news(&scratch, &six_file).len() == 1
+    });
+    // (2) Another one, recorded, killed while GitHub is read.
+    let second = "https://github.com/maya/films/pull/2";
+    let mut pull = failing("bbbbbbbb");
+    pull["url"] = json!(second);
+    on_github(&bin, second, pull);
+    std::fs::write(bin.join("hold"), "").unwrap();
+    call(
+        &client,
+        &scratch,
+        &six,
+        "ran",
+        json!({"command": "gh pr create --fill", "output": {"content": [{"type": "text", "text": format!("{second}\n")}]}}),
+    );
+    wait("recorded", || {
+        saved(&scratch, &project)["record"]["outputs"][&six]["pulls"]
+            .as_array()
+            .is_some_and(|pulls| pulls.iter().any(|one| one == second))
+    });
+    std::thread::sleep(Duration::from_millis(800));
+    drop(client);
+    server.kill();
+    std::fs::remove_file(bin.join("hold")).unwrap();
+    let server = server_with_gh(&scratch, &bin, &home);
+    wait("both told", || pull_news(&scratch, &six_file).len() == 2);
+    // (0) Killed while `gh pr create` ran: GitHub has it, nothing else does;
+    // its branch's pull request is asked for when the run ends.
+    let third = "https://github.com/maya/films/pull/3";
+    let mut pull = failing("cccccccc");
+    pull["url"] = json!(third);
+    on_github(&bin, third, pull.clone());
+    server.kill();
+    opening_pull(&six_file);
+    std::fs::write(scratch.0.join("project/.pull"), pull.to_string()).unwrap();
+    let _server = server_with_gh(&scratch, &bin, &home);
+    let client = scratch.client();
+    attach(&client, &main);
+    tool(
+        &client,
+        &scratch,
+        &main,
+        "project_message_thread",
+        json!({"to": "Six", "message": "anything else"}),
+    );
+    wait("all three told", || {
+        pull_news(&scratch, &six_file).len() == 3
+    });
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(pull_news(&scratch, &six_file).len(), 3, "each once");
+    once_each(&scratch, &six_file);
 }
 
 /// The raw deliveries to conversation `file`, as the agent got them.

@@ -468,6 +468,10 @@ pub struct ThreadView {
     pub run: RunView,
     /// When it last did something (Unix ms); 0 while nothing was heard yet.
     pub last_activity: i64,
+    /// When its last run answered or failed (Unix ms): news for a person who
+    /// didn't have it open then. 0 while none did, and after a stop.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub ended: i64,
     /// When it started (Unix ms), for the one nothing is heard of.
     pub started: i64,
     pub machine: String,
@@ -491,6 +495,18 @@ pub struct ThreadView {
     /// of it is what was last known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub offline: Option<String>,
+}
+
+fn is_zero(at: &i64) -> bool {
+    *at == 0
+}
+
+impl ThreadView {
+    /// When something last came of it that a person may not have seen: what
+    /// it did, or the end of its run.
+    pub fn news(&self) -> i64 {
+        self.last_activity.max(self.ended)
+    }
 }
 
 /// The settings of a project.
@@ -855,6 +871,7 @@ mod tests {
                     reason: "error".into(),
                 },
                 last_activity: 5,
+                ended: 6,
                 started: 1,
                 machine: "local".into(),
                 folder: "/w".into(),

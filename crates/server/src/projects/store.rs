@@ -107,6 +107,8 @@ pub struct Member {
     pub run: Run,
     /// When it last did something (Unix ms); 0 while nothing was heard.
     pub last_activity: i64,
+    /// When its last run answered or failed (Unix ms); 0 after a stop.
+    pub ended: i64,
     pub started: i64,
     /// The model a thread was started with, as `provider/id`.
     pub model: Option<String>,
@@ -147,6 +149,7 @@ impl Member {
             archived: false,
             run: Run::Idle,
             last_activity: 0,
+            ended: 0,
             started: now,
             model: None,
             worktree: None,
@@ -460,6 +463,9 @@ fn member_json(member: &Member) -> Value {
     put("archived", json!(member.archived));
     put("run", run_json(&member.run));
     put("lastActivity", json!(member.last_activity));
+    if member.ended != 0 {
+        put("ended", json!(member.ended));
+    }
     put("started", json!(member.started));
     put("model", json!(member.model));
     put("worktree", json!(member.worktree));
@@ -542,6 +548,7 @@ fn member_of(value: &Value) -> Result<Member, String> {
             _ => Run::Idle,
         },
         last_activity: value["lastActivity"].as_i64().unwrap_or(0),
+        ended: value["ended"].as_i64().unwrap_or(0),
         started: value["started"].as_i64().unwrap_or(0),
         model: text("model"),
         worktree: text("worktree"),
@@ -737,6 +744,7 @@ mod tests {
         ];
         thread.stop = Some(Stopper::Person);
         thread.cuts = 2;
+        thread.ended = 6;
         thread.cut_at = Some(4);
         thread.guest_entry = 9;
         thread.later = vec![Input::Words {

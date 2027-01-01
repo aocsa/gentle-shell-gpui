@@ -20,7 +20,7 @@ echo "+ $*" >> calls
 sleep 0.05
 case "$1 $2" in
 "api --hostname") f=$(printf %s "$4" | tr / _); [ -f "$f" ] && cat "$f" ;;
-"pr view") f=$(printf %s "$3" | tr / _); [ -f "$f" ] && cat "$f" ;;
+"pr view") [ -f slow ] && sleep 0.6; f=$(printf %s "$3" | tr / _); [ -f "$f" ] && cat "$f" ;;
 esac
 code=$?
 echo "- $*" >> calls
@@ -517,4 +517,32 @@ fn a_slow_gh_is_given_up_in_its_time() {
         5_000,
     );
     assert_eq!(user.as_deref(), Some("maya\n"));
+}
+
+/// Side A, E5: following turned off while GitHub is being read wakes
+/// nobody with what that read finds.
+#[test]
+fn following_turned_off_during_a_look_wakes_nobody() {
+    let world = World::new();
+    let url = "https://github.com/maya/films/pull/1".to_string();
+    world.on_github(
+        &url,
+        json!({"statusCheckRollup": [{"conclusion": "SUCCESS"}]}),
+    );
+    world.add(std::slice::from_ref(&url), true);
+    assert!(world.news().is_empty(), "nothing new yet");
+    world.on_github(
+        &url,
+        json!({"headRefOid": "bbbbbbbb", "statusCheckRollup": [{"conclusion": "FAILURE"}]}),
+    );
+    std::fs::write(world.bin.join("slow"), "").unwrap();
+    let news = std::thread::scope(|scope| {
+        let looking = scope.spawn(|| world.news());
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        world.engine.inner.lock().unwrap().projects[0]
+            .record
+            .set_reacts(false);
+        looking.join().unwrap()
+    });
+    assert!(news.is_empty(), "{news:?}");
 }

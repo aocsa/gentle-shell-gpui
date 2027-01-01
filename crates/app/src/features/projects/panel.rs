@@ -18,7 +18,7 @@ use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{Icon, Selectable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use pi_rpc::remote::relay::projects::{ProjectView, ThreadAct};
+use pi_rpc::remote::relay::projects::{ProjectView, ThreadAct, ThreadView};
 
 use super::asks::{self, AskView, Place};
 use super::own::Tab;
@@ -81,6 +81,8 @@ pub(crate) struct ProjectPanel {
     /// tab it was kept in sight for.
     tab_room: std::rc::Rc<std::cell::Cell<f32>>,
     tab_first: std::cell::Cell<usize>,
+    /// The tabs' strip, which keeps the keyboard while the arrows choose.
+    tabs_focus: FocusHandle,
     /// How many arrows the tabs had last frame.
     tab_arrows: std::cell::Cell<usize>,
     /// Each tab's width as last drawn, by its key.
@@ -146,6 +148,7 @@ impl ProjectPanel {
             tab_wheel: Default::default(),
             tab_widths: Default::default(),
             tab_arrows: Default::default(),
+            tabs_focus: cx.focus_handle(),
             tab_chosen: Default::default(),
             page_shown: None,
             rename: None,
@@ -237,6 +240,24 @@ impl ProjectPanel {
     /// Whether the window said something covers the panel.
     pub(crate) fn is_covered(&self) -> bool {
         self.covered
+    }
+
+    /// Shows the tab `key` names: Threads, Context, Machines or a view.
+    fn choose_tab(&mut self, key: &str, cx: &mut Context<Self>) {
+        let tab = match key {
+            "threads" => Tab::Threads,
+            "context" => Tab::Context,
+            "machines" => Tab::Machines,
+            view => {
+                if let Some(project) = self.project.clone() {
+                    let view = view.to_string();
+                    super::change_own(cx, |own| own.show_view(&project, &view));
+                }
+                cx.notify();
+                return;
+            }
+        };
+        self.set_tab(tab, cx);
     }
 
     /// The window says whether something covers the panel.
@@ -467,10 +488,7 @@ impl ProjectPanel {
                     .id("project-needs-badge")
                     .debug_selector(|| "project-needs-badge".into())
                     .role(Role::Image)
-                    .aria_label(
-                        language::text(cx, "projects.needs_count")
-                            .replace("{}", &needs.to_string()),
-                    )
+                    .aria_label(threads::needs_words(needs, cx))
                     .child(needs.to_string())
             });
             let mut width = measure(&label, window);
@@ -483,11 +501,7 @@ impl ProjectPanel {
                     .debug_selector(move || selector)
                     .role(Role::Tab)
                     .aria_label(if tab == Tab::Threads && needs > 0 {
-                        format!(
-                            "{label}, {}",
-                            language::text(cx, "projects.needs_count")
-                                .replace("{}", &needs.to_string())
-                        )
+                        format!("{label}, {}", threads::needs_words(needs, cx))
                     } else {
                         label.clone()
                     })
@@ -582,6 +596,17 @@ impl ProjectPanel {
             *self.tab_chosen.borrow_mut() = chosen_key;
         }
         let total = tabs.len();
+        // Where the arrows and the wheel take the strip: each step brings a
+        // whole tab in.
+        let (next_to, back_to) = if room > 0. {
+            (
+                step_tabs(&widths, gap, room, arrows, first, true),
+                step_tabs(&widths, gap, room, arrows, first, false),
+            )
+        } else {
+            (first, first)
+        };
+        let keys: Vec<String> = tabs.iter().map(|(key, _, _)| key.clone()).collect();
         let mut row = h_flex().gap_0p5().min_w_0();
         for (key, _, element) in tabs.into_iter().skip(first).take(count) {
             let widths = self.tab_widths.clone();
@@ -644,9 +669,9 @@ impl ProjectPanel {
         self.tab_arrows
             .set(usize::from(first > 0) + usize::from(first + count < total));
         let back =
-            (first > 0).then(|| step("project-tabs-back", IconName::ChevronLeft, first - 1, cx));
+            (first > 0).then(|| step("project-tabs-back", IconName::ChevronLeft, back_to, cx));
         let next = (first + count < total)
-            .then(|| step("project-tabs-next", IconName::ChevronRight, first + 1, cx));
+            .then(|| step("project-tabs-next", IconName::ChevronRight, next_to, cx));
         let on = shown == Tab::Settings;
         h_flex()
             .w_full()
@@ -679,16 +704,38 @@ impl ProjectPanel {
                             return;
                         }
                         this.tab_wheel.set(0.);
-                        let first = this.tab_first.get();
-                        let to = if wheel < 0. {
-                            (first + 1).min(total.saturating_sub(1))
-                        } else {
-                            first.saturating_sub(1)
-                        };
-                        if to != first && (wheel > 0. || first + count < total) {
+                        let to = if wheel < 0. { next_to } else { back_to };
+                        if to != this.tab_first.get() {
                             this.tab_first.set(to);
                             cx.notify();
                         }
+                    }))
+                    // On a tab, the arrows choose the one beside it, which
+                    // comes into sight.
+                    .track_focus(&self.tabs_focus)
+                    .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+                        let pressed = &event.keystroke;
+                        let step: isize = match pressed.key.as_str() {
+                            "right" => 1,
+                            "left" => -1,
+                            _ => return,
+                        };
+                        let chosen = this.tab_chosen.borrow().clone();
+                        let Some(at) = keys.iter().position(|key| Some(key) == chosen.as_ref())
+                        else {
+                            return;
+                        };
+                        let Some(key) = usize::try_from(at as isize + step)
+                            .ok()
+                            .and_then(|to| keys.get(to))
+                        else {
+                            return;
+                        };
+                        this.choose_tab(key, cx);
+                        // The strip keeps the keyboard: the tab that had it
+                        // may go out of sight.
+                        this.tabs_focus.focus(window, cx);
+                        cx.stop_propagation();
                     }))
                     .child(measured)
                     .child(row),
@@ -886,9 +933,11 @@ impl ProjectPanel {
             any = true;
             let name = threads::group_name(*group);
             let shut = folded[name] && !searching;
+            // Sections stand apart by the design system's gap between them.
             let mut section = v_flex()
                 .id(SharedString::from(format!("project-group-{name}-section")))
                 .w_full()
+                .pb_3()
                 .role(Role::Group)
                 .aria_label(threads::heading(*group, members.len(), cx))
                 .child(self.heading(&project, *group, members.len(), shut, cx));
@@ -936,7 +985,7 @@ impl ProjectPanel {
                         RowOf {
                             project: &project,
                             thread,
-                            is_new: is_new(&seen, thread),
+                            is_new: is_new(&seen, thread, of.map_or(0, ThreadView::news)),
                             machine,
                             offline,
                             now,
@@ -945,6 +994,9 @@ impl ProjectPanel {
                             renaming,
                             focus,
                             menu,
+                            busy: of.is_some_and(|t| {
+                                matches!(t.run, pi_rpc::remote::relay::projects::RunView::Busy)
+                            }),
                         },
                         window,
                         cx,
@@ -1159,9 +1211,59 @@ pub(super) fn tabs_in_sight(
     (first, fits(first))
 }
 
+/// Where the first tab in sight goes for an arrow: forward, as far as brings
+/// the next tab in; back, to the one before.
+pub(super) fn step_tabs(
+    widths: &[f32],
+    gap: f32,
+    room: f32,
+    arrows: f32,
+    first: usize,
+    forward: bool,
+) -> usize {
+    let n = widths.len();
+    let (first, count) = tabs_in_sight(widths, gap, room, arrows, first, None);
+    let target = if forward {
+        if first + count >= n {
+            return first;
+        }
+        first + count
+    } else {
+        if first == 0 {
+            return 0;
+        }
+        first - 1
+    };
+    tabs_in_sight(widths, gap, room, arrows, first, Some(target)).0
+}
+
 #[cfg(test)]
 mod sight_tests {
-    use super::tabs_in_sight;
+    use super::{step_tabs, tabs_in_sight};
+
+    /// F3: each press of More tabs brings a tab in, also where the one that
+    /// goes is narrower than the one that comes.
+    #[test]
+    fn more_tabs_always_brings_one_in() {
+        let widths = [80., 60., 70., 90., 90., 90., 90., 90., 90.];
+        let (gap, room, arrows) = (2., 380., 40.);
+        let (mut first, mut count) = tabs_in_sight(&widths, gap, room, arrows, 0, None);
+        let mut pressed = 0;
+        while first + count < widths.len() {
+            let last = first + count;
+            first = step_tabs(&widths, gap, room, arrows, first, true);
+            (first, count) = tabs_in_sight(&widths, gap, room, arrows, first, None);
+            assert!(first + count > last, "a press at {first} brought nothing");
+            pressed += 1;
+            assert!(pressed < 20);
+        }
+        while first > 0 {
+            let was = first;
+            first = step_tabs(&widths, gap, room, arrows, first, false);
+            (first, _) = tabs_in_sight(&widths, gap, room, arrows, first, None);
+            assert!(first < was, "back brought nothing");
+        }
+    }
 
     #[test]
     fn tabs_go_by_whole_names() {
