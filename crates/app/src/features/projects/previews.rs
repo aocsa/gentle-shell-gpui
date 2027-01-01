@@ -56,14 +56,25 @@ pub(crate) struct Look {
     pub(crate) bytes: Option<u64>,
     pub(crate) picture: Option<Arc<RenderImage>>,
     pub(crate) text: Option<String>,
+    /// The file's time and size when it was read.
+    stamp: Option<(std::time::SystemTime, u64)>,
 }
 
-type Key = (String, String, Want, bool);
+/// A file, what is wanted of it, and whether for a light theme.
+type Key = (String, Want, bool);
+
+/// What is known of one file, and for which turn of what names it.
+struct Entry {
+    /// What the last read was asked for: the artifact's version, or the
+    /// time of what shows the file. A new one reads the file again.
+    token: String,
+    look: Option<Arc<Look>>,
+    reading: bool,
+}
 
 #[derive(Default)]
 struct Previews {
-    /// None while it is being read.
-    looks: HashMap<Key, Option<Arc<Look>>>,
+    looks: HashMap<Key, Entry>,
 }
 
 impl Global for Previews {}
@@ -74,34 +85,83 @@ pub(crate) fn is_picture(name: &str) -> bool {
         .is_some_and(|(_, end)| PICTURES.contains(&end.to_ascii_lowercase().as_str()))
 }
 
-/// What is known of file `path` of this computer at `version`; none while
-/// it is read, and windows draw again once it is.
-pub(crate) fn look(path: &str, version: &str, want: Want, cx: &mut App) -> Option<Arc<Look>> {
+/// What is known of file `path` of this computer; none until it is first
+/// read, and windows draw again once it is. `token` is the artifact's
+/// `version` or the time of what shows the file (a thread's last activity,
+/// the project's revision): a new one has the file looked at again, off the
+/// UI thread, and read anew only when its time or size changed. Nothing
+/// polls: a file is looked at again only when what shows it says so.
+pub(crate) fn look(path: &str, token: &str, want: Want, cx: &mut App) -> Option<Arc<Look>> {
     let light = crate::shared::themes::palette(|p| p.light);
-    let key = (path.to_string(), version.to_string(), want, light);
+    let key = (path.to_string(), want, light);
     let previews = cx.default_global::<Previews>();
-    if let Some(found) = previews.looks.get(&key) {
-        return found.clone();
-    }
-    if previews.looks.len() >= KEPT {
+    if previews.looks.len() >= KEPT && !previews.looks.contains_key(&key) {
         previews.looks.clear();
     }
-    previews.looks.insert(key.clone(), None);
+    let entry = previews.looks.entry(key.clone()).or_insert_with(|| Entry {
+        token: String::new(),
+        look: None,
+        reading: false,
+    });
+    let shown = entry.look.clone();
+    if entry.reading || (entry.token == token && shown.is_some()) {
+        return shown;
+    }
+    entry.token = token.to_string();
+    entry.reading = true;
+    let asked = token.to_string();
     let file = std::path::PathBuf::from(path);
+    let old = shown.clone();
     let read = cx
         .background_executor()
-        .spawn(async move { read(&file, want, light) });
+        .spawn(async move { read_again(&file, want, light, old) });
     cx.spawn(async move |cx| {
         let look = read.await;
         cx.update(|cx| {
-            cx.default_global::<Previews>()
-                .looks
-                .insert(key, Some(Arc::new(look)));
+            if let Some(entry) = cx.default_global::<Previews>().looks.get_mut(&key) {
+                entry.look = Some(look);
+                entry.reading = false;
+                // Asked again meanwhile: the next draw looks once more.
+                if entry.token != asked {
+                    entry.token.clear();
+                }
+            }
             cx.refresh_windows();
         });
     })
     .detach();
-    None
+    shown
+}
+
+/// The size of the newest picture read of `path`.
+#[cfg(test)]
+pub(crate) fn preview_size(path: &str, cx: &mut App) -> Option<(i32, i32)> {
+    cx.default_global::<Previews>()
+        .looks
+        .iter()
+        .filter(|((file, ..), _)| file == path)
+        .find_map(|(_, entry)| {
+            let size = entry.look.as_ref()?.picture.as_ref()?.size(0);
+            Some((size.width.0, size.height.0))
+        })
+}
+
+/// When `path` last changed and how big it is.
+fn stamp(path: &Path) -> Option<(std::time::SystemTime, u64)> {
+    let meta = std::fs::metadata(path).ok().filter(|meta| meta.is_file())?;
+    Some((meta.modified().ok()?, meta.len()))
+}
+
+/// `old` again when `path` has its time and size still, else what `want`
+/// asks of it read anew.
+fn read_again(path: &Path, want: Want, light: bool, old: Option<Arc<Look>>) -> Arc<Look> {
+    let now = stamp(path);
+    if let Some(old) = old.filter(|old| now.is_some() && old.stamp == now) {
+        return old;
+    }
+    let mut look = read(path, want, light);
+    look.stamp = now;
+    Arc::new(look)
 }
 
 /// Reads what `want` asks of `path`.
@@ -123,7 +183,14 @@ fn read(path: &Path, want: Want, light: bool) -> Look {
         Want::Small | Want::Large if is_picture(&name) => {
             look.picture = image::open(path)
                 .ok()
-                .map(|picture| picture.thumbnail(width, height).to_rgba8())
+                .map(|picture| {
+                    // Smaller ones as they are: never drawn bigger.
+                    if picture.width() <= width && picture.height() <= height {
+                        picture.to_rgba8()
+                    } else {
+                        picture.thumbnail(width, height).to_rgba8()
+                    }
+                })
                 .and_then(render);
         }
         Want::Board { .. } => {

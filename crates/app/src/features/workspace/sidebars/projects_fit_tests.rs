@@ -47,7 +47,18 @@ fn opened_at(
     shown: ProjectView,
     width: f32,
 ) -> (Entity<Workspace>, VisualTestContext, Connection) {
-    let (workspace, mut cx) = window(cx, scratch, width, 1.);
+    opened_scaled(cx, scratch, shown, width, 1.)
+}
+
+/// [`opened_at`] at interface size `scale`.
+fn opened_scaled(
+    cx: &mut TestAppContext,
+    scratch: &Scratch,
+    shown: ProjectView,
+    width: f32,
+    scale: f32,
+) -> (Entity<Workspace>, VisualTestContext, Connection) {
+    let (workspace, mut cx) = window(cx, scratch, width, scale);
     let relay = attach(&mut cx, &projects_hello());
     serve_list(
         &mut cx,
@@ -592,4 +603,199 @@ fn a_file_keeps_its_name_in_a_narrow_panel(cx: &mut TestAppContext) {
     let name = bounds(&mut cx, "project-file-0-name");
     assert!(name.size.width >= px(60.), "room for the name: {name:?}");
     assert!(label("project-file-0", &mut cx).contains("release-notes.md"));
+}
+
+/// 1: a canvas in its view shrinks to the panel's width, whole, at every
+/// width, at interface size `scale`.
+fn canvas_fits_at(cx: &mut TestAppContext, scale: f32) {
+    let scratch = Scratch::new(&format!("fit-canvas-size-{}", (scale * 100.) as u32));
+    let board = scratch.0.join("plan.canvas");
+    std::fs::write(&board, BOARD).unwrap();
+    let board = board.to_string_lossy().into_owned();
+    let mut shown = view("p1", "o1", vec![]);
+    shown.views = vec![custom("v1", "Plan", Some(&board))];
+    shown.artifacts = vec![artifact(&board, "board", "1")];
+    let (workspace, mut cx, _relay) = opened_scaled(cx, &scratch, shown, 1280., scale);
+    for width in [gentle_core::workspaces::SIDEBAR_MIN_WIDTH, 320., 480.] {
+        set_own_width(&workspace, width, &mut cx);
+        show_view(&mut cx, "v1");
+        wait_for(&mut cx, |cx| drawn(cx, "project-view-v1-canvas"));
+        redraw_until(&mut cx, |_| true);
+        let panel = bounds(&mut cx, "project-view-v1");
+        let canvas = bounds(&mut cx, "project-view-v1-canvas");
+        assert!(
+            canvas.left() >= panel.left() && canvas.right() <= panel.right() + px(0.5),
+            "{scale} {width}: {canvas:?} in {panel:?}"
+        );
+        assert!(canvas.size.width > px(40.), "{scale} {width}: {canvas:?}");
+    }
+}
+
+#[gpui_kit::test]
+fn a_canvas_fits_the_panel_at_80(cx: &mut TestAppContext) {
+    canvas_fits_at(cx, 0.8);
+}
+
+#[gpui_kit::test]
+fn a_canvas_fits_the_panel_at_100(cx: &mut TestAppContext) {
+    canvas_fits_at(cx, 1.);
+}
+
+#[gpui_kit::test]
+fn a_canvas_fits_the_panel_at_150(cx: &mut TestAppContext) {
+    canvas_fits_at(cx, 1.5);
+}
+
+/// 2: no tooltip over a menu it opened: the panel's ⋯ menus say what they
+/// are until opened.
+#[gpui_kit::test]
+fn no_tooltip_stands_over_an_open_menu(cx: &mut TestAppContext) {
+    let scratch = Scratch::new("fit-tips");
+    let mut shown = view("p1", "o1", vec![thread("t1", RunView::Idle, 5)]);
+    shown.views = vec![custom("v1", "Budget", None)];
+    let (_workspace, mut cx, _relay) = opened_at(cx, &scratch, shown, 1280.);
+    let tips = |cx: &mut VisualTestContext, at: &str, open: bool| {
+        redraw_until(cx, |cx| drawn(cx, at));
+        let middle = bounds(cx, at).center();
+        if open {
+            click(cx, at);
+        }
+        projects::tips_built_take();
+        cx.simulate_mouse_move(middle, None, Modifiers::none());
+        cx.simulate_mouse_move(
+            middle + gpui_kit::point(px(1.), px(0.)),
+            None,
+            Modifiers::none(),
+        );
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+        redraw_until(cx, |_| true);
+        projects::tips_built_take()
+    };
+    let label = |key: &str, cx: &mut VisualTestContext| {
+        cx.update(|_, cx| {
+            crate::shared::language::text(
+                cx,
+                match key {
+                    "view" => "projects.view_menu",
+                    _ => "projects.thread_menu",
+                },
+            )
+        })
+    };
+    let thread = label("thread", &mut cx);
+    assert!(
+        tips(&mut cx, "project-thread-t1-menu", false).contains(&thread),
+        "it says what it is"
+    );
+    assert!(
+        !tips(&mut cx, "project-thread-t1-menu", true).contains(&thread),
+        "not over its menu"
+    );
+    cx.simulate_keystrokes("escape");
+    show_view(&mut cx, "v1");
+    let view_tip = label("view", &mut cx);
+    assert!(tips(&mut cx, "project-view-v1-menu", false).contains(&view_tip));
+    assert!(!tips(&mut cx, "project-view-v1-menu", true).contains(&view_tip));
+}
+
+/// The newest picture read of `path`: its size in pixels.
+fn picture_size(path: &str, cx: &mut VisualTestContext) -> Option<(i32, i32)> {
+    cx.update(|_, cx| projects::preview_size(path, cx))
+}
+
+/// 3: a picture a thread changes is read again once the view says so, and
+/// not before.
+#[gpui_kit::test]
+fn a_changed_picture_is_read_again(cx: &mut TestAppContext) {
+    let scratch = Scratch::new("fit-reread");
+    let pic = scratch.0.join("chart.png");
+    picture(&pic);
+    let path = pic.to_string_lossy().into_owned();
+    let output = |path: &str| gentle_core::projects::model::Output {
+        status: None,
+        files: vec![local(path)],
+        pulls: vec![],
+    };
+    let now = projects::now_ms();
+    let mut shown = view("p1", "o1", vec![thread("t1", RunView::Idle, now - 5000)]);
+    shown.record.outputs.insert("t1".into(), output(&path));
+    let (_workspace, mut cx, relay) = opened_at(cx, &scratch, shown.clone(), 1280.);
+    wait_for(&mut cx, |cx| drawn(cx, "project-thread-t1-file-0-picture"));
+    assert_eq!(picture_size(&path, &mut cx), Some((40, 30)));
+    // The thread draws it anew.
+    image::RgbaImage::from_pixel(80, 20, image::Rgba([1, 2, 3, 255]))
+        .save(&pic)
+        .unwrap();
+    redraw_until(&mut cx, |_| true);
+    std::thread::sleep(Duration::from_millis(100));
+    redraw_until(&mut cx, |_| true);
+    assert_eq!(picture_size(&path, &mut cx), Some((40, 30)), "no polling");
+    let mut changed = shown;
+    changed.revision = 2;
+    changed.threads[0].last_activity = now;
+    relay
+        .send(&json!({"type": "projects_changed", "project": "p1", "revision": 2}))
+        .unwrap();
+    let get = next_of(&mut cx, &relay, "project_get");
+    relay
+        .send(&project_answer(get["id"].as_str().unwrap(), &changed))
+        .unwrap();
+    wait_for(&mut cx, |cx| picture_size(&path, cx) == Some((80, 20)));
+}
+
+/// 4: a view chosen before the panel first draws is in sight at once.
+#[gpui_kit::test]
+fn the_chosen_tab_is_in_sight_from_the_first_draw(cx: &mut TestAppContext) {
+    let scratch = Scratch::new("fit-first");
+    let mut shown = view("p1", "o1", vec![]);
+    shown.views = vec![
+        custom("v1", "Budget board", None),
+        custom("v2", "Launch checklist", None),
+        custom("v3", "Landing page", None),
+    ];
+    let (workspace, mut cx) = window(cx, &scratch, 1280., 1.);
+    let relay = attach(&mut cx, &projects_hello());
+    serve_list(
+        &mut cx,
+        &relay,
+        &[summary("p1", "Shop", "o1", 10, 0)],
+        &[shown],
+    );
+    cx.update(|_, cx| {
+        workspace.update(cx, |ws, cx| {
+            ws.files_sidebar_width = gentle_core::workspaces::SIDEBAR_MIN_WIDTH;
+            cx.notify();
+        })
+    });
+    cx.update(|_, cx| projects::change_own(cx, |own| own.show_view("p1", "v3")));
+    click(&mut cx, "project-row-p1");
+    redraw_until(&mut cx, |cx| drawn(cx, "project-panel"));
+    redraw_until(&mut cx, |_| true);
+    let row = bounds(&mut cx, "project-tabs");
+    let chosen = cx.debug_bounds(sel("project-tab-v3".into()));
+    assert!(
+        chosen.is_some_and(|at| at.left() >= row.left() && at.right() <= row.right() + px(0.5)),
+        "{chosen:?} in {row:?}"
+    );
+}
+
+/// 4: a thread line of a long name is cut inside the chat, never past it.
+#[gpui_kit::test]
+fn a_long_thread_line_stays_in_the_chat(cx: &mut TestAppContext) {
+    let scratch = Scratch::new("fit-long-line");
+    let mut alpha = thread("t1", RunView::Idle, projects::now_ms() - 1000);
+    let long = "Alpha: make trail search faster on old phones with small screens and slow storage, and then some more words so it never fits";
+    alpha.name = long.into();
+    let (workspace, mut cx, relay) = opened_at(cx, &scratch, view("p1", "o1", vec![alpha]), 1024.);
+    relay.send(&wire::sessions(&[])).unwrap();
+    hear(
+        &workspace,
+        vec![delivered("report", long, "t1", "Alpha is done")],
+        &mut cx,
+    );
+    redraw_until(&mut cx, |cx| drawn(cx, "project-line-t1"));
+    let line = bounds(&mut cx, "project-line-t1");
+    let panel = bounds(&mut cx, "project-panel");
+    assert!(line.right() <= panel.left(), "{line:?} before {panel:?}");
 }

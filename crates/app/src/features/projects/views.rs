@@ -235,11 +235,12 @@ pub(super) fn strip(
                 .justify_center()
                 .gap_0p5()
                 .map(|d| match (picture, text) {
+                    // A canvas whole, as it is drawn for the card.
                     (Some(picture), _) => d.child(
                         img(picture)
                             .debug_selector(move || well_id)
                             .size_full()
-                            .object_fit(ObjectFit::Cover),
+                            .object_fit(ObjectFit::Contain),
                     ),
                     (None, Some(text)) => d.items_start().justify_start().p_1p5().child(
                         div()
@@ -487,8 +488,7 @@ impl ProjectPanel {
                 .hover(|s| s.bg(ui::surface_hover()).text_color(ui::fg()))
                 // Not over its own open menu.
                 .when(!open, |d| {
-                    let tip = language::text(cx, "projects.view_menu");
-                    d.tooltip(move |window, cx| ui::tooltip(tip.clone()).build(window, cx))
+                    d.tooltip(super::tips::tip(language::text(cx, "projects.view_menu")))
                 })
                 .on_click(cx.listener(move |this, _, window, cx| {
                     if this.view_menu.as_deref() == Some(toggle_id.as_str()) {
@@ -765,7 +765,8 @@ impl ProjectPanel {
                     .child(
                         div()
                             .w_full()
-                            .min_h(rems(120. / 16.))
+                            .max_w_full()
+                            .when(picture.is_none(), |d| d.min_h(rems(120. / 16.)))
                             .rounded_lg()
                             .overflow_hidden()
                             .border_1()

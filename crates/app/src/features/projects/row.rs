@@ -400,6 +400,10 @@ fn menu_button(session: &str, open: bool, cx: &mut Context<ProjectPanel>) -> Sta
             .role(Role::Button)
             .aria_label(language::text(cx, "projects.thread_menu"))
             .aria_expanded(open)
+            // What it is, until it opened its menu: never over the menu.
+            .when(!open, |d| {
+                d.tooltip(super::tips::tip(language::text(cx, "projects.thread_menu")))
+            })
             .flex_none()
             .size(rems(18. / 16.))
             .flex()
@@ -597,7 +601,11 @@ fn outputs(row: &RowOf<'_>, cx: &mut Context<ProjectPanel>) -> Option<Div> {
         let tip: SharedString = file.path.clone().into();
         let selector = format!("project-thread-{session}-file-{at}");
         let picture = (file.machine == "local" && super::previews::is_picture(&file.path))
-            .then(|| super::previews::look(&file.path, "", super::previews::Want::Large, cx))
+            .then(|| {
+                // Looked at again when the thread was active since.
+                let token = thread.at.to_string();
+                super::previews::look(&file.path, &token, super::previews::Want::Large, cx)
+            })
             .flatten()
             .and_then(|look| look.picture.clone());
         let open = cx.listener({

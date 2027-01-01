@@ -575,7 +575,12 @@ impl ProjectPanel {
             )
         };
         self.tab_first.set(first);
-        *self.tab_chosen.borrow_mut() = chosen_key;
+        // Kept in sight once there is a room to keep it in: before the first
+        // measure every tab is drawn, and the chosen one still has to come
+        // into sight.
+        if room > 0. {
+            *self.tab_chosen.borrow_mut() = chosen_key;
+        }
         let total = tabs.len();
         let mut row = h_flex().gap_0p5().min_w_0();
         for (key, _, element) in tabs.into_iter().skip(first).take(count) {

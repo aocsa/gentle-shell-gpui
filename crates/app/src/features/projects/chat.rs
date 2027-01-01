@@ -420,6 +420,7 @@ pub(crate) fn line(
         (
             language::text(cx, key).replace("{}", &format!("{}{came}", one.name)),
             h_flex()
+                .min_w_0()
                 .gap_1()
                 .child(div().min_w_0().truncate().child(one.name.clone()))
                 .when(!came.is_empty(), |d| {
@@ -592,12 +593,16 @@ pub(crate) fn line(
         .min_w_0()
         .gap_1()
         .child(
-            h_flex()
-                .w_full()
-                .min_w_0()
-                .gap_1()
-                .children(curve)
-                .child(div().relative().min_w_0().child(bounds).child(line)),
+            h_flex().w_full().min_w_0().gap_1().children(curve).child(
+                // Shrinks with the chat: a long name is cut, never past it.
+                h_flex()
+                    .relative()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .child(bounds)
+                    .child(line),
+            ),
         )
         .children(card)
         .into_any_element()

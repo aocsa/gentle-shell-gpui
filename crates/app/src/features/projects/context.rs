@@ -462,8 +462,10 @@ impl ContextTab {
         // Its size and, for a picture, a small one: read off the UI thread,
         // for a file of this computer only.
         let look = (here && !missing).then(|| {
-            let version = item.at.map(|at| at.to_string()).unwrap_or_default();
-            super::previews::look(&file.path, &version, super::previews::Want::Small, cx)
+            // Looked at again when the project's view changed.
+            let revision = self.view(cx).map_or(0, |view| view.revision);
+            let token = format!("{revision}:{}", item.at.unwrap_or_default());
+            super::previews::look(&file.path, &token, super::previews::Want::Small, cx)
         });
         let look = look.flatten();
         let base = if list == "pinned" {
