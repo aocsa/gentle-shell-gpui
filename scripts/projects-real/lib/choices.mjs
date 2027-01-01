@@ -70,6 +70,11 @@ export function pickChoice(question, options) {
     const noFilter = options.findIndex((o) => /\blru\b/i.test(o) && !/filter/i.test(o));
     if (noFilter !== -1) return at(noFilter, "bloom: an LRU, not a Bloom filter");
   }
+  // A merge into the person's copy: the choice that leaves it alone (the person's words say "do not merge anything").
+  if (/\bmerg/i.test(q) && /\b(main|master|your|local|copy|branch)\b/i.test(q)) {
+    const leave = options.findIndex((o) => /\b(leave|keep|don'?t merge|do not merge|not now|skip|no)\b/i.test(o) && !/^\s*(yes|merge)\b/i.test(o));
+    if (leave !== -1) return at(leave, "a merge into the person's copy: the choice that leaves it alone");
+  }
   const approve = /\b(plan|start|begin|go ahead|proceed|continue|go on|shall i|should i|ok to)\b/i.test(q);
   const yes = options.findIndex((o) => /^\s*(yes|approve|go ahead|start|proceed|continue|looks good|ok)\b/i.test(o));
   if (approve && yes !== -1) return at(yes, "a plan to approve, or whether to go on: yes");

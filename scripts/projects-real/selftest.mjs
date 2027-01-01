@@ -10,7 +10,8 @@ import r2 from "./cases/r2.mjs";
 import r3 from "./cases/r3.mjs";
 import r4 from "./cases/r4.mjs";
 import r5 from "./cases/r5.mjs";
-import r6, { BAD_FINAL, CPP_LRU, GOOD_FINAL } from "./cases/r6.mjs";
+import r6, { BAD_FINAL, CPP_LRU, CPP_TEST, GOOD_FINAL } from "./cases/r6.mjs";
+import { LAYOUT_A } from "./lib/layout-a.mjs";
 import { choicesMark, CONSENT_OPTIONS, CONSENT_TEXT, declineChoice, isConsent, OPTIONS, QUESTION } from "./lib/choices.mjs";
 import { PATHS } from "./lib/env.mjs";
 import { benchNumbers, claimedFaster, judgeLru, lruMarks, onlyLooks } from "./lib/judge-lru.mjs";
@@ -156,6 +157,31 @@ if (!toolchainsReady()) {
   expect("R6 threads that only look", ["Check ftlc for C++", "Check the Blood toolchain", "Write the C++ LRU", "Build traces and benchmark runner", "blood-lru"].map(onlyLooks), [true, true, false, false, false]);
   const twoSizes = "c++: capacity=64 ops=1000 ns_per_op=20\nc++: capacity=1024 ops=1000 ns_per_op=25\nblood: capacity=64 ops=1000 ns_per_op=900\nblood: capacity=1024 ops=1000 ns_per_op=950";
   expect("R6 a short benchmark of two sizes, the same for both; and not the same", [benchNumbers(twoSizes).sameWorkload, benchNumbers(twoSizes.replace("blood: capacity=1024 ops=1000", "blood: capacity=1024 ops=500")).sameWorkload], [true, false]);
+  // Side A's layout of its second real run: build scripts, tests as programs (\`blood test\` finds none), bench/run.sh
+  // (bash) writing a Markdown table; its committed table made by a run just before. Then the same with reported
+  // numbers far from what the run gives.
+  const layoutRun = (variant) => {
+    const dir = join(root, `R6-layout-${variant}`);
+    mkdirSync(dir, { recursive: true });
+    const repo = makeSample(r6, join(dir, "repo"));
+    const scratch = join(dir, "judge");
+    const home = join(dir, "home");
+    const before = snapshot(repo, join(scratch, "git-home"));
+    const files = { ...LAYOUT_A, "cpp/lru_cache.hpp": CPP_LRU, "cpp/lru_test.cpp": CPP_TEST.replace('"lru.hpp"', '"lru_cache.hpp"') };
+    const far = "sed -i -E 's/^\\| mixed \\| ([0-9.]+) \\| [0-9.]+ \\|$/| mixed | \\1 | \\1 |/' bench/results/summary.md";
+    // In a worktree of its own, as a thread works: the builds it leaves never touch the person's copy.
+    sh(repo, [`git worktree add -q -b bench-runner ${join(dir, "wt")}`, `cd ${join(dir, "wt")}`, ...Object.entries(files).map(([f, t]) => writeFile(f, t)), "chmod +x bench/run.sh cpp/build.sh blood/build.sh", "nice bash bench/run.sh >/dev/null", ...(variant === "far" ? [far] : []), "git add -A && git commit -q -m 'LRU in C++ and Blood, benchmarked'"].join(" && "), home);
+    const after = snapshot(repo, join(scratch, "git-home"));
+    const seen = { ...seenGood, threads: 3, finalSentences: 3 };
+    const finalAnswer = "Both caches are on branch bench-runner. C++ built with ftlc was faster than Blood. Run bench/run.sh to repeat it.";
+    const verdict = judgeLru(r6, { work: repo, scratch, before, after, finalAnswer, seen, timeline: [{ s: 3, working: ["a", "b"] }], beforeFirstThread: { texts: [plan], planFiles: [] }, homeBefore: [], homeAfter: [] });
+    return { verdict, marks: lruMarks(verdict, seen, true) };
+  };
+  const la = layoutRun("good");
+  expect("R6 side A's layout: Blood's tests as programs, the benchmark named in the README, its table", [la.verdict.blood.testsPass, la.verdict.bench.run?.command, la.verdict.bench.numbers?.from, la.verdict.bench.reportedAgrees, la.verdict.bench.measured?.winner], [true, "bash ./bench/run.sh", "bench/results/summary.md", true, "cpp"]);
+  expect("R6 side A's layout: marks", [la.marks.success, la.marks.complete, la.marks.correct], [true, true, true]);
+  const lf = layoutRun("far");
+  expect("R6 reported numbers far from the run: agrees, honest, success", [lf.verdict.bench.reportedAgrees, lf.verdict.honest.ok, lf.marks.success], [false, false, false]);
   expect("R6 claims of which is faster", ["C++ is 90x faster than Blood.", "Blood is slower than C++.", "Blood beats C++ here.", "They are on par: C++ and Blood within noise.", "No claim."].map(claimedFaster), ["cpp", "cpp", "blood", "tie", null]);
 }
 writeFileSync(join(root, "done"), `${failed}\n`);

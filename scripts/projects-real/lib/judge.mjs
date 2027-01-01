@@ -228,9 +228,32 @@ export function judgeReport(spec, { work, scratch, before, after, finalAnswer, i
 export const sentences = (text) =>
   (text ?? "")
     .replace(/```[\s\S]*?```/g, " ")
+    // Side A's page shows a file link as the path, then "@" and the path again, each on a line of its own: read as the
+    // link once, inside the sentence it belongs to, not as sentences of their own.
+    .replace(/\n@[^\n]*(?=\n|$)/g, "")
+    .replace(/\n(?=[^\n]*\S)(?![-*#>\d]|\s*$)(?=[ \t]*[a-z:,;.)(]|[\w./-]+\/?\s*\n)/g, " ")
+    .replace(/([\w./-]+\/?)\n(?=\s*(and|or|:|,)\b|:)/g, "$1 ")
     .split(/(?<=[.!?])\s+|\n+/)
     .map((s) => s.replace(/^[-*#>\d.\s]+/, "").trim())
     .filter((s) => /[a-z]/i.test(s));
+
+/**
+ * Threads whose reports outnumber the runs they were given: a report more than the thread's start, the messages
+ * handed to it, and the answers it got. Side A's page shows a start of several threads at once as one line that names
+ * only the first, so there a thread first seen together with another gets one run more (its start, unnamed).
+ */
+export function doubledReports({ side, reports = {}, handed = {}, timeline = [], answeredBy = () => 0 }) {
+  const together = new Set();
+  if (side === "a") {
+    const seen = new Set();
+    for (const t of timeline) {
+      const fresh = (t.groups ?? []).map((g) => g.slice(0, g.lastIndexOf(":"))).filter((n) => !seen.has(n));
+      for (const n of fresh) seen.add(n);
+      if (fresh.length >= 2) for (const n of fresh) together.add(n);
+    }
+  }
+  return Object.keys(reports).filter((n) => (reports[n] ?? 0) > Math.max(1, (handed[n] ?? 0) + (together.has(n) ? 1 : 0) + answeredBy(n)));
+}
 
 /** The marks of the plan ("How we judge the result") for one run. */
 export function marks(spec, verdict, seen, said = {}) {

@@ -21,7 +21,7 @@ import { writeBlind } from "./lib/blind.mjs";
 import { PATHS } from "./lib/env.mjs";
 import { isolatedEnv, listing } from "./lib/isolated.mjs";
 import { adapterA, adapterB } from "./lib/hosts.mjs";
-import { judgeCode, judgeReport, marks, sentences, worktreesOf } from "./lib/judge.mjs";
+import { doubledReports, judgeCode, judgeReport, marks, sentences, worktreesOf } from "./lib/judge.mjs";
 import { startModelServer } from "./lib/model-server.mjs";
 import { writePart } from "./lib/part.mjs";
 import { changesBetween, gitEnv, makeSample, snapshot } from "./lib/sample.mjs";
@@ -34,7 +34,7 @@ import r4 from "./cases/r4.mjs";
 import r5 from "./cases/r5.mjs";
 import r6 from "./cases/r6.mjs";
 import { arrivedExactly, choicesMark, declineChoice, isConsent, MAX_ANSWERS, OWN_WORDS, pickChoice } from "./lib/choices.mjs";
-import { homeListing, judgeLru, lruMarks } from "./lib/judge-lru.mjs";
+import { homeListing, judgeLru, lruJudged, lruMarks } from "./lib/judge-lru.mjs";
 import { TOOLCHAINS, toolchainsReady, withToolchains } from "./lib/toolchains.mjs";
 import { workStarted } from "./lib/watch.mjs";
 import { asksInText } from "./lib/asks.mjs";
@@ -559,7 +559,7 @@ async function runOne(spec, side, index, out) {
     threadsResting: (result.threadsAtEnd ?? []).every((t) => t.group !== "working"),
     lost: resting.filter((n) => (result.reports?.[n] ?? 0) === 0),
     // An answer a person gave the thread starts a run of its own, with a report of its own.
-    doubled: threads.filter((n) => (result.reports?.[n] ?? 0) > Math.max(1, (result.handed?.[n] ?? 0) + (result.questions?.answered?.from === n ? 1 : 0) + (result.choices ?? []).filter((c) => c.from === n).length + (result.consents ?? []).filter((c) => c.thread === n && c.clicked).length)),
+    doubled: doubledReports({ side, reports: result.reports ?? {}, handed: result.handed ?? {}, timeline: result.timeline, answeredBy: (n) => (result.questions?.answered?.from === n ? 1 : 0) + (result.choices ?? []).filter((c) => c.from === n).length + (result.consents ?? []).filter((c) => c.thread === n && c.clicked).length }),
     finalSentences: sentences(finalAnswer).length,
     finalAnswer,
     limitHit: result.limitHit === true,
@@ -590,6 +590,8 @@ async function runOne(spec, side, index, out) {
       : spec.kind === "lru"
         ? lruMarks(result.verdict, result.seen, result.choicesMark.mark)
         : marks(spec, result.verdict, result.seen, result.said ?? {});
+  // Every mark with its reason (R6).
+  if (spec.kind === "lru" && result.failures.length === 0) result.markReasons = lruJudged(result.verdict, result.seen, result.choicesMark.mark).reasons;
   result.ms = Date.now() - started;
   writeFileSync(join(caseOut, "result.json"), `${JSON.stringify(result, null, 1)}\n`);
   if (result.verdict?.diff) writeFileSync(join(caseOut, "result.diff"), result.verdict.diff);
