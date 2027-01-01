@@ -126,7 +126,9 @@ async function runOne(run, index) {
     await tell(spec.messages[0]);
     const sentAt = Date.now();
     let next = 1;
-    const quiet = scripted ? 4_000 : 30_000;
+    // Longer than the 40 s suite: an agent that waits for its own command in the background looks quiet, and isn't done.
+    // The measures come from the conversation files, so the longer spell isn't in them.
+    const quiet = scripted ? 4_000 : 75_000;
     const every = scripted ? 1_000 : 3_000;
     let restSince = null;
     let lastAsked = "";
