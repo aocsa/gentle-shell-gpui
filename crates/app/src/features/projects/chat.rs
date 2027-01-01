@@ -743,6 +743,20 @@ pub(crate) fn shape(details: &serde_json::Value) -> Shape {
     }
 }
 
+/// What the person answered, out of the `text` their agent reads: their own
+/// words, nothing when they declined, and `text` itself when it has no answer
+/// this version knows.
+fn answered(text: &str) -> Option<String> {
+    let data = text
+        .find('{')
+        .and_then(|at| serde_json::from_str::<serde_json::Value>(&text[at..]).ok());
+    match data {
+        Some(data) if data["status"] == "declined" => None,
+        Some(data) => Some(data["answer"]["text"].as_str().unwrap_or(text).to_string()),
+        None => Some(text.to_string()),
+    }
+}
+
 /// A delivery in the conversation: a report or what a thread heard, as the
 /// line of its thread; anything else, as a quoted card under who it is from.
 pub(crate) fn delivery(
@@ -790,7 +804,9 @@ pub(crate) fn delivery(
                             .text_size(rems(13. / 16.))
                             .text_color(ui::fg())
                             .whitespace_normal()
-                            .child(text.to_string()),
+                            .child(answered(text).unwrap_or_else(|| {
+                                language::text(cx, "projects.you_declined").to_string()
+                            })),
                     ),
             )
             .into_any_element();
@@ -1133,8 +1149,8 @@ fn capitalized(name: &str) -> String {
 mod tests {
     // Not a glob: GPUI exports a `test` attribute that would shadow `#[test]`.
     use super::{
-        DELIVER, DELIVERY, Item, MESSAGE, NEWS, START, Shape, capitalized, delivered_by, handed,
-        handed_in, heard_before_report, hides, only_handed, scripts, shape, without_handed,
+        DELIVER, DELIVERY, Item, MESSAGE, NEWS, START, Shape, answered, capitalized, delivered_by,
+        handed, handed_in, heard_before_report, hides, only_handed, scripts, shape, without_handed,
     };
     use serde_json::json;
 
@@ -1334,6 +1350,23 @@ mod tests {
         let rest = without_handed(&mixed);
         assert_eq!(rest.len(), 1);
         assert!(matches!(&rest[0], Item::Tool { name, .. } if name == "bash"));
+    }
+
+    /// The card of an answer has the person's words, never what is there for
+    /// the agent alone.
+    #[test]
+    fn an_answer_shows_the_persons_words_only() {
+        let settled =
+            |rest: &str| format!("Your question is settled: {{\"request\":\"q-1\",{rest}}}");
+        let words = "Use \"main\",\nnot {dev}.";
+        let given = settled(&format!(
+            "\"status\":\"resolved\",\"answer\":{{\"text\":{}}}",
+            json!(words)
+        ));
+        assert_eq!(answered(&given).as_deref(), Some(words));
+        assert_eq!(answered(&settled("\"status\":\"declined\"")), None);
+        // Another version's words stay as they are.
+        assert_eq!(answered("It is {done}").as_deref(), Some("It is {done}"));
     }
 
     /// Questions: an `answer` delivery is the person's answer, a report or

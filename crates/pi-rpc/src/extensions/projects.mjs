@@ -141,7 +141,7 @@ const TOOLS = [
   },
   {
     name: 'project_make_worktree',
-    description: 'Makes a git worktree on the machine you work on: a new branch from the remote\'s default branch, in a folder of its own. A thread works in that folder from its next tool call on: the answer names it. `repo` is a folder in the repository, or its GitHub address, which is cloned there once. `fresh: false`: the remote couldn\'t be reached, so it starts from what was last fetched.',
+    description: 'Makes a git worktree on the machine you work on: a new branch from the remote\'s default branch, in a folder of its own. You work in that folder from your next tool call on, an orchestrator until its run ends. The answer names it, the branch and commit it starts from, and the uncommitted changes of the repository\'s own folder, none of which it holds. `repo` is a folder in the repository, or its GitHub address, which is cloned there once. `fresh: false`: the remote couldn\'t be reached, so it starts from what was last fetched.',
     parameters: object({
       repo: text('A folder in the repository, or its GitHub address.', { minLength: 1 }),
       branch: text('The new branch.', { minLength: 1, maxLength: 120, pattern: BRANCH_PATTERN }),
@@ -149,11 +149,13 @@ const TOOLS = [
   },
   {
     name: 'project_remove_worktree',
-    description: 'Removes a worktree made for a thread, once its work is merged or dropped. Refused while it holds uncommitted changes, or files git ignores that no install or build makes again; its branch stays. You then work in the repository\'s own folder.',
+    description: 'Removes a worktree made for a thread, once its work is merged or dropped. Refused while it holds uncommitted changes, or files git ignores that no install or build makes again; its branch stays. A thread then works in the repository\'s own folder, an orchestrator in its own.',
     parameters: object({ folder: text('The worktree\'s folder.', { minLength: 1 }) }, ['folder']),
   },
 ];
 const OURS = new Set(TOOLS.map(({ name }) => name));
+/** An orchestrator's tools that the engine keeps out of the person's copy. */
+const GUARDED = ['edit', 'write'];
 
 /** What the agent reads when the engine gives no answer it can use. */
 const unanswered = (op) => `projects: Gentle Shell didn't answer (${op}). Try again in a moment, and tell the person if it goes on.`;
@@ -419,8 +421,11 @@ export default function projects(pi) {
       }
     } catch ({ message }) {
       // Nothing of a project goes through unchecked, nor anything of a thread
-      // with a folder of its own: it would work in the person's. The rest goes on.
-      if (moved || OURS.has(toolName)) return { block: true, reason: message };
+      // with a folder of its own: it would work in the person's. Nor an
+      // orchestrator's edit or write, which could change the person's copy.
+      // The rest goes on.
+      const guarded = role?.role === 'orchestrator' && GUARDED.includes(toolName);
+      if (moved || guarded || OURS.has(toolName)) return { block: true, reason: message };
     }
   });
 

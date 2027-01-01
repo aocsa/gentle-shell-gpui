@@ -338,6 +338,26 @@ test('check that fails blocks project tools and lets the others through', async 
   }
 });
 
+test('check that fails blocks an orchestrator\'s edit and write, which the engine guards, and no thread\'s', async () => {
+  for (const reply of [no('the engine is down'), undefined]) {
+    const pi = await fake({ engine: { check: () => reply } });
+    for (const toolName of ['edit', 'write']) {
+      const blocked = await pi.emit('tool_call', { toolName, toolCallId: 'c1', input: { path: '/w/a.txt' } });
+      assert.equal(blocked?.block, true, `${toolName} ${JSON.stringify(reply)}`);
+    }
+    assert.equal(await pi.emit('tool_call', { toolName: 'read', toolCallId: 'c2', input: { path: '/w/a.txt' } }), undefined);
+  }
+  const thread = await fake({ engine: { hello: () => ok({ role: 'thread', tools: THREAD_TOOLS, off: [] }), check: () => no('the engine is down') } });
+  assert.equal(await thread.emit('tool_call', { toolName: 'edit', toolCallId: 'c1', input: { path: 'a.txt' } }), undefined);
+});
+
+test('the worktree tool says where its answer tells what the worktree starts from', async () => {
+  const pi = await fake();
+  const { description } = pi.tools.get('project_make_worktree');
+  assert.match(description, /You work in that folder from your next tool call on, an orchestrator until its run ends/);
+  assert.match(description, /the branch and commit it starts from, and the uncommitted changes of the repository's own folder, none of which it holds/);
+});
+
 test('a project tool passes the call on and gives the engine\'s text', async () => {
   const pi = await fake();
   const input = { line: 'Testing', steps: ['a', 'b'], done: 1 };

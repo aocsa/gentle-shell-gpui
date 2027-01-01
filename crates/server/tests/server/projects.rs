@@ -1626,9 +1626,13 @@ fn a_thread_makes_a_worktree_works_there_and_removes_it() {
         .join(".gentle-shell-projects/mis películas 'uno'/threads-fix")
         .display()
         .to_string();
+    let commit = git(&repo, &["rev-parse", "HEAD"]);
     assert_eq!(
         made,
-        json!({"folder": folder, "base": "main", "fresh": false})
+        json!({"folder": folder, "base": "main", "commit": commit, "fresh": false,
+            "copy": repo.display().to_string(), "uncommitted": [],
+            "note": format!("It starts clean from main at {}; {} has no uncommitted changes.",
+                &commit[..12], repo.display())})
     );
     assert_eq!(
         git(Path::new(&folder), &["branch", "--show-current"]),
@@ -1672,7 +1676,17 @@ fn a_thread_makes_a_worktree_works_there_and_removes_it() {
         json!({"tool": "read", "input": {"path": "/etc/hosts"}}),
     );
     assert_eq!(checked, json!({"ok": true, "result": {}}));
-    // The orchestrator's own stays where it is.
+    // A thread's file tools are its own to aim, in the person's copy too.
+    let checked = call(
+        &client,
+        &scratch,
+        &session,
+        "check",
+        json!({"tool": "edit", "input": {"path": repo.join("a.txt")}}),
+    );
+    assert_eq!(checked, json!({"ok": true, "result": {}}));
+    // While a thread works, the orchestrator makes none of its own: that is
+    // no short task with nothing else going on.
     let made_by_main = tool(
         &client,
         &scratch,
@@ -1680,7 +1694,16 @@ fn a_thread_makes_a_worktree_works_there_and_removes_it() {
         "project_make_worktree",
         json!({"repo": repo, "branch": "plan"}),
     );
-    assert_eq!(made_by_main["ok"], true, "{made_by_main}");
+    assert_eq!(
+        made_by_main,
+        json!({"ok": false, "error": "projects: a thread of this project is at work, so this is no task to do yourself: start a thread for it with project_start_thread."})
+    );
+    assert!(
+        !home
+            .join(".gentle-shell-projects/mis películas 'uno'/plan")
+            .exists(),
+        "nothing made"
+    );
     let checked = call(
         &client,
         &scratch,
@@ -1738,6 +1761,228 @@ fn a_thread_makes_a_worktree_works_there_and_removes_it() {
             .starts_with("projects: `branch`"),
         "{refused}"
     );
+}
+
+/// What `check` says of orchestrator `main`'s call `tool` with `input`.
+fn checked(client: &Connection, scratch: &Scratch, main: &str, tool: &str, input: Value) -> Value {
+    call(
+        client,
+        scratch,
+        main,
+        "check",
+        json!({"tool": tool, "input": input}),
+    )
+}
+
+const OWN_COPY: &str = "projects: this file is in a git repository outside a worktree made for this project, and the person's own copy is changed only when they ask for it: call project_make_worktree and work there, or start a thread with project_start_thread; if the person asked you to change their copy, ask them with project_ask and offer the choice \"Yes, change my copy\", whose pick lets you until this run ends.";
+
+/// A repository `shop` in the scratch's project folder, with a commit and
+/// the person's own uncommitted change: as git shows it.
+fn persons_repository(scratch: &Scratch) -> (PathBuf, String) {
+    let repo = scratch.0.join("project/shop");
+    std::fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    std::fs::write(repo.join("a.txt"), "one\n").unwrap();
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-qm", "one"]);
+    std::fs::write(repo.join("a.txt"), "mine\n").unwrap();
+    let status = git(&repo, &["status", "--porcelain", "--untracked-files=all"]);
+    (repo, status)
+}
+
+/// S10, C: one short task of the orchestrator's own goes in a worktree of
+/// its own, as a thread's does, until its run ends; the person's copy stays.
+#[test]
+fn the_orchestrator_works_in_a_worktree_of_its_own_until_its_run_ends() {
+    let scratch = scratch("proj-main-tree");
+    let home = scratch.0.join("home");
+    let (repo, before) = persons_repository(&scratch);
+    let client = client_at_home(&scratch, &home);
+    let (project, main) = create(&client, &scratch, "Shop");
+    attach(&client, &main);
+    client
+        .send(&relay::request(&main, "run", json!({"type": "run"})))
+        .unwrap();
+    saved_where(&scratch, &project, "its run", |state| {
+        state["orchestrator"]["run"] == "busy"
+    });
+    // Before it has one, its edit in the person's copy is refused, by any
+    // path; a document in no repository is not.
+    for input in [
+        json!({"path": "shop/a.txt"}),
+        json!({"path": repo.join("docs/new.md")}),
+    ] {
+        let refused = checked(&client, &scratch, &main, "edit", input.clone());
+        assert_eq!(refused["result"]["block"], OWN_COPY, "{input}");
+    }
+    let document = json!({"path": scratch.0.join("project/notes.md")});
+    assert_eq!(
+        checked(&client, &scratch, &main, "write", document.clone()),
+        json!({"ok": true, "result": {}})
+    );
+    // It makes one, and hears at once what it starts from.
+    let made = tool(
+        &client,
+        &scratch,
+        &main,
+        "project_make_worktree",
+        json!({"repo": repo, "branch": "fix-typo"}),
+    );
+    assert_eq!(made["ok"], true, "{made}");
+    let made: Value = serde_json::from_str(made["result"]["text"].as_str().unwrap()).unwrap();
+    let folder = home
+        .join(".gentle-shell-projects/shop/fix-typo")
+        .display()
+        .to_string();
+    assert_eq!(made["folder"], folder.as_str());
+    assert_eq!(made["uncommitted"], json!(["a.txt"]), "{made}");
+    assert!(
+        made["note"]
+            .as_str()
+            .unwrap()
+            .contains("it holds none of the 1 uncommitted changes in"),
+        "{made}"
+    );
+    // Its calls go there, as a thread's.
+    let quoted = format!("'{folder}'");
+    assert_eq!(
+        checked(&client, &scratch, &main, "bash", json!({"command": "ls"})),
+        json!({"ok": true, "result": {"input": {"command": format!("cd -- {quoted} || exit 1\nls")}}})
+    );
+    for tool in ["read", "edit", "write", "grep", "find", "ls"] {
+        assert_eq!(
+            checked(&client, &scratch, &main, tool, json!({"path": "a.txt"})),
+            json!({"ok": true, "result": {"input": {"path": format!("{folder}/a.txt")}}}),
+            "{tool}"
+        );
+    }
+    let refused = checked(
+        &client,
+        &scratch,
+        &main,
+        "write",
+        json!({"path": repo.join("a.txt")}),
+    );
+    assert_eq!(refused["result"]["block"], OWN_COPY, "{refused}");
+    // Its run ends: a question about the project, or the next task, starts
+    // where it always does.
+    client
+        .send(&relay::request(&main, "s", json!({"type": "settle"})))
+        .unwrap();
+    saved_where(&scratch, &project, "the end of its run", |state| {
+        state["orchestrator"]["run"] == "idle" && state["orchestrator"]["worktree"].is_null()
+    });
+    assert_eq!(
+        checked(&client, &scratch, &main, "bash", json!({"command": "ls"})),
+        json!({"ok": true, "result": {}})
+    );
+    assert_eq!(
+        checked(&client, &scratch, &main, "read", json!({"path": "a.txt"})),
+        json!({"ok": true, "result": {}})
+    );
+    // Its worktree is still one made here, by its full path.
+    let there = json!({"path": format!("{folder}/a.txt")});
+    assert_eq!(
+        checked(&client, &scratch, &main, "edit", there),
+        json!({"ok": true, "result": {}})
+    );
+    // A further task: a branch and a worktree of its own; removed, its calls
+    // are its own folder's again.
+    let next = tool(
+        &client,
+        &scratch,
+        &main,
+        "project_make_worktree",
+        json!({"repo": repo, "branch": "next"}),
+    );
+    assert_eq!(next["ok"], true, "{next}");
+    let next_folder = home.join(".gentle-shell-projects/shop/next");
+    let moved = checked(&client, &scratch, &main, "read", json!({"path": "a.txt"}));
+    assert_eq!(
+        moved["result"]["input"]["path"],
+        next_folder.join("a.txt").display().to_string()
+    );
+    let removed = tool(
+        &client,
+        &scratch,
+        &main,
+        "project_remove_worktree",
+        json!({"folder": next_folder}),
+    );
+    assert_eq!(removed, json!({"ok": true, "result": {"text": "{}"}}));
+    assert_eq!(
+        checked(&client, &scratch, &main, "bash", json!({"command": "ls"})),
+        json!({"ok": true, "result": {}}),
+        "not the repository's own folder, as for a thread"
+    );
+    assert_eq!(
+        git(&repo, &["status", "--porcelain", "--untracked-files=all"]),
+        before,
+        "the person's copy is as it was"
+    );
+}
+
+/// S10, C: the person's pick of [`CHANGE_MY_COPY`] in a question of the
+/// orchestrator's lets it change their copy, until that run ends; words the
+/// agent could have written never do.
+#[test]
+fn the_persons_pick_lets_the_orchestrator_change_their_copy_until_that_run_ends() {
+    let scratch = scratch("proj-own-copy");
+    let (repo, _) = persons_repository(&scratch);
+    let client = scratch.client();
+    let (project, main) = create(&client, &scratch, "Shop");
+    attach(&client, &main);
+    client
+        .send(&relay::request(&main, "run", json!({"type": "run"})))
+        .unwrap();
+    saved_where(&scratch, &project, "its run", |state| {
+        state["orchestrator"]["run"] == "busy"
+    });
+    let edit = json!({"path": repo.join("a.txt")});
+    let ask_it = |choices: Value| {
+        let asked = tool(
+            &client,
+            &scratch,
+            &main,
+            "project_ask",
+            json!({"question": "Change shop in place?", "choices": choices}),
+        );
+        let said: Value = serde_json::from_str(asked["result"]["text"].as_str().unwrap()).unwrap();
+        said["request"].as_str().unwrap().to_string()
+    };
+    let answer = |dialog: &str, value: &str| {
+        let answered = ask(
+            &client,
+            json!({"type": "project_answer", "id": format!("a-{dialog}"), "project": project,
+                "thread": main, "dialog": dialog, "value": value}),
+        );
+        assert_eq!(answered["type"], "project_answered", "{answered}");
+    };
+    // Those words, where the question didn't offer them, are no pick.
+    let first = ask_it(json!(["Yes", "No"]));
+    answer(&first, "Yes, change my copy");
+    let refused = checked(&client, &scratch, &main, "edit", edit.clone());
+    assert_eq!(refused["result"]["block"], OWN_COPY, "{refused}");
+    // Nor another choice.
+    let second = ask_it(json!(["Yes, change my copy", "No"]));
+    answer(&second, "No");
+    let refused = checked(&client, &scratch, &main, "edit", edit.clone());
+    assert_eq!(refused["result"]["block"], OWN_COPY, "{refused}");
+    let third = ask_it(json!(["Yes, change my copy", "No"]));
+    answer(&third, "Yes, change my copy");
+    assert_eq!(
+        checked(&client, &scratch, &main, "edit", edit.clone()),
+        json!({"ok": true, "result": {}})
+    );
+    client
+        .send(&relay::request(&main, "s", json!({"type": "settle"})))
+        .unwrap();
+    saved_where(&scratch, &project, "the end of its run", |state| {
+        state["orchestrator"]["run"] == "idle"
+    });
+    wait("refused again", || {
+        checked(&client, &scratch, &main, "edit", edit.clone())["result"]["block"] == OWN_COPY
+    });
 }
 
 /// A stand-in `gh`, signed in as maya while the file `user` is there, which

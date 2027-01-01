@@ -584,6 +584,124 @@ fn a_worktree_deleted_by_hand_is_refused_and_a_new_one_can_be_made() {
     assert!(exists(Path::new(&again.folder).join("b.txt")));
 }
 
+// S10: what a new worktree starts from, said at once, so that no turn goes
+// to comparing it with the person's copy.
+
+#[test]
+fn says_what_the_worktree_starts_from_and_which_uncommitted_changes_it_holds_none_of() {
+    let world = World::new();
+    std::fs::write(world.repo().join("new.txt"), "untracked\n").unwrap();
+    let before = as_it_is(&world, &world.repo());
+    let made = world.make(&world.repo_text(), "clean").unwrap();
+    let said = made_answer(&world.home(), &world.base, &world.repo_text(), &made);
+    let commit = world.git(Path::new(&made.folder), &["rev-parse", "HEAD"]);
+    assert_eq!(
+        said,
+        json!({
+            "folder": made.folder,
+            "base": "origin/main",
+            "commit": commit,
+            "fresh": true,
+            "copy": world.repo_text(),
+            "uncommitted": ["a.txt", "new.txt"],
+            "note": format!(
+                "It starts clean from origin/main at {}: it holds none of the 2 uncommitted changes in {} (a.txt, new.txt).",
+                &commit[..12],
+                world.repo_text()
+            ),
+        })
+    );
+    assert_eq!(as_it_is(&world, &world.repo()), before, "only looked at");
+    // A clean copy says so.
+    world.git(&world.repo(), &["checkout", "-q", "--", "a.txt"]);
+    std::fs::remove_file(world.repo().join("new.txt")).unwrap();
+    let made = world.make(&world.repo_text(), "clean-2").unwrap();
+    let said = made_answer(&world.home(), &world.base, &world.repo_text(), &made);
+    assert_eq!(said["uncommitted"], json!([]));
+    assert!(
+        said["note"].as_str().unwrap().ends_with(&format!(
+            "; {} has no uncommitted changes.",
+            world.repo_text()
+        )),
+        "{said}"
+    );
+}
+
+#[test]
+fn names_at_most_ten_uncommitted_changes_and_how_many_more() {
+    let world = World::new();
+    for n in 0..12 {
+        std::fs::write(world.repo().join(format!("{n:02}.txt")), "").unwrap();
+    }
+    let made = world.make(&world.repo_text(), "many").unwrap();
+    let said = made_answer(&world.home(), &world.base, &world.repo_text(), &made);
+    assert_eq!(said["uncommitted"].as_array().unwrap().len(), 10, "{said}");
+    assert_eq!(said["more"], 3, "13 in all: {said}");
+    assert!(
+        said["note"]
+            .as_str()
+            .unwrap()
+            .contains("none of the 13 uncommitted changes"),
+        "{said}"
+    );
+    assert!(
+        said["note"].as_str().unwrap().contains(", and 3 more)."),
+        "{said}"
+    );
+}
+
+#[test]
+fn a_repository_named_by_its_address_has_no_copy_of_the_persons_to_tell_of() {
+    let world = World::new();
+    let origin = world.path("origin");
+    github_is_next_door(&world, &[(&origin, "https://github.com/acme/films.git")]);
+    let address = "https://github.com/acme/films.git";
+    let made = world.make(address, "one").unwrap();
+    let said = made_answer(&world.home(), &world.base, address, &made);
+    let commit = world.git(Path::new(&made.folder), &["rev-parse", "HEAD"]);
+    assert_eq!(said["commit"], commit.as_str());
+    assert!(said.get("copy").is_none() && said.get("uncommitted").is_none());
+    assert_eq!(
+        said["note"],
+        format!("It starts clean from origin/main at {}.", &commit[..12])
+    );
+}
+
+// S10: the orchestrator's `edit` and `write` are refused in a repository
+// outside a worktree made here.
+
+#[test]
+fn knows_a_file_in_the_persons_copy_from_one_in_a_worktree_made_here_or_in_no_repository() {
+    let world = World::new();
+    let made = world.make(&world.repo_text(), "mine-too").unwrap();
+    let theirs = world.path("theirs");
+    world.git(
+        &world.repo(),
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "by-hand",
+            theirs.to_str().unwrap(),
+        ],
+    );
+    std::os::unix::fs::symlink(world.repo(), world.path("link")).unwrap();
+    for (path, outside) in [
+        (world.repo().join("a.txt"), true),
+        (world.repo().join("new/folder/plan.md"), true),
+        (world.repo().join(".git/config"), true),
+        (world.path("link/a.txt"), true),
+        (theirs.join("a.txt"), true),
+        (Path::new(&made.folder).join("a.txt"), false),
+        (Path::new(&made.folder).join("new/b.txt"), false),
+        (world.path("notes.md"), false),
+        (world.path("pages/index.html"), false),
+    ] {
+        assert_eq!(in_persons_copy(&path), outside, "{}", path.display());
+    }
+}
+
 #[test]
 fn the_tools_take_a_repository_and_a_branch_as_the_original_does() {
     let good = |repo: &str, branch: &str| asked(&json!({"repo": repo, "branch": branch}));

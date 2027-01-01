@@ -364,10 +364,17 @@ pub fn heard_event(server: &Arc<Server>, session: &str, event: &Value) {
             let member = inner.projects[at].member(session).expect("a member");
             let was_running = member.run == Run::Busy;
             if !thread {
+                // What the person let it do, and the worktree it did a task
+                // in, last as long as the run (S10): the next one starts in
+                // its own folder.
+                if let Some(live) = inner.live.get_mut(session) {
+                    live.own_copy = false;
+                }
                 let member = inner.projects[at].member_mut(session).expect("a member");
                 member.run = Run::Idle;
                 member.cuts = 0;
                 member.cut_at = None;
+                member.worktree = None;
                 save = Some(inner.touch(at, true));
             } else if was_running || !member.inputs.is_empty() {
                 let end = if event["aborted"] == true {

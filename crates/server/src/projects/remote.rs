@@ -449,8 +449,13 @@ pub fn start_guest(server: &Arc<Server>, session: &str) -> Result<(), String> {
     };
     // The thread's own model, else the one its orchestrator runs with: that
     // machine takes it when it has it, else runs with its own default.
-    let model = model.or_else(|| model_in(main_file.as_deref()));
-    let effort = effort.or_else(|| effort_in(main_file.as_deref()));
+    let (main_model, main_effort) = if model.is_none() || effort.is_none() {
+        model_and_effort_in(main_file.as_deref())
+    } else {
+        (None, None)
+    };
+    let model = model.or(main_model);
+    let effort = effort.or(main_effort);
     let link = ready(server, &machine)?;
     let mode = server
         .projects
@@ -487,33 +492,51 @@ pub fn start_guest(server: &Arc<Server>, session: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// The model the conversation in `file` last ran with, as `provider/id`.
-pub fn model_in(file: Option<&str>) -> Option<String> {
-    let text = std::fs::read_to_string(file?).ok()?;
-    text.lines().rev().find_map(|line| {
-        let entry: Value = serde_json::from_str(line).ok()?;
-        let (provider, id) = if entry["type"] == "model_change" {
-            (entry["provider"].as_str()?, entry["modelId"].as_str()?)
-        } else if entry["message"]["role"] == "assistant" {
-            (
-                entry["message"]["provider"].as_str()?,
-                entry["message"]["model"].as_str()?,
-            )
-        } else {
-            return None;
+/// The model the conversation in `file` last ran with, as `provider/id`,
+/// and the thinking effort it has now: what a new thread takes from its
+/// orchestrator. One reading, from the end, and only lines that may be such
+/// an entry are parsed: a long conversation is mostly tool results.
+pub fn model_and_effort_in(file: Option<&str>) -> (Option<String>, Option<String>) {
+    let Some(text) = file.and_then(|file| std::fs::read_to_string(file).ok()) else {
+        return (None, None);
+    };
+    let (mut model, mut effort) = (None, None);
+    for line in text.lines().rev() {
+        if model.is_some() && effort.is_some() {
+            break;
+        }
+        let maybe_model =
+            model.is_none() && (line.contains("model_change") || line.contains("assistant"));
+        let maybe_effort = effort.is_none() && line.contains("thinking_level_change");
+        if !maybe_model && !maybe_effort {
+            continue;
+        }
+        let Ok(entry) = serde_json::from_str::<Value>(line) else {
+            continue;
         };
-        Some(format!("{provider}/{id}"))
-    })
+        if maybe_model {
+            model = model_of(&entry);
+        }
+        if maybe_effort && entry["type"] == "thinking_level_change" {
+            effort = entry["thinkingLevel"].as_str().map(str::to_string);
+        }
+    }
+    (model, effort)
 }
 
-/// The thinking effort the conversation in `file` has now.
-pub fn effort_in(file: Option<&str>) -> Option<String> {
-    let text = std::fs::read_to_string(file?).ok()?;
-    text.lines().rev().find_map(|line| {
-        let entry: Value = serde_json::from_str(line).ok()?;
-        (entry["type"] == "thinking_level_change")
-            .then(|| entry["thinkingLevel"].as_str().map(str::to_string))?
-    })
+/// The model entry `entry` of a conversation says, as `provider/id`.
+fn model_of(entry: &Value) -> Option<String> {
+    let (provider, id) = if entry["type"] == "model_change" {
+        (entry["provider"].as_str()?, entry["modelId"].as_str()?)
+    } else if entry["message"]["role"] == "assistant" {
+        (
+            entry["message"]["provider"].as_str()?,
+            entry["message"]["model"].as_str()?,
+        )
+    } else {
+        return None;
+    };
+    Some(format!("{provider}/{id}"))
 }
 
 /// How long an agent has to change its model.
@@ -1002,4 +1025,69 @@ pub fn start(server: &Arc<Server>, session: &str) -> Result<(), String> {
         (member.name.clone(), member.folder.clone())
     };
     server.start_project_session(session, &name, Path::new(&folder), None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A conversation file of `lines`, in a folder of its own; removed when
+    /// dropped.
+    struct Conversation(std::path::PathBuf);
+
+    impl Conversation {
+        fn new(lines: &[Value]) -> Self {
+            let dir = std::env::temp_dir().join(format!("gss-model-{}", crate::saved::new_id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let text: String = lines.iter().map(|line| format!("{line}\n")).collect();
+            std::fs::write(dir.join("c.jsonl"), text).unwrap();
+            Self(dir)
+        }
+
+        fn file(&self) -> String {
+            self.0.join("c.jsonl").display().to_string()
+        }
+    }
+
+    impl Drop for Conversation {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn assistant(provider: &str, model: &str) -> Value {
+        json!({"type": "message", "message": {"role": "assistant", "provider": provider,
+            "model": model, "content": [{"type": "text", "text": "ok"}]}})
+    }
+
+    /// What a new thread takes from its orchestrator: the last model it ran
+    /// with and the effort it has, from one reading of its conversation.
+    #[test]
+    fn a_new_thread_takes_the_orchestrators_last_model_and_effort_from_one_reading() {
+        // Words that only name an entry's type are no such entry.
+        let said = json!({"type": "message", "message": {"role": "toolResult", "content": [{"type": "text",
+            "text": "{\"type\":\"model_change\",\"provider\":\"x\",\"modelId\":\"y\"} thinking_level_change assistant"}]}});
+        let conversation = Conversation::new(&[
+            json!({"type": "thinking_level_change", "thinkingLevel": "high"}),
+            assistant("anthropic", "opus"),
+            json!({"type": "model_change", "provider": "openai", "modelId": "gpt"}),
+            said.clone(),
+        ]);
+        assert_eq!(
+            model_and_effort_in(Some(&conversation.file())),
+            (Some("openai/gpt".into()), Some("high".into()))
+        );
+        let later = Conversation::new(&[
+            json!({"type": "model_change", "provider": "openai", "modelId": "gpt"}),
+            json!({"type": "thinking_level_change", "thinkingLevel": "low"}),
+            assistant("anthropic", "opus"),
+            said,
+        ]);
+        assert_eq!(
+            model_and_effort_in(Some(&later.file())),
+            (Some("anthropic/opus".into()), Some("low".into()))
+        );
+        assert_eq!(model_and_effort_in(None), (None, None));
+        assert_eq!(model_and_effort_in(Some("/nowhere/c.jsonl")), (None, None));
+    }
 }

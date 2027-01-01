@@ -13,6 +13,7 @@
 
 use std::sync::Arc;
 
+use gentle_core::projects::prompt::CHANGE_MY_COPY;
 use gentle_core::projects::reports::{RequestEnd, keep_question, question_words};
 use gentle_core::projects::steps::json_string;
 use pi_rpc::UiAnswer;
@@ -172,6 +173,14 @@ pub fn answer(
         let asked = inner.projects[at].questions.remove(found);
         inner.settled.insert(asked.id.clone());
         let thread = inner.is_thread(session);
+        // The person let the orchestrator change their own copy: only by
+        // picking that choice, which the engine alone can see them do.
+        if !thread
+            && words.as_deref() == Some(CHANGE_MY_COPY)
+            && asked.choices.iter().any(|one| one == CHANGE_MY_COPY)
+        {
+            inner.live.entry(session.into()).or_default().own_copy = true;
+        }
         if thread {
             // Read after the run under way, when one goes on.
             let member = inner.projects[at].member_mut(session).expect("a member");

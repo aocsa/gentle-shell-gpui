@@ -735,6 +735,11 @@ fn a_worktree_is_made_where_the_thread_runs_and_its_calls_move_into_it() {
         folder.as_str(),
         "made in that machine's home"
     );
+    // What it starts from is said there too, at once.
+    let commit = git(&repo, &["rev-parse", "HEAD"]);
+    assert_eq!(made["commit"], commit.as_str(), "{made}");
+    assert_eq!(made["copy"], repo.display().to_string(), "{made}");
+    assert_eq!(made["uncommitted"], json!([]), "{made}");
     assert!(
         !home.dir().join("home/.gentle-shell-projects").exists(),
         "nothing made at home"
