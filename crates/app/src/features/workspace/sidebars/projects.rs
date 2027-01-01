@@ -352,7 +352,8 @@ impl Workspace {
         let subscription = cx.subscribe_in(
             &input,
             window,
-            move |this, input, event: &InputEvent, _, cx| match event {
+            move |this, input, event: &InputEvent, window, cx| match event {
+                InputEvent::Change => projects::hold_to(input, projects::NAME_LIMIT, window, cx),
                 InputEvent::PressEnter { .. } => {
                     let name = input.read(cx).value().trim().to_string();
                     if !name.is_empty() {
@@ -572,7 +573,7 @@ impl Workspace {
 }
 
 #[cfg(all(test, unix))]
-mod tests {
+pub(super) mod tests {
     use std::time::{Duration, Instant};
 
     use super::super::super::{
@@ -590,14 +591,14 @@ mod tests {
         ProjectSettings, ProjectSummary, ProjectView, QuestionView, RunView, ThreadView,
         project_answer,
     };
-    use pi_rpc::remote::relay::{self as wire, Question, SessionInfo};
+    use pi_rpc::remote::relay::{self as wire, SessionInfo};
     use pi_rpc::remote::{Connection, Stream, plain};
     use serde_json::{Value, json};
 
-    struct Scratch(std::path::PathBuf);
+    pub(in super::super) struct Scratch(pub(in super::super) std::path::PathBuf);
 
     impl Scratch {
-        fn new(name: &str) -> Self {
+        pub(in super::super) fn new(name: &str) -> Self {
             let path = std::env::temp_dir().join(format!(
                 "gentle-projects-{name}-{}-{:?}",
                 std::process::id(),
@@ -607,7 +608,7 @@ mod tests {
             Self(path)
         }
 
-        fn own(&self) -> std::path::PathBuf {
+        pub(in super::super) fn own(&self) -> std::path::PathBuf {
             self.0.join("projects.json")
         }
     }
@@ -618,7 +619,7 @@ mod tests {
         }
     }
 
-    fn ipc() -> (Connection, Connection) {
+    pub(in super::super) fn ipc() -> (Connection, Connection) {
         let (desktop, relay) = std::os::unix::net::UnixStream::pair().unwrap();
         (
             Connection::plain(Stream::Unix(desktop), "relay".into()).unwrap(),
@@ -626,15 +627,15 @@ mod tests {
         )
     }
 
-    fn sel(selector: String) -> &'static str {
+    pub(in super::super) fn sel(selector: String) -> &'static str {
         Box::leak(selector.into_boxed_str())
     }
 
-    fn drawn(cx: &mut VisualTestContext, selector: &str) -> bool {
+    pub(in super::super) fn drawn(cx: &mut VisualTestContext, selector: &str) -> bool {
         cx.debug_bounds(sel(selector.into())).is_some()
     }
 
-    fn click(cx: &mut VisualTestContext, selector: &str) {
+    pub(in super::super) fn click(cx: &mut VisualTestContext, selector: &str) {
         let selector = sel(selector.into());
         redraw_until(cx, |cx| cx.debug_bounds(selector).is_some());
         let at = cx.debug_bounds(selector).unwrap().center();
@@ -643,7 +644,7 @@ mod tests {
     }
 
     /// A window `width` px wide whose projects are kept in `scratch`.
-    fn window(
+    pub(in super::super) fn window(
         cx: &mut TestAppContext,
         scratch: &Scratch,
         width: f32,
@@ -663,7 +664,7 @@ mod tests {
     }
 
     /// This computer's server connected, saying `hello`: its end.
-    fn attach(cx: &mut VisualTestContext, hello: &Value) -> Connection {
+    pub(in super::super) fn attach(cx: &mut VisualTestContext, hello: &Value) -> Connection {
         let (placeholder, _peer) = ipc();
         let (desktop, relay) = ipc();
         let saved = SavedMachine::this_machine();
@@ -674,7 +675,7 @@ mod tests {
         relay
     }
 
-    fn projects_hello() -> Value {
+    pub(in super::super) fn projects_hello() -> Value {
         let mut hello = plain::hello();
         hello["projects"] = json!(1);
         hello["answerListed"] = json!(true);
@@ -682,7 +683,11 @@ mod tests {
     }
 
     /// The next request of `kind` the server gets; others are passed over.
-    fn next_of(cx: &mut VisualTestContext, relay: &Connection, kind: &str) -> Value {
+    pub(in super::super) fn next_of(
+        cx: &mut VisualTestContext,
+        relay: &Connection,
+        kind: &str,
+    ) -> Value {
         loop {
             let record = next_record(cx, relay);
             if record["type"] == kind {
@@ -692,7 +697,7 @@ mod tests {
     }
 
     /// Every request the server has, after the app settled.
-    fn drain(cx: &mut VisualTestContext, relay: &Connection) -> Vec<Value> {
+    pub(in super::super) fn drain(cx: &mut VisualTestContext, relay: &Connection) -> Vec<Value> {
         cx.run_until_parked();
         std::thread::sleep(Duration::from_millis(50));
         cx.run_until_parked();
@@ -700,11 +705,17 @@ mod tests {
         std::iter::from_fn(|| incoming.try_recv().ok()).collect()
     }
 
-    fn id(request: &Value) -> &str {
+    pub(in super::super) fn id(request: &Value) -> &str {
         request["id"].as_str().unwrap()
     }
 
-    fn summary(id: &str, name: &str, session: &str, last: i64, needs: usize) -> ProjectSummary {
+    pub(in super::super) fn summary(
+        id: &str,
+        name: &str,
+        session: &str,
+        last: i64,
+        needs: usize,
+    ) -> ProjectSummary {
         ProjectSummary {
             id: id.into(),
             name: name.into(),
@@ -714,10 +725,11 @@ mod tests {
             needs,
             working: 0,
             last_activity: last,
+            sessions: vec![],
         }
     }
 
-    fn thread(session: &str, run: RunView, last: i64) -> ThreadView {
+    pub(in super::super) fn thread(session: &str, run: RunView, last: i64) -> ThreadView {
         ThreadView {
             session: session.into(),
             name: session.into(),
@@ -737,7 +749,7 @@ mod tests {
         }
     }
 
-    fn view(id: &str, session: &str, threads: Vec<ThreadView>) -> ProjectView {
+    pub(in super::super) fn view(id: &str, session: &str, threads: Vec<ThreadView>) -> ProjectView {
         ProjectView {
             id: id.into(),
             name: id.into(),
@@ -757,7 +769,7 @@ mod tests {
 
     /// The server answers the list with `list` and each view it is asked for
     /// with the one of `views` it names.
-    fn serve_list(
+    pub(in super::super) fn serve_list(
         cx: &mut VisualTestContext,
         relay: &Connection,
         list: &[ProjectSummary],
@@ -786,7 +798,10 @@ mod tests {
         });
     }
 
-    fn served_tabs(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Vec<String> {
+    pub(in super::super) fn served_tabs(
+        workspace: &Entity<Workspace>,
+        cx: &mut VisualTestContext,
+    ) -> Vec<String> {
         workspace.read_with(cx, |ws, cx| {
             ws.panes
                 .values()
@@ -1006,7 +1021,11 @@ mod tests {
     }
 
     /// Types `text` in the panel's search.
-    fn search(workspace: &Entity<Workspace>, cx: &mut VisualTestContext, text: &str) {
+    pub(in super::super) fn search(
+        workspace: &Entity<Workspace>,
+        cx: &mut VisualTestContext,
+        text: &str,
+    ) {
         cx.update(|window, cx| {
             let panel = workspace
                 .read(cx)
@@ -1021,7 +1040,10 @@ mod tests {
     }
 
     /// Scrolls the panel's threads to their end, and draws them there.
-    fn scroll_to_end(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
+    pub(in super::super) fn scroll_to_end(
+        workspace: &Entity<Workspace>,
+        cx: &mut VisualTestContext,
+    ) {
         cx.update(|window, cx| {
             let panel = workspace
                 .read(cx)
@@ -1039,7 +1061,7 @@ mod tests {
 
     /// Opens project `p1` whose orchestrator is `o1`, with `threads`, and
     /// shows its panel; the server's end, and `sessions` listed.
-    fn panel_with(
+    pub(in super::super) fn panel_with(
         cx: &mut TestAppContext,
         scratch: &Scratch,
         threads: Vec<ThreadView>,
@@ -1049,7 +1071,7 @@ mod tests {
     }
 
     /// [`panel_with`] at interface size `scale`.
-    fn panel_at(
+    pub(in super::super) fn panel_at(
         cx: &mut TestAppContext,
         scratch: &Scratch,
         threads: Vec<ThreadView>,
@@ -1137,59 +1159,52 @@ mod tests {
     #[gpui_kit::test]
     fn a_question_is_answered_under_its_thread_and_a_cut_one_waits(cx: &mut TestAppContext) {
         let scratch = Scratch::new("asks");
-        let long = "Which way?".to_string();
-        let mut short = thread("t1", RunView::Busy, 5);
-        // The view carries the form itself; the older way, the session list's,
-        // stands in for a view without it.
-        short.question = Some(QuestionView {
-            dialog: "d1".into(),
+        // A project's own question: choices, and own words always.
+        let mut short = thread("t1", RunView::Idle, 5);
+        short.questions = vec![QuestionView {
+            dialog: "q1".into(),
             text: "Ship it?".into(),
-            method: Some("select".into()),
-            message: None,
             options: vec!["Ship the index".into(), "Keep searching online".into()],
-        });
-        let mut cut = thread("t2", RunView::Busy, 4);
-        cut.question = Some(QuestionView {
-            dialog: "d2".into(),
-            text: long.clone(),
             ..Default::default()
-        });
-        // Five choices: more than show until it is shown whole.
-        let listed = |id: &str, dialog: &str, title: &str| SessionInfo {
-            question: Some(Question {
-                id: dialog.into(),
-                method: "select".into(),
-                title: title.into(),
-                message: String::new(),
-                options: [
-                    "Ship the index",
-                    "Keep searching online",
-                    "Cache",
-                    "Ask later",
-                    "Both",
-                ]
-                .map(String::from)
-                .to_vec(),
-                asked: Some(1),
-                cut: false,
-            }),
-            ..SessionInfo::named(id, id)
-        };
-        let sessions = vec![listed("t2", "d2", &long)];
+        }];
+        // A dialog of Gentle Shell itself, with five choices: more than show
+        // until it is shown whole.
+        let mut cut = thread("t2", RunView::Busy, 4);
+        cut.questions = vec![QuestionView {
+            dialog: "d2".into(),
+            text: "Which way?".into(),
+            method: Some("select".into()),
+            options: [
+                "Ship the index",
+                "Keep searching online",
+                "Cache",
+                "Ask later",
+                "Both",
+            ]
+            .map(String::from)
+            .to_vec(),
+            ..Default::default()
+        }];
         // At 80 %, the whole question fits the test window's height.
-        let (workspace, mut cx, relay) = panel_at(cx, &scratch, vec![short, cut], sessions, 0.8);
+        let (workspace, mut cx, relay) = panel_at(cx, &scratch, vec![short, cut], vec![], 0.8);
         redraw_until(&mut cx, |cx| drawn(cx, "project-thread-t1-answer-1"));
         click(&mut cx, "project-thread-t1-answer-1");
         click(&mut cx, "project-thread-t1-submit");
-        let answer = next_of(&mut cx, &relay, "answer");
+        let answer = next_of(&mut cx, &relay, "project_answer");
         assert_eq!(
             (
-                answer["session"].clone(),
-                answer["id"].clone(),
+                answer["thread"].clone(),
+                answer["dialog"].clone(),
                 answer["value"].clone()
             ),
-            (json!("t1"), json!("d1"), json!("Keep searching online"))
+            (json!("t1"), json!("q1"), json!("Keep searching online"))
         );
+        // Answered elsewhere first: the server says so, and so does the row.
+        relay
+            .send(&json!({"type": "error", "id": answer["id"],
+                "message": "That question was answered already."}))
+            .unwrap();
+        redraw_until(&mut cx, |cx| drawn(cx, "project-thread-t1-said"));
         // The long one, found by its name: nothing goes until it was shown
         // whole.
         search(&workspace, &mut cx, "t2");
@@ -1198,26 +1213,30 @@ mod tests {
         scroll_to_end(&workspace, &mut cx);
         click(&mut cx, "project-thread-t2-submit");
         redraw_until(&mut cx, |cx| drawn(cx, "project-thread-t2-read-first"));
-        assert!(drain(&mut cx, &relay).iter().all(|m| m["type"] != "answer"));
+        assert!(
+            drain(&mut cx, &relay)
+                .iter()
+                .all(|m| m["type"] != "project_answer")
+        );
         scroll_to_end(&workspace, &mut cx);
         click(&mut cx, "project-thread-t2-more");
         scroll_to_end(&workspace, &mut cx);
         click(&mut cx, "project-thread-t2-submit");
-        let answer = next_of(&mut cx, &relay, "answer");
+        let answer = next_of(&mut cx, &relay, "project_answer");
         assert_eq!(
-            (answer["id"].clone(), answer["value"].clone()),
+            (answer["dialog"].clone(), answer["value"].clone()),
             (json!("d2"), json!("Ship the index"))
         );
         // Its server says it went; a decline needs nothing shown.
         relay
-            .send(&json!({"type": "resolved", "session": "t2", "id": "d2"}))
+            .send(&json!({"type": "project_answered", "id": answer["id"]}))
             .unwrap();
         redraw_until(&mut cx, |_| true);
         scroll_to_end(&workspace, &mut cx);
         click(&mut cx, "project-thread-t2-decline");
-        let declined = next_of(&mut cx, &relay, "answer");
+        let declined = next_of(&mut cx, &relay, "project_answer");
         assert_eq!(
-            (declined["id"].clone(), declined["cancelled"].clone()),
+            (declined["dialog"].clone(), declined["cancelled"].clone()),
             (json!("d2"), json!(true))
         );
     }
@@ -1230,13 +1249,12 @@ mod tests {
         let mut away = thread("t9", RunView::Busy, 5);
         away.machine = "ssh://box".into();
         away.offline = Some("box is not reachable".into());
-        away.question = Some(QuestionView {
+        away.questions = vec![QuestionView {
             dialog: "d9".into(),
             text: "Use the old phone?".into(),
-            method: Some("select".into()),
-            message: None,
             options: vec!["Yes".into(), "No".into()],
-        });
+            ..Default::default()
+        }];
         let (_workspace, mut cx, relay) = panel_with(cx, &scratch, vec![away], vec![]);
         redraw_until(&mut cx, |cx| drawn(cx, "project-thread-t9-offline"));
         assert!(drawn(&mut cx, "project-thread-t9-machine"));
@@ -1290,6 +1308,7 @@ mod tests {
             (reopen["thread"].clone(), reopen["do"].clone()),
             (json!("done"), json!("reopen"))
         );
+        click(&mut cx, "project-thread-rests-menu");
         click(&mut cx, "project-thread-rests-rename");
         redraw_until(&mut cx, |cx| drawn(cx, "project-thread-rests-name"));
         cx.simulate_keystrokes(if cfg!(target_os = "macos") {

@@ -312,7 +312,7 @@ fn threads_card(named: &[Named], cx: &App) -> Div {
 }
 
 /// The card a line shows: of one thread, or of several.
-fn card(named: &[Named], cx: &App) -> Div {
+fn card(named: &[Named], cx: &App) -> Stateful<Div> {
     let body = match named {
         [one] => match one
             .project
@@ -328,7 +328,29 @@ fn card(named: &[Named], cx: &App) -> Div {
         },
         _ => threads_card(named, cx),
     };
+    let said = named
+        .iter()
+        .map(|one| {
+            let thread = one
+                .project
+                .as_deref()
+                .zip(one.session.as_deref())
+                .and_then(|(project, session)| thread_now(project, session, cx));
+            match thread {
+                Some(thread) => format!("{}, {}", thread.name, threads::stand(&thread, cx)),
+                None => format!(
+                    "{}, {}",
+                    one.name,
+                    language::text(cx, "projects.thread_gone")
+                ),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("; ");
     ui::island(cx)
+        .id("project-thread-card")
+        .role(Role::Group)
+        .aria_label(said)
         .debug_selector(|| "project-thread-card".into())
         .w(rems(300. / 16.))
         .p_3()
@@ -503,6 +525,81 @@ pub(crate) fn line(
         .into_any_element()
 }
 
+/// The thread a delivery is of: its name, and its session where the delivery
+/// names it (older ones name only the thread).
+pub(crate) fn delivered_by(details: &serde_json::Value) -> (String, Option<String>) {
+    let name = details["from"].as_str().unwrap_or_default().to_string();
+    let session = details["session"]
+        .as_str()
+        .filter(|session| !session.is_empty())
+        .map(str::to_string);
+    (name, session)
+}
+
+/// Whether the delivery at `ix` is what a thread heard, followed by the
+/// report of the same run: the pair draws one line, at the report.
+pub(crate) fn heard_before_report(items: &[Item], ix: usize) -> bool {
+    let Some(Item::Custom { kind, details, .. }) = items.get(ix) else {
+        return false;
+    };
+    if kind != DELIVERY || details["kind"] != "heard" {
+        return false;
+    }
+    let of = delivered_by(details);
+    for item in &items[ix + 1..] {
+        match item {
+            Item::Custom { kind, details, .. } if kind == DELIVERY => {
+                return details["kind"] == "report" && delivered_by(details) == of;
+            }
+            // What the engine says to agents shows nothing in between.
+            item if hides(item) => {}
+            Item::Custom { .. } | Item::Notice { .. } => {}
+            _ => return false,
+        }
+    }
+    false
+}
+
+/// Whether every one of `items` that is a tool call hands work to a thread:
+/// a run of such calls shows only their line.
+pub(crate) fn only_handed<'a>(items: impl IntoIterator<Item = &'a Item>) -> bool {
+    items
+        .into_iter()
+        .filter(|item| matches!(item, Item::Tool { .. }))
+        .all(|item| handed(item).is_some())
+}
+
+/// `items` without the calls that hand work to a thread, which their line
+/// stands for: what a run's summary counts.
+pub(crate) fn without_handed<'a>(items: impl IntoIterator<Item = &'a Item>) -> Vec<Item> {
+    items
+        .into_iter()
+        .filter(|item| handed(item).is_none())
+        .cloned()
+        .collect()
+}
+
+/// How a delivery shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Shape {
+    /// The line of its thread: a report, or what it heard.
+    Line,
+    /// The person's answer to a question the agent asked.
+    Answer,
+    /// Words of someone else, quoted under who they are from.
+    Quote,
+}
+
+/// How the delivery with `details` shows.
+pub(crate) fn shape(details: &serde_json::Value) -> Shape {
+    let from = details["from"].as_str().unwrap_or_default();
+    match details["kind"].as_str().unwrap_or_default() {
+        "answer" => Shape::Answer,
+        "report" | "heard" if !from.is_empty() && from != "Projects" => Shape::Line,
+        _ => Shape::Quote,
+    }
+}
+
 /// A delivery in the conversation: a report or what a thread heard, as the
 /// line of its thread; anything else, as a quoted card under who it is from.
 pub(crate) fn delivery(
@@ -520,10 +617,48 @@ pub(crate) fn delivery(
         Some("stopped") => Came::Stopped,
         _ => Came::Answered,
     };
-    if matches!(kind, "report" | "heard") && !from.is_empty() && from != "Projects" {
-        // The delivery names its thread by name; the thread with that name
-        // now is the one meant.
-        let named = resolve(session, &[from], cx);
+    if shape(details) == Shape::Answer {
+        // The person's answer, as theirs, under what it answers: never a
+        // thread's line, and labelled so it isn't taken for a new message.
+        return h_flex()
+            .w_full()
+            .justify_end()
+            .child(
+                v_flex()
+                    .debug_selector(move || format!("project-answer-{ix}"))
+                    .max_w(relative(0.8))
+                    .gap_1()
+                    .px_3()
+                    .py_2()
+                    .rounded_xl()
+                    .bg(ui::surface())
+                    .border_1()
+                    .border_color(ui::border())
+                    .child(
+                        h_flex()
+                            .gap_1p5()
+                            .text_xs()
+                            .text_color(ui::faint())
+                            .child(Icon::new(IconName::CornerDownRight).xsmall())
+                            .child(language::text(cx, "projects.your_answer")),
+                    )
+                    .child(
+                        div()
+                            .text_size(rems(13. / 16.))
+                            .text_color(ui::fg())
+                            .whitespace_normal()
+                            .child(text.to_string()),
+                    ),
+            )
+            .into_any_element();
+    }
+    if shape(details) == Shape::Line {
+        // The delivery names its thread's session; an older one only its
+        // name, and the thread with that name now is the one meant.
+        let mut named = resolve(session, std::slice::from_ref(&from), cx);
+        if let (Some(thread), Some(one)) = (delivered_by(details).1, named.first_mut()) {
+            one.session = Some(thread);
+        }
         return line(("delivery", ix), named, Some(came), window, cx);
     }
     let who = match (kind, from.as_str()) {
@@ -556,15 +691,52 @@ pub(crate) fn delivery(
         .into_any_element()
 }
 
+/// The open questions of agent `session` as a card above its chat's
+/// composer, answered there as under its row in the panel.
+pub(crate) fn question_card(session: Option<&str>, cx: &mut App) -> Option<AnyElement> {
+    let session = session?;
+    let project = {
+        let projects = super::get(cx)?;
+        let (project, _) = projects.of_session(session)?;
+        let view = projects.view(project)?;
+        if super::asks::questions_of(view, session).is_empty() {
+            return None;
+        }
+        project.to_string()
+    };
+    let kept = super::get(cx)?.cards.borrow().get(session).cloned();
+    let card = match kept {
+        Some(card) => card,
+        None => {
+            let card =
+                cx.new(|_| super::asks::AskView::new(&project, session, super::asks::Place::Card));
+            super::get(cx)?
+                .cards
+                .borrow_mut()
+                .insert(session.to_string(), card.clone());
+            card
+        }
+    };
+    Some(card.into_any_element())
+}
+
 /// How many threads show by name above the composer, and from which width
 /// of the line on more than one does.
 const NAMED: usize = 2;
 const WIDE_PX: f32 = 420.;
 
+/// How long the line stays after the last thread rested.
+const LINGER: std::time::Duration = std::time::Duration::from_millis(1500);
+
 /// The line above the composer of orchestrator `session`: the threads at
 /// work now, by name while there is room, the others as a number that opens
 /// the panel. None while no thread works.
-pub(crate) fn working(session: Option<&str>, width: f32, cx: &App) -> Option<Div> {
+pub(crate) fn working(
+    session: Option<&str>,
+    width: f32,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<Div> {
     let projects = super::get(cx)?;
     let (project, role) = projects.of_session(session?)?;
     if role != ProjectRole::Orchestrator {
@@ -573,12 +745,52 @@ pub(crate) fn working(session: Option<&str>, width: f32, cx: &App) -> Option<Div
     let view = projects.view(project)?;
     let now = now_ms();
     let groups = threads::groups(view, projects, now, "");
-    let working = groups.get(Group::Working);
+    let mut working = groups.get(Group::Working).to_vec();
+    // A message often sets a thread to work again at once: the line stays a
+    // moment after the last one rested, with those it had.
+    let mut wake = None;
+    {
+        let mut lingering = projects.linger.borrow_mut();
+        if !working.is_empty() {
+            let kept = (working.clone(), std::time::Instant::now(), false);
+            lingering.insert(project.to_string(), kept);
+        } else if let Some((last, since, woken)) = lingering.get_mut(project) {
+            match LINGER.checked_sub(since.elapsed()) {
+                Some(left) if !left.is_zero() => {
+                    working = last.clone();
+                    if !std::mem::replace(woken, true) {
+                        wake = Some(left + std::time::Duration::from_millis(20));
+                    }
+                }
+                _ => {
+                    lingering.remove(project);
+                }
+            }
+        }
+    }
+    // Drawn again once the moment is over, also with reduced motion.
+    if let Some(left) = wake {
+        cx.spawn(async move |cx| {
+            cx.background_executor().timer(left).await;
+            cx.update(|cx| cx.refresh_windows());
+        })
+        .detach();
+    }
+    let _ = &window;
     if working.is_empty() {
         return None;
     }
     let named = working.len().min(if width >= WIDE_PX { NAMED } else { 1 });
+    let names: Vec<&str> = working.iter().map(|t| t.name.as_str()).collect();
+    let said = format!(
+        "{}: {}",
+        language::text(cx, "projects.working"),
+        names.join(", ")
+    );
     let mut chip = h_flex()
+        .id("project-working")
+        .role(Role::Group)
+        .aria_label(said)
         .debug_selector(|| "project-working".into())
         .min_w_0()
         .max_w_full()
@@ -776,7 +988,8 @@ fn capitalized(name: &str) -> String {
 mod tests {
     // Not a glob: GPUI exports a `test` attribute that would shadow `#[test]`.
     use super::{
-        DELIVER, DELIVERY, Item, MESSAGE, NEWS, START, capitalized, handed, handed_in, hides,
+        DELIVER, DELIVERY, Item, MESSAGE, NEWS, START, Shape, capitalized, delivered_by, handed,
+        handed_in, heard_before_report, hides, only_handed, shape, without_handed,
     };
     use serde_json::json;
 
@@ -835,5 +1048,105 @@ mod tests {
         assert_eq!(handed_in(&items), ["Docs", "Tests"]);
         assert_eq!(handed(&items[3]), None);
         assert_eq!(capitalized("maya lopez"), "Maya");
+    }
+
+    fn delivery(kind: &str, from: &str, session: Option<&str>) -> Item {
+        let mut details = json!({"id": "d", "kind": kind, "from": from});
+        if let Some(session) = session {
+            details["session"] = json!(session);
+        }
+        Item::Custom {
+            kind: DELIVERY.into(),
+            text: "said".into(),
+            details,
+        }
+    }
+
+    /// Polish 6: the session a delivery names wins over its name, which an
+    /// older one carries alone.
+    #[test]
+    fn a_delivery_names_its_thread_by_session_when_it_can() {
+        let (name, session) = delivered_by(&json!({"from": "Docs", "session": "t7"}));
+        assert_eq!((name.as_str(), session.as_deref()), ("Docs", Some("t7")));
+        let (name, session) = delivered_by(&json!({"from": "Docs"}));
+        assert_eq!((name.as_str(), session), ("Docs", None));
+    }
+
+    /// Polish 1: a heard delivery and the report after it draw one line; one
+    /// alone keeps its own, and so does one another message follows.
+    #[test]
+    fn heard_and_its_report_are_one_line() {
+        let said = Item::User {
+            text: "more".into(),
+            images: vec![],
+        };
+        let pair = [
+            delivery("heard", "Docs", Some("t1")),
+            delivery("report", "Docs", Some("t1")),
+        ];
+        assert!(heard_before_report(&pair, 0));
+        assert!(!heard_before_report(&pair, 1), "the report keeps its line");
+        let alone = [delivery("heard", "Docs", Some("t1"))];
+        assert!(!heard_before_report(&alone, 0));
+        let other = [
+            delivery("heard", "Docs", Some("t1")),
+            delivery("report", "Tests", Some("t2")),
+        ];
+        assert!(!heard_before_report(&other, 0));
+        let apart = [
+            delivery("heard", "Docs", Some("t1")),
+            said,
+            delivery("report", "Docs", Some("t1")),
+        ];
+        assert!(!heard_before_report(&apart, 0));
+        let older = [
+            delivery("heard", "Docs", None),
+            delivery("report", "Docs", None),
+        ];
+        assert!(heard_before_report(&older, 0));
+    }
+
+    /// Polish 3: thread calls are counted by their line, not as tools.
+    #[test]
+    fn a_run_of_thread_calls_is_only_their_line() {
+        let calls = [
+            tool(START, json!({"name": "Docs", "task": "a"})),
+            tool(MESSAGE, json!({"to": "Tests", "message": "b"})),
+        ];
+        assert!(only_handed(&calls));
+        let mixed = [
+            tool(START, json!({"name": "Docs", "task": "a"})),
+            tool("bash", json!({"command": "ls"})),
+        ];
+        assert!(!only_handed(&mixed));
+        let rest = without_handed(&mixed);
+        assert_eq!(rest.len(), 1);
+        assert!(matches!(&rest[0], Item::Tool { name, .. } if name == "bash"));
+    }
+
+    /// Questions: an `answer` delivery is the person's answer, a report or
+    /// what was heard its thread's line, anything else a quote.
+    #[test]
+    fn each_delivery_has_its_shape() {
+        assert_eq!(
+            shape(&json!({"kind": "answer", "from": "person"})),
+            Shape::Answer
+        );
+        assert_eq!(
+            shape(&json!({"kind": "report", "from": "Docs"})),
+            Shape::Line
+        );
+        assert_eq!(
+            shape(&json!({"kind": "heard", "from": "Docs"})),
+            Shape::Line
+        );
+        assert_eq!(
+            shape(&json!({"kind": "report", "from": "Projects"})),
+            Shape::Quote
+        );
+        assert_eq!(
+            shape(&json!({"kind": "task", "from": "main"})),
+            Shape::Quote
+        );
     }
 }

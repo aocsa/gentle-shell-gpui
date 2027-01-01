@@ -10,12 +10,13 @@ use gentle_core::projects::threads::{Group, Quiet, Thread, pull_groups};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::Input;
 use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use pi_rpc::remote::relay::projects::ThreadAct;
 
 use super::panel::{PanelEvent, ProjectPanel};
 use super::threads;
-use crate::shared::{button::ActionButton, language, ui};
+use crate::shared::{language, ui};
 
 /// How many of a thread's files its row names: all of them are in Context.
 const FILES: usize = 3;
@@ -31,11 +32,49 @@ pub(super) struct RowOf<'a> {
     pub offline: Option<String>,
     pub now: i64,
     /// Its questions, drawn.
-    pub asks: Option<Div>,
+    pub asks: Option<AnyElement>,
     /// Whether it waits on the person with questions the panel shows.
     pub asking: bool,
     /// Its new name while it is being renamed.
     pub renaming: Option<Entity<gpui_kit::component::input::InputState>>,
+    /// What gives its row the keyboard, for the arrows.
+    pub focus: FocusHandle,
+    /// Its menu is open, with what gives its first item the keyboard.
+    pub menu: Option<FocusHandle>,
+}
+
+/// What a row says, in one line: name, state (with its quiet time), line,
+/// steps, machine and its link, pull requests, news and time.
+fn summary(row: &RowOf<'_>, line: Option<&str>, cx: &App) -> String {
+    let thread = row.thread;
+    let mut parts = vec![thread.name.clone(), threads::stand(thread, cx)];
+    parts.extend(line.map(str::to_string));
+    if let Some(plan) = &thread.plan {
+        parts.push(
+            language::text(cx, "projects.steps_done")
+                .replacen("{}", &plan.done.to_string(), 1)
+                .replacen("{}", &plan.steps.len().to_string(), 1),
+        );
+    }
+    parts.extend(row.machine.clone());
+    if let Some(why) = &row.offline {
+        parts.push(format!("{}: {why}", language::text(cx, "projects.offline")));
+    }
+    for pull in &thread.pulls {
+        let (_, _, words) = threads::pull_words(pull, cx);
+        parts.push(
+            language::text(cx, "projects.pull")
+                .replacen("{}", &pull.number, 1)
+                .replacen("{}", &words, 1),
+        );
+    }
+    if row.is_new {
+        parts.push(language::text(cx, "projects.new_activity"));
+    }
+    if thread.quiet.is_none() && thread.at > 0 {
+        parts.push(threads::ago(row.now, thread.at, cx));
+    }
+    parts.join(", ")
 }
 
 /// A group's mark: how a thread stands.
@@ -132,9 +171,30 @@ pub(super) fn render(
     };
     let open_label = language::text(cx, "projects.open_thread_named").replace("{}", &thread.name);
     let (open_session, open_title) = (session.clone(), thread.name.clone());
+    let (keys, menu_at) = (session.clone(), session.clone());
     let head = ui::tab_stop(
         h_flex()
             .id(SharedString::from(id("open")))
+            .track_focus(&row.focus)
+            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+                let pressed = &event.keystroke;
+                let shift = pressed.modifiers.shift;
+                match pressed.key.as_str() {
+                    "down" => this.step_thread(&keys, 1, window, cx),
+                    "up" => this.step_thread(&keys, -1, window, cx),
+                    "f10" if shift => this.open_thread_menu(&keys, window, cx),
+                    "menu" => this.open_thread_menu(&keys, window, cx),
+                    _ => return,
+                }
+                cx.stop_propagation();
+            }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.open_thread_menu(&menu_at, window, cx);
+                }),
+            )
             .debug_selector({
                 let id = id("open");
                 move || id
@@ -160,18 +220,25 @@ pub(super) fn render(
     )
     .child(div().flex_none().w(rems(1.)).child(mark(thread.group)))
     .child(name)
-    .children(time);
+    .children(time)
+    .child(menu_button(&session, row.menu.is_some(), cx));
     let mut column = v_flex()
         .id(SharedString::from(format!("project-thread-{session}")))
         .debug_selector({
             let session = session.clone();
             move || format!("project-thread-{session}")
         })
+        // One structured label for a screen reader and for automation.
+        .role(Role::ListItem)
+        .aria_label(summary(&row, line.as_deref(), cx))
         .group("project-thread")
         .w_full()
         .gap_0p5()
         .child(head);
     let indent = rems(26. / 16.);
+    if let Some(focus) = &row.menu {
+        column = column.child(menu(&session, focus, cx).ml(indent));
+    }
     if let Some(line) = line {
         column = column.child(
             div()
@@ -223,7 +290,11 @@ pub(super) fn render(
                 ),
         );
     }
-    column = column.children(row.asks.take().map(|asks| asks.pl(indent)));
+    column = column.children(
+        row.asks
+            .take()
+            .map(|asks| div().w_full().pl(indent).child(asks)),
+    );
     if let Some(quiet) = thread.quiet {
         let stop = (thread.group == Group::Working && matches!(quiet, Quiet::Minutes(_)))
             .then(|| stop_button(row.project, thread, cx));
@@ -249,85 +320,164 @@ pub(super) fn render(
     column.child(acts(&row, window, cx).pl(indent))
 }
 
+/// An act of a row as a quiet word that lines up with the text above it.
+fn act(
+    selector: String,
+    label: String,
+    tip: Option<String>,
+    on_click: impl Fn(&mut ProjectPanel, &mut Window, &mut Context<ProjectPanel>) + 'static,
+    cx: &mut Context<ProjectPanel>,
+) -> Stateful<Div> {
+    let tip: Option<SharedString> = tip.map(Into::into);
+    ui::tab_stop(
+        div()
+            .id(SharedString::from(selector.clone()))
+            .debug_selector(move || selector)
+            .role(Role::Button)
+            .aria_label(label.clone())
+            .flex_none()
+            .rounded_sm()
+            .border_1()
+            .border_color(transparent_black())
+            .cursor_pointer()
+            .text_xs()
+            .text_color(ui::muted())
+            .hover(|s| s.text_color(ui::fg()))
+            .when_some(tip, |d, tip| {
+                d.tooltip(move |window, cx| ui::tooltip(tip.clone()).build(window, cx))
+            })
+            .on_click(cx.listener(move |this, _, window, cx| on_click(this, window, cx))),
+    )
+    .child(label)
+}
+
 /// Stop: the one its own composer has, one press, for a run that seems to
 /// hang. What it did stays as it is.
 fn stop_button(project: &str, thread: &Thread, cx: &mut Context<ProjectPanel>) -> AnyElement {
-    let session = thread.conversation.clone();
-    let project = project.to_string();
-    let selector = format!("project-thread-{session}-stop");
-    ui::tab_stop(
-        ActionButton::new(SharedString::from(selector.clone()))
-            .ghost()
-            .xsmall()
-            .label(language::text(cx, "projects.stop"))
-            .tooltip(language::text(cx, "projects.stop_named").replace("{}", &thread.name))
-            .debug_selector(move || selector)
-            .on_click(cx.listener(move |_, _, _, cx| {
-                super::client::thread_act(&project, &session, ThreadAct::Stop, cx);
-            })),
+    let (project, session) = (project.to_string(), thread.conversation.clone());
+    act(
+        format!("project-thread-{session}-stop"),
+        language::text(cx, "projects.stop"),
+        Some(language::text(cx, "projects.stop_named").replace("{}", &thread.name)),
+        move |_, _, cx| super::client::thread_act(&project, &session, ThreadAct::Stop, cx),
+        cx,
     )
     .into_any_element()
 }
 
-/// Resolve or Reopen, Rename, and Stop while it works: a resting thread
-/// can be resolved, as resolving stops it.
+/// Resolve or Reopen, and Stop while it works: a resting thread can be
+/// resolved, as resolving stops it. Rename is in the row's menu.
 fn acts(row: &RowOf<'_>, _window: &mut Window, cx: &mut Context<ProjectPanel>) -> Div {
     let thread = row.thread;
     let session = thread.conversation.clone();
-    let id = |part: &str| format!("project-thread-{session}-{part}");
-    // Always there, so the keyboard reaches them as the pointer does.
-    let mut acts = h_flex().gap_1();
+    let (part, key, doing) = match thread.group {
+        Group::Resolved => ("reopen", "projects.reopen", ThreadAct::Reopen),
+        Group::Working if thread.quiet.is_some() => return h_flex(),
+        Group::Working => ("stop", "projects.stop", ThreadAct::Stop),
+        _ => ("resolve", "projects.resolve", ThreadAct::Resolve),
+    };
     let project = row.project.to_string();
-    let button =
-        |part: &str, label: String, act: Option<ThreadAct>, cx: &mut Context<ProjectPanel>| {
-            let (project, session) = (project.clone(), session.clone());
-            let selector = id(part);
-            ui::tab_stop(
-                ActionButton::new(SharedString::from(selector.clone()))
-                    .ghost()
-                    .xsmall()
-                    .label(label)
-                    .debug_selector(move || selector)
-                    .on_click(cx.listener(move |this, _, window, cx| match &act {
-                        Some(act) => super::client::thread_act(&project, &session, act.clone(), cx),
-                        None => this.start_rename(&session, window, cx),
-                    })),
-            )
-        };
-    match thread.group {
-        Group::Resolved => {
-            acts = acts.child(button(
-                "reopen",
-                language::text(cx, "projects.reopen"),
-                Some(ThreadAct::Reopen),
-                cx,
-            ));
-        }
-        Group::Working => {
-            if thread.quiet.is_none() {
-                acts = acts.child(button(
-                    "stop",
-                    language::text(cx, "projects.stop"),
-                    Some(ThreadAct::Stop),
-                    cx,
-                ));
-            }
-        }
-        _ => {
-            acts = acts.child(button(
-                "resolve",
-                language::text(cx, "projects.resolve"),
-                Some(ThreadAct::Resolve),
-                cx,
-            ));
-        }
-    }
-    acts.child(button(
-        "rename",
-        language::text(cx, "projects.rename"),
+    let of = session.clone();
+    h_flex().gap_3().child(act(
+        format!("project-thread-{session}-{part}"),
+        language::text(cx, key),
         None,
+        move |_, _, cx| super::client::thread_act(&project, &of, doing.clone(), cx),
         cx,
     ))
+}
+
+/// The ⋯ that opens a row's menu.
+fn menu_button(session: &str, open: bool, cx: &mut Context<ProjectPanel>) -> Stateful<Div> {
+    let selector = format!("project-thread-{session}-menu");
+    let of = session.to_string();
+    ui::tab_stop(
+        div()
+            .id(SharedString::from(selector.clone()))
+            .debug_selector(move || selector)
+            .role(Role::Button)
+            .aria_label(language::text(cx, "projects.thread_menu"))
+            .aria_expanded(open)
+            .flex_none()
+            .size(rems(18. / 16.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded_md()
+            .border_1()
+            .border_color(transparent_black())
+            .text_color(ui::faint())
+            .hover(|s| s.bg(ui::surface_hover()).text_color(ui::fg()))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(move |this, _, window, cx| {
+                cx.stop_propagation();
+                if this.thread_menu() == Some(of.as_str()) {
+                    this.close_thread_menu(cx);
+                } else {
+                    this.open_thread_menu(&of, window, cx);
+                }
+            })),
+    )
+    .child(Icon::new(IconName::Ellipsis).xsmall())
+}
+
+/// A row's menu: Rename. Escape closes it.
+fn menu(session: &str, focus: &FocusHandle, cx: &mut Context<ProjectPanel>) -> Stateful<Div> {
+    let of = session.to_string();
+    let label = language::text(cx, "projects.rename");
+    let selector = format!("project-thread-{session}-rename");
+    let rename = div()
+        .id(SharedString::from(selector.clone()))
+        .debug_selector(move || selector)
+        .track_focus(&focus.clone().tab_index(0).tab_stop(true))
+        .role(Role::MenuItem)
+        .aria_label(label.clone())
+        .w_full()
+        .px_2()
+        .py_1()
+        .rounded_md()
+        .border_1()
+        .border_color(transparent_black())
+        .focus_visible(|s| s.border_color(ui::petal()))
+        .cursor_pointer()
+        .text_sm()
+        .text_color(ui::fg())
+        .hover(|s| s.bg(ui::surface_hover()))
+        .on_key_down(cx.listener({
+            let of = of.clone();
+            move |this, event: &KeyDownEvent, window, cx| {
+                let pressed = &event.keystroke;
+                if matches!(pressed.key.as_str(), "enter" | "space") {
+                    this.close_thread_menu(cx);
+                    this.start_rename(&of, window, cx);
+                    cx.stop_propagation();
+                }
+            }
+        }))
+        .on_click(cx.listener(move |this, _, window, cx| {
+            this.close_thread_menu(cx);
+            this.start_rename(&of, window, cx);
+        }))
+        .child(label);
+    v_flex()
+        .id(SharedString::from(format!(
+            "project-thread-{session}-menu-list"
+        )))
+        .role(Role::Menu)
+        .w(rems(160. / 16.))
+        .p_1()
+        .rounded_lg()
+        .bg(ui::popover_bg())
+        .border_1()
+        .border_color(ui::border_strong())
+        .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+            let pressed = &event.keystroke;
+            if pressed.key == "escape" {
+                this.close_thread_menu(cx);
+                cx.stop_propagation();
+            }
+        }))
+        .child(rename)
 }
 
 /// The machine, the pull requests and the files under a row; none when it

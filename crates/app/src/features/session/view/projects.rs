@@ -57,13 +57,18 @@ impl SessionView {
                 return None;
             }
             let named = chat::resolve(session.as_deref(), &names, cx);
+            let line = chat::line(("calls", i), named, None, window, cx);
+            // Only thread calls: their line stands for the whole run.
+            if chat::only_handed(&items[i..end]) {
+                return Some(line);
+            }
             let run = self.run_line(i, false, cx).test_support();
             return Some(
                 v_flex()
                     .w_full()
                     .gap_1()
                     .child(run)
-                    .child(chat::line(("calls", i), named, None, window, cx))
+                    .child(line)
                     .into_any_element(),
             );
         }
@@ -108,5 +113,15 @@ impl SessionView {
             });
         });
         chat::starters(self.served(), pick, cx)
+    }
+
+    /// Puts `text` in the composer, ahead of the cursor's place at its end,
+    /// for the person to finish and send.
+    pub(crate) fn begin_with(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        let end = text.len();
+        self.set_composer_text(text, end, window, cx);
+        self.composer
+            .update(cx, |input, cx| input.focus(window, cx));
+        cx.notify();
     }
 }

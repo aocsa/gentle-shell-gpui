@@ -50,7 +50,12 @@ pub(crate) fn source(view: &ProjectView, projects: &Projects, now: i64) -> Threa
         questions: view
             .threads
             .iter()
-            .filter_map(|t| Some((t.session.clone(), t.question.as_ref()?.text.clone())))
+            .filter_map(|t| {
+                let first = super::asks::questions_of(view, &t.session)
+                    .into_iter()
+                    .next()?;
+                Some((t.session.clone(), first.text.clone()))
+            })
             .collect(),
         clock: Clock {
             now,

@@ -204,7 +204,15 @@ impl Workspace {
         let focus = session.read(cx).composer().read(cx).focus_handle(cx);
         let title = {
             let session = session.clone();
-            Rc::new(move |cx: &App| SharedString::from(session.read(cx).title()))
+            Rc::new(move |cx: &App| {
+                let agent = session.read(cx);
+                // A project's sessions are called as the project and its threads.
+                let project = agent
+                    .on_server(cx)
+                    .filter(|(machine, _)| crate::features::remote::is_this_computer(machine, cx))
+                    .and_then(|(_, id)| crate::features::projects::tab_title(&id, cx));
+                SharedString::from(project.unwrap_or_else(|| agent.title()))
+            })
         };
         let subscriptions = vec![cx.subscribe_in(
             &session,

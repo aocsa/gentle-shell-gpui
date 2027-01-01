@@ -2717,7 +2717,15 @@ impl SessionView {
             })
             .sum();
         let mut run_label = String::new();
-        let parts: Vec<AnyElement> = steps::run_summary(items, run)
+        // In a project's conversation, calls that hand work to threads are
+        // counted by their line instead.
+        let counted = crate::features::projects::chat::is_orchestrator(self.served(), cx)
+            .then(|| crate::features::projects::chat::without_handed(&items[run.clone()]));
+        let summary = match &counted {
+            Some(rest) => steps::run_summary(rest, 0..rest.len()),
+            None => steps::run_summary(items, run),
+        };
+        let parts: Vec<AnyElement> = summary
             .into_iter()
             .enumerate()
             .flat_map(|(n, (kind, count))| {
@@ -2808,7 +2816,11 @@ impl SessionView {
                 // holds the run's line.
                 let visible = assistant_visible(item, self.list.thinking())
                     && !self.genui.hides(i, item)
-                    && !crate::features::projects::chat::hides(item);
+                    && !crate::features::projects::chat::hides(item)
+                    && !crate::features::projects::chat::heard_before_report(
+                        &self.transcript.items,
+                        i,
+                    );
                 if !visible && group.is_none() {
                     return div().into_any_element();
                 }
@@ -3259,9 +3271,14 @@ impl Render for SessionView {
                                 .when(todo_look == TodoStyle::Board && !surface_open, |d| {
                                     d.children(self.render_todo_board(rem_size, cx))
                                 })
+                                .children(crate::features::projects::chat::question_card(
+                                    self.served(),
+                                    cx,
+                                ))
                                 .children(crate::features::projects::chat::working(
                                     self.served(),
                                     self.pane_width.get(),
+                                    window,
                                     cx,
                                 ))
                                 .children(self.render_path_menu(cx))

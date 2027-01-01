@@ -187,6 +187,31 @@ pub(crate) fn thread_act(project: &str, thread: &str, act_on: ThreadAct, cx: &mu
     act(project, request, cx);
 }
 
+/// Makes `edit` to `project`; a refusal is said in the panel.
+pub(crate) fn edit(project: &str, edit: ProjectEdit, cx: &mut App) {
+    let request = ProjectRequest::Edit {
+        project: project.to_string(),
+        edit,
+    };
+    act(project, request, cx);
+}
+
+/// Makes `edit` to `project`: what the server says of it comes on the
+/// receiver (`project_edited`, or an error with its words).
+pub(crate) fn edit_told(
+    project: &str,
+    edit: ProjectEdit,
+    cx: &mut App,
+) -> Result<async_channel::Receiver<Value>, String> {
+    let request = ProjectRequest::Edit {
+        project: project.to_string(),
+        edit,
+    };
+    let (said, hears) = async_channel::bounded(1);
+    send(request, Pending::Answer(said), cx)?;
+    Ok(hears)
+}
+
 fn act(project: &str, request: ProjectRequest, cx: &mut App) {
     let refused = send(request, Pending::Act(project.to_string()), cx).err();
     if cx.has_global::<Projects>() {

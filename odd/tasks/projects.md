@@ -20,7 +20,7 @@ T5 · S1,S5 · slice 2, engine in `gentle-shell-server`: saved projects, threads
 T6 · S1,S5 · slice 3, agent tools, role prompt, news · extension done (35 tests, 4 in the real Pi); its server half done with T5
 T7 · S1,S5 · slice 4, worktrees, and work going on after a crash · worker · done
 T8 · S1,S5 · slice 5, sidebar section and Threads tab · worker · done, polish goes with T9
-T9 · S1,S5 · slice 6, Context tab, custom views, and the Machines tab of T11 · worker · in progress
+T9 · S1,S5 · slice 6, Context tab, custom views, and the Machines tab of T11 · worker · done, polish from comparing screens follows
 T10 · S1,S5 · slice 7, pull requests · worker, with T7 · done
 T11 · S1,S5 · slice 8, machines: contract in docs/projects.md, "Other machines" · worker · server side done, the tab comes with T9
 T12 · S3,S4,S6 · A/B harness: one scripted model for both sides, same actions, compared traces, screenshots · worker · in progress: all cases run on the original, side B being built
