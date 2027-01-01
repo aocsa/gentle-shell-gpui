@@ -1,11 +1,24 @@
 # Small tasks: done by the orchestrator itself or in a thread? (S9, S10)
 
-**Answer:** _pending the real runs (see Status)._
+**Answer:** for short work, the orchestrator itself is 1.5 to 4.5 times faster than a thread and costs about a third or less. What counts is the agent's own work: a long test in the background leaves it free. Threads stay right for bigger pieces that run side by side (R6, the LRU case).
 
-## Status
+## Results
 
-The harness is built and rehearsed with the scripted model (that doesn't count). Real runs wait for the new build
-(S10: policy N). No real run has been made yet.
+Real runs with Opus 5.6 at high effort, our side only, three per cell. Seconds until all rested, without waits on the runner: median (range).
+
+| Scenario | Before (T): all in threads | New rule | All in the main session (I) |
+| --- | --- | --- | --- |
+| One small task | 46 (40–51), $0.68 | **13 (11–15), $0.19** | 13 (12–15), $0.19 |
+| Three tiny tasks asked together | 99 (56–112), $1.21 | **22 (18–26), $0.24** | 23 (22–24), $0.25 |
+| A small task during a longer one | 124 (122–125), $1.23 | **79 (77–79), $0.42** | 79 (79–80), $0.42 |
+
+The hidden tests passed and the person's copy stayed untouched in all 30 runs of this table. First words to the person: 9 to 18 s before, 3 to 4 s with the new rule. A quick question in the middle waited 3 s before, 1 s with it.
+
+The new rule grew in steps. The third row first took 165 s (114–217): the small task and the longer one each went to a thread, and in one run Gentle Shell's own verifier took 90 s. Since the longer one was 25 s of work and a 40 s test, the rule now counts the agent's own work only (cf6b8e1c), and that row was measured again. The first two rows were measured with 21c129ec.
+
+What the numbers don't show: three runs can't tell small differences apart; the verifier that Gentle Shell starts by itself makes single runs up to 110 s longer (two of the three 'before' runs with three tasks had it, the one without took 56 s); bigger tasks weren't measured here; one computer, one model. One run of the third row was stopped too early by the runner, which took an agent waiting for its background test for a finished one; it was repeated (speed-mix2), and the runner now waits longer.
+
+Data: `/tmp/roam/ab/out-speed/speed-real` (27 runs) and `speed-mix2` (3 runs).
 
 ## Part 1: where a thread's extra time goes
 
@@ -115,7 +128,13 @@ node scripts/projects-real/cleanup-b.mjs --stamp speed-real                     
 
 ## Options
 
-_pending the real runs._
+Chosen by the person: the dynamic rule (C) with quicker threads (D), widened twice by what the numbers showed: a few tiny tasks together, and a long test or build in the background.
+
+| Option | One small | Three tiny | Small during longer | Person's wait | Risk to the person's copy |
+| --- | --- | --- | --- | --- | --- |
+| A. All in threads (before) | 46 s | 99 s | 124 s | short | none seen |
+| B. All in the main session | 13 s | 23 s | 79 s | short here; long for bigger work | the engine refuses `edit` and `write` there; `bash` can't be guarded |
+| **C and D. Dynamic, quicker threads (built)** | **13 s** | **22 s** | **79 s** | short | as B |
 
 ## Limits
 
