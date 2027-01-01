@@ -24,7 +24,7 @@ T9 · S1,S5 · slice 6, Context tab, custom views, and the Machines tab of T11 �
 T10 · S1,S5 · slice 7, pull requests · worker, with T7 · done
 T11 · S1,S5 · slice 8, machines: contract in docs/projects.md, "Other machines" · worker · server side done, the tab comes with T9
 T12 · S3,S4,S6 · A/B harness: one scripted model for both sides, same actions, compared traces, screenshots · worker · in progress: all cases run on the original, side B being built
-T12b · S3,S5 · gaps of the first run of both sides: questions that end the turn (`project_ask`), two threads of one name and messages to a resolved one, failure words, limits · worker · in progress
+T12b · S3,S5 · gaps of the first run of both sides: questions that end the turn (`project_ask`), two threads of one name and messages to a resolved one, failure words, limits · worker · engine done, question cards come with T9
 T13 · S3,S4,S6 · run all 56 cases (A to F, and the complex ones in G), close every gap, report in `docs/projects-ab.html` · pending
 T14 · S4 · the one final review. Native review needs the human's own consent: leave it ready if they are asleep · pending
 
@@ -49,3 +49,5 @@ L17. The app's 8 failing tests (5 `terminal::links`, 1 `terminal::pane_tests`, 2
 L18. `8ff88f45` (app) uses message types committed later with machines: check that each commit builds before the review, and reorder if not.
 L19. First run of both sides, through the protocol: 76 of 105 entries match, 29 gaps. The real one: the original's `ask` ends the thread's turn; ours waited inside Gentle Shell's `ask_user_question`. Changed to `project_ask` (docs/projects.md, "Questions").
 L20. `projects::live_…hears_both` failed now and then: 10 s for the real gentle-shell to start, which takes 7 to 13 s. The test now gives it 60 s. Three full runs clean under load.
+L21. Engine gaps closed: start order of several threads (calls of one agent ran in parallel), saved questions, a person's queued words as runs of their own, `model_error`, "Projects" as sender, the orchestrator's permission mode for its threads. Core's limits were right.
+L22. Two sentences taken from Pi Roam itself were replaced by ours ("A person stopped this thread.", "Your question is settled: "); the harness evens them out by a named rule.
