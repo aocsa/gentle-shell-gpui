@@ -205,7 +205,10 @@
 //!   ([`projects`], contract in `docs/projects.md`): `project_list`,
 //!   `project_create` (`name`, `folder?`, `launch?`), `project_adopt`
 //!   (`session`, `name?`, `launch?`), `project_get` (`project`),
-//!   `project_edit` (`project`, `edit` tagged by `do`), `project_thread`
+//!   `project_edit` (`project`, `edit` tagged by `do`: `name`,
+//!   `instructions`, `memory`, `place`, `reacts`, `remove_file`, `add_files`
+//!   with `files` (`machine`, `path`), `pin`, `add_view`, `view` with `view`,
+//!   `name?` and `artifact?` (`thing`, `name`), `remove_view`), `project_thread`
 //!   (`project`, `thread`, `do`: `stop`, `resolve`, `reopen` or `rename` with
 //!   `name`), `project_refresh_pulls` and `project_remove` (`project`), each
 //!   with an `id` and answered once with it (`projects`, `project_created`,
@@ -214,7 +217,14 @@
 //!   `id`. `launch`, as in `open`, only from the server's own machine. A
 //!   client that sent `project_list` is sent `projects_changed` (`project`,
 //!   `revision`) on each later change of a project, and asks again for what
-//!   it shows.
+//!   it shows. `project_answer` (`project`, `thread`, `dialog` and an
+//!   answer's fields) answers a thread's question wherever it runs
+//!   (`project_answered`).
+//! - To a server whose `hello` says `"project_guests": 1`
+//!   ([`project_guests::supports_project_guests`]), from the machine's owner
+//!   only, a project's home about the threads it runs here
+//!   ([`project_guests`]): `project_guest_follow`, `project_guest_start`,
+//!   `project_guest_do` and `project_guest_answer`.
 //! - To a server, from a client on its own machine only, its pairing host
 //!   (paired devices, a phone's way in): `{"type":"host"}` asks how it
 //!   stands and `{"type":"host","enabled":true,"address":"0.0.0.0","port":47470}`
@@ -404,6 +414,7 @@ use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
 
 pub mod listing;
+pub mod project_guests;
 pub mod projects;
 mod question;
 
@@ -702,6 +713,15 @@ pub enum DeviceMessage {
         id: String,
         request: projects::ProjectRequest,
     },
+    /// A person's answer, from a project's home, to a thread's question
+    /// ([`projects::ThreadAnswer`]).
+    ProjectAnswer {
+        id: String,
+        answer: projects::ThreadAnswer,
+    },
+    /// A project's home about the threads it runs on this machine
+    /// ([`project_guests`]).
+    ProjectGuest(project_guests::GuestRequest),
     /// Linking its agents with another machine's ([`super::intercom`]).
     Intercom {
         id: String,
@@ -2304,6 +2324,13 @@ impl DeviceMessage {
             kind if projects::REQUESTS.contains(&kind) => {
                 let (id, request) = projects::ProjectRequest::parse(kind, message)?;
                 Self::Project { id, request }
+            }
+            "project_answer" => {
+                let (id, answer) = projects::ThreadAnswer::parse(message)?;
+                Self::ProjectAnswer { id, answer }
+            }
+            kind if project_guests::GUEST_REQUESTS.contains(&kind) => {
+                Self::ProjectGuest(project_guests::GuestRequest::parse(kind, message)?)
             }
             "intercom" => Self::Intercom {
                 id: id(message, "id")?,
@@ -3996,10 +4023,11 @@ pub fn error_with_details(
                 | "bot_assignment_reply_append"
                 | "bot_assignment_reply_list"
         )
-    ) || message["type"]
-        .as_str()
-        .is_some_and(|kind| projects::REQUESTS.contains(&kind))
-    {
+    ) || message["type"].as_str().is_some_and(|kind| {
+        projects::REQUESTS.contains(&kind)
+            || project_guests::GUEST_REQUESTS.contains(&kind)
+            || kind == "project_answer"
+    }) {
         if let Ok(id) = id(message, "id") {
             error["id"] = json!(id);
         }

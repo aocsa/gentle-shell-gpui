@@ -50,14 +50,29 @@ pub fn delivery_id() -> String {
 /// What an agent is told: kind, text, outcome and whether it starts a turn.
 pub type Told = (Kind, String, Option<Outcome>, bool);
 
-/// Adds a delivery `told` from `from` for `to` to project `at`, last.
+/// Adds a delivery `told` from `from` for `to` to project `at`, last: from
+/// `main`, the orchestrator's session is its sender's.
 pub fn queue(inner: &mut Inner, at: usize, to: &str, from: &str, told: Told) {
+    let session = (from == "main").then(|| inner.projects[at].orchestrator.session.clone());
+    queue_from(inner, at, to, from, session, told);
+}
+
+/// [`queue`] of a delivery that member `session` sends.
+pub fn queue_from(
+    inner: &mut Inner,
+    at: usize,
+    to: &str,
+    from: &str,
+    session: Option<String>,
+    told: Told,
+) {
     let (kind, text, outcome, turn) = told;
     inner.projects[at].deliveries.push(Delivery {
         id: delivery_id(),
         to: to.into(),
         kind,
         from: from.into(),
+        session,
         text,
         outcome,
         turn,
@@ -114,8 +129,8 @@ pub fn end_run(inner: &mut Inner, at: usize, session: &str, end: End) {
         thread.answer = Some(answer.clone());
     }
     let told = told_of(&name, &heard, &end);
-    for (kind, text, outcome, turn) in told {
-        queue(inner, at, &main, &name, (kind, text, outcome, turn));
+    for told in told {
+        queue_from(inner, at, &main, &name, Some(session.to_string()), told);
     }
 }
 
@@ -540,7 +555,9 @@ pub fn after_crash(inner: &mut Inner) -> Vec<usize> {
                     .deliveries
                     .iter()
                     .any(|one| one.to == member.session);
-                member.run == Run::Busy || (thread && !member.inputs.is_empty() && !waits)
+                // One on another machine goes on there, which tells.
+                !member.is_remote()
+                    && (member.run == Run::Busy || (thread && !member.inputs.is_empty() && !waits))
             })
             .map(|member| {
                 let thread = member.session != project.orchestrator.session;
@@ -562,6 +579,13 @@ pub fn after_crash(inner: &mut Inner) -> Vec<usize> {
 fn after_cut(inner: &mut Inner, at: usize, session: &str, thread: bool) {
     let member = inner.projects[at].member(session).expect("a member");
     let cut = cut_in(member.file.as_deref());
+    after_cut_as(inner, at, session, thread, cut);
+}
+
+/// Member `session` of project `at`, whose run a stop cut short as `cut`
+/// says, ends or goes on.
+fn after_cut_as(inner: &mut Inner, at: usize, session: &str, thread: bool, cut: Cut) {
+    let member = inner.projects[at].member(session).expect("a member");
     let stop = member.stop;
     let end = match cut {
         Cut::Answered(answer) => Some(End::Answered(answer)),
@@ -627,8 +651,50 @@ fn going(inner: &mut Inner, at: usize, session: &str, entries: usize) -> Option<
     None
 }
 
+/// Thread `session` on another machine, whose run a stop of that machine's
+/// server cut short, as its journal says (`event`: `{"type":"cut",
+/// "answered"?, "answer"?, "stopped"?, "entries"}`): ended, or told to go
+/// on, as a thread here after a crash.
+pub fn guest_cut(server: &Arc<Server>, session: &str, event: &Value) {
+    let cut = if event["answered"] == true {
+        Cut::Answered(event["answer"].as_str().map(str::to_string))
+    } else {
+        let entries = event["entries"].as_u64().unwrap_or(0) as usize;
+        if event["stopped"] == true {
+            Cut::Stopped { entries }
+        } else {
+            Cut::Going { entries }
+        }
+    };
+    let (id, main) = {
+        let mut inner = server.projects.inner.lock().unwrap();
+        let Some(at) = inner.of(session) else {
+            return;
+        };
+        let busy = inner.projects[at]
+            .member(session)
+            .is_some_and(|member| member.run == Run::Busy || !member.inputs.is_empty());
+        if !busy {
+            return;
+        }
+        after_cut_as(&mut inner, at, session, true, cut);
+        inner.touch(at, true);
+        (
+            inner.projects[at].id.clone(),
+            inner.projects[at].orchestrator.session.clone(),
+        )
+    };
+    server.projects.persist(&id);
+    let (server, session) = (server.clone(), session.to_string());
+    apart("project-send", move || {
+        super::engine::changed(&server, &id);
+        send(&server, &main, false);
+        send(&server, &session, false);
+    });
+}
+
 /// The ids of the deliveries in conversation `file`.
-fn landed(file: &str, wanted: &[String]) -> HashSet<String> {
+pub(crate) fn landed(file: &str, wanted: &[String]) -> HashSet<String> {
     let Ok(text) = std::fs::read_to_string(file) else {
         return HashSet::new();
     };
@@ -656,6 +722,10 @@ pub fn send(server: &Arc<Server>, session: &str, started: bool) {
     let engine = &server.projects;
     let turn = engine.sending(session);
     let _sending = turn.lock().unwrap();
+    // One on another machine gets it through its link.
+    if super::remote::machine_of(server, session).is_some() {
+        return super::remote::send(server, session);
+    }
     let look = server.project_session(session);
     let (pending, scanned, model) = {
         let mut inner = engine.inner.lock().unwrap();
@@ -894,6 +964,7 @@ mod tests {
                 orchestrator: main,
                 threads,
                 deliveries: Vec::new(),
+                added: Default::default(),
             }],
             ..Inner::default()
         }

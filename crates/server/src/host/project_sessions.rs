@@ -146,6 +146,39 @@ impl Server {
         }
     }
 
+    /// Answers session `id`'s question `dialog` with `answer`, as a client
+    /// that isn't attached does: its agent is up, or it asks nothing.
+    pub(crate) fn answer_project_question(
+        &self,
+        id: &str,
+        dialog: &str,
+        answer: pi_rpc::UiAnswer,
+    ) -> Result<(), String> {
+        let mut state = self.state.lock().unwrap();
+        let found = state.session(id).ok_or(super::NO_SESSION)?;
+        let allows = super::answer_question(found, dialog, answer.clone())?;
+        self.projects.answered(id, dialog, &answer);
+        let found = state.session(id).ok_or(super::NO_SESSION)?;
+        found.note_activity();
+        state.touched(id);
+        if allows {
+            state.persist(&self.saved_path());
+        }
+        Ok(())
+    }
+
+    /// The machines of the host's list, when this server is the host; none
+    /// otherwise (`role.rs`).
+    pub(crate) fn listed_machines(&self) -> Vec<Value> {
+        let role = self.role.lock().unwrap();
+        let list = role.list();
+        if list.host {
+            list.machines.clone()
+        } else {
+            Vec::new()
+        }
+    }
+
     /// `cwd` as a client typed it, when it is a folder here.
     pub(crate) fn project_folder(&self, cwd: &str) -> Result<PathBuf, String> {
         folder(cwd)

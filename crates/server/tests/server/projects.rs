@@ -114,7 +114,7 @@ done
 "#;
 
 /// A scratch whose sessions of a project run [`PROJECT_AGENT`].
-fn scratch(name: &str) -> Scratch {
+pub(super) fn scratch(name: &str) -> Scratch {
     let scratch = Scratch::new(name);
     let agent = scratch.0.join("project-agent");
     std::fs::write(&agent, PROJECT_AGENT).unwrap();
@@ -123,12 +123,12 @@ fn scratch(name: &str) -> Scratch {
     scratch
 }
 
-fn folder(scratch: &Scratch) -> String {
+pub(super) fn folder(scratch: &Scratch) -> String {
     scratch.0.join("project").display().to_string()
 }
 
 /// The answer to `message`, whatever else comes meanwhile.
-fn ask(client: &Connection, message: Value) -> Value {
+pub(super) fn ask(client: &Connection, message: Value) -> Value {
     let id = message["id"].clone();
     client.send(&message).unwrap();
     loop {
@@ -140,7 +140,7 @@ fn ask(client: &Connection, message: Value) -> Value {
 }
 
 /// A new project in the scratch's folder: its id and orchestrator.
-fn create(client: &Connection, scratch: &Scratch, name: &str) -> (String, String) {
+pub(super) fn create(client: &Connection, scratch: &Scratch, name: &str) -> (String, String) {
     let created = ask(
         client,
         json!({"type": "project_create", "id": format!("c-{name}"), "name": name,
@@ -153,13 +153,13 @@ fn create(client: &Connection, scratch: &Scratch, name: &str) -> (String, String
     )
 }
 
-fn attach(client: &Connection, session: &str) -> Value {
+pub(super) fn attach(client: &Connection, session: &str) -> Value {
     client.send(&relay::attach(session)).unwrap();
     next(client, "snapshot")
 }
 
 /// The lines of `project.log` (or of its answers) so far.
-fn log(scratch: &Scratch, answers: bool) -> Vec<String> {
+pub(super) fn log(scratch: &Scratch, answers: bool) -> Vec<String> {
     let name = if answers {
         "project.log.answers"
     } else {
@@ -173,7 +173,7 @@ fn log(scratch: &Scratch, answers: bool) -> Vec<String> {
 }
 
 /// Waits up to 20 s for `holds`, else fails with `what`.
-fn wait(what: &str, mut holds: impl FnMut() -> bool) {
+pub(super) fn wait(what: &str, mut holds: impl FnMut() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(20);
     while !holds() {
         assert!(Instant::now() < deadline, "never: {what}");
@@ -185,7 +185,13 @@ static CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0
 
 /// The engine's answer to call `op` of the attached `session`, whose folder
 /// is the scratch's: `{"ok":…}` as the extension reads it.
-fn call(client: &Connection, scratch: &Scratch, session: &str, op: &str, args: Value) -> Value {
+pub(super) fn call(
+    client: &Connection,
+    scratch: &Scratch,
+    session: &str,
+    op: &str,
+    args: Value,
+) -> Value {
     let id = format!(
         "t-{}",
         CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
@@ -210,7 +216,13 @@ fn call(client: &Connection, scratch: &Scratch, session: &str, op: &str, args: V
 }
 
 /// [`call`] of a tool.
-fn tool(client: &Connection, scratch: &Scratch, session: &str, name: &str, input: Value) -> Value {
+pub(super) fn tool(
+    client: &Connection,
+    scratch: &Scratch,
+    session: &str,
+    name: &str,
+    input: Value,
+) -> Value {
     call(
         client,
         scratch,
@@ -221,7 +233,7 @@ fn tool(client: &Connection, scratch: &Scratch, session: &str, name: &str, input
 }
 
 /// The project as `project_get` answers it.
-fn view(client: &Connection, project: &str) -> Value {
+pub(super) fn view(client: &Connection, project: &str) -> Value {
     let id = format!(
         "g-{}",
         CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
@@ -235,7 +247,7 @@ fn view(client: &Connection, project: &str) -> Value {
 }
 
 /// The thread `name` of the project, once it is there.
-fn thread(client: &Connection, project: &str, name: &str) -> Value {
+pub(super) fn thread(client: &Connection, project: &str, name: &str) -> Value {
     let mut found = Value::Null;
     wait(&format!("thread {name}"), || {
         found = view(client, project)["threads"]
@@ -251,7 +263,7 @@ fn thread(client: &Connection, project: &str, name: &str) -> Value {
 }
 
 /// The conversation file the server lists for `session`.
-fn file_of(client: &Connection, session: &str) -> String {
+pub(super) fn file_of(client: &Connection, session: &str) -> String {
     let mut file = String::new();
     wait("its conversation file", || {
         client.send(&json!({"type": "list"})).unwrap();
@@ -271,7 +283,7 @@ fn file_of(client: &Connection, session: &str) -> String {
 
 /// What reached the conversation `file`, as the agent was given it: kind,
 /// turn, id and text of each delivery, in order.
-fn delivered(scratch: &Scratch, file: &str) -> Vec<(String, String, String, String)> {
+pub(super) fn delivered(scratch: &Scratch, file: &str) -> Vec<(String, String, String, String)> {
     let raw = std::fs::read_to_string(scratch.0.join("project.log.raw")).unwrap_or_default();
     raw.lines()
         .filter_map(|line| {
@@ -289,7 +301,13 @@ fn delivered(scratch: &Scratch, file: &str) -> Vec<(String, String, String, Stri
 }
 
 /// Starts thread `name` with `task` through the orchestrator's tool.
-fn start(client: &Connection, scratch: &Scratch, main: &str, name: &str, task: &str) -> Value {
+pub(super) fn start(
+    client: &Connection,
+    scratch: &Scratch,
+    main: &str,
+    name: &str,
+    task: &str,
+) -> Value {
     let answer = tool(
         client,
         scratch,
@@ -302,7 +320,11 @@ fn start(client: &Connection, scratch: &Scratch, main: &str, name: &str, task: &
 }
 
 /// Waits for `count` reports in the orchestrator's conversation `file`.
-fn reports(scratch: &Scratch, file: &str, count: usize) -> Vec<(String, String, String, String)> {
+pub(super) fn reports(
+    scratch: &Scratch,
+    file: &str,
+    count: usize,
+) -> Vec<(String, String, String, String)> {
     let mut all = Vec::new();
     wait(&format!("{count} reports"), || {
         all = delivered(scratch, file);
@@ -884,7 +906,7 @@ fn an_unreadable_project_is_kept_and_reported() {
 }
 
 /// The saved project `project`.
-fn saved(scratch: &Scratch, project: &str) -> Value {
+pub(super) fn saved(scratch: &Scratch, project: &str) -> Value {
     let file = scratch.0.join(format!("state/projects/{project}.json"));
     serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap()
 }
@@ -912,7 +934,7 @@ fn restart(scratch: &Scratch, server: Killable) -> Killable {
 }
 
 /// How often the stand-in was told to go on in conversation `file`.
-fn went_on(scratch: &Scratch, file: &str) -> usize {
+pub(super) fn went_on(scratch: &Scratch, file: &str) -> usize {
     log(scratch, false)
         .iter()
         .filter(|line| line.starts_with(&format!("go-on {file} ")))
@@ -920,7 +942,7 @@ fn went_on(scratch: &Scratch, file: &str) -> usize {
 }
 
 /// Each delivery once in conversation `file`.
-fn once_each(scratch: &Scratch, file: &str) {
+pub(super) fn once_each(scratch: &Scratch, file: &str) {
     let all = delivered(scratch, file);
     let mut ids: Vec<_> = all.iter().map(|one| one.2.clone()).collect();
     ids.sort();
@@ -1424,7 +1446,9 @@ fn live_the_orchestrator_starts_two_threads_and_hears_both() {
     let (client, _) = Scratch::greet(command);
     let (project, main) = create(&client, &scratch, "Live");
     let log = || std::fs::read_to_string(scratch.0.join("state/server.log")).unwrap_or_default();
-    let snapshot = attach(&client, &main);
+    // The real Gentle Shell takes over ten seconds to start on a busy machine.
+    client.send(&relay::attach(&main)).unwrap();
+    let snapshot = next_within(&client, "snapshot", Duration::from_secs(60));
     assert_eq!(snapshot["type"], "snapshot", "{snapshot}\n{}", log());
     client
         .send(&relay::request(
@@ -1905,4 +1929,246 @@ fn pull_request_news_saved_but_not_sent_when_the_server_was_killed_goes_once() {
     assert_eq!(pull_news(&scratch, &fix_file).len(), 1, "once");
     once_each(&scratch, &fix_file);
     once_each(&scratch, &main_file);
+}
+
+/// The raw deliveries to conversation `file`, as the agent got them.
+pub(super) fn raw_deliveries(scratch: &Scratch, file: &str) -> Vec<Value> {
+    let raw = std::fs::read_to_string(scratch.0.join("project.log.raw")).unwrap_or_default();
+    raw.lines()
+        .filter_map(|line| {
+            let record: Value = serde_json::from_str(line.strip_prefix(file)?.trim_start()).ok()?;
+            let json = record["message"]
+                .as_str()?
+                .strip_prefix("/gentle-projects:deliver ")?
+                .to_string();
+            serde_json::from_str(&json).ok()
+        })
+        .collect()
+}
+
+/// An edit of `project`: its answer.
+pub(super) fn edit(client: &Connection, project: &str, edit: Value) -> Value {
+    let id = format!(
+        "e-{}",
+        CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    );
+    ask(
+        client,
+        json!({"type": "project_edit", "id": id, "project": project, "edit": edit}),
+    )
+}
+
+#[test]
+fn the_panel_gets_every_question_each_senders_session_and_the_artifacts() {
+    let scratch = scratch("proj-panel");
+    let client = scratch.client();
+    let (project, main) = create(&client, &scratch, "Panel");
+    attach(&client, &main);
+    let main_file = file_of(&client, &main);
+    start(&client, &scratch, &main, "Docs", "hold-run docs");
+    let docs = thread(&client, &project, "Docs");
+    let session = docs["session"].as_str().unwrap().to_string();
+    // The list names its threads' sessions.
+    let listed = ask(&client, json!({"type": "project_list", "id": "l"}));
+    assert_eq!(
+        listed["projects"][0]["sessions"],
+        json!([session]),
+        "{listed}"
+    );
+    // A task says who sent it.
+    let docs_file = file_of(&client, &session);
+    wait("the task delivered", || {
+        !raw_deliveries(&scratch, &docs_file).is_empty()
+    });
+    assert_eq!(
+        raw_deliveries(&scratch, &docs_file)[0]["session"],
+        main.as_str()
+    );
+
+    // Every open question, in order; `question` is the first.
+    attach(&client, &session);
+    let asked: String = ["q-one", "q-two"]
+        .iter()
+        .map(|id| {
+            format!(
+                "{}\n",
+                json!({"type": "extension_ui_request", "id": id, "method": "select",
+                    "title": format!("Pick {id}"), "options": ["A", "B"]})
+            )
+        })
+        .collect();
+    std::fs::write(scratch.0.join("project/emit"), asked).unwrap();
+    client
+        .send(&relay::request(&session, "e", json!({"type": "emit"})))
+        .unwrap();
+    let mut now = Value::Null;
+    wait("both questions", || {
+        now = thread(&client, &project, "Docs");
+        now["questions"]
+            .as_array()
+            .is_some_and(|all| all.len() == 2)
+    });
+    assert_eq!(now["questions"][0]["dialog"], "q-one", "{now}");
+    assert_eq!(now["questions"][1]["dialog"], "q-two", "{now}");
+    assert_eq!(now["question"], now["questions"][0]);
+
+    // An artifact shown by the thread is checked, added to the files, and
+    // listed with its kind, who added it, when and its version.
+    let plan = scratch.0.join("project/plan.md");
+    let plan = plan.display().to_string();
+    let missing = tool(
+        &client,
+        &scratch,
+        &session,
+        "project_show_artifact",
+        json!({"artifact": plan}),
+    );
+    assert_eq!(
+        missing["error"],
+        format!("projects: there is no file \"{plan}\" on its machine"),
+        "{missing}"
+    );
+    std::fs::write(scratch.0.join("project/notes.txt"), "x").unwrap();
+    let notes = scratch.0.join("project/notes.txt").display().to_string();
+    let other = tool(
+        &client,
+        &scratch,
+        &session,
+        "project_show_artifact",
+        json!({"artifact": notes}),
+    );
+    assert!(
+        other["error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("is no document, widget or board"),
+        "{other}"
+    );
+    std::fs::write(&plan, "# Plan\n").unwrap();
+    let shown = tool(
+        &client,
+        &scratch,
+        &session,
+        "project_show_artifact",
+        json!({"artifact": plan}),
+    );
+    assert_eq!(shown["ok"], true, "{shown}");
+    let now = view(&client, &project);
+    let artifact = &now["artifacts"][0];
+    assert_eq!(artifact["id"], plan.as_str(), "{now}");
+    assert_eq!(artifact["machine"], "local");
+    assert_eq!(artifact["name"], "plan.md");
+    assert_eq!(artifact["kind"], "document");
+    assert_eq!(artifact["thread"], session.as_str());
+    assert!(artifact["added"].as_i64().unwrap() > 0, "{artifact}");
+    assert!(artifact["version"].is_string(), "{artifact}");
+    assert_eq!(artifact["missing"], false);
+    assert!(
+        now["record"]["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|file| file["path"] == plan.as_str()),
+        "added to the files"
+    );
+    assert_eq!(now["views"][0]["artifact"]["thing"], plan.as_str());
+    let first = artifact["version"].clone();
+    std::fs::write(&plan, "# Plan\n\nLonger now.\n").unwrap();
+    assert_ne!(view(&client, &project)["artifacts"][0]["version"], first);
+    std::fs::remove_file(&plan).unwrap();
+    let gone = view(&client, &project)["artifacts"][0].clone();
+    assert_eq!(gone["missing"], true, "{gone}");
+    assert!(gone["version"].is_null(), "{gone}");
+
+    // A person adds files, within core's limits.
+    let page = scratch.0.join("project/page.html").display().to_string();
+    let added = edit(
+        &client,
+        &project,
+        json!({"do": "add_files", "files": [{"machine": "local", "path": page}]}),
+    );
+    assert_eq!(added["type"], "project_edited", "{added}");
+    let now = view(&client, &project);
+    let page_artifact = now["artifacts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|one| one["id"] == page.as_str())
+        .cloned()
+        .unwrap();
+    assert_eq!(page_artifact["kind"], "widget");
+    assert!(
+        page_artifact["thread"].is_null(),
+        "a person's: {page_artifact}"
+    );
+    assert_eq!(page_artifact["missing"], true, "not written yet");
+    let many: Vec<Value> = (0..51)
+        .map(|at| json!({"machine": "local", "path": format!("/w/{at}.md")}))
+        .collect();
+    let refused = edit(&client, &project, json!({"do": "add_files", "files": many}));
+    assert_eq!(
+        refused["message"], "projects: `files` holds at most 50 at once",
+        "{refused}"
+    );
+
+    // A view shows another artifact, which must be there and of a kind shown.
+    let view_id = now["views"][0]["id"].as_str().unwrap().to_string();
+    let absent = edit(
+        &client,
+        &project,
+        json!({"do": "view", "view": view_id, "artifact": {"thing": page, "name": "page.html"}}),
+    );
+    assert_eq!(
+        absent["message"], "projects: `artifact` isn't valid",
+        "{absent}"
+    );
+    let wrong = edit(
+        &client,
+        &project,
+        json!({"do": "view", "view": view_id, "artifact": {"thing": notes, "name": "notes.txt"}}),
+    );
+    assert_eq!(
+        wrong["message"], "projects: `artifact` isn't valid",
+        "{wrong}"
+    );
+    std::fs::write(&page, "<p>hi</p>").unwrap();
+    let shows = edit(
+        &client,
+        &project,
+        json!({"do": "view", "view": view_id, "artifact": {"thing": page, "name": "page.html"}}),
+    );
+    assert_eq!(shows["type"], "project_edited", "{shows}");
+    let named = edit(
+        &client,
+        &project,
+        json!({"do": "view", "view": view_id, "name": "The page"}),
+    );
+    assert_eq!(named["type"], "project_edited", "{named}");
+    let now = view(&client, &project);
+    assert_eq!(now["views"][0]["artifact"]["thing"], page.as_str(), "{now}");
+    assert_eq!(now["views"][0]["name"], "The page");
+
+    // A thread's report says its session.
+    client
+        .send(&relay::answer_to(
+            &session,
+            "q-one",
+            &pi_rpc::UiAnswer::Value("A".into()),
+        ))
+        .unwrap();
+    client
+        .send(&relay::answer_to(
+            &session,
+            "q-two",
+            &pi_rpc::UiAnswer::Value("B".into()),
+        ))
+        .unwrap();
+    client
+        .send(&relay::request(&session, "s", json!({"type": "settle"})))
+        .unwrap();
+    reports(&scratch, &main_file, 1);
+    let told = raw_deliveries(&scratch, &main_file);
+    let report = told.iter().find(|one| one["kind"] == "report").unwrap();
+    assert_eq!(report["session"], session.as_str(), "{report}");
+    assert_eq!(report["from"], "Docs");
 }

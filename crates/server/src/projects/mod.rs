@@ -13,6 +13,8 @@
 //! - [`calls`]: the agents' calls and the project tools.
 //! - [`client`]: the owner's requests.
 //! - [`worktrees`] and [`pulls`]: the seams the next slices fill.
+//! - [`remote`]: threads on other machines, as their home sees them, and
+//!   [`guests`]: threads of other machines' projects that run here.
 //!
 //! How the server learns what happened: a session's agent stream is read by
 //! the host's `follow`, which hands the engine each call
@@ -32,14 +34,16 @@
 pub(crate) mod calls;
 pub(crate) mod client;
 pub(crate) mod engine;
+pub(crate) mod guests;
 pub(crate) mod pulls;
+pub(crate) mod remote;
 pub(crate) mod runs;
 pub(crate) mod store;
 pub(crate) mod worktrees;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use gentle_core::projects::prompt::ProjectContext;
 use pi_rpc::UiRequest;
@@ -50,7 +54,8 @@ use crate::host::Server;
 use store::Saved;
 
 /// The id this machine has in a project's records (`ProjectFile::machine`,
-/// `Place::machine`). Other machines come with the machines slice.
+/// `Place::machine`). Another machine's is its id in the app's list, which
+/// for one reached over SSH or the tailnet is its address ([`remote`]).
 pub const MACHINE: &str = "local";
 
 /// What a person is called in what a thread's run took in.
@@ -96,6 +101,12 @@ pub(crate) struct Projects {
     sending: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     /// What the watch of pull requests keeps while the server runs.
     pub(crate) pulls: pulls::Watching,
+    /// The other machines this home's threads run on.
+    pub(crate) remote: remote::Links,
+    /// The threads of other machines' projects that run here.
+    pub(crate) guests: guests::Guests,
+    /// The server, once it runs: for what hooks under its lock do later.
+    server: OnceLock<Weak<Server>>,
 }
 
 #[derive(Default)]
@@ -173,6 +184,9 @@ impl Projects {
             written: Mutex::default(),
             sending: Mutex::default(),
             pulls: pulls::Watching::default(),
+            remote: remote::Links::load(state),
+            guests: guests::Guests::load(state),
+            server: OnceLock::new(),
         };
         let touched: Vec<String> = {
             let mut inner = engine.inner.lock().unwrap();
@@ -187,13 +201,27 @@ impl Projects {
         engine
     }
 
-    /// Whether `session` belongs to a project: its agent gets the extension.
+    /// The server, while it runs.
+    fn server(&self) -> Option<Arc<Server>> {
+        self.server.get().and_then(Weak::upgrade)
+    }
+
+    /// Whether `session` belongs to a project, here or as another machine's
+    /// guest: its agent gets the extension.
     pub(crate) fn is_member(&self, session: &str) -> bool {
-        self.inner.lock().unwrap().of(session).is_some()
+        self.inner.lock().unwrap().of(session).is_some() || self.guests.is_guest(session)
+    }
+
+    /// Whether `session` is a guest: a thread of another machine's project.
+    pub(crate) fn is_guest(&self, session: &str) -> bool {
+        self.guests.is_guest(session)
     }
 
     /// The conversation file session `session` of a project was last known by.
     pub(crate) fn file_of(&self, session: &str) -> Option<String> {
+        if self.guests.is_guest(session) {
+            return self.guests.file_of(session);
+        }
         let inner = self.inner.lock().unwrap();
         let at = inner.of(session)?;
         inner.projects[at].member(session)?.file.clone()
@@ -202,6 +230,9 @@ impl Projects {
     /// Whether `session` must stay awake: its run is going, or something
     /// waits to be given to it.
     pub(crate) fn holds_awake(&self, session: &str) -> bool {
+        if self.guests.is_guest(session) {
+            return self.guests.holds_awake(session);
+        }
         let inner = self.inner.lock().unwrap();
         let Some(at) = inner.of(session) else {
             return false;
@@ -263,30 +294,43 @@ impl Projects {
     /// A dialog its agent opened in `session`: a thread's question to a
     /// person. The host holds its state lock.
     pub(crate) fn heard_dialog(&self, session: &str, request: &UiRequest) {
+        if self.guests.is_guest(session) {
+            return guests::heard_dialog(self, session, request);
+        }
         runs::heard_dialog(self, session, request);
     }
 
     /// What a client wrote to `session`'s agent: a prompt is a person's words,
     /// an `abort` a person's stop. The host holds its state lock.
     pub(crate) fn client_wrote(&self, session: &str, command: &Value) {
+        if self.guests.is_guest(session) {
+            return guests::client_wrote(self, session, command);
+        }
         runs::client_wrote(self, session, command);
     }
 
     /// A client answered `session`'s dialog `dialog`. The host holds its
     /// state lock.
     pub(crate) fn answered(&self, session: &str, dialog: &str, answer: &pi_rpc::UiAnswer) {
+        if self.guests.is_guest(session) {
+            return guests::answered(self, session, dialog, Some(answer));
+        }
         runs::answered(self, session, dialog, Some(answer));
     }
 
     /// `session`'s dialog `dialog` went unanswered in its time. The host
     /// holds its state lock.
     pub(crate) fn expired(&self, session: &str, dialog: &str) {
+        if self.guests.is_guest(session) {
+            return guests::answered(self, session, dialog, None);
+        }
         runs::answered(self, session, dialog, None);
     }
 
-    /// A client is gone.
+    /// A client is gone: it follows no list and no home any more.
     pub(crate) fn client_left(&self, number: u64) {
         self.inner.lock().unwrap().listeners.remove(&number);
+        self.guests.client_left(number);
     }
 }
 
@@ -299,6 +343,13 @@ pub(crate) fn apart(name: &str, work: impl FnOnce() + Send + 'static) {
 
 /// A call of session `session`'s agent to the engine, on a thread of its own.
 pub(crate) fn heard_call(server: &Arc<Server>, session: &str, request: UiRequest) {
+    if server.projects.is_guest(session) {
+        let (server, session) = (server.clone(), session.to_string());
+        apart("project-guest-call", move || {
+            guests::call(&server, &session, &request)
+        });
+        return;
+    }
     // Confirmed by the next call of any kind: this one.
     calls::confirm_news(server, session);
     let (server, session) = (server.clone(), session.to_string());
@@ -309,12 +360,22 @@ pub(crate) fn heard_call(server: &Arc<Server>, session: &str, request: UiRequest
 
 /// An event of session `session`'s agent.
 pub(crate) fn heard_event(server: &Arc<Server>, session: &str, event: &Value) {
+    if server.projects.is_guest(session) {
+        return guests::heard_event(server, session, event);
+    }
     runs::heard_event(server, session, event);
 }
 
 /// Session `session`'s conversation is in `file` now: saved, so that a run
 /// a crash cuts short is read there. The host may hold its state lock.
 pub(crate) fn file_learned(server: &Arc<Server>, session: &str, file: &str) {
+    if server.projects.is_guest(session) {
+        if let Some(home) = server.projects.guests.file_learned(session, file) {
+            let server = server.clone();
+            apart("project-guest-save", move || guests::flush(&server, &home));
+        }
+        return;
+    }
     let id = {
         let mut inner = server.projects.inner.lock().unwrap();
         let Some(at) = inner.of(session) else {
@@ -333,6 +394,9 @@ pub(crate) fn file_learned(server: &Arc<Server>, session: &str, file: &str) {
 
 /// Session `session`'s agent started: what waits for it goes now.
 pub(crate) fn agent_started(server: &Arc<Server>, session: &str) {
+    if server.projects.is_guest(session) {
+        return guests::agent_started(server, session);
+    }
     if !server.projects.is_member(session) {
         return;
     }
@@ -352,9 +416,14 @@ pub(crate) fn agent_ended(server: &Arc<Server>, session: &str, why: &str) {
     if !server.projects.is_member(session) {
         return;
     }
+    let guest = server.projects.is_guest(session);
     let (server, session, why) = (server.clone(), session.to_string(), why.to_string());
     apart("project-ended", move || {
-        runs::agent_ended(&server, &session, &why)
+        if guest {
+            guests::agent_ended(&server, &session, &why)
+        } else {
+            runs::agent_ended(&server, &session, &why)
+        }
     });
 }
 
@@ -362,6 +431,7 @@ pub(crate) fn agent_ended(server: &Arc<Server>, session: &str, why: &str) {
 /// it, one the server's list lost (a crash before it was saved there) starts
 /// on its conversation, and the rest goes. The pull requests are watched.
 pub(crate) fn resume(server: &Arc<Server>) {
+    let _ = server.projects.server.set(Arc::downgrade(server));
     let targets: Vec<(String, String, String)> = {
         let inner = server.projects.inner.lock().unwrap();
         let mut targets: Vec<(String, String, String)> = Vec::new();
@@ -369,6 +439,7 @@ pub(crate) fn resume(server: &Arc<Server>) {
             for delivery in &project.deliveries {
                 if targets.iter().all(|(to, ..)| *to != delivery.to)
                     && let Some(member) = project.member(&delivery.to)
+                    && !member.is_remote()
                 {
                     targets.push((
                         delivery.to.clone(),
@@ -397,5 +468,7 @@ pub(crate) fn resume(server: &Arc<Server>) {
             runs::send(&server, &session, true)
         });
     }
+    remote::resume(server);
+    guests::resume(server);
     pulls::watch(server);
 }

@@ -132,6 +132,7 @@ fn project(id: &str) -> Saved {
         orchestrator: Member::new(&format!("{id}-main"), "/w", "local", "Films", 1),
         threads: vec![Member::new(THREAD, "/w", "local", "Fix", 1)],
         deliveries: Vec::new(),
+        added: Default::default(),
     }
 }
 

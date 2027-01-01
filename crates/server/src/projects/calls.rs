@@ -17,19 +17,19 @@ use gentle_core::projects::prompt::{
 };
 use gentle_core::projects::pulls::{pull_address, pulls_in};
 use gentle_core::projects::reports::{PERSON_MAX, QUOTE_MAX, quote};
-use gentle_core::projects::steps::{file_name, one_line};
+use gentle_core::projects::steps::{file_key, file_name, one_line};
 use gentle_core::projects::threads::{Group, thread_groups};
 use pi_rpc::{UiAnswer, UiMethod, UiRequest};
 use serde_json::{Value, json};
 
 use super::engine::{self, context, role, tool_names};
 use super::runs::{self, queue};
-use super::store::{From, Input, Kind, Member, Run, Stopper};
-use super::{Inner, MACHINE, now, pulls, worktrees};
+use super::store::{Added, From, Input, Kind, Member, Run, Stopper};
+use super::{Inner, MACHINE, now, pulls, remote, worktrees};
 use crate::host::Server;
 
 /// The tools each role gets, as `hello` says them.
-const ORCHESTRATOR_TOOLS: [&str; 12] = [
+pub(crate) const ORCHESTRATOR_TOOLS: [&str; 12] = [
     "project_start_thread",
     "project_message_thread",
     "project_stop_thread",
@@ -44,7 +44,7 @@ const ORCHESTRATOR_TOOLS: [&str; 12] = [
     "project_remove_worktree",
 ];
 /// Those only the orchestrator has.
-const ORCHESTRATORS_ONLY: [&str; 3] = [
+pub(crate) const ORCHESTRATORS_ONLY: [&str; 3] = [
     "project_start_thread",
     "project_stop_thread",
     "project_update_thread",
@@ -65,10 +65,24 @@ pub fn answer(server: &Arc<Server>, session: &str, request: &UiRequest) {
         .and_then(|text| serde_json::from_str(text).ok())
         .unwrap_or_default();
     let op = call["op"].as_str().unwrap_or_default();
-    let args = &call["args"];
-    let answered = if call["v"] != 1 {
-        Err("projects: this call's version is not known here".into())
+    let value = if call["v"] != 1 {
+        json!({"ok": false, "error": "projects: this call's version is not known here"})
     } else {
+        decide(server, session, op, &call["args"])
+    };
+    if let Some(process) = server
+        .project_session(session)
+        .and_then(|look| look.process)
+        && let Err(error) = process.respond_ui(&request.id, UiAnswer::Value(value.to_string()))
+    {
+        eprintln!("project session {session}: could not answer its call {op}: {error:#}");
+    }
+}
+
+/// The answer to call `op` with `args` of member `session`, wherever its
+/// agent runs: `{"ok":true,"result"}` or `{"ok":false,"error"}`.
+pub fn decide(server: &Arc<Server>, session: &str, op: &str, args: &Value) -> Value {
+    let answered = {
         match op {
             "hello" => hello(server, session),
             "begin" => begin(server, session, args["fresh"] == true),
@@ -85,16 +99,9 @@ pub fn answer(server: &Arc<Server>, session: &str, request: &UiRequest) {
             other => Err(format!("projects: no such call {other:?}")),
         }
     };
-    let value = match answered {
+    match answered {
         Ok(result) => json!({"ok": true, "result": result}),
         Err(error) => json!({"ok": false, "error": error}),
-    };
-    if let Some(process) = server
-        .project_session(session)
-        .and_then(|look| look.process)
-        && let Err(error) = process.respond_ui(&request.id, UiAnswer::Value(value.to_string()))
-    {
-        eprintln!("project session {session}: could not answer its call {op}: {error:#}");
     }
 }
 
@@ -221,12 +228,43 @@ fn news(server: &Arc<Server>, session: &str) -> Result<Value, String> {
     })
 }
 
-/// The machines of this server, as a spawn's `machine` names them.
-fn machines(server: &Server) -> Vec<Machine> {
-    vec![Machine {
+/// The machines a spawn's `machine` may name: this one, those the person
+/// ticked in project `at`, and those of the host's list that run a server.
+fn machines(server: &Server, inner: &Inner, at: usize) -> Vec<Machine> {
+    let mut machines = vec![Machine {
         machine: MACHINE.into(),
         name: server.projects.machine.clone(),
-    }]
+    }];
+    let mut add = |machine: &str, name: &str| {
+        if machines.iter().all(|one| one.machine != machine) {
+            machines.push(Machine {
+                machine: machine.into(),
+                name: name.into(),
+            });
+        }
+    };
+    for place in &inner.projects[at].record.places {
+        add(&place.machine, &place.name);
+    }
+    for entry in server.listed_machines() {
+        if let (Some(machine), Some(_)) = (
+            entry["fingerprint"].as_str(),
+            crate::hub::Target::of(&entry),
+        ) {
+            add(machine, entry["name"].as_str().unwrap_or(machine));
+        }
+    }
+    machines
+}
+
+/// The machine `asked` means in project `at` (an id or a name; none: the
+/// project's own), once [`why_not`] let it.
+fn machine_meant(server: &Server, inner: &Inner, at: usize, asked: Option<&str>) -> String {
+    let own = inner.projects[at].orchestrator.machine.clone();
+    match asked {
+        None => own,
+        Some(asked) => machine_named(asked, &machines(server, inner, at)).unwrap_or(own),
+    }
 }
 
 /// Why no thread of project `at` may work on `asked`, an id or a name;
@@ -235,13 +273,13 @@ fn why_not(server: &Server, inner: &Inner, at: usize, asked: Option<&str>) -> Op
     let places = &inner.projects[at].record.places;
     let own = inner.projects[at].orchestrator.machine.clone();
     if places.is_empty() {
-        return asked.and_then(|asked| not_own(asked, Some(&own), &machines(server)));
+        return asked.and_then(|asked| not_own(asked, Some(&own), &machines(server, inner, at)));
     }
     let known = asked.is_none_or(|asked| places.iter().any(|place| place.machine == asked));
     let machine = if known {
         Some(asked.unwrap_or(&own).to_string())
     } else {
-        machine_named(asked.unwrap_or_default(), &machines(server))
+        machine_named(asked.unwrap_or_default(), &machines(server, inner, at))
     };
     not_here(machine.as_deref(), places)
 }
@@ -265,7 +303,8 @@ fn check(server: &Arc<Server>, session: &str, args: &Value) -> Result<Value, Str
                     "project_update_thread" if asked.is_some() => {
                         let moved = named(project.threads.as_slice(), input["name"].as_str());
                         let from = moved.map(|thread| thread.machine.as_str());
-                        let target = machine_named(asked.unwrap_or_default(), &machines(server));
+                        let target =
+                            machine_named(asked.unwrap_or_default(), &machines(server, inner, at));
                         if target.is_some() && target.as_deref() == from {
                             None
                         } else {
@@ -294,7 +333,7 @@ fn check(server: &Arc<Server>, session: &str, args: &Value) -> Result<Value, Str
 }
 
 /// Why a thread may not use an orchestrator's tool.
-fn thread_refusal(tool: &str) -> String {
+pub(crate) fn thread_refusal(tool: &str) -> String {
     format!("projects: `{tool}` is the orchestrator's: a thread reports to it instead")
 }
 
@@ -358,17 +397,49 @@ fn tool(server: &Arc<Server>, session: &str, args: &Value) -> Result<Value, Stri
         "project_add_files" => record(server, session, |inner, at| {
             add_files(inner, at, session, input)
         })?,
-        "project_show_artifact" => record(server, session, |inner, at| {
+        "project_show_artifact" => {
             let thing = string(input, "artifact")?;
-            let artifact = ViewArtifact {
-                thing: thing.clone(),
-                name: file_name(&thing).chars().take(NAME_MAX).collect(),
+            // Checked where the file is: here, or by the thread's machine,
+            // which says so in `checked` (set there, never by the agent).
+            let there = remote::machine_of(server, session).is_some();
+            let version = if there {
+                input["checked"]["version"]
+                    .as_str()
+                    .map(str::to_string)
+                    .ok_or("projects: that artifact could not be checked on its machine")?
+            } else {
+                engine::check_artifact(&thing)?
             };
-            inner.projects[at]
-                .record
-                .show_artifact(artifact, &engine::view_id())
-                .map_err(|error| error.agent_text())
-        })?,
+            record(server, session, |inner, at| {
+                let machine = inner.projects[at]
+                    .member(session)
+                    .map_or(MACHINE.to_string(), |member| member.machine.clone());
+                let file = ProjectFile {
+                    machine,
+                    path: thing.clone(),
+                };
+                let project = &mut inner.projects[at];
+                project
+                    .record
+                    .add_files(std::slice::from_ref(&file), Some(session))
+                    .map_err(|error| error.agent_text())?;
+                project.added.insert(
+                    file_key(&file),
+                    Added {
+                        at: now(),
+                        version: there.then_some(version),
+                    },
+                );
+                let artifact = ViewArtifact {
+                    thing: thing.clone(),
+                    name: file_name(&thing).chars().take(NAME_MAX).collect(),
+                };
+                project
+                    .record
+                    .show_artifact(artifact, &engine::view_id())
+                    .map_err(|error| error.agent_text())
+            })?
+        }
         "project_remember" => record(server, session, |inner, at| {
             let line = string(input, "line")?;
             inner.projects[at]
@@ -383,6 +454,11 @@ fn tool(server: &Arc<Server>, session: &str, args: &Value) -> Result<Value, Stri
                 .edit_memory(&old, &new)
                 .map_err(|error| error.agent_text())
         })?,
+        "project_make_worktree" | "project_remove_worktree"
+            if remote::machine_of(server, session).is_some() =>
+        {
+            return Err("projects: a worktree is made on the machine the thread runs on".into());
+        }
         "project_make_worktree" => {
             let made = worktrees::make(server, session, input)?;
             made.to_string()
@@ -471,6 +547,9 @@ fn add_files(inner: &mut Inner, at: usize, session: &str, input: &Value) -> Resu
     let paths = input["paths"]
         .as_array()
         .ok_or("projects: `paths` is a list of full paths")?;
+    let machine = inner.projects[at]
+        .member(session)
+        .map_or(MACHINE.to_string(), |member| member.machine.clone());
     let mut files = Vec::new();
     for path in paths {
         let path = path.as_str().unwrap_or_default();
@@ -478,14 +557,26 @@ fn add_files(inner: &mut Inner, at: usize, session: &str, input: &Value) -> Resu
             return Err(format!("projects: \"{path}\" is not a full path"));
         }
         files.push(ProjectFile {
-            machine: MACHINE.into(),
+            machine: machine.clone(),
             path: path.into(),
         });
     }
-    inner.projects[at]
+    let project = &mut inner.projects[at];
+    project
         .record
         .add_files(&files, Some(session))
-        .map_err(|error| error.agent_text())
+        .map_err(|error| error.agent_text())?;
+    let now = now();
+    for file in &files {
+        project.added.insert(
+            file_key(file),
+            Added {
+                at: now,
+                version: None,
+            },
+        );
+    }
+    Ok(())
 }
 
 /// Refused as the original refuses a wait.
@@ -507,8 +598,43 @@ fn folder_of(folder: &str) -> Result<String, String> {
     Ok(folder.to_string())
 }
 
-/// `project_start_thread`: a new thread, a session of its own, with its task
-/// saved before it is sent.
+/// A folder on another machine, as a tool names it: checked there.
+fn folder_there(folder: &str) -> Result<String, String> {
+    if folder.trim().is_empty() || folder.len() > 4096 || folder.contains('\0') {
+        return Err(format!(
+            "projects: \"{folder}\" is not a folder on that machine"
+        ));
+    }
+    Ok(folder.to_string())
+}
+
+/// `folder` as a tool names it, on `machine`.
+fn folder_on(machine: &str, folder: &str) -> Result<String, String> {
+    if machine == MACHINE {
+        folder_of(folder)
+    } else {
+        folder_there(folder)
+    }
+}
+
+/// Where a thread on `machine` of project `at` starts when no folder is
+/// given: the place's folder there; on this machine, the project's own.
+fn start_folder(inner: &Inner, at: usize, machine: &str) -> String {
+    let project = &inner.projects[at];
+    let place = project
+        .record
+        .places
+        .iter()
+        .find(|place| place.machine == machine)
+        .map(|place| place.folder.clone());
+    if machine == project.orchestrator.machine {
+        return project.orchestrator.folder.clone();
+    }
+    place.unwrap_or_default()
+}
+
+/// `project_start_thread`: a new thread, a session of its own here or on a
+/// ticked machine, with its task saved before it is sent.
 fn start_thread(server: &Arc<Server>, session: &str, input: &Value) -> Result<String, String> {
     refuse_wait(input)?;
     let name = one_line(&string(input, "name")?);
@@ -523,12 +649,23 @@ fn start_thread(server: &Arc<Server>, session: &str, input: &Value) -> Result<St
     if model.as_deref().is_some_and(|model| !model.contains('/')) {
         return Err("projects: `model` is `provider/id`".into());
     }
-    let folder = input["folder"].as_str().map(folder_of).transpose()?;
-    let thread = crate::saved::new_id();
-    let (id, folder) = with(server, session, |inner, at| {
-        if let Some(why) = why_not(server, inner, at, input["machine"].as_str()) {
+    let asked = input["machine"].as_str();
+    let machine = with(server, session, |inner, at| {
+        if let Some(why) = why_not(server, inner, at, asked) {
             return Err(why);
         }
+        Ok(machine_meant(server, inner, at, asked))
+    })?;
+    // Another machine's server must be there, and able to run it.
+    if machine != MACHINE {
+        remote::ready(server, &machine)?;
+    }
+    let folder = input["folder"]
+        .as_str()
+        .map(|folder| folder_on(&machine, folder))
+        .transpose()?;
+    let thread = crate::saved::new_id();
+    let id = with(server, session, |inner, at| {
         let project = &inner.projects[at];
         if project
             .threads
@@ -540,8 +677,8 @@ fn start_thread(server: &Arc<Server>, session: &str, input: &Value) -> Result<St
                 quote(&name, QUOTE_MAX)
             ));
         }
-        let folder = folder.unwrap_or_else(|| project.orchestrator.folder.clone());
-        let mut member = Member::new(&thread, &folder, MACHINE, &name, now());
+        let folder = folder.unwrap_or_else(|| start_folder(inner, at, &machine));
+        let mut member = Member::new(&thread, &folder, &machine, &name, now());
         member.model = model;
         member.inputs.push(Input::Words {
             from: From::Main,
@@ -549,12 +686,12 @@ fn start_thread(server: &Arc<Server>, session: &str, input: &Value) -> Result<St
         });
         inner.projects[at].threads.push(member);
         queue(inner, at, &thread, "main", runs::task(task.clone()));
-        Ok((inner.touch(at, true).0, folder))
+        Ok(inner.touch(at, true).0)
     })?;
     // Saved before it is sent, and before its agent starts.
     server.projects.persist(&id);
     engine::changed(server, &id);
-    if let Err(why) = server.start_project_session(&thread, &name, Path::new(&folder), None) {
+    if let Err(why) = remote::start(server, &thread) {
         eprintln!("project thread {thread}: could not start: {why}");
         runs::failed_start(server, &thread, &why);
     }
@@ -573,7 +710,7 @@ fn message_thread(server: &Arc<Server>, session: &str, input: &Value) -> Result<
     if message.trim().is_empty() {
         return Err("projects: `message` can't be empty".into());
     }
-    let (id, target, start) = with(server, session, |inner, at| {
+    let (id, target, local) = with(server, session, |inner, at| {
         let project = &inner.projects[at];
         let main = project.orchestrator.session.clone();
         if session != main {
@@ -586,8 +723,9 @@ fn message_thread(server: &Arc<Server>, session: &str, input: &Value) -> Result<
                 quote(&name, QUOTE_MAX),
                 quote(&message, PERSON_MAX)
             );
-            queue(inner, at, &main, &name, (Kind::Heard, text, None, true));
-            return Ok((inner.touch(at, true).0, main, None));
+            let told = (Kind::Heard, text, None, true);
+            runs::queue_from(inner, at, &main, &name, Some(session.to_string()), told);
+            return Ok((inner.touch(at, true).0, main, false));
         }
         let thread = named(&project.threads, Some(&to)).ok_or_else(|| {
             format!(
@@ -596,7 +734,7 @@ fn message_thread(server: &Arc<Server>, session: &str, input: &Value) -> Result<
             )
         })?;
         let target = thread.session.clone();
-        let start = (thread.folder.clone(), thread.name.clone());
+        let local = !thread.is_remote();
         let member = inner.projects[at].member_mut(&target).expect("a member");
         member.archived = false;
         member.inputs.push(Input::Words {
@@ -604,14 +742,15 @@ fn message_thread(server: &Arc<Server>, session: &str, input: &Value) -> Result<
             words: message.clone(),
         });
         queue(inner, at, &target, "main", runs::task(message.clone()));
-        Ok((inner.touch(at, true).0, target, Some(start)))
+        Ok((inner.touch(at, true).0, target, local))
     })?;
     server.projects.persist(&id);
     engine::changed(server, &id);
-    // A thread whose session is gone starts again on its conversation.
-    if let Some((folder, name)) = start
+    // A thread whose session is gone starts again on its conversation; one
+    // on another machine is found there, or started again, by its link.
+    if local
         && server.project_session(&target).is_none()
-        && let Err(why) = server.start_project_session(&target, &name, Path::new(&folder), None)
+        && let Err(why) = remote::start(server, &target)
     {
         runs::failed_start(server, &target, &why);
     }
@@ -650,7 +789,7 @@ fn stop_thread(server: &Arc<Server>, session: &str, input: &Value) -> Result<Str
     })?;
     server.projects.persist(&id);
     if running {
-        server.abort_project_session(&target);
+        remote::abort(server, &target);
     }
     engine::changed(server, &id);
     let name = quote(&name, QUOTE_MAX);
@@ -662,27 +801,53 @@ fn stop_thread(server: &Arc<Server>, session: &str, input: &Value) -> Result<Str
     })
 }
 
-/// `project_update_thread`: rename, or another model or folder from its next
-/// run on.
+/// A thread moving to another machine: where it ran, and where it goes.
+struct Moving {
+    from: String,
+    to: String,
+}
+
+/// `project_update_thread`: rename, or another model, folder or machine from
+/// its next run on. Moved to another machine, it starts there on a
+/// conversation of its own: the one it had stays where it was.
 fn update_thread(server: &Arc<Server>, session: &str, input: &Value) -> Result<String, String> {
     let name = string(input, "name")?;
     let new_name = input["new_name"].as_str().map(one_line);
     let model = input["model"].as_str().map(str::to_string);
-    let folder = input["folder"].as_str().map(folder_of).transpose()?;
-    let (id, target, moved) = with(server, session, |inner, at| {
-        if let Some(why) = input["machine"]
-            .as_str()
-            .and_then(|asked| why_not(server, inner, at, Some(asked)))
-        {
-            return Err(why);
-        }
+    let asked_folder = input["folder"].as_str();
+    let (id, target, moved, moving) = with(server, session, |inner, at| {
+        let asked = input["machine"].as_str();
         let thread = named(&inner.projects[at].threads, Some(&name)).ok_or_else(|| {
             format!(
                 "projects: there is no thread called {}",
                 quote(&name, QUOTE_MAX)
             )
         })?;
+        let from = thread.machine.clone();
+        let to = asked.map(|asked| machine_named(asked, &machines(server, inner, at)));
+        let goes = match &to {
+            Some(Some(to)) if *to == from => None,
+            Some(_) => {
+                if let Some(why) = why_not(server, inner, at, asked) {
+                    return Err(why);
+                }
+                Some(machine_meant(server, inner, at, asked))
+            }
+            None => None,
+        };
+        let goes = goes.filter(|to| *to != from);
+        if goes.is_some() && thread.run == Run::Busy {
+            return Err(format!(
+                "projects: thread {} is at work: move it once its run ended",
+                quote(&name, QUOTE_MAX)
+            ));
+        }
+        let machine = goes.clone().unwrap_or(from.clone());
+        let folder = asked_folder
+            .map(|folder| folder_on(&machine, folder))
+            .transpose()?;
         let target = thread.session.clone();
+        let start = goes.as_ref().map(|to| start_folder(inner, at, to));
         let member = inner.projects[at].member_mut(&target).expect("a member");
         if let Some(new_name) = &new_name {
             member.name = new_name.clone();
@@ -690,27 +855,52 @@ fn update_thread(server: &Arc<Server>, session: &str, input: &Value) -> Result<S
         if model.is_some() {
             member.model = model.clone();
         }
-        let moved = folder.filter(|folder| *folder != member.folder);
-        if let Some(folder) = &moved {
-            member.folder = folder.clone();
-        }
-        Ok((inner.touch(at, true).0, target, moved))
+        let mut moved = None;
+        let moving = match goes {
+            Some(to) => {
+                member.machine = to.clone();
+                member.folder = folder.or(start).unwrap_or_default();
+                member.worktree = None;
+                member.file = None;
+                member.told = None;
+                member.section = None;
+                member.guest_entry = 0;
+                Some(Moving { from, to })
+            }
+            None => {
+                moved = folder.filter(|folder| *folder != member.folder);
+                if let Some(folder) = &moved {
+                    member.folder = folder.clone();
+                }
+                None
+            }
+        };
+        Ok((inner.touch(at, true).0, target, moved, moving))
     })?;
     server.projects.persist(&id);
-    if let Some(new_name) = &new_name {
-        server.rename_project_session(&target, new_name);
-    }
-    if let Some((provider, model)) = model.as_deref().and_then(|model| model.split_once('/'))
-        && let Some(process) = server
-            .project_session(&target)
-            .and_then(|look| look.process)
-    {
-        let _ = process.relay(json!({"type": "set_model", "provider": provider, "modelId": model}));
-    }
-    if let Some(folder) = moved
-        && let Err(why) = server.restart_project_session(&target, Some(Path::new(&folder)), None)
-    {
-        eprintln!("project thread {target}: moves to {folder} at its next start: {why}");
+    if let Some(Moving { from, to }) = &moving {
+        // It ends where it ran, and starts where it goes.
+        if from == MACHINE {
+            server.close_project_session(&target);
+        } else {
+            remote::close_on(server, from, &target);
+        }
+        eprintln!("project thread {target}: moves to {to}");
+        if let Err(why) = remote::start(server, &target) {
+            runs::failed_start(server, &target, &why);
+        }
+    } else {
+        if let Some(new_name) = &new_name {
+            remote::rename(server, &target, new_name);
+        }
+        if let Some(model) = model.as_deref() {
+            remote::set_model(server, &target, model);
+        }
+        if let Some(folder) = moved
+            && let Err(why) = remote::move_folder(server, &target, &folder)
+        {
+            eprintln!("project thread {target}: moves to {folder} at its next start: {why}");
+        }
     }
     engine::changed(server, &id);
     Ok(format!("Updated thread {}.", quote(&name, QUOTE_MAX)))

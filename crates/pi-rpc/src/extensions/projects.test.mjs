@@ -403,6 +403,15 @@ test('a delivery is added with its id, and confirmed once it is in the conversat
   assert.deepEqual(pi.ops('delivered').map(({ args }) => args), [{ id: 'd1' }]);
 });
 
+test('a delivery keeps the session it comes from, and one without it goes in as well', async () => {
+  const pi = await fake();
+  const one = { kind: 'report', from: 'Docs', text: 'done', outcome: 'answered', when: 'steer' };
+  await pi.commands.get(DELIVER)(JSON.stringify({ ...one, id: 'd1', session: 's-7' }));
+  await pi.commands.get(DELIVER)(JSON.stringify({ ...one, id: 'd2' }));
+  await pi.commands.get(DELIVER)(JSON.stringify({ ...one, id: 'd3', session: 7 }));
+  assert.deepEqual(pi.sent.map(({ message }) => [message.details.id, message.details.session]), [['d1', 's-7'], ['d2', undefined]]);
+});
+
 test('a delivery already in the conversation is only confirmed, and one on its way is not added again', async () => {
   const pi = await fake();
   added(pi.entries, 'd1');
