@@ -1,7 +1,7 @@
 <a id="top"></a>
 
 <div align="center">
-  <img src="packaging/icons/icon-512.png" width="160" alt="Gentle Shell's pixel rose">
+  <img src="packaging/icons/icon-512.png" width="160" alt="Gentle Shell's icon: a prompt that splits into three threads">
 </div>
 
 <h1 align="center">gentle-shell-gpui</h1>

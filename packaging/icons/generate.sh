@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Regenerates every checked-in icon from crates/app/src/shared/banner.rs.
+# Regenerates every checked-in icon from generate.py, the phone client's too.
 # macOS only (AppKit renders the SVG; iconutil builds the .icns).
 # CI never runs this: the outputs are committed.
 set -euo pipefail
@@ -20,6 +20,9 @@ swift "$here/render.swift" "$here/icon.svg" "${args[@]}"
 
 cp "$work/1024.png" "$here/icon-1024.png"
 cp "$work/512.png" "$here/icon-512.png"
+
+web="$here/../../crates/server/web"
+swift "$here/render.swift" "$web/icon.svg" "$web/icon-192.png" 192 "$web/icon-512.png" 512
 
 iconset="$work/AppIcon.iconset"
 mkdir "$iconset"
