@@ -88,7 +88,7 @@ A run goes from an agent's start to `agent_settled`. For each run of a thread th
 - both: `heard` ("while it worked on what you gave it") with `turn: false`, so that it waits in the conversation, then `report`;
 - stopped by the orchestrator: nothing. Stopped by a person, or failed: `report` with that outcome.
 
-At start the engine ends the runs a crash cut short, as failed, and tells of each once.
+**After a crash** work goes on, as in the original. At its start the engine looks at each agent whose run was going: if the conversation file ends with its final answer, the run ended and is reported as answered. Otherwise the agent is started again and told, by a delivery, to go on where it stopped; what had come into the run still counts as come into it. A run that is cut short this way three times without a new entry in its conversation is ended as failed, and told of once, so that one that brings the server down doesn't do so for ever.
 
 ## Worktrees
 
@@ -111,7 +111,7 @@ Behind the capability `"projects": 1` in `hello`, for the machine's owner. Every
 | `project_refresh_pulls {project}` | `{}` |
 | `project_remove {project}` | `{}`. Ends its sessions. Conversations, files and branches stay |
 
-`projects_changed {project, revision}` goes to every client that asked for a list. The client asks again for what it shows. What a person has seen, and which tabs are open, is the app's own.
+`projects_changed {project, revision}` goes to every client that asked for a list. Paired devices get neither the capability nor these messages. The client asks again for what it shows. What a person has seen, and which tabs are open, is the app's own.
 
 ## Times
 

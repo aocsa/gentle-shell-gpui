@@ -16,12 +16,12 @@ T1 · S2 · map Pi Roam, the plugin and GPUI · explorers · done
 T2 · S3 · isolated Pi Roam 1.12.0 with the plugin installed and pinned · parent · done
 T3 · S2 · plan as an HTML document · parent · done
 T4 · S1,S5 · slice 1, rules: `crates/core/src/projects/`, pure functions checked with the plugin's own test tables · worker · done · 92 tests, 50 of 51 differential inputs byte-identical (the other is our product name)
-T5 · S1,S5 · slice 2, engine in `gentle-shell-server`: saved projects, threads, reports once, restart · worker · in progress
-T6 · S1,S5 · slice 3, agent tools, role prompt, news · extension done (35 tests, 4 in the real Pi); its server half comes with T5
-T7 · S1,S5 · slice 4, worktrees · pending
-T8 · S1,S5 · slice 5, sidebar section and Threads tab · pending
+T5 · S1,S5 · slice 2, engine in `gentle-shell-server`: saved projects, threads, reports once, restart · worker · done · 16 end-to-end tests, one with the real gentle-shell
+T6 · S1,S5 · slice 3, agent tools, role prompt, news · extension done (35 tests, 4 in the real Pi); its server half done with T5
+T7 · S1,S5 · slice 4, worktrees, and work going on after a crash · worker · in progress
+T8 · S1,S5 · slice 5, sidebar section and Threads tab · worker · in progress
 T9 · S1,S5 · slice 6, Context tab and custom views · pending
-T10 · S1,S5 · slice 7, pull requests · pending
+T10 · S1,S5 · slice 7, pull requests · worker, with T7 · in progress
 T11 · S1,S5 · slice 8, machines · pending
 T12 · S3,S4,S6 · A/B harness: one scripted model for both sides, same actions, compared traces, screenshots · parent · pending
 T13 · S3,S4,S6 · run all 56 cases (A to F, and the complex ones in G), close every gap, report in `docs/projects-ab.html` · pending
@@ -41,3 +41,5 @@ L10. "i'm going to go to sleep so work everyting you can do without asking me pe
 L11. Contract between engine, agents and app: `docs/projects.md`. Extension and harness workers started beside slice 1.
 L12. `check` may change a call's arguments, so that a thread with a worktree really works in it; once it has, calls are refused while the engine can't answer.
 L13. For the pull request: CI (`.github/workflows/ci.yml`, line 97) lists each extension test by name. `projects.test.mjs` has to be added there, which needs a Code Owner's review.
+L14. Failing before any change of ours, and still: 5 `profiles::*` tests of the server, 33 `engine::*` tests of pi-rpc (`--test agents`).
+L15. After a crash the original goes on with a run; the first engine reported it failed. The contract now says to go on (docs/projects.md, "Runs and reports").

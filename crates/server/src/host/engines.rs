@@ -811,6 +811,7 @@ impl Server {
             )?);
         }
         let (process, incoming) = self.spawn_agent(
+            id,
             &cwd,
             launch.as_ref(),
             engine.agent,

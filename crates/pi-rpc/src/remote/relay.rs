@@ -198,6 +198,23 @@
 //!   `{"type":"workflows_close","id":"…"}` stops it. It is stopped too when
 //!   the client's connection closes (it left, or was revoked) and when the
 //!   server stops.
+//! - To a server whose `hello` says `"projects": 1`
+//!   ([`projects::supports_projects`]), from the machine's owner only (its
+//!   own programs, its owner over the tailnet; never a paired device or
+//!   someone only identified), the Projects engine
+//!   ([`projects`], contract in `docs/projects.md`): `project_list`,
+//!   `project_create` (`name`, `folder?`, `launch?`), `project_adopt`
+//!   (`session`, `name?`, `launch?`), `project_get` (`project`),
+//!   `project_edit` (`project`, `edit` tagged by `do`), `project_thread`
+//!   (`project`, `thread`, `do`: `stop`, `resolve`, `reopen` or `rename` with
+//!   `name`), `project_refresh_pulls` and `project_remove` (`project`), each
+//!   with an `id` and answered once with it (`projects`, `project_created`,
+//!   `project_adopted`, `project`, `project_edited`, `project_thread_done`,
+//!   `project_pulls_refreshed`, `project_removed`) or by `error` with that
+//!   `id`. `launch`, as in `open`, only from the server's own machine. A
+//!   client that sent `project_list` is sent `projects_changed` (`project`,
+//!   `revision`) on each later change of a project, and asks again for what
+//!   it shows.
 //! - To a server, from a client on its own machine only, its pairing host
 //!   (paired devices, a phone's way in): `{"type":"host"}` asks how it
 //!   stands and `{"type":"host","enabled":true,"address":"0.0.0.0","port":47470}`
@@ -387,6 +404,7 @@ use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
 
 pub mod listing;
+pub mod projects;
 mod question;
 
 pub use question::Question;
@@ -679,6 +697,11 @@ pub fn parse_agents(message: &Value) -> Option<Vec<Agent>> {
 #[derive(Debug, Clone)]
 pub enum DeviceMessage {
     List,
+    /// A request of the owner to the Projects engine ([`projects`]).
+    Project {
+        id: String,
+        request: projects::ProjectRequest,
+    },
     /// Linking its agents with another machine's ([`super::intercom`]).
     Intercom {
         id: String,
@@ -2278,6 +2301,10 @@ impl DeviceMessage {
         let kind = message["type"].as_str().ok_or("a message needs a type")?;
         Ok(match kind {
             "list" => Self::List,
+            kind if projects::REQUESTS.contains(&kind) => {
+                let (id, request) = projects::ProjectRequest::parse(kind, message)?;
+                Self::Project { id, request }
+            }
             "intercom" => Self::Intercom {
                 id: id(message, "id")?,
                 ask: super::intercom::Ask::parse(message)?,
@@ -3969,7 +3996,10 @@ pub fn error_with_details(
                 | "bot_assignment_reply_append"
                 | "bot_assignment_reply_list"
         )
-    ) {
+    ) || message["type"]
+        .as_str()
+        .is_some_and(|kind| projects::REQUESTS.contains(&kind))
+    {
         if let Ok(id) = id(message, "id") {
             error["id"] = json!(id);
         }
