@@ -20,6 +20,7 @@ use gentle_core::projects::reports::{
     keep_question, note_text, question_words, questions_of, quote, unanswered_report, yield_note,
 };
 use pi_rpc::extensions::{PROJECT_DELIVER, PROJECT_DELIVERY};
+use pi_rpc::remote::relay::projects::QuestionView;
 use pi_rpc::{UiAnswer, UiMethod, UiRequest};
 use serde_json::{Value, json};
 
@@ -78,7 +79,7 @@ fn report_text(name: &str, text: &str) -> String {
 /// as it ended.
 pub fn end_run(inner: &mut Inner, at: usize, session: &str, end: End) {
     let error = inner.live.get_mut(session).and_then(|live| {
-        live.question = None;
+        live.questions.clear();
         live.error.take()
     });
     let project = &mut inner.projects[at];
@@ -102,6 +103,8 @@ pub fn end_run(inner: &mut Inner, at: usize, session: &str, end: End) {
     let name = thread.name.clone();
     thread.inputs.clear();
     thread.stop = None;
+    thread.cuts = 0;
+    thread.cut_at = None;
     thread.last_activity = now();
     thread.run = match &end {
         End::Failed { reason, .. } => Run::Failed(reason.clone()),
@@ -242,12 +245,12 @@ pub fn heard_event(server: &Arc<Server>, session: &str, event: &Value) {
         "extension_ui_response" => {
             // The agent took back its question itself.
             let live = inner.live.entry(session.into()).or_default();
-            if live
-                .question
-                .as_ref()
-                .is_some_and(|(dialog, _)| event["id"] == dialog.as_str())
+            if let Some(open) = live
+                .questions
+                .iter()
+                .position(|question| event["id"] == question.dialog.as_str())
             {
-                let (dialog, _) = live.question.take().expect("a question");
+                let dialog = live.questions.remove(open).dialog;
                 let member = inner.projects[at].member_mut(session).expect("a member");
                 member.inputs.push(Input::Settled {
                     request: dialog,
@@ -263,6 +266,8 @@ pub fn heard_event(server: &Arc<Server>, session: &str, event: &Value) {
             if !thread {
                 let member = inner.projects[at].member_mut(session).expect("a member");
                 member.run = Run::Idle;
+                member.cuts = 0;
+                member.cut_at = None;
                 save = Some(inner.touch(at, true));
             } else if was_running || !member.inputs.is_empty() {
                 let end = if event["aborted"] == true {
@@ -300,10 +305,13 @@ pub fn heard_event(server: &Arc<Server>, session: &str, event: &Value) {
 /// A dialog opened in `session`: a thread's question, kept for its report
 /// and shown under it.
 pub fn heard_dialog(engine: &Projects, session: &str, request: &UiRequest) {
-    let (title, message) = match &request.method {
-        UiMethod::Select { title, .. } | UiMethod::Input { title, .. } => (title, None),
-        UiMethod::Confirm { title, message, .. } => (title, Some(message.as_str())),
-        UiMethod::Editor { title, .. } => (title, None),
+    let (method, title, message, options) = match &request.method {
+        UiMethod::Select { title, options } => ("select", title, None, options.clone()),
+        UiMethod::Input { title, .. } => ("input", title, None, Vec::new()),
+        UiMethod::Confirm { title, message, .. } => {
+            ("confirm", title, Some(message.as_str()), Vec::new())
+        }
+        UiMethod::Editor { title, .. } => ("editor", title, None, Vec::new()),
         _ => return,
     };
     let mut inner = engine.inner.lock().unwrap();
@@ -314,8 +322,20 @@ pub fn heard_dialog(engine: &Projects, session: &str, request: &UiRequest) {
     let words = question_words(title, message.filter(|message| !message.is_empty()));
     keep_question(&mut member.questions, &request.id, &words);
     member.last_activity = now();
-    inner.live.entry(session.into()).or_default().question =
-        Some((request.id.clone(), title.clone()));
+    inner
+        .live
+        .entry(session.into())
+        .or_default()
+        .questions
+        .push(QuestionView {
+            dialog: request.id.clone(),
+            text: title.clone(),
+            method: Some(method.into()),
+            message: message
+                .filter(|message| !message.is_empty())
+                .map(str::to_string),
+            options,
+        });
     inner.touch(at, true);
 }
 
@@ -355,9 +375,7 @@ pub fn answered(engine: &Projects, session: &str, dialog: &str, answer: Option<&
         return;
     };
     let live = inner.live.entry(session.into()).or_default();
-    if live.question.as_ref().is_some_and(|(id, _)| id == dialog) {
-        live.question = None;
-    }
+    live.questions.retain(|question| question.dialog != dialog);
     let (end, words) = match answer {
         Some(UiAnswer::Value(value)) => (RequestEnd::Resolved, Some(value.clone())),
         Some(UiAnswer::Confirmed(yes)) => (
@@ -441,6 +459,172 @@ pub fn failed_start(server: &Arc<Server>, session: &str, why: &str) {
     server.projects.persist(&id);
     super::engine::changed(server, &id);
     send(server, &main, false);
+}
+
+/// What an agent whose run a crash cut short is told, by a delivery: it
+/// starts a turn, and what came into the run still counts as come into it.
+pub const GO_ON: &str = "Gentle Shell stopped while you worked and started you again. Go on where you stopped: what you were given still stands, and your final answer is still what counts.";
+
+/// Who sends [`GO_ON`].
+pub const ENGINE: &str = "Projects";
+
+/// How many crashes in a row may cut one run short without a new entry in
+/// its conversation before it is ended as failed: one that brings the server
+/// down doesn't do so for ever.
+pub const CUTS_MAX: u32 = 3;
+
+/// What the orchestrator reads of a run ended that way.
+const CUT_TOO_OFTEN: &str =
+    "Gentle Shell stopped while it ran, three times in a row without it getting further.";
+
+/// What a conversation file says of a run a crash cut short.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Cut {
+    /// It ends with the run's final answer: the run ended.
+    Answered(Option<String>),
+    /// It ends with a run that was stopped; it has `entries` messages.
+    Stopped { entries: usize },
+    /// The run was under way; the conversation has `entries` messages.
+    Going { entries: usize },
+}
+
+/// How the run of the conversation in `file` stands: its last message (or
+/// delivery, which came after any answer before it) says.
+pub fn cut_in(file: Option<&str>) -> Cut {
+    let text = file
+        .and_then(|file| std::fs::read_to_string(file).ok())
+        .unwrap_or_default();
+    let mut entries = 0;
+    let mut last = Value::Null;
+    for line in text.lines() {
+        let Ok(entry) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        match entry["type"].as_str() {
+            Some("message") => {
+                entries += 1;
+                last = entry["message"].clone();
+            }
+            Some("custom_message") if entry["customType"] == PROJECT_DELIVERY => {
+                last = Value::Null;
+            }
+            _ => {}
+        }
+    }
+    if last["role"] == "assistant" {
+        match last["stopReason"].as_str() {
+            Some("stop" | "length") => return Cut::Answered(text_of(&last["content"])),
+            Some("aborted") => return Cut::Stopped { entries },
+            _ => {}
+        }
+    }
+    Cut::Going { entries }
+}
+
+/// At the start, before any session: each agent whose run a crash cut
+/// short. A run whose conversation ends with its final answer ended, and is
+/// reported as answered; one stopped, as stopped; any other goes on, told
+/// by a delivery, unless it was cut [`CUTS_MAX`] times without a new entry:
+/// then it failed, and is told once. A thread counts as cut also when
+/// something came into a run that never began and nothing waits to begin
+/// it. Answers the projects changed.
+pub fn after_crash(inner: &mut Inner) -> Vec<usize> {
+    let mut touched = Vec::new();
+    for at in 0..inner.projects.len() {
+        let project = &inner.projects[at];
+        let cut: Vec<(String, bool)> = std::iter::once(&project.orchestrator)
+            .chain(&project.threads)
+            .filter(|member| {
+                let thread = member.session != project.orchestrator.session;
+                let waits = project
+                    .deliveries
+                    .iter()
+                    .any(|one| one.to == member.session);
+                member.run == Run::Busy || (thread && !member.inputs.is_empty() && !waits)
+            })
+            .map(|member| {
+                let thread = member.session != project.orchestrator.session;
+                (member.session.clone(), thread)
+            })
+            .collect();
+        for (session, thread) in &cut {
+            after_cut(inner, at, session, *thread);
+        }
+        if !cut.is_empty() {
+            inner.touch(at, true);
+            touched.push(at);
+        }
+    }
+    touched
+}
+
+/// [`after_crash`] of member `session` of project `at`.
+fn after_cut(inner: &mut Inner, at: usize, session: &str, thread: bool) {
+    let member = inner.projects[at].member(session).expect("a member");
+    let cut = cut_in(member.file.as_deref());
+    let stop = member.stop;
+    let end = match cut {
+        Cut::Answered(answer) => Some(End::Answered(answer)),
+        Cut::Stopped { .. } if stop.is_some() => Some(End::Stopped {
+            by_person: stop != Some(Stopper::Orchestrator),
+        }),
+        Cut::Stopped { entries } | Cut::Going { entries } => going(inner, at, session, entries),
+    };
+    let Some(end) = end else {
+        eprintln!("project session {session}: a stop cut its run short, it goes on");
+        return;
+    };
+    eprintln!("project session {session}: a stop cut its run short, it ended: {end:?}");
+    // Told to go on before: it goes no more.
+    inner.projects[at]
+        .deliveries
+        .retain(|one| !(one.to == session && one.from == ENGINE && one.kind == Kind::Task));
+    if thread {
+        end_run(inner, at, session, end);
+        return;
+    }
+    let member = inner.projects[at].member_mut(session).expect("a member");
+    member.cuts = 0;
+    member.cut_at = None;
+    member.last_activity = now();
+    member.run = match end {
+        End::Failed { reason, .. } => Run::Failed(reason),
+        _ => Run::Idle,
+    };
+}
+
+/// Member `session` of project `at`, whose conversation has `entries`
+/// messages, goes on: told to, once. None; or how its run ended, when it was
+/// cut too often without a new entry.
+fn going(inner: &mut Inner, at: usize, session: &str, entries: usize) -> Option<End> {
+    let member = inner.projects[at].member_mut(session).expect("a member");
+    member.cuts = if member.cut_at == Some(entries) {
+        member.cuts + 1
+    } else {
+        1
+    };
+    member.cut_at = Some(entries);
+    if member.cuts >= CUTS_MAX {
+        return Some(End::Failed {
+            reason: "interrupted".into(),
+            detail: Some(CUT_TOO_OFTEN.into()),
+        });
+    }
+    member.run = Run::Busy;
+    let told = inner.projects[at]
+        .deliveries
+        .iter()
+        .any(|one| one.to == session && one.from == ENGINE && one.kind == Kind::Task);
+    if !told {
+        queue(
+            inner,
+            at,
+            session,
+            ENGINE,
+            (Kind::Task, GO_ON.into(), None, true),
+        );
+    }
+    None
 }
 
 /// The ids of the deliveries in conversation `file`.
@@ -620,6 +804,258 @@ mod tests {
                 })
                 .collect(),
         }
+    }
+
+    use super::super::store::{Member, Saved};
+
+    /// A scratch folder of its own, removed when dropped.
+    struct Folder(std::path::PathBuf);
+
+    impl Folder {
+        fn new(name: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!(
+                "gss-cut-{name}-{}-{}",
+                std::process::id(),
+                crate::saved::new_id()
+            ));
+            std::fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+
+        /// A conversation file of `lines`.
+        fn conversation(&self, name: &str, lines: &[Value]) -> String {
+            let file = self.0.join(name);
+            let text: String = lines.iter().map(|line| format!("{line}\n")).collect();
+            std::fs::write(&file, text).unwrap();
+            file.display().to_string()
+        }
+    }
+
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn message(role: &str, stop: &str, text: &str) -> Value {
+        json!({"type": "message", "message": {"role": role, "stopReason": stop,
+            "content": [{"type": "text", "text": text}]}})
+    }
+
+    fn delivery_entry(id: &str) -> Value {
+        json!({"type": "custom_message", "customType": PROJECT_DELIVERY, "details": {"id": id}})
+    }
+
+    #[test]
+    fn a_conversation_says_how_a_cut_run_stands() {
+        let folder = Folder::new("file");
+        let task = delivery_entry("d1");
+        let user = message("user", "", "go");
+        let answer = message("assistant", "stop", "All done");
+        let tool = message("assistant", "toolUse", "Let me look");
+        let todo = json!({"type": "custom_message", "customType": "gentle-todo-state"});
+        let file = |lines: &[Value]| folder.conversation("c.jsonl", lines);
+        assert_eq!(
+            cut_in(Some(&file(&[task.clone(), answer.clone(), todo.clone()]))),
+            Cut::Answered(Some("All done".into())),
+            "what isn't a message or a delivery doesn't count"
+        );
+        assert_eq!(
+            cut_in(Some(&file(&[answer.clone(), delivery_entry("d2")]))),
+            Cut::Going { entries: 1 },
+            "a delivery after the answer starts another run"
+        );
+        assert_eq!(
+            cut_in(Some(&file(&[user.clone(), tool.clone()]))),
+            Cut::Going { entries: 2 }
+        );
+        let aborted = message("assistant", "aborted", "");
+        assert_eq!(
+            cut_in(Some(&file(&[user, aborted]))),
+            Cut::Stopped { entries: 2 }
+        );
+        assert_eq!(
+            cut_in(Some("/nowhere/at/all.jsonl")),
+            Cut::Going { entries: 0 }
+        );
+        assert_eq!(cut_in(None), Cut::Going { entries: 0 });
+    }
+
+    /// A project whose orchestrator is `main` and whose threads are
+    /// `threads`.
+    fn inner_with(main: Member, threads: Vec<Member>) -> Inner {
+        Inner {
+            projects: vec![Saved {
+                id: "p1".into(),
+                name: "Shop".into(),
+                created: 1,
+                revision: 1,
+                record: Default::default(),
+                orchestrator: main,
+                threads,
+                deliveries: Vec::new(),
+            }],
+            ..Inner::default()
+        }
+    }
+
+    fn busy(session: &str, name: &str, file: Option<String>) -> Member {
+        let mut member = Member::new(session, "/w", "local", name, 1);
+        member.run = Run::Busy;
+        member.file = file;
+        member
+    }
+
+    fn told(inner: &Inner) -> Vec<(String, Kind, String)> {
+        inner.projects[0]
+            .deliveries
+            .iter()
+            .map(|one| (one.to.clone(), one.kind, one.text.clone()))
+            .collect()
+    }
+
+    #[test]
+    fn a_run_a_crash_cut_is_reported_once_when_it_answered_and_goes_on_otherwise() {
+        let folder = Folder::new("crash");
+        let answered = folder.conversation(
+            "answered.jsonl",
+            &[
+                delivery_entry("d1"),
+                message("assistant", "stop", "Shipped it"),
+            ],
+        );
+        let going = folder.conversation("going.jsonl", &[delivery_entry("d2")]);
+        let mut done = busy("t1", "Done", Some(answered));
+        done.inputs.push(Input::Words {
+            from: From::Main,
+            words: "ship it".into(),
+        });
+        let mut long = busy("t2", "Long", Some(going));
+        long.inputs.push(Input::Words {
+            from: From::Main,
+            words: "take long".into(),
+        });
+        // Given its task, which began no run before the crash.
+        let mut given = Member::new("t3", "/w", "local", "Given", 1);
+        given.inputs.push(Input::Words {
+            from: From::Main,
+            words: "begin".into(),
+        });
+        let idle = Member::new("t4", "/w", "local", "Idle", 1);
+        let mut inner = inner_with(busy("m", "Shop", None), vec![done, long, given, idle]);
+        assert_eq!(after_crash(&mut inner), vec![0]);
+        let all = told(&inner);
+        assert_eq!(
+            all,
+            [
+                ("m".into(), Kind::Task, GO_ON.into()),
+                (
+                    "m".into(),
+                    Kind::Report,
+                    "Thread \"Done\" reported:\nShipped it".into()
+                ),
+                ("t2".into(), Kind::Task, GO_ON.into()),
+                ("t3".into(), Kind::Task, GO_ON.into()),
+            ]
+        );
+        let project = &inner.projects[0];
+        assert_eq!(project.threads[0].run, Run::Idle);
+        assert_eq!(project.threads[0].answer.as_deref(), Some("Shipped it"));
+        assert_eq!(project.threads[1].run, Run::Busy, "it goes on");
+        assert_eq!(project.threads[1].inputs.len(), 1, "what came in stays");
+        assert_eq!(project.threads[1].cuts, 1);
+        assert_eq!(project.threads[3].run, Run::Idle);
+
+        // Cut again before it got further: told to go on once; the third
+        // time it failed, and is told once.
+        after_crash(&mut inner);
+        assert_eq!(told(&inner).len(), 4, "nothing told twice");
+        assert_eq!(inner.projects[0].threads[1].cuts, 2);
+        after_crash(&mut inner);
+        let all = told(&inner);
+        let thread = &inner.projects[0].threads[1];
+        assert_eq!(thread.run, Run::Failed("interrupted".into()));
+        assert!(thread.inputs.is_empty());
+        assert!(
+            !all.iter().any(|one| one.0 == "t2"),
+            "no more going on: {all:?}"
+        );
+        let failed: Vec<_> = all
+            .iter()
+            .filter(|one| {
+                one.2
+                    .starts_with("Thread \"Long\" reported:\nFailed: interrupted.")
+            })
+            .collect();
+        assert_eq!(failed.len(), 1, "{all:?}");
+        assert_eq!(
+            inner.projects[0].orchestrator.run,
+            Run::Failed("interrupted".into()),
+            "its own run, too"
+        );
+        after_crash(&mut inner);
+        assert_eq!(told(&inner), all, "told once");
+    }
+
+    #[test]
+    fn a_cut_run_that_got_further_is_counted_anew() {
+        let folder = Folder::new("further");
+        let file = folder.conversation("c.jsonl", &[message("user", "", "go")]);
+        let mut inner = inner_with(busy("m", "Shop", Some(file.clone())), Vec::new());
+        after_crash(&mut inner);
+        after_crash(&mut inner);
+        assert_eq!(inner.projects[0].orchestrator.cuts, 2);
+        folder.conversation(
+            "c.jsonl",
+            &[
+                message("user", "", "go"),
+                message("assistant", "toolUse", "Reading"),
+            ],
+        );
+        after_crash(&mut inner);
+        let main = &inner.projects[0].orchestrator;
+        assert_eq!((main.cuts, main.run.clone()), (1, Run::Busy));
+        assert_eq!(told(&inner).len(), 1, "told once");
+        // Its answer came: its run ended.
+        folder.conversation(
+            "c.jsonl",
+            &[
+                message("user", "go", "go"),
+                message("assistant", "stop", "Done"),
+            ],
+        );
+        after_crash(&mut inner);
+        let main = &inner.projects[0].orchestrator;
+        assert_eq!((main.cuts, main.run.clone()), (0, Run::Idle));
+        assert!(told(&inner).is_empty(), "going on is told no more");
+    }
+
+    #[test]
+    fn a_run_stopped_before_the_crash_is_told_as_stopped() {
+        let folder = Folder::new("stopped");
+        let file = folder.conversation(
+            "c.jsonl",
+            &[delivery_entry("d1"), message("assistant", "aborted", "")],
+        );
+        let mut thread = busy("t1", "Docs", Some(file.clone()));
+        thread.stop = Some(Stopper::Person);
+        thread.inputs.push(Input::Words {
+            from: From::Main,
+            words: "write".into(),
+        });
+        let unasked = busy("t2", "Other", Some(file));
+        let mut inner = inner_with(
+            Member::new("m", "/w", "local", "Shop", 1),
+            vec![thread, unasked],
+        );
+        after_crash(&mut inner);
+        let all = told(&inner);
+        assert!(all[0].2.ends_with("Stopped before it answered."), "{all:?}");
+        assert_eq!(
+            all[1],
+            ("t2".into(), Kind::Task, GO_ON.into()),
+            "nobody stopped it: it goes on"
+        );
     }
 
     fn kinds(told: &[(Kind, String, Option<Outcome>, bool)]) -> Vec<(Kind, bool)> {

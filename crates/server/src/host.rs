@@ -2210,6 +2210,8 @@ impl Server {
         let was_interrupted = session.interrupted;
         let known = file.is_some();
         if let Some(file) = file.filter(|_| another) {
+            // A project's run cut by a crash is read there.
+            crate::projects::file_learned(self, id, &file);
             session.goes_on_in(file);
             self.intercom.look_again(id);
         } else {

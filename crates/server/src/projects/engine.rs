@@ -13,8 +13,8 @@ use gentle_core::projects::steps::{file_key, pin_key, quoted, same_pin};
 use gentle_core::projects::threads::{Clock, Run as RowRun, ThreadRow, ThreadSource, is_working};
 use pi_rpc::remote::relay::Launch;
 use pi_rpc::remote::relay::projects::{
-    ProjectEdit, ProjectSettings, ProjectSummary, ProjectView, PullView, QuestionView, RunView,
-    ThreadAct, ThreadView,
+    ProjectEdit, ProjectSettings, ProjectSummary, ProjectView, PullView, RunView, ThreadAct,
+    ThreadView,
 };
 
 use super::store::{Member, Run, Saved, Stopper};
@@ -148,8 +148,8 @@ pub fn source(inner: &Inner, project: &Saved, archived: bool) -> ThreadSource {
             .threads
             .iter()
             .filter_map(|thread| {
-                let (_, text) = inner.live.get(&thread.session)?.question.as_ref()?;
-                Some((thread.session.clone(), text.clone()))
+                let question = inner.live.get(&thread.session)?.questions.first()?;
+                Some((thread.session.clone(), question.text.clone()))
             })
             .collect(),
         clock: Clock {
@@ -223,11 +223,8 @@ pub fn view(inner: &Inner, project: &Saved, machine: &str) -> ProjectView {
                 question: inner
                     .live
                     .get(&thread.session)
-                    .and_then(|live| live.question.as_ref())
-                    .map(|(dialog, text)| QuestionView {
-                        dialog: dialog.clone(),
-                        text: text.clone(),
-                    }),
+                    .and_then(|live| live.questions.first())
+                    .cloned(),
                 pulls: output
                     .map(|output| {
                         output
