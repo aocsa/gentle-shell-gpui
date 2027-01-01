@@ -544,6 +544,13 @@ fn a_thread_starts_with_its_orchestrators_model_and_effort() {
     wait("its model and effort", || {
         told(&model) == 1 && told(&effort) == 1
     });
+    // The model's own default comes with the model: the effort goes after it.
+    std::thread::sleep(Duration::from_millis(800));
+    let start = format!("set_effort {file} ");
+    let last = log(&scratch, false)
+        .into_iter()
+        .rfind(|line| line.starts_with(&start));
+    assert_eq!(last.as_deref(), Some(effort.as_str()), "the effort it has");
     // It answered once: started again it keeps what its conversation has.
     attach(&client, &alpha);
     client

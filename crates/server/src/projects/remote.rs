@@ -516,12 +516,19 @@ pub fn effort_in(file: Option<&str>) -> Option<String> {
     })
 }
 
-/// Gives an agent `model` (`provider/id`) and `effort` to go on with.
+/// How long an agent has to change its model.
+const MODEL_WAIT: Duration = Duration::from_secs(15);
+
+/// Gives an agent `model` (`provider/id`) and `effort` to go on with. Waits
+/// for the model: the agent takes other commands while it changes it, and the
+/// change ends with that model's own default effort.
 pub fn give(process: &pi_rpc::PiProcess, model: Option<&str>, effort: Option<&str>) {
     if let Some((provider, id)) = model.and_then(|model| model.split_once('/')) {
-        let _ = process.relay(json!({"type": "set_model", "provider": provider, "modelId": id}));
+        let set = json!({"type": "set_model", "provider": provider, "modelId": id});
+        if let Err(why) = process.request_blocking(set, MODEL_WAIT) {
+            eprintln!("project agent: keeps its model, not {provider}/{id}: {why}");
+        }
     }
-    // After the model: another model may bring an effort of its own.
     if let Some(level) = effort {
         let _ = process.relay(json!({"type": "set_thinking_level", "level": level}));
     }

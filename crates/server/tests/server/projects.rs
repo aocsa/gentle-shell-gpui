@@ -130,7 +130,13 @@ while IFS= read -r line; do
       if [ -f no-models ]; then
         printf '{"type":"response","id":"%s","command":"set_model","success":false,"error":"Model not found: %s"}\n' "$id" "$model"
         continue
-      fi ;;
+      fi
+      # As the real agent: it takes other commands while it changes its model,
+      # and the change ends with the effort that is the model's default.
+      ( sleep 0.4
+        printf 'set_effort %s medium\n' "$file" >> "$log"
+        printf '{"type":"response","id":"%s","command":"set_model","success":true,"data":{}}\n' "$id" ) &
+      continue ;;
     *'"type":"set_thinking_level"'*)
       printf 'set_effort %s %s\n' "$file" "$(printf '%s' "$line" | sed -n 's/.*"level":"\([^"]*\)".*/\1/p')" >> "$log" ;;
     *'"type":"get_available_models"'*)
