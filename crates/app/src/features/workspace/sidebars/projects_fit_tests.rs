@@ -1,0 +1,595 @@
+//! The Project panel after comparing its screens with the original's: its
+//! width, tabs that never cut a name, a view's menu, file sizes and
+//! previews, a canvas in its view, a page under what covers it, and a
+//! thread line's card beside its line.
+
+use std::time::Duration;
+
+use super::machines::launcher_tests::redraw_until;
+use super::projects::tests::{
+    Scratch, attach, click, drawn, next_of, projects_hello, serve_list, summary, thread, view,
+    window,
+};
+use crate::features::projects;
+use gentle_core::projects::model::{ProjectFile, View, ViewArtifact};
+use gpui_kit::{Bounds, Entity, Modifiers, Pixels, TestAppContext, VisualTestContext};
+use pi_rpc::remote::relay::projects::{ArtifactView, ProjectView, RunView, project_answer};
+use pi_rpc::remote::{Connection, relay as wire};
+use serde_json::{Value, json};
+
+use super::super::Workspace;
+use super::projects::tests::sel;
+
+fn local(path: &str) -> ProjectFile {
+    ProjectFile {
+        machine: "local".into(),
+        path: path.into(),
+    }
+}
+
+fn artifact(path: &str, kind: &str, version: &str) -> ArtifactView {
+    ArtifactView {
+        id: path.into(),
+        machine: "local".into(),
+        name: path.rsplit('/').next().unwrap().into(),
+        kind: kind.into(),
+        added: projects::now_ms() - 60_000,
+        version: Some(version.into()),
+        ..Default::default()
+    }
+}
+
+/// Project `p1` as `shown` says it in a window `width` px wide, its panel
+/// open; the server's end.
+fn opened_at(
+    cx: &mut TestAppContext,
+    scratch: &Scratch,
+    shown: ProjectView,
+    width: f32,
+) -> (Entity<Workspace>, VisualTestContext, Connection) {
+    let (workspace, mut cx) = window(cx, scratch, width, 1.);
+    let relay = attach(&mut cx, &projects_hello());
+    serve_list(
+        &mut cx,
+        &relay,
+        &[summary("p1", "Shop", "o1", 10, 0)],
+        &[shown],
+    );
+    click(&mut cx, "project-row-p1");
+    redraw_until(&mut cx, |cx| drawn(cx, "project-panel"));
+    (workspace, cx, relay)
+}
+
+fn bounds(cx: &mut VisualTestContext, selector: &str) -> Bounds<Pixels> {
+    cx.debug_bounds(sel(selector.into()))
+        .unwrap_or_else(|| panic!("{selector} is drawn"))
+}
+
+fn show_view(cx: &mut VisualTestContext, view: &str) {
+    cx.update(|_, cx| projects::change_own(cx, |own| own.show_view("p1", view)));
+    redraw_until(cx, |_| true);
+}
+
+fn custom(id: &str, name: &str, thing: Option<&str>) -> View {
+    View {
+        id: id.into(),
+        name: Some(name.into()),
+        artifact: thing.map(|thing| ViewArtifact {
+            thing: thing.into(),
+            name: thing.rsplit('/').next().unwrap().into(),
+        }),
+    }
+}
+
+/// The person's own width for the right sidebar.
+fn set_own_width(workspace: &Entity<Workspace>, width: f32, cx: &mut VisualTestContext) {
+    cx.update(|_, cx| {
+        workspace.update(cx, |ws, cx| {
+            ws.files_sidebar_width = width;
+            cx.notify();
+        })
+    });
+    redraw_until(cx, |_| true);
+    redraw_until(cx, |_| true);
+}
+
+/// 1: where there is room the panel takes about a third of the window, as
+/// the original's does; a width the person chose wins.
+#[gpui_kit::test]
+fn the_panel_takes_a_third_of_the_window_unless_the_person_chose(cx: &mut TestAppContext) {
+    let scratch = Scratch::new("fit-width");
+    let (workspace, mut cx, _relay) = opened_at(cx, &scratch, view("p1", "o1", vec![]), 1280.);
+    redraw_until(&mut cx, |_| true);
+    let wide = bounds(&mut cx, "project-panel").size.width;
+    assert!(
+        wide > px(380.) && wide < px(440.),
+        "about a third of 1280: {wide:?}"
+    );
+    set_own_width(&workspace, 300., &mut cx);
+    let own = bounds(&mut cx, "project-panel").size.width;
+    assert!(own < px(310.), "the person's width: {own:?}");
+}
+
+fn px(n: f32) -> Pixels {
+    gpui_kit::px(n)
+}
+
+/// 1: at the narrowest width no tab is cut: they go by whole names, the
+/// chosen one in sight, and the others are reached with the arrows.
+#[gpui_kit::test]
+fn tabs_go_by_whole_names_at_the_narrowest(cx: &mut TestAppContext) {
+    let scratch = Scratch::new("fit-tabs");
+    let mut shown = view("p1", "o1", vec![]);
+    shown.views = vec![
+        custom("v1", "Budget board", None),
+        custom("v2", "Launch checklist", None),
+        custom("v3", "Landing page", None),
+    ];
+    let (workspace, mut cx, _relay) = opened_at(cx, &scratch, shown, 1280.);
+    set_own_width(
+        &workspace,
+        gentle_core::workspaces::SIDEBAR_MIN_WIDTH,
+        &mut cx,
+    );
+    show_view(&mut cx, "v3");
+    redraw_until(&mut cx, |_| true);
+    let whole = |cx: &mut VisualTestContext| {
+        let row = bounds(cx, "project-tabs");
+        let mut seen = Vec::new();
+        for tab in ["threads", "context", "machines", "v1", "v2", "v3"] {
+            let Some(at) = cx.debug_bounds(sel(format!("project-tab-{tab}"))) else {
+                continue;
+            };
+            let inside = at.left() >= row.left() - px(0.5) && at.right() <= row.right() + px(0.5);
+            let outside = at.right() <= row.left() + px(0.5) || at.left() >= row.right() - px(0.5);
+            assert!(inside || outside, "{tab} is cut: {at:?} in {row:?}");
+            if inside {
+                seen.push(tab);
+            }
+        }
+        seen
+    };
+    let seen = whole(&mut cx);
+    assert!(seen.contains(&"v3"), "the chosen one: {seen:?}");
+    assert!(!seen.contains(&"threads"), "{seen:?}");
+    for _ in 0..6 {
+        if !drawn(&mut cx, "project-tabs-back") {
+            break;
+        }
+        click(&mut cx, "project-tabs-back");
+        redraw_until(&mut cx, |_| true);
+        whole(&mut cx);
+    }
+    assert!(whole(&mut cx).contains(&"threads"), "back to the first");
+    assert!(drawn(&mut cx, "project-tabs-next"));
+}
+
+/// 2: a view's Pin artifact, Rename and Remove are in its ⋯ menu.
+#[gpui_kit::test]
+fn a_view_s_acts_are_in_its_menu(cx: &mut TestAppContext) {
+    let scratch = Scratch::new("fit-menu");
+    let mut shown = view("p1", "o1", vec![]);
+    shown.views = vec![custom("v1", "Budget", None)];
+    let (_workspace, mut cx, relay) = opened_at(cx, &scratch, shown, 1280.);
+    show_view(&mut cx, "v1");
+    redraw_until(&mut cx, |cx| drawn(cx, "project-view-v1-menu"));
+    assert!(!drawn(&mut cx, "project-view-v1-rename"));
+    assert!(!drawn(&mut cx, "project-view-v1-remove"));
+    assert!(!drawn(&mut cx, "project-view-v1-pick"));
+    click(&mut cx, "project-view-v1-menu");
+    redraw_until(&mut cx, |cx| drawn(cx, "project-view-v1-rename"));
+    assert!(drawn(&mut cx, "project-view-v1-pick"));
+    cx.simulate_keystrokes("escape");
+    redraw_until(&mut cx, |cx| !drawn(cx, "project-view-v1-rename"));
+    click(&mut cx, "project-view-v1-menu");
+    click(&mut cx, "project-view-v1-remove");
+    assert_eq!(
+        next_of(&mut cx, &relay, "project_edit")["edit"],
+        json!({"do": "remove_view", "view": "v1"})
+    );
+}
+
+/// A small picture file.
+fn picture(path: &std::path::Path) {
+    image::RgbaImage::from_pixel(40, 30, image::Rgba([200, 80, 120, 255]))
+        .save(path)
+        .unwrap();
+}
+
+fn label(id: &str, cx: &mut VisualTestContext) -> String {
+    let named = format!("\"{id}\"");
+    super::super::command_center::tests::nodes(id, cx)
+        .into_iter()
+        .find(|node| {
+            node["element_id"]
+                .as_str()
+                .is_some_and(|e| e.contains(&named))
+        })
+        .map(|node| {
+            node["aria"]["label"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string()
+        })
+        .unwrap_or_default()
+}
+
+/// Waits, in real time, for what a background task draws.
+fn wait_for(cx: &mut VisualTestContext, what: impl Fn(&mut VisualTestContext) -> bool) {
+    for _ in 0..200 {
+        redraw_until(cx, |_| true);
+        if what(cx) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!("never drawn");
+}
+
+/// 3: each file with its size beside its kind, a picture of an image file
+/// of this computer (one elsewhere keeps its icon), and a search once there
+/// are more than a few.
+#[gpui_kit::test]
+fn files_have_sizes_pictures_and_a_search(cx: &mut TestAppContext) {
+    let scratch = Scratch::new("fit-files");
+    let notes = scratch.0.join("notes.md");
+    std::fs::write(&notes, "abcd").unwrap();
+    let pic = scratch.0.join("shot.png");
+    picture(&pic);
+    let mut shown = view("p1", "o1", vec![]);
+    shown.record.files = vec![
+        local(&notes.to_string_lossy()),
+        local(&pic.to_string_lossy()),
+        ProjectFile {
+            machine: "ssh://me@box".into(),
+            path: "/far/away.png".into(),
+        },
+    ];
+    let (_workspace, mut cx, relay) = opened_at(cx, &scratch, shown.clone(), 1280.);
+    click(&mut cx, "project-tab-context");
+    redraw_until(&mut cx, |cx| drawn(cx, "project-file-2"));
+    assert!(!drawn(&mut cx, "project-files-search"), "a few: no search");
+    // The rows by name: away.png, notes.md, shot.png.
+    click(&mut cx, "project-files-sort-name");
+    wait_for(&mut cx, |cx| {
+        label("project-file-1", cx).contains("MD · 4 bytes")
+    });
+    wait_for(&mut cx, |cx| drawn(cx, "project-file-2-picture"));
+    assert!(
+        !drawn(&mut cx, "project-file-0-picture"),
+        "elsewhere: its icon"
+    );
+    // More than a few: a search.
+    let mut more = shown;
+    more.revision = 2;
+    for n in 0..6 {
+        let path = scratch.0.join(format!("extra-{n}.txt"));
+        std::fs::write(&path, "x").unwrap();
+        more.record.files.push(local(&path.to_string_lossy()));
+    }
+    relay
+        .send(&json!({"type": "projects_changed", "project": "p1", "revision": 2}))
+        .unwrap();
+    let get = next_of(&mut cx, &relay, "project_get");
+    relay
+        .send(&project_answer(get["id"].as_str().unwrap(), &more))
+        .unwrap();
+    redraw_until(&mut cx, |cx| drawn(cx, "project-files-search"));
+    click(&mut cx, "project-files-search");
+    cx.simulate_input("shot");
+    redraw_until(&mut cx, |cx| !drawn(cx, "project-file-1"));
+    assert!(label("project-file-0", &mut cx).contains("shot.png"));
+}
+
+/// 3: a thread's pictures under its row, and a picture of a canvas in the
+/// artifacts strip.
+#[gpui_kit::test]
+fn pictures_under_a_thread_and_in_the_strip(cx: &mut TestAppContext) {
+    let scratch = Scratch::new("fit-pictures");
+    let pic = scratch.0.join("chart.png");
+    picture(&pic);
+    let board = scratch.0.join("plan.canvas");
+    std::fs::write(&board, BOARD).unwrap();
+    let board = board.to_string_lossy().into_owned();
+    let made = thread("t1", RunView::Idle, projects::now_ms() - 1000);
+    let mut shown = view("p1", "o1", vec![made]);
+    shown.record.outputs.insert(
+        "t1".into(),
+        gentle_core::projects::model::Output {
+            status: None,
+            files: vec![local(&pic.to_string_lossy()), local("/w/notes.md")],
+            pulls: vec![],
+        },
+    );
+    shown.artifacts = vec![artifact(&board, "board", "1")];
+    let (_workspace, mut cx, _relay) = opened_at(cx, &scratch, shown, 1280.);
+    // Newest first, as the rules list a thread's files.
+    wait_for(&mut cx, |cx| drawn(cx, "project-thread-t1-file-1-picture"));
+    assert!(drawn(&mut cx, "project-thread-t1-file-0"), "the other one");
+    assert!(!drawn(&mut cx, "project-thread-t1-file-0-picture"));
+    wait_for(&mut cx, |cx| drawn(cx, "project-artifact-0-picture"));
+}
+
+const BOARD: &str = r#"{"nodes":[{"id":"a","type":"text","text":"Plan","x":0,"y":0,"width":200,"height":80},{"id":"b","type":"text","text":"Ship","x":300,"y":0,"width":200,"height":80}],"edges":[{"id":"e","fromNode":"a","toNode":"b"}]}"#;
+
+/// 5: a canvas shows in its view at once, read only, with "Open in a tab".
+#[gpui_kit::test]
+fn a_canvas_shows_in_its_view_at_once(cx: &mut TestAppContext) {
+    let scratch = Scratch::new("fit-canvas");
+    let board = scratch.0.join("plan.canvas");
+    std::fs::write(&board, BOARD).unwrap();
+    let board = board.to_string_lossy().into_owned();
+    let mut shown = view("p1", "o1", vec![]);
+    shown.views = vec![custom("v1", "Plan", Some(&board))];
+    shown.artifacts = vec![artifact(&board, "board", "1")];
+    let (_workspace, mut cx, _relay) = opened_at(cx, &scratch, shown, 1280.);
+    show_view(&mut cx, "v1");
+    wait_for(&mut cx, |cx| drawn(cx, "project-view-v1-canvas"));
+    assert!(drawn(&mut cx, "project-view-v1-open"));
+}
+
+/// 4: the instructions' hint wraps in a narrow panel, never cut.
+#[gpui_kit::test]
+fn the_instructions_hint_wraps(cx: &mut TestAppContext) {
+    let scratch = Scratch::new("fit-hint");
+    let (workspace, mut cx, _relay) = opened_at(cx, &scratch, view("p1", "o1", vec![]), 1280.);
+    set_own_width(
+        &workspace,
+        gentle_core::workspaces::SIDEBAR_MIN_WIDTH,
+        &mut cx,
+    );
+    // Reached with the arrow, if it isn't in sight.
+    while !drawn(&mut cx, "project-tab-context") {
+        click(&mut cx, "project-tabs-next");
+    }
+    click(&mut cx, "project-tab-context");
+    redraw_until(&mut cx, |cx| drawn(cx, "project-instructions-hint"));
+    let field = bounds(&mut cx, "project-instructions");
+    let hint = bounds(&mut cx, "project-instructions-hint");
+    assert!(hint.right() <= field.right(), "{hint:?} in {field:?}");
+    assert!(
+        hint.size.height > px(24.),
+        "on more than one line: {hint:?}"
+    );
+}
+
+/// The page running in view `view`.
+fn running_page(
+    workspace: &Entity<Workspace>,
+    view: &str,
+    cx: &mut VisualTestContext,
+) -> Entity<crate::features::browser::WebSurface> {
+    cx.update(|_, cx| {
+        let panel = workspace
+            .read(cx)
+            .projects_dock
+            .panel
+            .as_ref()
+            .unwrap()
+            .0
+            .clone();
+        panel.read(cx).running_page(view).expect("a page runs")
+    })
+}
+
+/// 6: a running page hides under a screen and under the panel's own menus,
+/// as the app's other web views do.
+#[gpui_kit::test]
+fn a_running_page_hides_under_what_covers_it(cx: &mut TestAppContext) {
+    let scratch = Scratch::new("fit-page");
+    let page = scratch.0.join("board.html");
+    std::fs::write(&page, "<p>Budget</p>").unwrap();
+    let page = page.to_string_lossy().into_owned();
+    let mut shown = view("p1", "o1", vec![]);
+    shown.views = vec![custom("v1", "Budget", Some(&page))];
+    shown.artifacts = vec![artifact(&page, "widget", "7")];
+    let (workspace, mut cx, _relay) = opened_at(cx, &scratch, shown, 1280.);
+    show_view(&mut cx, "v1");
+    click(&mut cx, "project-view-v1-open");
+    redraw_until(&mut cx, |cx| drawn(cx, "project-view-page"));
+    let surface = running_page(&workspace, "v1", &mut cx);
+    assert!(!surface.read_with(&cx, |s, _| s.is_covered()));
+    click(&mut cx, "project-view-v1-menu");
+    redraw_until(&mut cx, |_| true);
+    assert!(
+        surface.read_with(&cx, |s, _| s.is_covered()),
+        "under its menu"
+    );
+    cx.simulate_keystrokes("escape");
+    redraw_until(&mut cx, |_| true);
+    assert!(!surface.read_with(&cx, |s, _| s.is_covered()));
+    cx.update(|window, cx| workspace.update(cx, |ws, cx| ws.open_settings(window, cx)));
+    redraw_until(&mut cx, |_| true);
+    assert!(
+        surface.read_with(&cx, |s, _| s.is_covered()),
+        "under a screen"
+    );
+}
+
+/// The orchestrator's conversation hears `events`.
+fn hear(workspace: &Entity<Workspace>, events: Vec<Value>, cx: &mut VisualTestContext) {
+    cx.update(|window, cx| {
+        let agent = workspace
+            .read(cx)
+            .panes
+            .values()
+            .find_map(|pane| {
+                let agent = pane.session.as_ref()?;
+                (agent.read(cx).served() == Some("o1")).then(|| agent.clone())
+            })
+            .expect("the orchestrator's tab");
+        agent.update(cx, |agent, cx| {
+            agent.handle_batch(
+                events
+                    .into_iter()
+                    .map(pi_rpc::Incoming::Event)
+                    .collect::<Vec<_>>(),
+                window,
+                cx,
+            )
+        });
+    });
+    redraw_until(cx, |_| true);
+}
+
+fn delivered(kind: &str, from: &str, session: &str, text: &str) -> Value {
+    json!({"type": "message_end", "message": {
+        "role": "custom", "customType": "gentle-projects", "content": text, "display": true,
+        "details": {"kind": kind, "from": from, "session": session}}})
+}
+
+/// An orchestrator's chat whose project has thread `t1` named Alpha.
+fn chat(cx: &mut TestAppContext, scratch: &Scratch) -> (Entity<Workspace>, VisualTestContext) {
+    let mut alpha = thread("t1", RunView::Idle, projects::now_ms() - 1000);
+    alpha.name = "Alpha".into();
+    let (workspace, mut cx, relay) = opened_at(cx, scratch, view("p1", "o1", vec![alpha]), 1280.);
+    relay.send(&wire::sessions(&[])).unwrap();
+    redraw_until(&mut cx, |_| true);
+    (workspace, cx)
+}
+
+/// 8: a `heard` followed by its report draws nothing: one line, at the
+/// report.
+#[gpui_kit::test]
+fn a_heard_before_its_report_draws_nothing(cx: &mut TestAppContext) {
+    let scratch = Scratch::new("fit-heard");
+    let (workspace, mut cx) = chat(cx, &scratch);
+    hear(
+        &workspace,
+        vec![
+            delivered("heard", "Alpha", "t1", "Alpha heard you"),
+            delivered("report", "Alpha", "t1", "Alpha is done"),
+        ],
+        &mut cx,
+    );
+    redraw_until(&mut cx, |cx| drawn(cx, "project-line-t1"));
+    let lines = super::super::command_center::tests::nodes("project-line-t1", &mut cx);
+    assert_eq!(lines.len(), 1, "one line: {lines:?}");
+}
+
+/// 8: the person's answer, delivered, is drawn as theirs, not as a line.
+#[gpui_kit::test]
+fn an_answer_delivery_is_the_person_s(cx: &mut TestAppContext) {
+    let scratch = Scratch::new("fit-answer");
+    let (workspace, mut cx) = chat(cx, &scratch);
+    hear(
+        &workspace,
+        vec![delivered("answer", "Alpha", "t1", "Ship the index")],
+        &mut cx,
+    );
+    let answered =
+        |cx: &mut VisualTestContext| (0..6).any(|ix| drawn(cx, &format!("project-answer-{ix}")));
+    redraw_until(&mut cx, |cx| answered(cx) || drawn(cx, "project-line-t1"));
+    assert!(answered(&mut cx), "the person's bubble");
+    assert!(!drawn(&mut cx, "project-line-t1"));
+}
+
+/// 7: a line's card stands under or over its line, not at the pointer,
+/// both on hover and on keyboard focus.
+#[gpui_kit::test]
+fn a_line_s_card_stands_beside_its_line(cx: &mut TestAppContext) {
+    let scratch = Scratch::new("fit-card");
+    let (workspace, mut cx) = chat(cx, &scratch);
+    hear(
+        &workspace,
+        vec![delivered("report", "Alpha", "t1", "Alpha is done")],
+        &mut cx,
+    );
+    redraw_until(&mut cx, |cx| drawn(cx, "project-line-t1"));
+    let line = bounds(&mut cx, "project-line-t1");
+    let beside = |cx: &mut VisualTestContext| {
+        let card = bounds(cx, "project-thread-card");
+        assert!(
+            card.top() >= line.bottom() - px(0.5) || card.bottom() <= line.top() + px(0.5),
+            "{card:?} beside {line:?}"
+        );
+        assert!(
+            (card.left() - line.left()).abs() < px(24.),
+            "{card:?} at {line:?}"
+        );
+    };
+    cx.simulate_mouse_move(
+        gpui_kit::point(line.right() - px(4.), line.center().y),
+        None,
+        Modifiers::none(),
+    );
+    cx.executor().advance_clock(Duration::from_millis(600));
+    redraw_until(&mut cx, |cx| drawn(cx, "project-thread-card"));
+    beside(&mut cx);
+    cx.simulate_mouse_move(gpui_kit::point(px(2.), px(2.)), None, Modifiers::none());
+    cx.executor().advance_clock(Duration::from_millis(600));
+    redraw_until(&mut cx, |cx| !drawn(cx, "project-thread-card"));
+    // By keyboard: the line takes the focus and shows its card.
+    for _ in 0..80 {
+        cx.simulate_keystrokes("shift-tab");
+        redraw_until(&mut cx, |_| true);
+        if drawn(&mut cx, "project-thread-card") {
+            break;
+        }
+    }
+    assert!(drawn(&mut cx, "project-thread-card"), "shown on focus");
+    beside(&mut cx);
+}
+
+/// 8: + shows the new view once the project has it.
+#[gpui_kit::test]
+fn the_new_view_shows_after_plus(cx: &mut TestAppContext) {
+    let scratch = Scratch::new("fit-plus");
+    let shown = view("p1", "o1", vec![]);
+    let (_workspace, mut cx, relay) = opened_at(cx, &scratch, shown.clone(), 1280.);
+    click(&mut cx, "project-view-add");
+    let add = next_of(&mut cx, &relay, "project_edit");
+    relay
+        .send(&json!({"type": "project_edited", "id": add["id"], "revision": 2}))
+        .unwrap();
+    relay
+        .send(&json!({"type": "projects_changed", "project": "p1", "revision": 2}))
+        .unwrap();
+    let get = next_of(&mut cx, &relay, "project_get");
+    let mut added = shown;
+    added.revision = 2;
+    added.views = vec![View {
+        id: "n3w".into(),
+        name: None,
+        artifact: None,
+    }];
+    relay
+        .send(&project_answer(get["id"].as_str().unwrap(), &added))
+        .unwrap();
+    redraw_until(&mut cx, |cx| drawn(cx, "project-view-n3w"));
+    let tab = label("project-tab-n3w", &mut cx);
+    assert!(!tab.is_empty());
+    let selected = super::super::command_center::tests::nodes("project-tab-n3w", &mut cx);
+    assert!(
+        selected.iter().any(|n| n["aria"]["selected"] == true),
+        "{selected:?}"
+    );
+}
+
+/// 1: in the narrowest panel a file keeps room for its name: its time goes
+/// under it, beside its kind and size.
+#[gpui_kit::test]
+fn a_file_keeps_its_name_in_a_narrow_panel(cx: &mut TestAppContext) {
+    let scratch = Scratch::new("fit-narrow-file");
+    let notes = scratch.0.join("release-notes.md");
+    std::fs::write(&notes, "abcd").unwrap();
+    let notes = notes.to_string_lossy().into_owned();
+    let mut shown = view("p1", "o1", vec![]);
+    shown.record.files = vec![local(&notes)];
+    shown.artifacts = vec![artifact(&notes, "document", "1")];
+    let (workspace, mut cx, _relay) = opened_at(cx, &scratch, shown, 1280.);
+    set_own_width(
+        &workspace,
+        gentle_core::workspaces::SIDEBAR_MIN_WIDTH,
+        &mut cx,
+    );
+    while !drawn(&mut cx, "project-tab-context") {
+        click(&mut cx, "project-tabs-next");
+    }
+    click(&mut cx, "project-tab-context");
+    redraw_until(&mut cx, |cx| drawn(cx, "project-file-0-name"));
+    redraw_until(&mut cx, |_| true);
+    let name = bounds(&mut cx, "project-file-0-name");
+    assert!(name.size.width >= px(60.), "room for the name: {name:?}");
+    assert!(label("project-file-0", &mut cx).contains("release-notes.md"));
+}

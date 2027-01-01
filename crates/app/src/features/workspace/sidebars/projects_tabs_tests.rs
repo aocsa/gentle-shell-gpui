@@ -342,6 +342,7 @@ fn custom_views_pick_ask_rename_and_remove(cx: &mut TestAppContext) {
         asked.is_some_and(|text| !text.is_empty()),
         "the request waits in the composer"
     );
+    click(&mut cx, "project-view-0a1b2c3d-menu");
     click(&mut cx, "project-view-0a1b2c3d-pick");
     redraw_until(&mut cx, |cx| drawn(cx, "project-artifact-pick-0"));
     click(&mut cx, "project-artifact-pick-0");
@@ -350,6 +351,7 @@ fn custom_views_pick_ask_rename_and_remove(cx: &mut TestAppContext) {
         json!({"do": "view", "view": "0a1b2c3d",
             "artifact": {"thing": page, "name": "board.html"}})
     );
+    click(&mut cx, "project-view-0a1b2c3d-menu");
     click(&mut cx, "project-view-0a1b2c3d-remove");
     assert_eq!(
         edit(&mut cx, &relay),
@@ -395,6 +397,7 @@ fn a_page_in_a_view_waits_for_a_press(cx: &mut TestAppContext) {
         .unwrap();
     redraw_until(&mut cx, |cx| drawn(cx, "project-view-0a1b2c3d-open"));
     // Its name is its tab's; Rename changes it.
+    click(&mut cx, "project-view-0a1b2c3d-menu");
     click(&mut cx, "project-view-0a1b2c3d-rename");
     cx.simulate_keystrokes(if cfg!(target_os = "macos") {
         "cmd-a"

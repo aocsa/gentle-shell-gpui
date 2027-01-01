@@ -18,8 +18,10 @@ use super::panel::{PanelEvent, ProjectPanel};
 use super::threads;
 use crate::shared::{language, ui};
 
-/// How many of a thread's files its row names: all of them are in Context.
-const FILES: usize = 3;
+/// How many pictures a thread made its row draws, and how many of its other
+/// files it names, as the original's: all of them are in Context.
+const PICTURES: usize = 3;
+const OTHERS: usize = 2;
 
 /// What the row needs besides the rules' thread.
 pub(super) struct RowOf<'a> {
@@ -586,23 +588,70 @@ fn outputs(row: &RowOf<'_>, cx: &mut Context<ProjectPanel>) -> Option<Div> {
             );
         }
     }
-    for (at, file) in thread.files.iter().take(FILES).enumerate() {
+    // Pictures it made are drawn, small; its other files are named. Each
+    // keeps its place in the thread's list in its id.
+    let (mut pictures, mut others) = (0, 0);
+    for (at, file) in thread.files.iter().enumerate() {
         let name = file_name(&file.path);
         let path = std::path::PathBuf::from(&file.path);
         let tip: SharedString = file.path.clone().into();
         let selector = format!("project-thread-{session}-file-{at}");
+        let picture = (file.machine == "local" && super::previews::is_picture(&file.path))
+            .then(|| super::previews::look(&file.path, "", super::previews::Want::Large, cx))
+            .flatten()
+            .and_then(|look| look.picture.clone());
+        let open = cx.listener({
+            let path = path.clone();
+            move |_, _, _, cx| cx.emit(PanelEvent::OpenFile(path.clone()))
+        });
+        let label = language::text(cx, "projects.open_file").replace("{}", &name);
+        if let Some(picture) = picture {
+            if pictures == PICTURES {
+                continue;
+            }
+            pictures += 1;
+            let drawn = format!("{selector}-picture");
+            chips = chips.child(ui::tab_stop(
+                div()
+                    .id(SharedString::from(selector.clone()))
+                    .debug_selector(move || selector)
+                    .role(Role::Button)
+                    .aria_label(label)
+                    .flex_none()
+                    .w(rems(120. / 16.))
+                    .h(rems(75. / 16.))
+                    .rounded_md()
+                    .overflow_hidden()
+                    .border_1()
+                    .border_color(ui::border())
+                    .bg(ui::well())
+                    .cursor_pointer()
+                    .hover(|s| s.border_color(ui::border_strong()))
+                    .tooltip(move |window, cx| ui::tooltip(tip.clone()).build(window, cx))
+                    .on_click(open)
+                    .child(
+                        img(picture)
+                            .debug_selector(move || drawn)
+                            .size_full()
+                            .object_fit(ObjectFit::Cover),
+                    ),
+            ));
+            continue;
+        }
+        if others == OTHERS {
+            continue;
+        }
+        others += 1;
         chips = chips.child(ui::tab_stop(
             chip(Icon::new(IconName::FileText), name.clone(), ui::muted())
                 .id(SharedString::from(selector.clone()))
                 .role(Role::Button)
-                .aria_label(language::text(cx, "projects.open_file").replace("{}", &name))
+                .aria_label(label)
                 .debug_selector(move || selector)
                 .cursor_pointer()
                 .hover(|s| s.bg(ui::surface_hover()))
                 .tooltip(move |window, cx| ui::tooltip(tip.clone()).build(window, cx))
-                .on_click(
-                    cx.listener(move |_, _, _, cx| cx.emit(PanelEvent::OpenFile(path.clone()))),
-                ),
+                .on_click(open),
         ));
     }
     Some(chips)

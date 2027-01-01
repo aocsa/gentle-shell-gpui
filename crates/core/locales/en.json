@@ -6347,5 +6347,17 @@
   "projects.view_remove": "Remove view",
   "projects.view_unopened": "You haven't opened this yet.",
   "projects.machine.ticked": "ticked",
-  "projects.machine.unticked": "not ticked"
+  "projects.machine.unticked": "not ticked",
+  "projects.tabs_back": "Earlier tabs",
+  "projects.tabs_next": "More tabs",
+  "projects.view_menu": "View actions",
+  "projects.size.byte": "{} byte",
+  "projects.size.bytes": "{} bytes",
+  "projects.size.kb": "{} kB",
+  "projects.size.mb": "{} MB",
+  "projects.size.gb": "{} GB",
+  "projects.size.tb": "{} TB",
+  "projects.search_files": "Search files",
+  "projects.no_file_match": "No file matches.",
+  "projects.canvas_unreadable": "This canvas can't be drawn here. Open it in a tab."
 }

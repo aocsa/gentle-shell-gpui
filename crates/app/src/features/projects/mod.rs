@@ -31,6 +31,7 @@ mod machines;
 mod new_project;
 mod own;
 mod panel;
+mod previews;
 mod row;
 pub(crate) mod threads;
 mod views;
