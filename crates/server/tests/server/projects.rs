@@ -131,6 +131,8 @@ while IFS= read -r line; do
         printf '{"type":"response","id":"%s","command":"set_model","success":false,"error":"Model not found: %s"}\n' "$id" "$model"
         continue
       fi ;;
+    *'"type":"set_thinking_level"'*)
+      printf 'set_effort %s %s\n' "$file" "$(printf '%s' "$line" | sed -n 's/.*"level":"\([^"]*\)".*/\1/p')" >> "$log" ;;
     *'"type":"get_available_models"'*)
       if [ -f no-models ]; then data='{"models":[]}'; else data='{"models":[{"provider":"mock","id":"mock"}]}'; fi ;;
     *'"type":"emit"'*) cat emit ;;

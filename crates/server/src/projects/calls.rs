@@ -697,7 +697,12 @@ fn start_thread(server: &Arc<Server>, session: &str, input: &Value) -> Result<St
         }
         let folder = folder.unwrap_or_else(|| start_folder(inner, at, &machine));
         let mut member = Member::new(&thread, &folder, &machine, &name, now());
-        member.model = model;
+        // What it isn't given it takes from its orchestrator as it is now, as
+        // the original copies it.
+        let main_file = inner.projects[at].orchestrator.file.clone();
+        member.model = model.or_else(|| remote::model_in(main_file.as_deref()));
+        member.effort = remote::effort_in(main_file.as_deref());
+        member.model_due = true;
         // It knows the project as it stands now, when it is started, however
         // long its agent takes to ask: what changes later reaches it as news,
         // as with the original, whose threads begin at once.
@@ -888,10 +893,13 @@ fn update_thread(server: &Arc<Server>, session: &str, input: &Value) -> Result<S
         }
         if model.is_some() {
             member.model = model.clone();
+            member.model_due = true;
         }
         let mut moved = None;
         let moving = match goes {
             Some(to) => {
+                // A new conversation there.
+                member.model_due = true;
                 member.machine = to.clone();
                 member.folder = folder.or(start).unwrap_or_default();
                 member.worktree = None;

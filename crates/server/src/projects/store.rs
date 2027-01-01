@@ -112,6 +112,11 @@ pub struct Member {
     pub started: i64,
     /// The model a thread was started with, as `provider/id`.
     pub model: Option<String>,
+    /// The thinking effort it was started with.
+    pub effort: Option<String>,
+    /// Its agent is still to be given both: until it has answered with them.
+    /// After that its conversation has them, and what a person chose there.
+    pub model_due: bool,
     /// The worktree a thread works in, once it made one
     /// ([`super::worktrees`]).
     pub worktree: Option<String>,
@@ -152,6 +157,8 @@ impl Member {
             ended: 0,
             started: now,
             model: None,
+            effort: None,
+            model_due: false,
             worktree: None,
             told: None,
             section: None,
@@ -468,6 +475,10 @@ fn member_json(member: &Member) -> Value {
     }
     put("started", json!(member.started));
     put("model", json!(member.model));
+    put("effort", json!(member.effort));
+    if member.model_due {
+        put("modelDue", json!(true));
+    }
     put("worktree", json!(member.worktree));
     put(
         "told",
@@ -551,6 +562,8 @@ fn member_of(value: &Value) -> Result<Member, String> {
         ended: value["ended"].as_i64().unwrap_or(0),
         started: value["started"].as_i64().unwrap_or(0),
         model: text("model"),
+        effort: text("effort"),
+        model_due: value["modelDue"] == true,
         worktree: text("worktree"),
         told: serde_json::from_value(value["told"].clone()).ok(),
         section: text("section"),
@@ -744,6 +757,8 @@ mod tests {
         ];
         thread.stop = Some(Stopper::Person);
         thread.cuts = 2;
+        thread.effort = Some("high".into());
+        thread.model_due = true;
         thread.ended = 6;
         thread.cut_at = Some(4);
         thread.guest_entry = 9;

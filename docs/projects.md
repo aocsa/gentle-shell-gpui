@@ -27,7 +27,7 @@ A file that can't be read is kept and reported, never overwritten.
 
 ## Sessions
 
-The engine starts a project's sessions itself with the extension and `GENTLE_PROJECT=1` in their environment. A session that belongs to a project gets both again whenever it is started anew: after a restart, a wake-up or a profile change. Apart from that it is an ordinary served session: clients attach to it, write in it, and answer its questions with the messages that exist already.
+A thread starts with the model and thinking effort its orchestrator has at that moment, as the original copies them, or with the model it is given; once it has answered, its conversation keeps both and what a person chooses there. The engine starts a project's sessions itself with the extension and `GENTLE_PROJECT=1` in their environment. A session that belongs to a project gets both again whenever it is started anew: after a restart, a wake-up or a profile change. Apart from that it is an ordinary served session: clients attach to it, write in it, and answer its questions with the messages that exist already.
 
 ## Agent ↔ engine
 
@@ -122,7 +122,7 @@ A project lives on one computer, its **home**. A thread on another machine is a 
 
 | From the home | Meaning |
 | --- | --- |
-| `project_guest_start {id, home, thread, name, folder?, model?}` | Starts a session for thread `thread` of project `home`. Given again with the same `thread`, it answers with the session it has: `project_guest_started {session, folder}` |
+| `project_guest_start {id, home, thread, name, folder?, model?, effort?}` | Starts a session for thread `thread` of project `home`. Given again with the same `thread`, it answers with the session it has: `project_guest_started {session, folder}` |
 | `project_guest_follow {id, home, after}` | From now on, news of all guests of that home, from entry `after` of its journal on. Sent again with a later `after` it says what the home has. Answer: `project_guest_following {guests:[{thread, busy, questions}]}` |
 | `project_guest_answer {call, ok, result?, error?}` | The answer to an agent's call |
 | `project_guest_do {id, thread, do, …}` | `deliver`, `stop`, `rename`, `close`, `answer` a question, `set_model`, `move`. Answer: `project_guest_done` |

@@ -502,6 +502,69 @@ fn a_thread_starts_in_its_orchestrators_permission_mode() {
     });
 }
 
+/// As the original copies them: a thread starts with the model and the effort
+/// its orchestrator has now, unless it is given a model. Only then: once it
+/// has answered, what a person chose in the thread stays.
+#[test]
+fn a_thread_starts_with_its_orchestrators_model_and_effort() {
+    let scratch = scratch("q-model");
+    let client = scratch.client();
+    let (project, main) = create(&client, &scratch, "Model");
+    attach(&client, &main);
+    let main_file = file_of(&client, &main);
+    let say = |file: &str, entry: Value| {
+        use std::io::Write as _;
+        let mut file = std::fs::OpenOptions::new().append(true).open(file).unwrap();
+        writeln!(file, "{entry}").unwrap();
+    };
+    say(
+        &main_file,
+        json!({"type": "thinking_level_change", "thinkingLevel": "medium"}),
+    );
+    say(
+        &main_file,
+        json!({"type": "model_change", "provider": "acme", "modelId": "brain-1"}),
+    );
+    say(
+        &main_file,
+        json!({"type": "thinking_level_change", "thinkingLevel": "high"}),
+    );
+    start(&client, &scratch, &main, "Alpha", "hold-run alpha");
+    let alpha = thread(&client, &project, "Alpha")["session"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let file = file_of(&client, &alpha);
+    let told = |what: &str| {
+        let lines = log(&scratch, false);
+        lines.iter().filter(|line| *line == what).count()
+    };
+    let model = format!("set_model {file} acme/brain-1");
+    let effort = format!("set_effort {file} high");
+    wait("its model and effort", || {
+        told(&model) == 1 && told(&effort) == 1
+    });
+    // It answered once: started again it keeps what its conversation has.
+    attach(&client, &alpha);
+    client
+        .send(&relay::request(&alpha, "s", json!({"type": "settle"})))
+        .unwrap();
+    wait("its answer", || {
+        thread(&client, &project, "Alpha")["run"]["state"] == "idle"
+    });
+    let folder = thread(&client, &project, "Alpha")["folder"].clone();
+    client
+        .send(&relay::restart(
+            &alpha,
+            folder.as_str().unwrap(),
+            None,
+            Some(&file),
+        ))
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!((told(&model), told(&effort)), (1, 1), "not given again");
+}
+
 /// The names of a project's threads in the order of their group in the
 /// view, as core orders them from the server's `lastActivity`.
 fn order_in(client: &Connection, project: &str, state: &str) -> Vec<String> {

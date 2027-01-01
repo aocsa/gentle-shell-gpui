@@ -1149,7 +1149,9 @@ fn a_thread_there_runs_with_the_model_its_home_names_or_says_there_is_none() {
         .open(&main_file)
         .and_then(|mut file| {
             use std::io::Write as _;
-            writeln!(file, "{said}")
+            writeln!(file, "{said}")?;
+            let effort = json!({"type": "thinking_level_change", "thinkingLevel": "high"});
+            writeln!(file, "{effort}")
         })
         .unwrap();
     tick(&client, &project, "box", &there.folder(), false);
@@ -1165,6 +1167,11 @@ fn a_thread_there_runs_with_the_model_its_home_names_or_says_there_is_none() {
         log(&there.scratch, false)
             .iter()
             .any(|line| *line == format!("set_model {file} acme/brain-1"))
+    });
+    wait("and its effort", || {
+        log(&there.scratch, false)
+            .iter()
+            .any(|line| *line == format!("set_effort {file} high"))
     });
     // A machine with no model at all: the thread says so.
     std::fs::write(there.dir().join("project/no-models"), "").unwrap();
