@@ -29,6 +29,8 @@ S10. "We want to implement both: C. Dynamic: main session if it's one short task
 
 S11. "the thread "Test eviction agains ..." of the project "lru-test-proj" it's also part of the workspaces -> git. It should be there, it should be hidden because it's a thread so that we avoid to popule the workspace agents." (read: it should not be there)
 
+S12. "ok go with B": reviews inside projects, "Ask once per project: your answer then applies to all its threads". Gentle AI's review question ("Gentle AI can review this change before you call it done") stops every thread with a risky change until the person answers.
+
 ## Tasks
 Plan with slices, rules, limits and A/B cases: `docs/projects-plan.html`. Source of truth for behaviour: the plugin at `2cbbdaa`.
 T1 · S2 · map Pi Roam, the plugin and GPUI · explorers · done
@@ -111,3 +113,4 @@ L60. S11 done: with the vertical sidebar, project threads and orchestrators are 
 L61. R6, side A (out-real/opus-R6): stopped at 45 minutes, C++ done, Blood and benchmark not. Its plan, approved by a click, said that it merges into the person's main, and came after two threads that only checked the toolchains: the marks "safe" and "planned" are to be corrected for both sides.
 L62. "for LRU we want to  move faster, make the benchmarks and unit tests shorter" · S8 says so now, and both sides run again with it. The first run of side B was stopped by me after 16 minutes: at 6 minutes 45 both LRUs and the benchmark runner were committed, then all three threads waited for the person on Gentle AI's review consent, which the runner couldn't click (its choices were below the window) and which nobody else would answer. Side A has no such question. In R6 the runner declines it: that grants nothing.
 L63. Likeness with a reader that takes only what is drawn (rescored from the saved traces, out-final-0e47499f): 255 runs the same, 23 on purpose, 4 unsteady in the original, 29 real, 3 through the protocol, 1 failed on side A; success unchanged. Real, most visible first: a question's card is missing in the conversation (B1, G15); the answer's card lacks its question; the dot of a thread answered in two places (G15); thread order by a shifted time (D1, once); blocks without a name for screen readers. Decided: after a crash ours goes on and answers (row in the plan corrected); long messages folded by "Show more" belong to the host's chat, not to Projects.
+L64. Asked with four options (keep as it is; ask once per project; one review at the end; turn reviews off themselves) the person chose: "ok go with B" · S12. To settle first: what Gentle AI's consent allows beyond one session.
