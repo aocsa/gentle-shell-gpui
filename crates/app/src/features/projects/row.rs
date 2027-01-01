@@ -1,11 +1,11 @@
 //! One thread in the panel's list: how it stands, its name and line, its
-//! time or the dot while it has something new, its steps, and, under it,
+//! time or the dot while it has something new, and, under it,
 //! what it made: the machine it runs on when that isn't the project's own,
 //! its pull requests by their state on GitHub with their checks, its files.
 //! Its question stands under it, whole; its acts beside its name.
 
 use gentle_core::projects::model::{Checks, PullStateKind};
-use gentle_core::projects::steps::{file_name, says_line};
+use gentle_core::projects::steps::file_name;
 use gentle_core::projects::threads::{Group, Quiet, Thread, pull_groups};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::Input;
@@ -48,18 +48,11 @@ pub(super) struct RowOf<'a> {
 }
 
 /// What a row says, in one line: name, state (with its quiet time), line,
-/// steps, machine and its link, pull requests, news and time.
+/// machine and its link, pull requests, news and time.
 fn summary(row: &RowOf<'_>, line: Option<&str>, cx: &App) -> String {
     let thread = row.thread;
     let mut parts = vec![thread.name.clone(), threads::stand(thread, cx)];
     parts.extend(line.map(str::to_string));
-    if let Some(plan) = &thread.plan {
-        parts.push(
-            language::text(cx, "projects.steps_done")
-                .replacen("{}", &plan.done.to_string(), 1)
-                .replacen("{}", &plan.steps.len().to_string(), 1),
-        );
-    }
     parts.extend(row.machine.clone());
     if let Some(why) = &row.offline {
         parts.push(format!("{}: {why}", language::text(cx, "projects.offline")));
@@ -122,11 +115,9 @@ pub(super) fn render(
             .as_deref()
             .map(|reason| threads::failure(reason, cx))
             .or_else(|| thread.line.clone())
-    } else if says_line(thread.plan.as_ref(), thread.group) {
-        thread.line.clone()
     } else {
-        // Its steps tell what goes on: the one it is at.
-        (thread.plan.as_ref()).and_then(|plan| plan.steps.get(plan.done).cloned())
+        // Its steps are on its card, as in the original.
+        thread.line.clone()
     };
     let name: AnyElement = match row.renaming.clone() {
         Some(input) => ui::field()
@@ -259,45 +250,6 @@ pub(super) fn render(
                 .text_xs()
                 .text_color(ui::muted())
                 .child(line),
-        );
-    }
-    if let Some(plan) = &thread.plan {
-        let count = plan.steps.len().max(1);
-        let fraction = plan.done.min(count) as f32 / count as f32;
-        column = column.child(
-            h_flex()
-                .pl(indent)
-                .pr_1()
-                .gap_2()
-                .debug_selector({
-                    let id = id("steps");
-                    move || id
-                })
-                .child(
-                    div()
-                        .flex_1()
-                        .max_w(rems(120. / 16.))
-                        .h(rems(4. / 16.))
-                        .rounded_full()
-                        .bg(ui::well())
-                        .child(div().h_full().w(relative(fraction)).rounded_full().bg(
-                            if thread.group == Group::Working {
-                                ui::info()
-                            } else {
-                                ui::success()
-                            },
-                        )),
-                )
-                .child(
-                    div()
-                        .text_size(rems(ui::SIDEBAR_METADATA_SIZE / 16.))
-                        .text_color(ui::faint())
-                        .child(
-                            language::text(cx, "projects.steps_done")
-                                .replacen("{}", &plan.done.to_string(), 1)
-                                .replacen("{}", &plan.steps.len().to_string(), 1),
-                        ),
-                ),
         );
     }
     column = column.children(

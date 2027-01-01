@@ -800,6 +800,40 @@ fn a_long_thread_line_stays_in_the_chat(cx: &mut TestAppContext) {
     assert!(line.right() <= panel.left(), "{line:?} before {panel:?}");
 }
 
+/// G9: a thread's row has its own line, also while it works, and never its
+/// steps: those are on its card, as in the original.
+#[gpui_kit::test]
+fn a_row_says_the_thread_s_line_and_leaves_steps_to_its_card(cx: &mut TestAppContext) {
+    let scratch = Scratch::new("fit-row-steps");
+    let now = projects::now_ms();
+    let mut shown = view("p1", "o1", vec![thread("t1", RunView::Busy, now - 1000)]);
+    shown.record.notes.insert(
+        "t1".into(),
+        gentle_core::projects::model::Note {
+            line: "Measuring on the index".into(),
+            at: now,
+        },
+    );
+    shown.record.plans.insert(
+        "t1".into(),
+        gentle_core::projects::model::Plan {
+            steps: vec!["Read the index".into(), "Ship it".into()],
+            done: 1,
+        },
+    );
+    let (_workspace, mut cx, _relay) = opened_at(cx, &scratch, shown, 1280.);
+    redraw_until(&mut cx, |cx| drawn(cx, "project-thread-t1"));
+    let rows: Vec<String> =
+        super::super::command_center::tests::nodes("project-thread-t1", &mut cx)
+            .into_iter()
+            .filter(|n| n["aria"]["role"] == "ListItem")
+            .map(|n| n["aria"]["label"].as_str().unwrap_or_default().to_string())
+            .collect();
+    assert!(rows[0].contains("Measuring on the index"), "{rows:?}");
+    assert!(!rows[0].contains("of 2"), "{rows:?}");
+    assert!(!drawn(&mut cx, "project-thread-t1-steps"));
+}
+
 /// B7: each step of a thread's card reads with its state.
 #[gpui_kit::test]
 fn a_card_s_steps_read_with_their_state(cx: &mut TestAppContext) {
