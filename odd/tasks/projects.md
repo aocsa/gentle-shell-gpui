@@ -44,3 +44,5 @@ L13. For the pull request: CI (`.github/workflows/ci.yml`, line 97) lists each e
 L14. Failing before any change of ours, and still: 5 `profiles::*` tests of the server, 33 `engine::*` tests of pi-rpc (`--test agents`).
 L15. After a crash the original goes on with a run; the first engine reported it failed. The contract now says to go on (docs/projects.md, "Runs and reports").
 L16. `engines::one_that_comes_back_and_refuses_the_mode_does_not_go_on` failed once in four full runs of the server suite and never alone (6 runs). Not a project session; taken as intermittent, watch it.
+L17. The app's 8 failing tests (5 `terminal::links`, 1 `terminal::pane_tests`, 2 `workflows::session::guided_tests::side`) fail on untouched `main` too, checked name by name on a copy.
+L18. `8ff88f45` (app) uses message types committed later with machines: check that each commit builds before the review, and reorder if not.
