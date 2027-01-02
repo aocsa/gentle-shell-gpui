@@ -16,14 +16,16 @@ impl Workspace {
     /// Puts a freshly built file, diff or history pane in the current tab: it
     /// replaces a pane of the same kind without unsaved changes, else splits
     /// the largest pane along its long side, else (no room for two panes)
-    /// gets its own tab.
+    /// gets its own tab. A project's tab that lists apart gets no other
+    /// pane: mixed, it would list among the workspace's tabs.
     pub(super) fn place_preview(
         &mut self,
         new: PaneId,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(tab) = self.tab().filter(|t| t.is_built()) else {
+        let tab = self.tab().filter(|t| t.is_built());
+        let Some(tab) = tab.filter(|t| self.tab_listed(t, cx)) else {
             self.push_pane_tab(new, window, cx);
             return;
         };
@@ -208,9 +210,8 @@ impl Workspace {
                 let agent = session.read(cx);
                 // A project's sessions are called as the project and its threads.
                 let project = agent
-                    .on_server(cx)
-                    .filter(|(machine, _)| crate::features::remote::is_this_computer(machine, cx))
-                    .and_then(|(_, id)| crate::features::projects::tab_title(&id, cx));
+                    .project_session(cx)
+                    .and_then(|id| crate::features::projects::tab_title(&id, cx));
                 SharedString::from(project.unwrap_or_else(|| agent.title()))
             })
         };

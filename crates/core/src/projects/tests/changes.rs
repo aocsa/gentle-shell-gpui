@@ -179,7 +179,7 @@ fn tells_the_orchestrator_how_busy_the_machines_are_and_all_about_them_when_they
     );
     assert_match(
         &told_as(Role::Orchestrator, |now| now.places = vec![]).unwrap(),
-        "only on this project's own machine",
+        "This project and its threads work on this machine",
     );
 }
 

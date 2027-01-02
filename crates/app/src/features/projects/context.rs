@@ -1,8 +1,9 @@
 //! The Context tab: the instructions every agent of the project gets and
 //! the shared memory, each editable with its limit counted; what is pinned;
-//! and one list of the project's files and artifacts, with + (a file of this
-//! computer), a drop, pin, sort, open in the app's viewer and remove from
-//! the project. Nothing here copies or deletes a file.
+//! and one list of the project's files and artifacts, with + (a file of the
+//! project's machine), a drop (this computer's files, for a project of this
+//! computer only), pin, sort, open in the app's viewer and remove from the
+//! project. Nothing here copies or deletes a file.
 //!
 //! A text saves a moment after the last key, when the field is left, or with
 //! Save, as the original does. An edit of the memory sends the text it
@@ -22,6 +23,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use pi_rpc::remote::relay::projects::{ProjectEdit, ProjectView};
 
+use super::files::{self, Source};
 use super::panel::PanelEvent;
 use super::{now_ms, threads};
 use crate::shared::{button::ActionButton, language, ui};
@@ -95,6 +97,8 @@ pub(crate) struct ContextTab {
     /// The tab's width last frame: in a narrow panel a file's time goes
     /// under its name, so its name keeps the room.
     width: std::rc::Rc<std::cell::Cell<f32>>,
+    /// Why files dropped last weren't added.
+    refused_drop: Option<String>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -151,6 +155,7 @@ impl ContextTab {
             },
             search,
             width: Default::default(),
+            refused_drop: None,
             _subscriptions: subscriptions,
         }
     }
@@ -477,18 +482,21 @@ impl ContextTab {
             return div().id(("project-item", n));
         };
         let missing = *kind == FileKind::Missing;
-        let here = file.machine == "local";
+        let from = files::source(&self.project, &file.machine, cx);
+        let here = from.shows();
         let width = self.width.get();
         let narrow = width > 0. && width < 300.;
         // Its size and, for a picture, a small one: read off the UI thread,
-        // for a file of this computer only.
+        // here or on the project's machine.
         let look = (here && !missing).then(|| {
             // Looked at again when the project's view changed.
             let revision = self.view(cx).map_or(0, |view| view.revision);
             let token = format!("{revision}:{}", item.at.unwrap_or_default());
-            super::previews::look(&file.path, &token, super::previews::Want::Small, cx)
+            let want = super::previews::Want::Small;
+            super::previews::look(&from, &file.path, &token, want, cx)
         });
         let look = look.flatten();
+        let said = files::said(&from, look.as_deref(), cx);
         let base = if list == "pinned" {
             format!("project-pinned-{n}")
         } else {
@@ -504,9 +512,13 @@ impl ContextTab {
                 .map(|(_, ext)| ext.to_uppercase())
                 .unwrap_or_else(|| language::text(cx, "projects.file"));
             // "MD · 4 bytes", as the original's.
-            match look.as_ref().and_then(|look| look.bytes) {
+            let about = match look.as_ref().and_then(|look| look.bytes) {
                 Some(bytes) => format!("{kind} · {}", super::previews::size_words(bytes, cx)),
                 None => kind,
+            };
+            match &said {
+                Some(said) => format!("{about} · {said}"),
+                None => about,
             }
         };
         let picture = look.as_ref().and_then(|look| look.picture.clone());
@@ -553,10 +565,15 @@ impl ContextTab {
                             d.cursor_pointer().hover(|s| s.bg(ui::surface_hover()))
                         })
                         .tooltip(move |window, cx| ui::tooltip(tip.clone()).build(window, cx))
-                        .on_click(cx.listener(move |_, _, _, cx| {
-                            if !missing && here {
-                                cx.emit(PanelEvent::OpenFile(std::path::PathBuf::from(&open)));
+                        .on_click(cx.listener(move |this, _, window, cx| match &from {
+                            _ if missing => {}
+                            Source::Here => {
+                                cx.emit(PanelEvent::OpenFile(std::path::PathBuf::from(&open)))
                             }
+                            Source::There(runner) => {
+                                files::open_there(runner, &this.project, &open, window, cx)
+                            }
+                            Source::Elsewhere => {}
                         })),
                 )
                 .child(
@@ -721,13 +738,27 @@ impl ContextTab {
     }
 
     /// Files dropped on the tab are added, as many at once as an edit
-    /// takes; on the pinned list, pinned too.
-    fn dropped(&self, paths: &ExternalPaths, pin: bool, cx: &mut Context<Self>) {
+    /// takes; on the pinned list, pinned too. They are this computer's: for
+    /// a project of another machine none is added, and that is said.
+    fn dropped(&mut self, paths: &ExternalPaths, pin: bool, cx: &mut Context<Self>) {
+        self.refused_drop = None;
+        let why = match files::source(&self.project, super::HOME, cx) {
+            Source::Here => None,
+            Source::There(runner) => {
+                Some(language::text(cx, "projects.drop_there").replace("{}", runner.name()))
+            }
+            Source::Elsewhere => Some(files::unreached(&self.project, cx)),
+        };
+        if why.is_some() {
+            self.refused_drop = why;
+            cx.notify();
+            return;
+        }
         let files: Vec<ProjectFile> = paths
             .paths()
             .iter()
             .map(|path| ProjectFile {
-                machine: "local".into(),
+                machine: super::HOME.into(),
                 path: path.to_string_lossy().into_owned(),
             })
             .collect();
@@ -819,6 +850,23 @@ impl Render for ContextTab {
             );
         }
         let (folder, project) = (view.folder.clone(), self.project.clone());
+        // + picks on the project's machine.
+        let add_tip = match files::source(&self.project, super::HOME, cx) {
+            Source::There(runner) => {
+                language::text(cx, "projects.add_file_there").replace("{}", runner.name())
+            }
+            _ => language::text(cx, "projects.add_file"),
+        };
+        let refused_drop = self.refused_drop.clone().map(|why| {
+            div()
+                .id("project-files-drop-refused")
+                .debug_selector(|| "project-files-drop-refused".into())
+                .role(Role::Status)
+                .text_xs()
+                .text_color(ui::warning())
+                .whitespace_normal()
+                .child(why)
+        });
         let width = self.width.clone();
         let panel = cx.entity().downgrade();
         let measured = canvas(
@@ -874,7 +922,7 @@ impl Render for ContextTab {
                                     .ghost()
                                     .xsmall()
                                     .icon(Icon::new(IconName::Plus))
-                                    .tooltip(language::text(cx, "projects.add_file"))
+                                    .tooltip(add_tip)
                                     .debug_selector(|| "project-files-add".into())
                                     .on_click(cx.listener(move |_, _, _, cx| {
                                         cx.emit(PanelEvent::PickFiles {
@@ -884,6 +932,7 @@ impl Render for ContextTab {
                                     })),
                             )),
                     )
+                    .children(refused_drop)
                     .when(searching, |d| {
                         d.child(
                             ui::search_well(&self.search)

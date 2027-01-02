@@ -329,7 +329,11 @@ impl SessionView {
         // doesn't flash or notify; unanswered by then, it shows.
         if request.method.is_dialog()
             && !self.extension.released.contains(&request.id)
-            && crate::features::projects::reviews::holds(self.served(), &request, cx)
+            && crate::features::projects::reviews::holds(
+                self.project_session(cx).as_deref(),
+                &request,
+                cx,
+            )
         {
             self.hold_review(request, window, cx);
             return;
@@ -935,8 +939,8 @@ impl SessionView {
         let skips =
             reviews.is_some_and(|at| matches!(answer, UiAnswer::Value(v) if *v == options[at]));
         let home = self
-            .served()
-            .and_then(|session| crate::features::projects::reviews::home_of(session, cx));
+            .project_session(cx)
+            .and_then(|session| crate::features::projects::reviews::home_of(&session, cx));
         if skips && let Some((project, _)) = home {
             crate::features::projects::reviews::skip_project(&project, cx);
         }

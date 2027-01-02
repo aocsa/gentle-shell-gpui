@@ -10,12 +10,13 @@ use super::super::{
 };
 use super::machines::launcher_tests::redraw_until;
 use super::projects::tests::{
-    Scratch, attach, click, drain, next_of, projects_hello, serve_list, served_tabs, summary,
-    thread, view, window,
+    Scratch, attach, click, drain, drawn, next_of, projects_hello, serve_list, served_tabs,
+    summary, thread, view, window,
 };
 use crate::features::projects;
 use crate::features::session::SessionView;
-use gpui_kit::{Entity, TestAppContext, VisualTestContext};
+use gentle_core::remote_machines::THIS_MACHINE;
+use gpui_kit::{AppContext as _, Entity, TestAppContext, VisualTestContext};
 use pi_rpc::remote::Connection;
 use pi_rpc::remote::relay::projects::{ProjectSummary, ProjectView, RunView, project_answer};
 use pi_rpc::remote::relay::{self as wire, SessionInfo};
@@ -308,7 +309,7 @@ fn restored_sessions_stay_apart_before_the_list_and_list_once_deleted(cx: &mut T
     assert_eq!(workspace.read_with(&cx, |ws, _| ws.spaces[1].active), 4);
 
     // The list comes: the project was deleted.
-    cx.update(|_, cx| projects::connected(&projects_hello(), cx));
+    cx.update(|_, cx| projects::connected(THIS_MACHINE, &projects_hello(), cx));
     let asked = next_of(&mut cx, &relay, "project_list");
     relay
         .send(&json!({"type": "projects", "id": asked["id"], "projects": [], "unreadable": []}))
@@ -465,4 +466,60 @@ fn with_horizontal_tabs_project_tabs_count_as_before(cx: &mut TestAppContext) {
             .all(|s| everything.iter().any(|e| e == s)),
         "{everything:?}"
     );
+}
+
+/// A file opened from the panel while the orchestrator shows gets a tab of
+/// its own: the orchestrator never joins the workspace's tabs with it, in
+/// the sidebar or in the rail.
+#[gpui_kit::test]
+fn a_file_from_the_panel_keeps_the_orchestrator_apart(cx: &mut TestAppContext) {
+    let scratch = Scratch::new("apart-file");
+    let notes = scratch.0.join("notes.md");
+    std::fs::write(&notes, "# Notes").unwrap();
+    let (workspace, mut cx) = window(cx, &scratch, 1280., 1.);
+    // An inert file pane.
+    cx.update(|_, cx| {
+        use crate::shared::pane::{PaneFactories, PaneItem};
+        cx.set_global(PaneFactories {
+            file: Some(std::rc::Rc::new(move |_, _, cx| PaneItem {
+                kind: super::super::PaneKind::File,
+                view: cx.new(|_| super::super::Invisible).into(),
+                focus: cx.focus_handle(),
+                title: std::rc::Rc::new(|_| "notes.md".into()),
+                unsaved: Some(std::rc::Rc::new(|_| false)),
+            })),
+            ..PaneFactories::get(cx)
+        })
+    });
+    let relay = attach(&mut cx, &projects_hello());
+    let (summary, mut view) = shop();
+    view.record.files = vec![gentle_core::projects::model::ProjectFile {
+        machine: "local".into(),
+        path: notes.to_string_lossy().into_owned(),
+    }];
+    serve_list(&mut cx, &relay, &[summary], &[view]);
+    open(&workspace, "o1", &mut cx);
+    click(&mut cx, "project-tab-context");
+    click(&mut cx, "project-file-0-open");
+    redraw_until(&mut cx, |cx| {
+        workspace.read_with(cx, |ws, _| {
+            (ws.panes.values()).any(|pane| pane.path.as_ref() == Some(&notes))
+        })
+    });
+    let orchestrator_listed = |cx: &mut VisualTestContext| {
+        workspace.read_with(cx, |ws, cx| {
+            (ws.spaces[0].tabs.iter())
+                .filter(|tab| ws.tab_listed(tab, cx))
+                .flat_map(|tab| tab.leaves())
+                .any(|pane| ws.pane_server_session(pane, cx).as_deref() == Some("o1"))
+        })
+    };
+    assert!(!orchestrator_listed(&mut cx));
+    assert_eq!(listed(&workspace, 0, &mut cx), [""], "the file's own tab");
+    // The rail has the file's tile alone.
+    cx.update(|_, cx| workspace.update(cx, |ws, cx| ws.toggle_sidebar_compact(cx)));
+    redraw_until(&mut cx, |cx| cx.debug_bounds("compact-projects").is_some());
+    assert!(!orchestrator_listed(&mut cx));
+    let tiles = (0..3).filter(|n| drawn(&mut cx, &format!("sidebar-tab-0-{n}")));
+    assert_eq!(tiles.count(), 1);
 }

@@ -1,8 +1,9 @@
 //! The Project panel, a tool of the right rail: the project of the shown
 //! tab, when that is a project's orchestrator or one of its threads. Its
-//! tabs are Threads, Context and Machines, with the settings behind the
-//! gear; Threads lists what the threads made and the threads by what they
-//! need (`row.rs`), with their questions (`asks.rs`).
+//! tabs are Threads, Context and Machines (only where the project uses
+//! another machine), with the settings behind the gear; Threads lists what
+//! the threads made and the threads by what they need (`row.rs`), with
+//! their questions (`asks.rs`).
 //!
 //! Context, Machines, the settings and custom views are drawn in
 //! `context.rs`, `machines.rs` and `views.rs`, from what the view says.
@@ -407,9 +408,29 @@ impl ProjectPanel {
 
     fn header(&self, cx: &mut Context<Self>) -> Div {
         let name = self
-            .view(cx)
-            .map(|view| view.name.clone())
+            .project
+            .as_deref()
+            .and_then(|project| Some(super::get(cx)?.view(project)?.name.clone()))
             .unwrap_or_else(|| language::text(cx, "projects.panel"));
+        // Its machine, when it isn't this computer: a long name is cut
+        // before it.
+        let machine = (self.project.as_deref())
+            .and_then(|project| super::elsewhere(project, cx))
+            .map(|(machine, offline)| {
+                let said = match offline {
+                    true => format!("{machine} · {}", language::text(cx, "projects.new.offline")),
+                    false => machine,
+                };
+                h_flex()
+                    .debug_selector(|| "project-panel-machine".into())
+                    .flex_none()
+                    .max_w(relative(0.6))
+                    .gap_1()
+                    .text_xs()
+                    .text_color(ui::muted())
+                    .child(Icon::new(IconName::Server).xsmall())
+                    .child(div().min_w_0().truncate().child(said))
+            });
         ui::screen_header()
             .px_3()
             .py_2()
@@ -429,6 +450,7 @@ impl ProjectPanel {
                     .text_color(ui::fg())
                     .child(name),
             )
+            .children(machine)
             .child(
                 ActionButton::new("project-panel-close")
                     .ghost()
@@ -439,8 +461,8 @@ impl ProjectPanel {
             )
     }
 
-    /// Threads (with how many wait on the person), Context, Machines; the
-    /// gear's settings at the end. In a narrow panel the names yield first.
+    /// Threads (with how many wait on the person), Context, Machines where
+    /// the project has it; the gear's settings at the end. In a narrow panel the names yield first.
     fn tabs(&self, shown: Tab, needs: usize, window: &mut Window, cx: &mut Context<Self>) -> Div {
         // Each tab with its key and its width, measured from its name.
         let mut tabs: Vec<(String, f32, AnyElement)> = Vec::new();
@@ -462,7 +484,12 @@ impl ProjectPanel {
             // Its padding and border.
             f32::from(width) + 14. * rem + 2.
         };
+        // Machines only for a project that uses another machine too.
+        let others = self.view(cx).is_some_and(super::machines::others);
         for tab in [Tab::Threads, Tab::Context, Tab::Machines] {
+            if tab == Tab::Machines && !others {
+                continue;
+            }
             let label = language::text(
                 cx,
                 match tab {
@@ -1092,7 +1119,8 @@ impl Render for ProjectPanel {
                 }
             }));
         let support = super::get(cx).map_or(Support::Unknown, Projects::support);
-        if support == Support::No {
+        // Another machine's project shows also where this computer runs none.
+        if support == Support::No && self.view(cx).is_none() {
             return frame.child(self.header(cx)).child(Self::note(
                 language::text(cx, "projects.unsupported"),
                 "project-unsupported",
@@ -1135,6 +1163,11 @@ impl Render for ProjectPanel {
             super::change_own(cx, |own| own.show_view(&of, &id));
         }
         let shown = super::get(cx).map_or(Tab::Threads, |p| p.own().tab(&project));
+        // A Machines tab the project no longer has shows the threads.
+        let shown = match shown {
+            Tab::Machines if !self.view(cx).is_some_and(super::machines::others) => Tab::Threads,
+            shown => shown,
+        };
         let needs = super::get(cx)
             .and_then(|p| p.view(&project))
             .map_or(0, |view| {

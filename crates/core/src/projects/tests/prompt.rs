@@ -217,53 +217,63 @@ fn finds_a_machine_as_the_spawn_tool_does_by_id_else_by_a_name_only_one_has() {
     );
 }
 
+/// Ours: a project works on its own machine only. A call that names
+/// another machine hears so in one sentence, with no tab to tick.
 #[test]
-fn counts_the_projects_own_machine_as_the_only_one_ticked_until_the_person_changes_that() {
+fn refuses_every_machine_but_the_projects_own_in_one_plain_sentence() {
     let machines = [machine("d", "This device"), machine("w", "workshop")];
     // Wherever the project works, This device or not, by id or name.
     assert_eq!(not_own("d", Some("d"), &machines), None);
     assert_eq!(not_own("workshop", Some("w"), &machines), None);
+    let only = "projects: this project works on its own machine only, and work on another machine needs a project made there.";
     for (asked, own) in [("workshop", "d"), ("This device", "w"), ("nowhere", "d")] {
-        let refused = not_own(asked, Some(own), &machines).unwrap_or_default();
-        assert_match(&refused, r"(?s)only on its own machine.*Machines tab");
-        assert_match(&refused, &format!(r#"machine: "{own}""#));
+        assert_eq!(not_own(asked, Some(own), &machines).as_deref(), Some(only));
     }
-    // Removed from the host, or none: no other takes its place by itself.
+    // Removed from the host, or none: no other takes its place.
     for own in [Some("gone"), None] {
         for asked in ["gone", "d", "workshop"] {
-            let refused = not_own(asked, own, &machines).unwrap_or_default();
-            assert_match(
-                &refused,
-                &format!(r"(?s)isn't in {HOST_NAME}.*Machines tab"),
-            );
+            assert_eq!(not_own(asked, own, &machines).as_deref(), Some(only));
         }
     }
 }
 
+/// Ours: the orchestrator of a project on its own machine hears of no
+/// other machine, tab or tick: everything is on this machine.
 #[test]
-fn tells_the_orchestrator_of_an_untouched_project_to_stay_on_its_own_machine_and_nobody_else() {
+fn tells_the_orchestrator_of_a_project_on_its_own_machine_that_all_is_here() {
     let context = ProjectContext {
         own: Some("location: home".into()),
         ..nothing()
     };
     let told = prompt_of(Role::Orchestrator, &context, &tools());
-    assert_match(
+    assert!(
+        told.lines().any(|line| line == "This project and its threads work on this machine: leave `location` out, or give this one, in any folder here: `location: home`."),
+        "{told}"
+    );
+    assert_no_match(
         &told,
-        r"(?s)only on this project's own machine.*`location: home`.*Machines tab",
+        r"(?i)Machines tab|\btick|\bother machine|another machine",
     );
     assert_no_match(&told, "The person chose where threads run");
-    assert_match(
-        &prompt_of(
-            Role::Orchestrator,
-            &ProjectContext {
-                own: None,
-                ..context.clone()
-            },
-            &tools(),
-        ),
-        "works on no machine",
+    let nowhere = prompt_of(
+        Role::Orchestrator,
+        &ProjectContext {
+            own: None,
+            ..context.clone()
+        },
+        &tools(),
     );
-    assert_no_match(&prompt_of(Role::Thread, &context, &tools()), "own machine");
+    assert!(
+        nowhere
+            .lines()
+            .any(|line| line == "This project works on no machine, so neither do its threads."),
+        "{nowhere}"
+    );
+    assert_no_match(&nowhere, r"(?i)Machines tab|\btick");
+    assert_no_match(
+        &prompt_of(Role::Thread, &context, &tools()),
+        "own machine|this machine:",
+    );
     let ticked = prompt_of(
         Role::Orchestrator,
         &ProjectContext {
@@ -273,7 +283,26 @@ fn tells_the_orchestrator_of_an_untouched_project_to_stay_on_its_own_machine_and
         &tools(),
     );
     assert_match(&ticked, "The person chose where threads run");
-    assert_no_match(&ticked, "own machine");
+    assert_no_match(&ticked, "own machine|work on this machine");
+}
+
+/// A project with other machines hears the original's words, word for word.
+#[test]
+fn keeps_the_originals_words_for_a_project_with_other_machines() {
+    assert_eq!(
+        places_words(&[workshop()], Some("location: home")),
+        [
+            "The person chose where threads run, so that no one machine carries all the work. Start every thread with one of these locations, the one with the fewest open threads first unless the work needs a certain machine. Starting or moving one anywhere else is refused. Files are not shared between machines: say where things are.",
+            "- workshop: `there` (2 open threads)",
+        ]
+    );
+    let workshop = place("h", "workshop", "/home/maya", false);
+    assert_eq!(
+        not_here(Some("mac"), &[workshop]).as_deref(),
+        Some(
+            "projects: the person chose where this project's threads run. Start it with one of these: workshop: `location: { machine: \"h\", folder: \"/home/maya\" }`. If the work can only be done elsewhere, ask the person to tick that machine in the project's Machines tab (beside Context)."
+        )
+    );
 }
 
 #[test]

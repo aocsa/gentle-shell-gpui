@@ -26,9 +26,17 @@ mod projects_apart_tests;
 #[cfg(all(test, unix))]
 mod projects_asked_tests;
 #[cfg(all(test, unix))]
+mod projects_files_tests;
+#[cfg(all(test, unix))]
 mod projects_fit_tests;
 #[cfg(all(test, unix))]
+mod projects_form_tests;
+#[cfg(all(test, unix))]
+mod projects_machines_tests;
+#[cfg(all(test, unix))]
 mod projects_reviews_tests;
+#[cfg(all(test, unix))]
+mod projects_tab_gate_tests;
 #[cfg(all(test, unix))]
 mod projects_tabs_tests;
 #[cfg(all(test, unix))]

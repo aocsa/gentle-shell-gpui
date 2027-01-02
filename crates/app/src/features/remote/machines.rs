@@ -2383,9 +2383,10 @@ fn attached(
         .detach();
     }
     find_this_computer(fingerprint, cx);
-    // Its owner's projects, when its server runs them (`docs/projects.md`).
-    if fingerprint == remote_machines::THIS_MACHINE {
-        crate::features::projects::connected(hello, cx);
+    // Its projects, when its server runs them for this app
+    // (`docs/projects.md`).
+    if is_server(fingerprint, cx) {
+        crate::features::projects::connected(fingerprint, hello, cx);
     }
     request_sweep_setting(fingerprint, SweepSetting::IdleTimeout, None, cx);
     request_sweep_setting(fingerprint, SweepSetting::CloseAsleep, None, cx);
@@ -2433,8 +2434,7 @@ pub(super) fn route(fingerprint: &str, message: &Value, cx: &mut App) {
     if fingerprint == remote_machines::THIS_MACHINE && super::heard_from_this_machine(message, cx) {
         return;
     }
-    if fingerprint == remote_machines::THIS_MACHINE && crate::features::projects::heard(message, cx)
-    {
+    if is_server(fingerprint, cx) && crate::features::projects::heard(fingerprint, message, cx) {
         return;
     }
     if matches!(message["type"].as_str(), Some("bot_deleted" | "error"))
@@ -3245,6 +3245,12 @@ pub(crate) fn ask_session(
     Some(answered)
 }
 
+/// Whether the machine whose key is `fingerprint` is connected now, its
+/// connection up: what it is asked goes there.
+pub(crate) fn is_up(fingerprint: &str, cx: &App) -> bool {
+    Machine::connected(fingerprint, cx).is_some_and(|machine| machine.connection.is_some())
+}
+
 /// Whether the machine whose key is `fingerprint` is in the list, and out of
 /// reach. This computer isn't while it is reached by another address.
 pub fn out_of_reach(fingerprint: &str, cx: &App) -> bool {
@@ -3512,7 +3518,9 @@ pub fn opening(fingerprint: &str, cx: &App) -> bool {
 fn lost(fingerprint: &str, cx: &mut App) {
     if fingerprint == remote_machines::THIS_MACHINE {
         super::this_machine_lost(cx);
-        crate::features::projects::lost(cx);
+    }
+    if is_server(fingerprint, cx) {
+        crate::features::projects::lost(fingerprint, cx);
     }
     let Some(machine) = machine(fingerprint, cx) else {
         return;
@@ -3563,6 +3571,23 @@ pub(crate) fn tell_this_machine(message: &Value, cx: &App) -> Result<(), String>
         })
         .and_then(|machine| machine.connection.clone())
         .ok_or("this machine's gentle-shell-server isn't connected")?
+        .send(message)
+        .map_err(|err| format!("{err:#}"))
+}
+
+/// Send `message` to the server of the machine whose key is `fingerprint`
+/// (this machine's for `THIS_MACHINE`); why not when it isn't connected.
+pub(crate) fn tell_machine(fingerprint: &str, message: &Value, cx: &App) -> Result<(), String> {
+    if fingerprint == remote_machines::THIS_MACHINE {
+        return tell_this_machine(message, cx);
+    }
+    cx.try_global::<Remote>()
+        .and_then(|remote| {
+            let mut machines = remote.machines.list.iter();
+            machines.find(|machine| machine.saved.fingerprint == fingerprint)
+        })
+        .and_then(|machine| machine.connection.clone())
+        .ok_or("that machine's gentle-shell-server isn't connected")?
         .send(message)
         .map_err(|err| format!("{err:#}"))
 }
@@ -4375,6 +4400,7 @@ pub fn remove(fingerprint: &str, cx: &mut App) {
             }
             share(&list, cx);
             super::agents::removed(fingerprint, cx);
+            crate::features::projects::removed(fingerprint, cx);
             let machines = &mut cx.global_mut::<Remote>().machines;
             machines.error = None;
             machines.added = None;

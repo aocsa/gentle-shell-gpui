@@ -994,6 +994,13 @@ impl SessionView {
         }
     }
 
+    /// The session of a project this tab's agent runs in, on the project's
+    /// own machine ([`Self::on_server`] checked by machine and id).
+    pub fn project_session(&self, cx: &App) -> Option<String> {
+        let (machine, session) = self.on_server(cx)?;
+        crate::features::projects::of_session_at(&machine, &session, cx).map(|_| session)
+    }
+
     /// Closing the tab leaves its agent running in its server, detached,
     /// instead of ending it.
     pub fn leave_running(&mut self) {
@@ -1014,6 +1021,10 @@ impl SessionView {
         let Some(at) = &self.remote else {
             return false;
         };
+        // A project's session goes on without a tab: nothing to ask.
+        if crate::features::projects::keeps_running(&at.session, cx) {
+            return false;
+        }
         !crate::features::remote::is_server(&at.machine, cx)
             || !crate::features::remote::offers_close_undo(&at.machine, cx)
     }

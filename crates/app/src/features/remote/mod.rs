@@ -67,7 +67,7 @@ pub(crate) use machines::{
     submit_assignment, take_bot_delete_refusal, terminal_ended, terminal_machine, terminal_target,
 };
 pub(crate) use machines::{
-    CloseOutcome, activation, after_close, ask_session, listed_session, tell_this_machine,
+    CloseOutcome, activation, after_close, ask_session, is_up, listed_session, tell_machine,
     this_computer,
 };
 pub use machines::{

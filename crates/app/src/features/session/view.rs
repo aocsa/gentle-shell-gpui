@@ -2730,7 +2730,10 @@ impl SessionView {
         let mut run_label = String::new();
         // In a project's conversation, calls that hand work to threads and
         // questions are counted by their lines and cards instead.
-        let orchestrator = crate::features::projects::chat::is_orchestrator(self.served(), cx);
+        let orchestrator = crate::features::projects::chat::is_orchestrator(
+            self.project_session(cx).as_deref(),
+            cx,
+        );
         let counted = (items[run.clone()].iter())
             .any(|item| crate::features::projects::chat::drawn_call(item, orchestrator))
             .then(|| {
@@ -3034,6 +3037,8 @@ impl Render for SessionView {
         }
         // Where the task list shows (Configuration › Appearance).
         let todo_look = self.todo_style_now(rem_size, cx);
+        // The project session it runs in: its question card and working line.
+        let project = self.project_session(cx);
         let todo_floats = self.todo_panel_floats(rem_size, cx);
         let main = v_flex()
             .relative()
@@ -3300,17 +3305,18 @@ impl Render for SessionView {
                                     d.children(self.render_todo_board(rem_size, cx))
                                 })
                                 .children(crate::features::projects::chat::question_card(
-                                    self.served(),
+                                    project.as_deref(),
                                     cx,
                                 ))
                                 .children(crate::features::projects::chat::working(
-                                    self.served(),
+                                    project.as_deref(),
                                     self.pane_width.get(),
                                     window,
                                     cx,
                                 ))
                                 .children(self.render_path_menu(cx))
-                                .child(composer),
+                                .child(composer)
+                                .children(self.project_machine(cx)),
                         ),
                 )
                 .children(strip)

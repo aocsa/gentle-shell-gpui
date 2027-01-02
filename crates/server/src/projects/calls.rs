@@ -291,7 +291,9 @@ fn machine_meant(server: &Server, inner: &Inner, at: usize, asked: Option<&str>)
 fn why_not(server: &Server, inner: &Inner, at: usize, asked: Option<&str>) -> Option<String> {
     let places = &inner.projects[at].record.places;
     let own = inner.projects[at].orchestrator.machine.clone();
-    if places.is_empty() {
+    // A project on its own machine alone, or with none ticked, refuses
+    // every other one.
+    if places.is_empty() || engine::alone(&inner.projects[at]) {
         return asked.and_then(|asked| not_own(asked, Some(&own), &machines(server, inner, at)));
     }
     let known = asked.is_none_or(|asked| places.iter().any(|place| place.machine == asked));
