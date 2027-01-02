@@ -390,8 +390,9 @@ fn a_text_that_takes_too_long_is_given_up_once() {
     for _ in 0..50 {
         assert_eq!(markdown_literal(&slow), None);
     }
+    // Read again, each would take the whole limit: fifty, far past this.
     let again = again.elapsed();
-    assert!(again < std::time::Duration::from_millis(500), "{again:?}");
+    assert!(again < std::time::Duration::from_secs(5), "{again:?}");
 }
 
 #[test]

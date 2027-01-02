@@ -23,6 +23,13 @@ fn draft(view: &Entity<WorkflowsView>, cx: &mut VisualTestContext) -> String {
     view.read_with(cx, |v, cx| v.aside_draft(cx))
 }
 
+/// Empties the focused box: select all, then delete.
+const CLEAR: &str = if cfg!(target_os = "macos") {
+    "cmd-a backspace"
+} else {
+    "ctrl-a backspace"
+};
+
 /// Each key down and up: a button is pressed when its key is let go.
 fn keys(cx: &mut VisualTestContext, keys: &'static str) {
     for key in keys.split(' ') {
@@ -112,7 +119,7 @@ fn a_question_is_answered_in_a_card_above_the_decision_and_sends_nothing(cx: &mu
     let before = cx.debug_bounds("side-ask").unwrap().top();
     type_question(cx, "Why this");
     assert!(cx.debug_bounds("side-ask").unwrap().top() >= before);
-    keys(cx, "cmd-a backspace");
+    keys(cx, CLEAR);
     let question = asked(cx, "Why this step?");
     assert_eq!(question.question, "Why this step?");
     shown(cx, &["side-stop"]);
@@ -153,7 +160,7 @@ fn errors_stop_and_polls_send_nothing(cx: &mut TestAppContext) {
     ] {
         engine::take();
         click(cx, "side-field");
-        keys(cx, "cmd-a backspace");
+        keys(cx, CLEAR);
         let question = asked(cx, "Why?");
         answer(cx, &question, Err(error));
         shown(cx, &["side-error", "side-card"]);
