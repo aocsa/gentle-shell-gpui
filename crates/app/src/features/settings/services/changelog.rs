@@ -5,6 +5,8 @@ use std::time::Duration;
 
 use serde_json::Value;
 
+use crate::features::app_update;
+
 const LIMIT: usize = 10;
 const MAX_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_NOTE_CHARS: usize = 8_000;
@@ -35,7 +37,7 @@ impl Project {
 
     fn repo(self) -> &'static str {
         match self {
-            Self::Desktop => "Gentleman-Programming/gentle-shell-gpui",
+            Self::Desktop => app_update::REPO,
             Self::Shell => "Gentleman-Programming/gentle-shell",
             Self::Pi => "earendil-works/pi",
             Self::Engram => "Gentleman-Programming/engram",
@@ -54,7 +56,13 @@ impl Project {
     }
 
     pub fn issues_url(self) -> String {
-        format!("https://github.com/{}/issues/new/choose", self.repo())
+        // The fork's issue tracker is off: the app's own reports go to the
+        // original project's.
+        let repo = match self {
+            Self::Desktop => "Gentleman-Programming/gentle-shell-gpui",
+            _ => self.repo(),
+        };
+        format!("https://github.com/{repo}/issues/new/choose")
     }
 
     fn api_url(self) -> String {
@@ -230,6 +238,34 @@ mod tests {
             }]
         );
         assert!(parse_releases("{}", &texts).is_err());
+    }
+
+    /// What the releases list of a repository without releases answers.
+    #[test]
+    fn an_empty_release_list_is_no_notes_not_an_error() {
+        assert_eq!(parse_releases("[]", &Texts::default()), Ok(Vec::new()));
+    }
+
+    /// The app's releases are the fork's; its reports stay with the original
+    /// project, as the fork's issue tracker is off.
+    #[test]
+    fn desktop_releases_are_the_forks_and_its_reports_the_originals() {
+        assert_eq!(
+            Project::Desktop.notes_url(),
+            "https://github.com/aocsa/gentle-shell-gpui/releases"
+        );
+        assert_eq!(
+            Project::Desktop.api_url(),
+            "https://api.github.com/repos/aocsa/gentle-shell-gpui/releases?per_page=15"
+        );
+        assert_eq!(
+            Project::Desktop.issues_url(),
+            "https://github.com/Gentleman-Programming/gentle-shell-gpui/issues/new/choose"
+        );
+        assert_eq!(
+            Project::Shell.issues_url(),
+            "https://github.com/Gentleman-Programming/gentle-shell/issues/new/choose"
+        );
     }
 
     #[test]

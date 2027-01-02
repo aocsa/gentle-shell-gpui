@@ -1,6 +1,8 @@
-//! `app-update.json`: the six-hour cache of the latest release, the "Skip
-//! this version" choice and the version whose archive was downloaded for its
-//! pseudoconsole, and the blocking check and skip built on it.
+//! `app-update.json`: the six-hour cache of the latest release (or of there
+//! being none yet), the "Skip this version" choice and the version whose
+//! archive was downloaded for its pseudoconsole, and the blocking check and
+//! skip built on it. The file counts only for the repository that wrote it:
+//! the original app kept the same file, with its own versions.
 
 use std::fs;
 use std::io;
@@ -12,7 +14,7 @@ use serde::{Deserialize, Serialize};
 
 use super::network::fetch_release;
 use super::release::{Outcome, Release, decide};
-use super::{CURRENT, Problem, Words};
+use super::{CURRENT, Problem, REPO, Words};
 
 /// A fresh answer is trusted for six hours.
 const TTL_MS: u64 = 6 * 60 * 60 * 1000;
@@ -20,6 +22,9 @@ const TTL_MS: u64 = 6 * 60 * 60 * 1000;
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Store {
+    /// The repository all of the below is about.
+    #[serde(default)]
+    repo: String,
     #[serde(default)]
     checked_at: u64,
     #[serde(default)]
@@ -39,7 +44,8 @@ pub(super) fn store_path() -> Option<PathBuf> {
 fn read_store(path: &Path) -> Store {
     fs::read_to_string(path)
         .ok()
-        .and_then(|text| serde_json::from_str(&text).ok())
+        .and_then(|text| serde_json::from_str::<Store>(&text).ok())
+        .filter(|store| store.repo == REPO)
         .unwrap_or_default()
 }
 
@@ -59,6 +65,7 @@ fn update_store(path: &Path, change: impl FnOnce(&mut Store)) -> io::Result<()> 
     let _writing = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
     let mut store = read_store(path);
     change(&mut store);
+    store.repo = REPO.to_string();
     write_store(path, &store)
 }
 
@@ -84,32 +91,46 @@ pub(super) fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
-fn cached(store: &Store, now: u64) -> Option<&Release> {
-    store
-        .latest
-        .as_ref()
-        .filter(|_| now.saturating_sub(store.checked_at) < TTL_MS)
+/// The fresh answer the file holds: the latest release, or that there is none.
+fn cached(store: &Store, now: u64) -> Option<Option<&Release>> {
+    (now.saturating_sub(store.checked_at) < TTL_MS).then_some(store.latest.as_ref())
 }
 
 /// Blocking: the startup (cached) or manual (fresh) answer.
 pub(super) fn check_blocking(manual: bool, words: &Words) -> Result<Outcome, Problem> {
-    let path = store_path();
-    let store = path.as_deref().map(read_store).unwrap_or_default();
-    let now = now_ms();
+    check_at(store_path().as_deref(), manual, now_ms(), CURRENT, || {
+        fetch_release(words)
+    })
+}
+
+/// [`check_blocking`] over the file at `path`, asking `fetch` for the latest
+/// release when the file can't answer. With none published there is no
+/// update, which is remembered as a release is.
+fn check_at(
+    path: Option<&Path>,
+    manual: bool,
+    now: u64,
+    current: &str,
+    fetch: impl FnOnce() -> Result<Option<Release>, Problem>,
+) -> Result<Outcome, Problem> {
+    let store = path.map(read_store).unwrap_or_default();
     let release = match cached(&store, now).filter(|_| !manual) {
-        Some(release) => release.clone(),
+        Some(release) => release.cloned(),
         None => {
-            let release = fetch_release(words)?;
-            if let Some(path) = &path {
+            let release = fetch()?;
+            if let Some(path) = path {
                 let _ = update_store(path, |store| {
-                    store.latest = Some(release.clone());
+                    store.latest = release.clone();
                     store.checked_at = now;
                 });
             }
             release
         }
     };
-    Ok(decide(CURRENT, release, store.skipped.as_deref(), manual))
+    Ok(match release {
+        Some(release) => decide(current, release, store.skipped.as_deref(), manual),
+        None => Outcome::UpToDate,
+    })
 }
 
 pub(super) fn skip_blocking(version: &str, words: &Words) -> io::Result<()> {
@@ -125,6 +146,7 @@ mod tests {
     #[test]
     fn caches_for_six_hours() {
         let store = Store {
+            repo: REPO.into(),
             checked_at: 1_000,
             latest: Some(release("0.2.0")),
             skipped: None,
@@ -141,6 +163,68 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
     }
 
+    const NOW: u64 = 10 * TTL_MS;
+
+    /// A startup check at `NOW` on 0.2.1: its outcome, and whether it asked.
+    fn startup(path: &Path, latest: Option<Release>) -> (Result<Outcome, Problem>, bool) {
+        let mut asked = false;
+        let outcome = check_at(Some(path), false, NOW, "0.2.1", || {
+            asked = true;
+            Ok(latest)
+        });
+        (outcome, asked)
+    }
+
+    #[test]
+    fn no_release_offers_nothing_and_is_not_asked_again_for_six_hours() {
+        let dir = temp_dir("store-none");
+        let path = dir.join("app-update.json");
+        assert_eq!(startup(&path, None), (Ok(Outcome::UpToDate), true));
+        assert_eq!(startup(&path, None), (Ok(Outcome::UpToDate), false));
+        // A manual check asks again, and is no error either.
+        let manual = check_at(Some(&path), true, NOW, "0.2.1", || Ok(None));
+        assert_eq!(manual, Ok(Outcome::UpToDate));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// An install of the original app left its answer, skip and download here.
+    #[test]
+    fn a_cache_from_another_repository_is_ignored() {
+        let dir = temp_dir("store-foreign");
+        let path = dir.join("app-update.json");
+        let latest = serde_json::to_string(&release("9.0.0")).unwrap();
+        let fields = format!(
+            r#""checkedAt":{NOW},"latest":{latest},"skipped":"9.0.0","conptyDownloaded":"0.2.1""#
+        );
+        for repo in [
+            String::new(),
+            r#""repo":"Gentleman-Programming/gentle-shell-gpui","#.to_string(),
+        ] {
+            let foreign = format!("{{{repo}{fields}}}");
+            fs::write(&path, &foreign).unwrap();
+            assert!(!conpty_downloaded(&path, "0.2.1"), "{foreign}");
+            assert_eq!(
+                startup(&path, None),
+                (Ok(Outcome::UpToDate), true),
+                "{foreign}"
+            );
+            // Its skip doesn't hide the fork's release of the same version.
+            fs::write(&path, &foreign).unwrap();
+            assert_eq!(
+                startup(&path, Some(release("9.0.0"))),
+                (Ok(Outcome::Available(release("9.0.0"))), true),
+                "{foreign}"
+            );
+            // What is saved over it is this repository's.
+            assert_eq!(
+                startup(&path, None),
+                (Ok(Outcome::Available(release("9.0.0"))), false),
+                "{foreign}"
+            );
+        }
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// The file of a version from before the download was remembered loads
     /// whole, and remembering one keeps the rest of it.
     #[test]
@@ -148,7 +232,9 @@ mod tests {
         let dir = temp_dir("store-older");
         let path = dir.join("app-update.json");
         let latest = serde_json::to_string(&release("0.2.0")).unwrap();
-        let older = format!(r#"{{"checkedAt":1000,"latest":{latest},"skipped":"0.2.0"}}"#);
+        let older = format!(
+            r#"{{"repo":"aocsa/gentle-shell-gpui","checkedAt":1000,"latest":{latest},"skipped":"0.2.0"}}"#
+        );
         fs::write(&path, older).unwrap();
         assert!(!conpty_downloaded(&path, "0.1.41"));
         remember_conpty_download(&path, "0.1.41").unwrap();

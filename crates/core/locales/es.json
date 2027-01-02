@@ -895,7 +895,7 @@
   "settings.updates.app.development_build": "compilación de desarrollo",
   "settings.updates.app.dev_checks_off": "Compilación de desarrollo: las búsquedas automáticas de actualizaciones están apagadas.",
   "settings.updates.app.checking": "Buscando una versión nueva en GitHub…",
-  "settings.updates.app.up_to_date": "Estás en la última versión.",
+  "settings.updates.app.up_to_date": "No hay ninguna versión más reciente.",
   "settings.updates.app.skipping_prefix": "Omitiendo",
   "settings.updates.app.skipping_suffix": "Busca actualizaciones para verla de nuevo.",
   "settings.updates.app.downloading": "Descargando",

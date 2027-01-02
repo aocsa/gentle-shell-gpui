@@ -19,6 +19,18 @@ pub const GITHUB: &str = "https://github.com";
 /// the same network, and answers 403 once they are spent; the page doesn't.
 /// `github` is [`GITHUB`] except in tests.
 pub fn latest_release_tag(github: &str, repo: &str) -> Option<String> {
+    release_tag(&latest_release_page(github, repo)?)
+}
+
+/// The tag in the address of a release's page.
+pub fn release_tag(page: &str) -> Option<String> {
+    let (_, tag) = page.split_once("/releases/tag/")?;
+    (!tag.is_empty()).then(|| tag.to_string())
+}
+
+/// Where the public page of `repo`'s latest release redirects: to that
+/// release, or to `…/releases` when none is published.
+pub fn latest_release_page(github: &str, repo: &str) -> Option<String> {
     let agent: ureq::Agent = config()
         .max_redirects(0)
         .timeout_global(Some(std::time::Duration::from_secs(15)))
@@ -28,9 +40,8 @@ pub fn latest_release_tag(github: &str, repo: &str) -> Option<String> {
         .head(format!("{github}/{repo}/releases/latest"))
         .call()
         .ok()?;
-    let location = response.headers().get("location")?.to_str().ok()?;
-    let (_, tag) = location.split_once("/releases/tag/")?;
-    (!tag.is_empty()).then(|| tag.to_string())
+    let location = response.headers().get("location")?;
+    Some(location.to_str().ok()?.to_string())
 }
 
 #[cfg(test)]

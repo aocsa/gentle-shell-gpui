@@ -21,9 +21,10 @@ AppName=Dash Shell
 AppVersion={#AppVersion}
 AppVerName=Dash Shell {#AppVersion}
 AppPublisher=Ismael Osuna
-AppPublisherURL=https://github.com/Gentleman-Programming/gentle-shell-gpui
-AppSupportURL=https://github.com/Gentleman-Programming/gentle-shell-gpui/issues
-AppUpdatesURL=https://github.com/Gentleman-Programming/gentle-shell-gpui/releases
+AppPublisherURL=https://github.com/aocsa/gentle-shell-gpui
+; The repository page: its issue tracker is off.
+AppSupportURL=https://github.com/aocsa/gentle-shell-gpui
+AppUpdatesURL=https://github.com/aocsa/gentle-shell-gpui/releases
 ; The same product name and version as the programs, as code signing requires.
 VersionInfoVersion={#NumericVersion}
 VersionInfoProductName=Dash Shell

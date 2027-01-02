@@ -1,9 +1,11 @@
 #!/bin/sh
 # Installs gentle-shell-server, the headless Dash Shell server, on Linux
-# (any distribution: the binary is static) or macOS, from the project's
+# (any distribution: the binary is static) or macOS, from Dash Shell's
 # GitHub releases, checking its SHA-256 against the release's SHA256SUMS.
+# Until a release is published, build the server from source instead (see
+# README.md beside this script).
 #
-#   curl -fsSL https://raw.githubusercontent.com/Gentleman-Programming/gentle-shell-gpui/main/packaging/server/install.sh | sh
+#   curl -fsSL https://raw.githubusercontent.com/aocsa/gentle-shell-gpui/main/packaging/server/install.sh | sh
 #   curl -fsSL …/install.sh | sh -s -- --service -- --tailnet
 #
 # Options:
@@ -19,7 +21,7 @@
 # GENTLE_SHELL_SERVER_BASE_URL (where the release files are, for a mirror).
 set -eu
 
-repo="${GENTLE_SHELL_SERVER_REPO:-Gentleman-Programming/gentle-shell-gpui}"
+repo="${GENTLE_SHELL_SERVER_REPO:-aocsa/gentle-shell-gpui}"
 version=""
 prefix="${HOME:-}/.local/bin"
 service=0
@@ -89,6 +91,13 @@ fi
 
 if [ -z "$version" ]; then
   latest="$(final_url "https://github.com/$repo/releases/latest")" || fail "could not find the latest release of $repo"
+  # With no release published, GitHub sends `latest` back to the release list.
+  case "$latest" in
+    */releases) fail "$repo has no published release to install yet.
+Build the server from source instead (needs Rust and a C compiler), in a clone of https://github.com/$repo:
+  cargo build --profile dist --locked -p gentle-shell-server
+  mkdir -p ~/.local/bin && cp target/dist/gentle-shell-server ~/.local/bin/" ;;
+  esac
   version="${latest##*/tag/v}"
   case "$version" in
     ""|*/*) fail "could not read the latest release from $latest; pass --version" ;;

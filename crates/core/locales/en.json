@@ -895,7 +895,7 @@
   "settings.updates.app.development_build": "development build",
   "settings.updates.app.dev_checks_off": "Development build: automatic update checks are off.",
   "settings.updates.app.checking": "Checking GitHub for a newer release…",
-  "settings.updates.app.up_to_date": "You're on the latest release.",
+  "settings.updates.app.up_to_date": "No newer release is available.",
   "settings.updates.app.skipping_prefix": "Skipping",
   "settings.updates.app.skipping_suffix": "Check for updates to see it again.",
   "settings.updates.app.downloading": "Downloading",
