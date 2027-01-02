@@ -44,6 +44,7 @@ mod models;
 mod permissions;
 mod profiles;
 mod project_sessions;
+mod standby;
 
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
@@ -472,6 +473,7 @@ pub fn serve(paths: &Paths, options: &Options) -> Result<()> {
             idle_floor: idle_sweep_floor(),
             ..State::default()
         }),
+        standby: Mutex::default(),
         assignment_writes: Mutex::default(),
         counter: AtomicU64::new(0),
         pairing: Mutex::new(Pairing::load(&paths.dir, paired_hello(has_terminals))),
@@ -700,6 +702,7 @@ pub(crate) struct Server {
     /// Where it listens, to wake the accept loop when it stops.
     paths: Paths,
     state: Mutex<State>,
+    standby: Mutex<standby::Standby>,
     /// Serialize assignment and reply writes and consistent reply reads without session state.
     /// It holds the assignments whose launch is in flight, by their reserved session id.
     assignment_writes: Mutex<HashMap<String, String>>,
@@ -2453,6 +2456,9 @@ impl Server {
         hello["instance"] = json!(self.instance);
         // `restart` with `ifIdle` (wire::supports_restart_if_idle).
         hello["restartIfIdle"] = json!(true);
+        if via == Via::Local {
+            hello["prepareAgent"] = json!(true);
+        }
         if cfg!(windows) && via == Via::Local {
             hello["firstHostRecovery"] = json!(true);
         }
@@ -2838,6 +2844,7 @@ impl Server {
     /// command) wakes that loop again each time it checks whether the server
     /// is gone.
     fn stop(self: &Arc<Self>) {
+        self.stop_standby();
         #[cfg(unix)]
         if let Some(terminals) = &self.terminals {
             terminals.stop();
@@ -3425,6 +3432,11 @@ impl Server {
                 self.pairing.lock().unwrap().decide(&key, confirmed)?;
                 Ok(None)
             }
+            DeviceMessage::Prepare { cwd } => {
+                only_here("prepare an agent")?;
+                self.prepare_agent(folder(&cwd)?);
+                Ok(None)
+            }
             DeviceMessage::Open {
                 id,
                 cwd,
@@ -3433,7 +3445,7 @@ impl Server {
                 agent,
             } => {
                 choose(&launch, &resume)?;
-                let session = self.open(&cwd, launch, resume, agent)?;
+                let session = self.open(&cwd, launch, resume, agent, local())?;
                 Ok(Some(wire::opened(&id, &session)))
             }
             DeviceMessage::Restart {
@@ -4987,6 +4999,7 @@ impl Server {
         launch: Option<Launch>,
         resume: Option<String>,
         agent: Option<Agent>,
+        local: bool,
     ) -> Result<String, String> {
         let cwd = folder(cwd)?;
         let title = folder_title(&cwd);
@@ -5006,7 +5019,7 @@ impl Server {
                 None
             }
         };
-        self.start(Start {
+        let start = Start {
             id: id.clone(),
             title,
             cwd,
@@ -5018,7 +5031,17 @@ impl Server {
             permissions: Permissions::default(),
             profile: None,
             interrupted: false,
-        })?;
+        };
+        if local
+            && start.launch.is_none()
+            && start.agent.is_none()
+            && start.resume.is_none()
+            && let Some(prepared) = self.take_prepared(&start.cwd)
+        {
+            self.register(start, prepared.process, prepared.incoming, prepared.work)?;
+        } else {
+            self.start(start)?;
+        }
         if let Some(session) = self.state.lock().unwrap().session(&id) {
             session.notice = notice;
         }
@@ -7200,6 +7223,7 @@ mod tests {
         Arc::new(Server {
             _ownership: None,
             state: Mutex::default(),
+            standby: Mutex::default(),
             assignment_writes: Mutex::default(),
             counter: AtomicU64::default(),
             pairing: Mutex::new(Pairing::load(&paths.dir, paired_hello(has_terminals))),
@@ -7795,6 +7819,36 @@ mod tests {
         let task = std::thread::spawn(move || server.admit(accepted, via, None));
         let hello = plain::greet(&client, HELLO_DEADLINE).unwrap().unwrap();
         (client, hello, task)
+    }
+
+    #[test]
+    fn only_a_local_client_can_prepare_an_agent() {
+        let server = test_server(
+            "prepare",
+            #[cfg(unix)]
+            None,
+        );
+        for via in [
+            Via::Local,
+            Via::Paired,
+            Via::Tailnet { owner: true },
+            Via::Tailnet { owner: false },
+        ] {
+            let (client, hello, task) = join(&server, via);
+            assert_eq!(hello["prepareAgent"] == true, via == Via::Local);
+            if via != Via::Local {
+                client
+                    .send(&json!({"type": "prepare", "cwd": std::env::temp_dir()}))
+                    .unwrap();
+                let reply = plain::first_message(&client, HELLO_DEADLINE).unwrap();
+                assert_eq!(
+                    reply["message"],
+                    "only a client on this machine may prepare an agent"
+                );
+            }
+            drop(client);
+            task.join().unwrap();
+        }
     }
 
     /// `hello` says whether this machine is the host, and the clients are

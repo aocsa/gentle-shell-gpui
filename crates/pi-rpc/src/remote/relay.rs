@@ -79,6 +79,10 @@
 //!   wins, from any client. A server whose `hello` says
 //!   `"answerListed": true` ([`super::plain::answers_listed`]) takes it from
 //!   one that isn't attached too; any other refuses it.
+//! - `{"type":"prepare","cwd":"…"}`: a hint to start the default agent in
+//!   `cwd` without opening a session. Only send it on a local connection
+//!   whose `hello` says `"prepareAgent": true`. There is no success reply.
+//!   A later `open` works whether or not the agent is ready.
 //! - `{"type":"open","id":"…","cwd":"…"}`: start a session in the host's
 //!   folder `cwd`; the host answers `opened` with the device's `id`. The
 //!   host (`gentle-shell-server`) starts an agent there. A client on its
@@ -815,6 +819,10 @@ pub enum DeviceMessage {
         id: String,
         payload: String,
         pure_read: bool,
+    },
+    /// Local hint for a future default `open` in this folder.
+    Prepare {
+        cwd: String,
     },
     /// `cwd` is not empty; the host checks it is a folder.
     Open {
@@ -2528,6 +2536,7 @@ impl DeviceMessage {
                 id: id(message, "id")?,
                 answer: answer(message)?,
             },
+            "prepare" => Self::Prepare { cwd: cwd(message)? },
             "open" => Self::Open {
                 id: id(message, "id")?,
                 cwd: cwd(message)?,
@@ -3222,6 +3231,11 @@ pub fn parse_sessions(message: &Value) -> Vec<SessionInfo> {
 /// `opened`: the session a device's `open` (its `id`) started.
 pub fn opened(id: &str, session: &str) -> Value {
     json!({"type": "opened", "id": id, "session": session})
+}
+
+/// Build a local `prepare` hint only if this connection offers it.
+pub fn prepare(hello: &Value, cwd: &str) -> Option<Value> {
+    super::plain::supports_prepare_agent(hello).then(|| json!({"type": "prepare", "cwd": cwd}))
 }
 
 /// `open`, from a device: a new session in the host's folder `cwd`, which
