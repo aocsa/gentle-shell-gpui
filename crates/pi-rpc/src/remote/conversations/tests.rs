@@ -290,3 +290,81 @@ fn preview_separates_text_blocks_like_saved_history() {
     }
     assert_eq!(text.body, "return\n42");
 }
+
+#[test]
+fn activity_keeps_the_attachment_but_only_previews_the_first_message() -> Result<()> {
+    let (client, server) = pair()?;
+    let peer = std::thread::spawn(move || -> Result<()> {
+        let request = server.incoming().recv_blocking()?;
+        let event = |record| server.send(&relay::event("main", record));
+        let text = |delta| {
+            event(json!({"type":"message_update",
+            "assistantMessageEvent":{"type":"text_delta","delta":delta}}))
+        };
+        text("Starting")?;
+        event(json!({"type":"message_end","message":{"role":"assistant",
+            "content":[{"type":"toolCall","id":"tool-1"}]}}))?;
+        event(json!({"type":"agent_end","willRetry":true}))?;
+        event(json!({"type":"agent_start"}))?;
+        server.send(&relay::response(
+            "main",
+            request["id"].as_str().unwrap(),
+            json!({"success":true}),
+        ))?;
+        server.send(&relay::event("other", json!({"type":"agent_end"})))?;
+        server.send(&relay::event(
+            "other",
+            json!({"type":"tool_execution_start"}),
+        ))?;
+        event(json!({"type":"tool_execution_start","args":{"command":"private"}}))?;
+        event(json!({"type":"tool_execution_update","partialResult":"hidden"}))?;
+        event(json!({"type":"agent_end","willRetry":true}))?;
+        event(json!({"type":"agent_start"}))?;
+        event(json!({"type":"tool_execution_end","result":"private"}))?;
+        event(json!({"type":"message_end","message":{"role":"toolResult"}}))?;
+        text("Use saved history")?;
+        event(json!({"type":"agent_settled"}))?;
+        event(json!({"type":"tool_execution_start"}))?;
+        server.finish();
+        Ok(())
+    });
+    let stream = prompt_preview(client, "main", json!({"type":"prompt","message":"go"}))?;
+    let mut text = vec![];
+    let mut changes = 0;
+    stream.follow_with_activity(|piece| text.push(piece.map(str::to_owned)), || changes += 1);
+    peer.join().unwrap()?;
+    assert_eq!(text, [Some("Starting".into()), None]);
+    assert_eq!(changes, 4);
+    Ok(())
+}
+
+#[test]
+fn a_tool_turn_that_ended_before_acceptance_cannot_follow_another_turn() -> Result<()> {
+    let (client, server) = pair()?;
+    let peer = std::thread::spawn(move || -> Result<()> {
+        let request = server.incoming().recv_blocking()?;
+        let event = |kind| server.send(&relay::event("main", json!({"type":kind})));
+        event("tool_execution_start")?;
+        event("agent_end")?;
+        server.send(&relay::response(
+            "main",
+            request["id"].as_str().unwrap(),
+            json!({"success":true}),
+        ))?;
+        event("tool_execution_end")?;
+        server.finish();
+        Ok(())
+    });
+    let stream = prompt_preview(client, "main", json!({"type":"prompt","message":"go"}))?;
+    let mut ended = 0;
+    stream.follow_with_activity(
+        |piece| {
+            assert!(piece.is_none());
+            ended += 1;
+        },
+        || panic!("followed a later turn"),
+    );
+    peer.join().unwrap()?;
+    assert_eq!(ended, 1);
+    Ok(())
+}
