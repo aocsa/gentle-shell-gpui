@@ -553,6 +553,17 @@ impl SessionView {
         }
     }
 
+    /// The line or frame around the composer: `rest`, lit while it has the
+    /// keyboard. A flush theme keeps both neutral.
+    fn composer_edge(&self, rest: Hsla) -> Hsla {
+        match (self.composer_focused, ui::flush_panels()) {
+            (true, false) => ui::petal().opacity(0.45),
+            (true, true) => ui::faint(),
+            (false, false) => rest,
+            (false, true) => ui::border_strong(),
+        }
+    }
+
     /// The composer's box (background, border, shadow), drawn as a layer
     /// behind its content. During the focus pulse it swells outward on
     /// every side and settles back along one smooth arc. Only this layer
@@ -572,15 +583,17 @@ impl SessionView {
             .bottom(out)
             .left(out)
             .right(out)
-            .rounded_2xl()
-            .border_1()
-            .border_color(if self.composer_focused {
-                ui::petal().opacity(0.45)
-            } else {
-                ui::border()
+            .map(|d| {
+                // A flush theme's card is the soft box: 20 px, no shadow.
+                if ui::flush_panels() {
+                    d.rounded(rems(20. / 16.))
+                } else {
+                    d.rounded_2xl().shadow_lg()
+                }
             })
+            .border_1()
+            .border_color(self.composer_edge(ui::border()))
             .bg(ui::surface())
-            .shadow_lg()
     }
 
     /// The composer in the chosen input style, and for Prompt the status
@@ -622,6 +635,14 @@ impl SessionView {
                 .rounded(px(999.))
                 .icon(Icon::new(IconName::ArrowUp))
                 .tooltip(send_tip)
+                // A flush theme's send is a 30 px circle, muted while idle.
+                .when(ui::flush_panels(), |send| {
+                    let (fill, ink) = send_colors(empty || !ready);
+                    send.size(rems(30. / 16.))
+                        .bg(fill)
+                        .text_color(ink)
+                        .debug_selector(|| "composer-send".into())
+                })
                 .disabled(empty || !ready)
                 .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx)))
                 .into_any_element(),
@@ -752,14 +773,7 @@ impl SessionView {
             .children(self.action_ring(style));
         let spacer = || div().flex_1().min_w_0();
         let row = || h_flex().w_full().min_w_0().gap_1p5().items_center();
-        // The line or frame a focused composer lights up.
-        let edge = |rest: Hsla| {
-            if self.composer_focused {
-                ui::petal().opacity(0.45)
-            } else {
-                rest
-            }
-        };
+        let edge = |rest: Hsla| self.composer_edge(rest);
         let weak = cx.entity().downgrade();
         let attachments = attach_strip(
             (&self.attachments, &self.files, &self.pasted),
@@ -862,14 +876,14 @@ impl SessionView {
                         .border_color(ui::border())
                         .bg(ui::well())
                         // Its bottom corners follow the pane's.
-                        .rounded_b_xl()
+                        .when(!ui::flush_panels(), |d| d.rounded_b_xl())
                         .font_family(ui::mono())
                         .text_size(ui::code_rems(12.))
                         .text_color(ui::faint())
                         .overflow_hidden()
                         .child(
                             segment(div())
-                                .rounded_bl_xl()
+                                .when(!ui::flush_panels(), |d| d.rounded_bl_xl())
                                 .bg(ui::accent().opacity(0.16))
                                 .text_color(ui::accent())
                                 .child("❀"),
@@ -1171,7 +1185,7 @@ impl SessionView {
             } else {
                 language::text(cx, "session.composer.send")
             })
-            .size(rems(28. / 16.))
+            .size(rems(if ui::flush_panels() { 30. } else { 28. } / 16.))
             .flex_none()
             .justify_center()
             .rounded_full()
@@ -1186,25 +1200,39 @@ impl SessionView {
                 .test_support()
                 .into_any_element();
         }
+        let flush = ui::flush_panels();
+        let (fill, ink) = send_colors(blocked);
         button
+            .when(flush, |d| d.bg(fill))
+            .debug_selector(|| "composer-send".into())
             .tooltip(move |window, cx| Tooltip::new(send_tip.clone()).build(window, cx))
             .map(|d| {
                 if blocked {
-                    d.opacity(0.3)
+                    d.when(!flush, |d| d.opacity(0.3))
                 } else {
                     d.cursor_pointer()
                         .hover(|s| s.opacity(0.85))
                         .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx)))
                 }
             })
-            .child(
-                Icon::new(IconName::ArrowUp)
-                    .small()
-                    .text_color(ui::screen_bg()),
-            )
+            .child(Icon::new(IconName::ArrowUp).small().text_color(if flush {
+                ink
+            } else {
+                ui::screen_bg()
+            }))
             .test_support()
             .a11y_disabled(blocked)
             .into_any_element()
+    }
+}
+
+/// A flush theme's send button, its fill and its arrow: muted until there is
+/// something to send, then the accent.
+fn send_colors(blocked: bool) -> (Hsla, Hsla) {
+    if blocked {
+        (ui::raised(), ui::muted())
+    } else {
+        (ui::accent(), ui::on_accent())
     }
 }
 

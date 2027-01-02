@@ -1020,6 +1020,8 @@ impl Workspace {
             Entry::Tile { .. } => false,
             Entry::Title { named } => named,
         };
+        // The row and the tile sit on the left side; the title bar's doesn't.
+        let sidebar = !matches!(entry, Entry::Title { .. });
         h_flex()
             .id("command-center-entry")
             .debug_selector(|| "command-center-entry".into())
@@ -1061,17 +1063,33 @@ impl Workspace {
                     .occlude()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()),
             })
-            .when(shown, |d| d.bg(ui::raised()))
-            .hover(|d| d.bg(ui::surface_hover()))
+            .when(shown, |d| {
+                d.bg(if sidebar {
+                    ui::sidebar_selected()
+                } else {
+                    ui::raised()
+                })
+            })
+            .hover(move |d| {
+                d.bg(if sidebar {
+                    ui::sidebar_hover()
+                } else {
+                    ui::surface_hover()
+                })
+            })
             .when(!self.popups_open(), |d| {
                 d.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
             })
             .on_click(cx.listener(|this, _, window, cx| this.show_command_center(window, cx)))
-            .child(Icon::new(IconName::Radar).xsmall().text_color(if shown {
-                ui::petal()
-            } else {
-                ui::muted()
-            }))
+            .child({
+                let tone = if shown { ui::petal() } else { ui::muted() };
+                let plain = move |icon: Icon| icon.xsmall().text_color(tone);
+                if sidebar {
+                    sidebars::parts::nav_icon(IconName::Radar, "nav-icon-command-center", plain)
+                } else {
+                    plain(Icon::new(IconName::Radar)).into_any_element()
+                }
+            })
             .when(named, |d| {
                 d.child(
                     div()
@@ -1089,7 +1107,7 @@ impl Workspace {
                         .flex_none()
                         .text_xs()
                         .font_family(ui::mono())
-                        .text_color(ui::warning())
+                        .text_color(ui::sidebar_warning(shown && sidebar))
                         .child(needs_you.to_string()),
                 )
             })

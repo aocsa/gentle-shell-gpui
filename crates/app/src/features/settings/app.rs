@@ -1,6 +1,7 @@
 //! The App section: this app's own version and its updates from GitHub
 //! releases.
 
+use crate::platform::APP_NAME;
 use crate::shared::button::ActionButton;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::spinner::Spinner;
@@ -181,7 +182,7 @@ pub(super) fn app_section(cx: &App) -> Div {
                         .text_xs()
                         .child(Spinner::new().xsmall().color(ui::accent_icon_tinted()))
                         .child(div().flex_1().text_color(ui::fg()).child(format!(
-                            "{} Gentle Shell {}…",
+                            "{} {APP_NAME} {}…",
                             language::text(cx, "settings.updates.app.downloading"),
                             release.version
                         )))
@@ -221,7 +222,7 @@ pub(super) fn app_section(cx: &App) -> Div {
             .text_color(ui::muted())
             .child(Spinner::new().xsmall().color(ui::accent_icon()))
             .child(format!(
-                "{} Gentle Shell {}…",
+                "{} {APP_NAME} {}…",
                 language::text(cx, "settings.updates.app.verified"),
                 release.version
             ))

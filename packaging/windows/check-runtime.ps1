@@ -14,8 +14,8 @@ $exePath = (Resolve-Path -LiteralPath $Exe).Path
 $info = (Get-Item -LiteralPath $exePath).VersionInfo
 $product = "$($info.ProductName)".Trim()
 $productVersion = "$($info.ProductVersion)".Trim()
-if ($product -ne 'Gentle Shell' -or $productVersion -ne $Version) {
-    throw "Unexpected version info in ${exePath}: '$product' '$productVersion', expected 'Gentle Shell' '$Version'"
+if ($product -ne 'Dash Shell' -or $productVersion -ne $Version) {
+    throw "Unexpected version info in ${exePath}: '$product' '$productVersion', expected 'Dash Shell' '$Version'"
 }
 Write-Output "Version info: $product $productVersion"
 

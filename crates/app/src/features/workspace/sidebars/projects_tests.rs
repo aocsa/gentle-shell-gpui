@@ -876,6 +876,38 @@ fn quitting_counts_an_open_thread_elsewhere_once(cx: &mut TestAppContext) {
     );
 }
 
+/// S10, S11: a project's row, open or hovered, and its rail tile take the
+/// sidebar's fills on a theme that names them.
+#[gpui_kit::test]
+fn project_rows_take_the_sidebar_fills(cx: &mut TestAppContext) {
+    use crate::shared::themes;
+    use crate::shared::ui::{self, painted};
+
+    let _theme = themes::palette_for_test(themes::builtin_palette_for_test("Paper Dark"));
+    let scratch = Scratch::new("fills");
+    let (workspace, mut cx) = window(cx, &scratch, 1280., 1.);
+    let relay = attach(&mut cx, &projects_hello());
+    serve_list(&mut cx, &relay, &[summary("p1", "Shop", "o1", 10, 0)], &[]);
+    let at = cx.debug_bounds("project-row-p1").unwrap().center();
+    cx.simulate_mouse_move(at, None, Modifiers::none());
+    redraw_until(&mut cx, |_| true);
+    assert_eq!(
+        painted("project-row-p1", &mut cx).fill,
+        [ui::sidebar_hover()]
+    );
+    click(&mut cx, "project-row-p1");
+    let away = gpui_kit::point(gpui_kit::px(900.), gpui_kit::px(300.));
+    cx.simulate_mouse_move(away, None, Modifiers::none());
+    redraw_until(&mut cx, |cx| {
+        painted("project-row-p1", cx).fill == [ui::sidebar_selected()]
+    });
+    cx.update(|_, cx| workspace.update(cx, |ws, cx| ws.toggle_sidebar_compact(cx)));
+    redraw_until(&mut cx, |cx| drawn(cx, "compact-projects"));
+    redraw_until(&mut cx, |cx| {
+        painted("project-row-p1", cx).fill == [ui::sidebar_selected()]
+    });
+}
+
 /// The compact rail's + opens the new project's sheet there.
 #[gpui_kit::test]
 fn the_rail_s_plus_opens_the_sheet(cx: &mut TestAppContext) {

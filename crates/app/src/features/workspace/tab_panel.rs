@@ -200,6 +200,7 @@ impl Workspace {
     ) -> impl IntoElement {
         h_flex()
             .id(id)
+            .debug_selector(move || id.into())
             .role(Role::Button)
             .aria_label(label.clone())
             .flex_1()
@@ -210,10 +211,17 @@ impl Workspace {
             .justify_center()
             .rounded_lg()
             .bg(ui::surface())
+            // A flush theme's tile is a thin outline.
+            .when(ui::flush_panels(), |d| {
+                d.rounded(rems(ui::FLUSH_RADIUS / 16.))
+                    .bg(gpui_kit::transparent_black())
+                    .border_1()
+                    .border_color(ui::sidebar_edge())
+            })
             .cursor_pointer()
             .text_size(rems(12.5 / 16.))
             .text_color(ui::muted())
-            .hover(|s| s.bg(ui::surface_hover()).text_color(ui::fg()))
+            .hover(|s| s.bg(ui::sidebar_hover()).text_color(ui::fg()))
             .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
             .on_click(on_click)
             .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())

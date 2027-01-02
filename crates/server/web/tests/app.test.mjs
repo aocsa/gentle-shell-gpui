@@ -10896,7 +10896,7 @@ test('Command center: a card says what isn’t known of a session, and with an o
   c.details.w = {};
   await c.tap(c.row('w'));
   assert.doesNotMatch(textOf(c.panel()), /isn’t known here/);
-  assert.match(textOf(c.panel()), /Update Gentle Shell on studio to see here what this session was asked, did and said\./);
+  assert.match(textOf(c.panel()), /Update Dash Shell on studio to see here what this session was asked, did and said\./);
   assert.deepEqual(parts(c.panel()), ['Its to-do']);
   assert.equal(classed(c.panel(), 'kvs').length, 0);
 });

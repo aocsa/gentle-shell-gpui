@@ -10,6 +10,7 @@
 //! whose folder holds its own (`remote_machines::place_sessions`), where
 //! opening it gives a tab attached to it and its × stops it.
 
+use super::faces::{face_image, session_face};
 use super::machine_spaces::{MachineList, WorkflowSlot, WorkflowTab};
 use super::parts::{INDENT, ROW};
 use super::*;
@@ -1007,7 +1008,7 @@ impl Workspace {
             .gap_1p5()
             .rounded_md()
             .cursor_pointer()
-            .hover(|d| d.bg(ui::surface_hover()))
+            .hover(|d| d.bg(ui::sidebar_hover()))
             .when(!self.popups_open(), |d| {
                 d.tooltip(move |window, cx| ui::title_tooltip(tip.clone()).build(window, cx))
             })
@@ -1197,8 +1198,8 @@ impl Workspace {
             .gap_1p5()
             .rounded_md()
             .cursor_pointer()
-            .when(selected, |d| d.bg(ui::raised()))
-            .when(!selected, |d| d.hover(|d| d.bg(ui::surface_hover())))
+            .when(selected, |d| d.bg(ui::sidebar_selected()))
+            .when(!selected, |d| d.hover(|d| d.bg(ui::sidebar_hover())))
             .when(!self.popups_open(), |d| {
                 d.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
             })
@@ -1241,7 +1242,7 @@ impl Workspace {
                             IconName::ChevronRight
                         })
                         .xsmall()
-                        .text_color(ui::faint()),
+                        .text_color(ui::sidebar_faint(selected)),
                     )
                     .test_support(),
             )
@@ -1261,7 +1262,7 @@ impl Workspace {
                     .truncate()
                     .text_size(rems(ui::SIDEBAR_TEXT_SIZE / 16.))
                     .font_weight(FontWeight::MEDIUM)
-                    .text_color(ui::muted())
+                    .text_color(ui::sidebar_muted(selected))
                     .child(saved.name.clone()),
             )
             .children(indicator.map(|indicator| {
@@ -1280,7 +1281,7 @@ impl Workspace {
                     .flex_none()
                     .font_family(ui::mono())
                     .text_size(ui::code_rems(ui::SIDEBAR_METADATA_SIZE))
-                    .text_color(ui::faint())
+                    .text_color(ui::sidebar_faint(selected))
                     .child(sessions.to_string()),
             )
             // Its sessions and shells dragged here list in its own list.
@@ -1430,7 +1431,7 @@ impl Workspace {
             .justify_center()
             .rounded_md()
             .cursor_pointer()
-            .hover(|d| d.bg(ui::surface_hover()))
+            .hover(|d| d.bg(ui::sidebar_hover()))
             .when(!self.popups_open(), |d| {
                 d.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
             })
@@ -1454,7 +1455,7 @@ impl Workspace {
             .justify_center()
             .rounded_md()
             .cursor_pointer()
-            .hover(|d| d.bg(ui::surface_hover()))
+            .hover(|d| d.bg(ui::sidebar_hover()))
             .when(!self.popups_open(), |d| {
                 d.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
             })
@@ -1537,8 +1538,8 @@ impl Workspace {
             .px_2()
             .rounded_md()
             .cursor_pointer()
-            .when(shown, |d| d.bg(ui::raised()))
-            .when(!shown, |d| d.hover(|d| d.bg(ui::surface_hover())))
+            .when(shown, |d| d.bg(ui::sidebar_selected()))
+            .when(!shown, |d| d.hover(|d| d.bg(ui::sidebar_hover())))
             .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
             .child(
                 Icon::new(icon)
@@ -1564,8 +1565,8 @@ impl Workspace {
                     .size(rems(18. / 16.))
                     .justify_center()
                     .rounded_md()
-                    .text_color(ui::faint())
-                    .hover(|d| d.bg(ui::surface_hover()).text_color(ui::fg()))
+                    .text_color(ui::sidebar_faint(shown))
+                    .hover(|d| d.bg(ui::sidebar_hover()).text_color(ui::fg()))
                     .tooltip(move |window, cx| Tooltip::new(close_tip.clone()).build(window, cx))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(cx.listener(move |this, _, window, cx| {
@@ -1641,6 +1642,11 @@ impl Workspace {
             .is_none()
             .then(|| (machine.clone(), MachineItem::Session(session.clone())));
         let selector = format!("sidebar-remote-session-{key}");
+        let face = folder
+            .is_none()
+            .then(|| session_face(&at.session))
+            .flatten();
+        let face_id = format!("agent-face-session-{}", at.session);
         h_flex()
             .id(SharedString::from(selector.clone()))
             .debug_selector(move || selector.clone())
@@ -1656,8 +1662,8 @@ impl Workspace {
             .rounded_md()
             .group("sidebar-remote-session")
             .cursor_pointer()
-            .when(shown, |d| d.bg(ui::raised()))
-            .when(!shown, |d| d.hover(|d| d.bg(ui::surface_hover())))
+            .when(shown, |d| d.bg(ui::sidebar_selected()))
+            .when(!shown, |d| d.hover(|d| d.bg(ui::sidebar_hover())))
             .when(!self.popups_open(), |d| {
                 d.tooltip(move |window, cx| ui::title_tooltip(tip.clone()).build(window, cx))
             })
@@ -1669,14 +1675,19 @@ impl Workspace {
                 None => d,
             })
             .child(
-                // An agent's session: the icon a local agent's tab shows.
-                Icon::new(if folder.is_some() {
-                    IconName::Unlink
-                } else {
-                    crate::shared::pane::PaneKind::Agent.icon()
-                })
-                .xsmall()
-                .text_color(if open { ui::fg() } else { ui::muted() }),
+                // An agent's session: the mark a local agent's tab shows.
+                // A detached one keeps the icon that says so.
+                match face {
+                    Some(face) => face_image(face, face_id),
+                    None => Icon::new(if folder.is_some() {
+                        IconName::Unlink
+                    } else {
+                        crate::shared::pane::PaneKind::Agent.icon()
+                    })
+                    .xsmall()
+                    .text_color(if open { ui::fg() } else { ui::muted() })
+                    .into_any_element(),
+                },
             )
             .child(
                 div()
@@ -1701,13 +1712,13 @@ impl Workspace {
                     .items_center()
                     .justify_center()
                     .rounded_md()
-                    .text_color(ui::faint())
+                    .text_color(ui::sidebar_faint(shown))
                     // The same space in every row, shown on hover.
                     .when(!shown, |d| {
                         d.invisible()
                             .group_hover("sidebar-remote-session", |s| s.visible())
                     })
-                    .hover(|s| s.bg(ui::surface_hover()).text_color(ui::fg()))
+                    .hover(|s| s.bg(ui::sidebar_hover()).text_color(ui::fg()))
                     .tooltip(move |window, cx| {
                         ui::title_tooltip(close_tip.clone()).build(window, cx)
                     })

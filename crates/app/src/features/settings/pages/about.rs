@@ -2,6 +2,7 @@
 //! repository's `CREDITS.md`, built in) and where the third-party licenses
 //! are.
 
+use crate::platform::APP_NAME;
 use std::sync::LazyLock;
 
 use crate::shared::button::ActionButton;
@@ -53,7 +54,7 @@ pub(crate) fn privacy_link(id: &'static str, cx: &App) -> ActionButton {
 }
 
 pub(super) fn about_section(cx: &App) -> Div {
-    section(IconName::Info, "Gentle Shell")
+    section(IconName::Info, APP_NAME)
         .child(row(
             language::text(cx, "settings.about.version"),
             app::version(cx),

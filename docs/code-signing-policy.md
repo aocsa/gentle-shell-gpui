@@ -1,7 +1,7 @@
 # Code signing policy
 
 > [!IMPORTANT]
-> **Current status:** Gentle Shell GPUI is preparing its application to the [SignPath Foundation](https://signpath.org/) open-source program. It has not been accepted yet, and published Windows files are **not** Authenticode-signed today. The rules below apply to every release signed with that certificate.
+> **Current status:** Dash Shell is preparing its application to the [SignPath Foundation](https://signpath.org/) open-source program. It has not been accepted yet, and published Windows files are **not** Authenticode-signed today. The rules below apply to every release signed with that certificate.
 
 Once accepted: free code signing provided by [SignPath.io](https://about.signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
 

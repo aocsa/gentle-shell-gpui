@@ -36,11 +36,29 @@ use crate::shared::themes::{self, Glass, Theme, mix};
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Palette {
     pub light: bool,
+    /// The theme lays its panels flush ([`flush_panels`]).
+    pub flush: bool,
     pub window_bg: Hsla,
     pub panel: Hsla,
+    /// The left side (tab sidebar and left rail).
+    pub sidebar: Hsla,
+    /// The right side (tool panel and right rail).
+    pub tools: Hsla,
     pub surface: Hsla,
     pub surface_hover: Hsla,
     pub raised: Hsla,
+    /// The fill of a selected row or active option ([`raised()`]): `raised`,
+    /// or `surface_hover` where `raised` is a card's or a menu's own color.
+    pub selected: Hsla,
+    /// Selected and hovered rows of the left side, and a line drawn on it.
+    pub sidebar_selected: Hsla,
+    pub sidebar_hover: Hsla,
+    pub sidebar_edge: Hsla,
+    /// [`muted`](Self::muted), [`faint`](Self::faint) and
+    /// [`warning`](Self::warning) on a selected row of the left side.
+    pub sidebar_selected_muted: Hsla,
+    pub sidebar_selected_faint: Hsla,
+    pub sidebar_selected_warning: Hsla,
     pub well: Hsla,
     pub border: Hsla,
     pub border_strong: Hsla,
@@ -107,15 +125,16 @@ impl Palette {
     /// would fall short of WCAG AA on its backings at [`INK_COVERAGE`] over
     /// a black and a white backdrop.
     pub fn new(t: &Theme, glass: Glass) -> Self {
-        use gentle_core::contrast::{AA_TEXT, AA_UI, Rgb, WORST_BACKDROPS, readable};
+        use gentle_core::contrast::{AA_TEXT, AA_UI, Rgb, WORST_BACKDROPS, ratio, readable};
 
         let clear = glass.transparency.clamp(0., 1.);
         let opacity = glass.opacity.clamp(0., 1.);
         let fade = |solid: f32, floor: f32| solid - (solid - floor) * clear;
         let opaque =
             gentle_core::glass::opaque(t.solid || t.oled, clear, cfg!(target_os = "windows"));
-        // Cards lean toward the text color with a hint of the accent.
-        let tint = mix(t.fg, t.accent, 0.6);
+        // Cards lean toward the text color with a hint of the accent, unless
+        // the theme names its tint.
+        let tint = t.tint.unwrap_or_else(|| mix(t.fg, t.accent, 0.6));
         let tinted = |amount: f32| mix(t.bg, tint, amount);
         let accent_deep = mix(t.accent, t.bg, 0.2);
 
@@ -123,26 +142,62 @@ impl Palette {
         // is true black (blur or a tint would light pixels that should be
         // off); cards and menus sit just above black so they read as layers.
         let black = |other: u32| if t.oled { 0x000000 } else { other };
-        let window_c = black(mix(t.bg, t.fg, 0.03));
-        let panel_c = black(tinted(0.045));
-        let surface_c = if t.oled {
-            mix(t.bg, t.raised, 0.5)
+        let panel_c = black(t.panel_bg.unwrap_or_else(|| tinted(0.045)));
+        // Flush panels meet on the window's ground, so it is theirs.
+        let window_c = if t.flush {
+            panel_c
         } else {
-            tinted(0.09)
+            black(mix(t.bg, t.fg, 0.03))
         };
-        let hover_c = if t.oled { t.raised } else { tinted(0.15) };
+        // The sides are the panes' color unless the theme names its own.
+        let sidebar_c = t.sidebar_bg.map_or(panel_c, black);
+        let tools_c = t.tools_bg.map_or(panel_c, black);
+        let surface_c = t.surface_bg.unwrap_or_else(|| {
+            if t.oled {
+                mix(t.bg, t.raised, 0.5)
+            } else {
+                tinted(0.09)
+            }
+        });
+        let hover_c = t
+            .hover_bg
+            .unwrap_or_else(|| if t.oled { t.raised } else { tinted(0.15) });
         let raised_c = t.raised;
         let well_c = black(if t.light {
             mix(t.bg, t.fg, 0.035)
         } else {
             tinted(0.02)
         });
-        let popover_c = if t.oled {
-            mix(t.bg, t.raised, 0.4)
-        } else {
-            tinted(0.065)
-        };
+        // Menus are cards that float: a theme's card color is theirs too.
+        let popover_c = t.surface_bg.unwrap_or_else(|| {
+            if t.oled {
+                mix(t.bg, t.raised, 0.4)
+            } else {
+                tinted(0.065)
+            }
+        });
         let screen_c = black(tinted(0.055));
+        // A selected fill must show on the cards and menus it sits on.
+        let selected_c = if raised_c == surface_c || raised_c == popover_c {
+            hover_c
+        } else {
+            raised_c
+        };
+        // The thin line, and the one drawn on the left side. A theme's own
+        // sidebar can reach or pass the line's gray, hiding it: there the
+        // line takes the same step from the sidebar's fill instead.
+        let line_c = if t.oled {
+            mix(t.bg, t.border, 0.6)
+        } else {
+            tinted(0.2)
+        };
+        let from_ground = |c: u32| ratio(Rgb::hex(c), Rgb::hex(t.bg));
+        let sidebar_line_c =
+            if t.sidebar_bg.is_some() && from_ground(sidebar_c) >= from_ground(line_c) {
+                mix(sidebar_c, tint, 0.2)
+            } else {
+                line_c
+            };
 
         // Text colors, made to read on every backing text sits on. Glass
         // backings are taken at `INK_COVERAGE` over the worst backdrops, so
@@ -150,7 +205,9 @@ impl Palette {
         let worst = WORST_BACKDROPS.map(Rgb::hex);
         let coverage = if opaque { 1. } else { INK_COVERAGE };
         let mut backings: Vec<Rgb> = [popover_c, screen_c].map(Rgb::hex).to_vec();
-        for c in [panel_c, surface_c, hover_c, raised_c, well_c] {
+        for c in [
+            panel_c, sidebar_c, tools_c, surface_c, hover_c, raised_c, well_c,
+        ] {
             backings.extend(worst.map(|under| Rgb::hex(c).over(coverage, under)));
         }
         let ink = |hex: u32, target: f64| readable(Rgb::hex(hex), &backings, target).to_hex();
@@ -165,6 +222,19 @@ impl Palette {
         let warning = ink(t.warning, AA_UI);
         let input = ink(t.border, AA_UI);
         let (purple, teal) = (with_hue(info, 275.), with_hue(info, 172.));
+
+        // A selected row of the left side may be a fill the inks above were
+        // not made for. A flush theme's, or one a theme names, gets secondary
+        // text that reads on it; the others keep the theme's inks.
+        let row = t.sidebar_selected_bg.unwrap_or(selected_c);
+        let row_backings = worst.map(|under| Rgb::hex(row).over(coverage, under));
+        let on_row = |ink: u32| {
+            if t.flush || t.sidebar_selected_bg.is_some() {
+                readable(Rgb::hex(ink), &row_backings, AA_TEXT).to_hex()
+            } else {
+                ink
+            }
+        };
 
         // An accent icon also sits on washes that bring its backing closer
         // to it. Each is its own color, so a deep accent is only lifted
@@ -228,28 +298,32 @@ impl Palette {
         let well_a = text_alpha(fade(0.92, 0.45));
 
         let solid = |hex| color(hex, 1.);
+        let line_a = if t.oled || t.solid {
+            1.
+        } else if t.light {
+            0.8
+        } else {
+            0.69
+        };
         Self {
             light: t.light,
+            flush: t.flush,
             window_bg: color(window_c, window_a),
             panel: color(panel_c, panel_a),
+            sidebar: color(sidebar_c, panel_a),
+            tools: color(tools_c, panel_a),
             surface: color(surface_c, surface_a),
             surface_hover: color(hover_c, hover_a),
             raised: color(raised_c, raised_a),
+            selected: color(selected_c, raised_a),
+            sidebar_selected: color(t.sidebar_selected_bg.unwrap_or(selected_c), raised_a),
+            sidebar_hover: color(t.sidebar_hover_bg.unwrap_or(hover_c), hover_a),
+            sidebar_edge: color(sidebar_line_c, line_a),
+            sidebar_selected_muted: solid(on_row(muted)),
+            sidebar_selected_faint: solid(on_row(faint)),
+            sidebar_selected_warning: solid(on_row(warning)),
             well: color(well_c, well_a),
-            border: if t.oled {
-                solid(mix(t.bg, t.border, 0.6))
-            } else {
-                color(
-                    tinted(0.2),
-                    if t.solid {
-                        1.
-                    } else if t.light {
-                        0.8
-                    } else {
-                        0.69
-                    },
-                )
-            },
+            border: color(line_c, line_a),
             border_strong: solid(t.border),
             input: solid(input),
             fg: solid(fg),
@@ -307,6 +381,123 @@ pub const CARD_WASH: f32 = 0.14;
 pub fn panel() -> Hsla {
     themes::palette(|p| p.panel)
 }
+/// Draw this test thread's views in the default theme, flush or not, until
+/// the guard drops: other tests swapping the active theme don't reach them.
+#[cfg(test)]
+pub(crate) fn flush_for_test(flush: bool) -> impl Drop {
+    let mut palette = themes::builtin_palette_for_test(themes::DEFAULT_THEME);
+    palette.flush = flush;
+    themes::palette_for_test(palette)
+}
+
+/// What is painted exactly over `bounds`: its visible frame's widths
+/// (top, right, bottom, left, in px), that frame's color, its roundest
+/// corner and its fill.
+#[cfg(test)]
+#[derive(Debug, Default)]
+pub(crate) struct Painted {
+    pub widths: [f32; 4],
+    pub line: Option<gpui_kit::Hsla>,
+    pub radius: f32,
+    pub fill: Vec<gpui_kit::Hsla>,
+}
+
+#[cfg(test)]
+pub(crate) fn painted_at(
+    bounds: gpui_kit::Bounds<gpui_kit::Pixels>,
+    cx: &mut gpui_kit::VisualTestContext,
+) -> Painted {
+    cx.update(|window, _| {
+        let scale = window.scale_factor();
+        let mut painted = Painted::default();
+        let near = |a: f32, b: gpui_kit::Pixels| (a / scale - f32::from(b)).abs() <= 1.;
+        for quad in window.painted_quads() {
+            let at = quad.bounds;
+            if !(near(at.origin.x.as_f32(), bounds.origin.x)
+                && near(at.origin.y.as_f32(), bounds.origin.y)
+                && near(at.size.width.as_f32(), bounds.size.width)
+                && near(at.size.height.as_f32(), bounds.size.height))
+            {
+                continue;
+            }
+            // GPUI draws a square box's border as strips: the whole box in
+            // the border's color, clipped to one side.
+            let seen = at.intersect(&quad.content_mask.bounds);
+            let width = seen.size.width.as_f32() / scale;
+            let height = seen.size.height.as_f32() / scale;
+            let color = quad.border_color;
+            if color.a > 0. && quad.background.as_solid() == Some(color) && width.min(height) <= 3.
+            {
+                if width <= 0. || height <= 0. {
+                    continue;
+                }
+                // Top, right, bottom, left, as `widths`.
+                let side = if width < height {
+                    let left = (seen.origin.x - at.origin.x).as_f32() / scale;
+                    if left <= 1. { 3 } else { 1 }
+                } else {
+                    let top = (seen.origin.y - at.origin.y).as_f32() / scale;
+                    if top <= 1. { 0 } else { 2 }
+                };
+                painted.widths[side] = width.min(height).round();
+                painted.line = Some(color);
+                continue;
+            }
+            let corners = quad.corner_radii;
+            for corner in [
+                corners.top_left,
+                corners.top_right,
+                corners.bottom_right,
+                corners.bottom_left,
+            ] {
+                painted.radius = painted.radius.max(corner.as_f32() / scale);
+            }
+            if let Some(fill) = quad.background.as_solid().filter(|c| c.a > 0.)
+                && !painted.fill.contains(&fill)
+            {
+                painted.fill.push(fill);
+            }
+            let widths = quad.border_widths;
+            let widths =
+                [widths.top, widths.right, widths.bottom, widths.left].map(|w| w.as_f32() / scale);
+            if color.a > 0. && widths.iter().any(|w| *w > 0.) {
+                painted.widths = widths.map(f32::round);
+                painted.line = Some(color);
+            }
+        }
+        painted
+    })
+}
+
+#[cfg(test)]
+pub(crate) fn painted(selector: &'static str, cx: &mut gpui_kit::VisualTestContext) -> Painted {
+    let bounds = cx.debug_bounds(selector).expect(selector);
+    painted_at(bounds, cx)
+}
+
+/// Whether the active theme is flat (`"flush": true`): panels run to the
+/// window's edges, square, with one edge between zones and neutral controls.
+pub fn flush_panels() -> bool {
+    themes::palette(|p| p.flush)
+}
+/// The corner of a flush theme's rows, tabs and fields, in rems at 16 px.
+pub const FLUSH_RADIUS: f32 = 8.;
+/// The label on an accent fill.
+pub fn on_accent() -> Hsla {
+    themes::palette(|p| p.on_accent)
+}
+/// The left side: the tab sidebar and the left rail.
+pub fn sidebar_panel() -> Hsla {
+    themes::palette(|p| p.sidebar)
+}
+/// The right side: the tool panel and the right rail.
+pub fn tools_panel() -> Hsla {
+    themes::palette(|p| p.tools)
+}
+/// The authored message fill (`userMessageBg`), for user messages on a pane.
+pub fn message_bg() -> Hsla {
+    themes::palette(|p| p.raised)
+}
 /// Cards and fields.
 pub fn surface() -> Hsla {
     themes::palette(|p| p.surface)
@@ -314,9 +505,51 @@ pub fn surface() -> Hsla {
 pub fn surface_hover() -> Hsla {
     themes::palette(|p| p.surface_hover)
 }
-/// User messages, selected rows.
+/// Selected rows and active options: the theme's raised fill, or one that
+/// still shows on a card where that is the card's own color.
 pub fn raised() -> Hsla {
-    themes::palette(|p| p.raised)
+    themes::palette(|p| p.selected)
+}
+/// A selected row of the left side.
+pub fn sidebar_selected() -> Hsla {
+    themes::palette(|p| p.sidebar_selected)
+}
+/// A hovered row of the left side.
+pub fn sidebar_hover() -> Hsla {
+    themes::palette(|p| p.sidebar_hover)
+}
+/// Secondary text of a left-side row: [`muted`], [`faint`] and [`warning`],
+/// or on a `selected` one a color that reads on its fill.
+pub fn sidebar_muted(selected: bool) -> Hsla {
+    themes::palette(|p| {
+        if selected {
+            p.sidebar_selected_muted
+        } else {
+            p.muted
+        }
+    })
+}
+pub fn sidebar_faint(selected: bool) -> Hsla {
+    themes::palette(|p| {
+        if selected {
+            p.sidebar_selected_faint
+        } else {
+            p.faint
+        }
+    })
+}
+pub fn sidebar_warning(selected: bool) -> Hsla {
+    themes::palette(|p| {
+        if selected {
+            p.sidebar_selected_warning
+        } else {
+            p.warning
+        }
+    })
+}
+/// A thin line drawn on the left side: [`border`], or one that still shows.
+pub fn sidebar_edge() -> Hsla {
+    themes::palette(|p| p.sidebar_edge)
 }
 /// Code blocks and terminal wells, darker than a card.
 pub fn well() -> Hsla {
@@ -602,7 +835,7 @@ pub fn apply_theme(cx: &mut App) {
         c.popover_foreground = p.fg;
         c.list = clear;
         c.list_hover = p.surface_hover;
-        c.list_active = p.raised;
+        c.list_active = p.selected;
         c.list_active_border = p.accent;
         c.primary = p.accent;
         c.primary_hover = p.accent_active;
@@ -615,11 +848,11 @@ pub fn apply_theme(cx: &mut App) {
         c.button_primary_foreground = p.on_accent;
         c.button = p.surface;
         c.button_hover = p.surface_hover;
-        c.button_active = p.raised;
+        c.button_active = p.selected;
         c.button_foreground = p.fg;
         c.button_secondary = p.surface;
         c.button_secondary_hover = p.surface_hover;
-        c.button_secondary_active = p.raised;
+        c.button_secondary_active = p.selected;
         c.button_secondary_foreground = p.fg;
         c.button_danger = p.danger;
         c.button_danger_hover = p.danger_hover;
@@ -627,7 +860,7 @@ pub fn apply_theme(cx: &mut App) {
         c.button_danger_foreground = p.on_accent;
         c.secondary = p.surface;
         c.secondary_hover = p.surface_hover;
-        c.secondary_active = p.raised;
+        c.secondary_active = p.selected;
         c.secondary_foreground = p.fg;
         c.danger = p.danger;
         c.danger_hover = p.danger_hover;
@@ -643,7 +876,7 @@ pub fn apply_theme(cx: &mut App) {
         c.scrollbar_thumb_hover = p.scrollbar_hover;
         c.tab_bar = clear;
         c.tab = clear;
-        c.tab_active = p.raised;
+        c.tab_active = p.selected;
         c.tab_foreground = p.muted;
         c.tab_active_foreground = p.fg;
         c.title_bar = clear;
@@ -1268,6 +1501,20 @@ pub fn field() -> Div {
         .bg(well())
         .border_1()
         .border_color(input())
+}
+
+/// The search field of the navigator and the Files panel: 30 px high. A
+/// flush theme draws it as a thin outline with no fill.
+pub fn search_field() -> Div {
+    let field = field().h(rems(30. / 16.));
+    if !flush_panels() {
+        return field;
+    }
+    field
+        .px(rems(10. / 16.))
+        .rounded(rems(FLUSH_RADIUS / 16.))
+        .bg(gpui_kit::transparent_black())
+        .border_color(border())
 }
 
 /// The todo island's floating card: solid, a soft outline, a deep shadow and
@@ -2156,7 +2403,8 @@ pub fn brand_mark(brand: gentle_core::provider_brand::Brand, size: Rems) -> gpui
 /// included.
 pub fn prose_style() -> gpui_kit::component::text::TextViewStyle {
     gpui_kit::component::text::TextViewStyle::default()
-        .paragraph_gap(rems(1.))
+        // A flush theme's transcript sets its paragraphs 12 px apart.
+        .paragraph_gap(rems(if flush_panels() { 0.75 } else { 1. }))
         .inline_code(inline_code())
         .code_block(prose_code_block())
         .table_cell(prose_table_cell())
@@ -2175,7 +2423,12 @@ pub fn prose_table_cell() -> gpui_kit::StyleRefinement {
 /// How a code span looks in a text, wherever it is.
 pub fn inline_code() -> gpui_kit::HighlightStyle {
     gpui_kit::HighlightStyle {
-        color: Some(code_tint()),
+        // Neutral on a flush theme: heading ink on the thin line's gray.
+        color: Some(if flush_panels() {
+            champagne()
+        } else {
+            code_tint()
+        }),
         background_color: Some(code_backing()),
         ..Default::default()
     }
@@ -2184,6 +2437,9 @@ pub fn inline_code() -> gpui_kit::HighlightStyle {
 /// The solid backing of the agent's code spans (see [`prose_style`]),
 /// path spans included.
 pub fn code_backing() -> Hsla {
+    if flush_panels() {
+        return border();
+    }
     solid_mix(popover_bg(), code_tint(), 0.14)
 }
 
@@ -2345,6 +2601,7 @@ pub(crate) fn sidebar_section_tab(
     active: bool,
 ) -> Stateful<Div> {
     let label: SharedString = label.into();
+    let flush = flush_panels();
     h_flex()
         .id(label.clone())
         .role(Role::Tab)
@@ -2356,8 +2613,15 @@ pub(crate) fn sidebar_section_tab(
         .gap_1()
         .justify_center()
         .rounded_md()
+        .when(flush, |d| {
+            d.h(rems(28. / 16.))
+                .px(rems(10. / 16.))
+                .rounded(rems(FLUSH_RADIUS / 16.))
+        })
         .cursor_pointer()
-        .when(active, |d| d.bg(surface_hover()))
+        .when(active, |d| {
+            d.bg(if flush { raised() } else { surface_hover() })
+        })
         .when(!active, |d| d.hover(|s| s.bg(surface_hover().opacity(0.6))))
         .child(
             Icon::new(icon)
@@ -2611,6 +2875,45 @@ pub fn progress_ring(fraction: f32, color: Hsla, hovered: bool, size: Rems) -> i
 
 #[cfg(test)]
 mod tests {
+
+    /// S10, S11: secondary text on the selected row of a flush theme's left
+    /// side reads at 4.5:1; elsewhere, and in the other themes, the theme's
+    /// own inks stay.
+    #[test]
+    fn selected_sidebar_text_reads_in_flush_themes_only() {
+        use crate::shared::themes;
+        use gentle_core::contrast::{AA_TEXT, Rgb, ratio};
+
+        let rgb = |c: Hsla| {
+            let c = gpui_kit::Rgba::from(c);
+            Rgb([c.r, c.g, c.b].map(f64::from))
+        };
+        for name in ["Paper Dark", "Paper Light", themes::DEFAULT_THEME] {
+            let flush = name != themes::DEFAULT_THEME;
+            let _theme = themes::palette_for_test(themes::builtin_palette_for_test(name));
+            let inks = [muted(), faint(), warning()];
+            let plain = [
+                sidebar_muted(false),
+                sidebar_faint(false),
+                sidebar_warning(false),
+            ];
+            assert_eq!(plain, inks, "{name}");
+            let selected = [
+                sidebar_muted(true),
+                sidebar_faint(true),
+                sidebar_warning(true),
+            ];
+            if !flush {
+                assert_eq!(selected, inks, "{name}");
+                continue;
+            }
+            for ink in selected {
+                let found = ratio(rgb(ink), rgb(sidebar_selected()));
+                // A hex round trip costs a hair.
+                assert!(found >= AA_TEXT - 0.01, "{name}: {found:.2}");
+            }
+        }
+    }
     use super::*;
 
     #[test]
@@ -3088,9 +3391,13 @@ mod tests {
             over(p.window_bg, Rgb::hex(backdrop))
         };
         let pane = over(p.panel, ground);
-        let mut backings = vec![pane, split(p.popover).0, split(p.screen).0];
-        for role in [p.surface, p.surface_hover, p.raised, p.well] {
-            backings.push(over(role, pane));
+        let mut backings = vec![split(p.popover).0, split(p.screen).0];
+        // The panes and both sides, with what sits on each.
+        for base in [p.panel, p.sidebar, p.tools].map(|c| over(c, ground)) {
+            backings.push(base);
+            for role in [p.surface, p.surface_hover, p.raised, p.well] {
+                backings.push(over(role, base));
+            }
         }
         let roles = [
             ("fg", p.fg, AA_TEXT),
@@ -3195,6 +3502,327 @@ mod tests {
             }
         }
         assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
+    #[test]
+    fn paper_light_paints_its_own_panels_and_keeps_its_ink() {
+        let catalog = crate::shared::themes::load_catalog(Vec::new(), Vec::new());
+        let paper = catalog.iter().find(|t| t.name == "Paper Light").unwrap();
+        let hex = |c: u32| Hsla::from(rgb(c));
+        for transparency in [0., 0.6, 1.] {
+            let p = Palette::new(paper, clear_at(transparency));
+            assert_eq!(p.panel, hex(0xffffff));
+            assert_eq!(p.sidebar, hex(0xfbfbfa));
+            assert_eq!(p.tools, hex(0xffffff));
+            // The composer: white, with the theme's thin gray edge.
+            assert_eq!(p.surface, hex(0xffffff));
+            assert_eq!(p.border_strong, hex(0xdededc));
+            assert_eq!(p.popover, hex(0xffffff));
+            assert_eq!(p.border, hex(0xeaeae8));
+            assert_eq!(p.surface_hover, hex(0xf1f1ef));
+            assert_eq!(p.raised, hex(0xe9e9e7));
+            // Authored colors already read on every backing: no nudge.
+            assert_eq!(p.fg, hex(0x1b1b19));
+            assert_eq!(p.muted, hex(0x60605d));
+            assert_eq!(p.faint, hex(0x73736e));
+            assert_eq!(p.accent, hex(0x1459b8));
+            // No wash of color on any broad surface or line.
+            for (name, surface) in [
+                ("window", p.window_bg),
+                ("panel", p.panel),
+                ("sidebar", p.sidebar),
+                ("tools", p.tools),
+                ("surface", p.surface),
+                ("hover", p.surface_hover),
+                ("raised", p.raised),
+                ("well", p.well),
+                ("popover", p.popover),
+                ("screen", p.screen),
+                ("border", p.border),
+                ("border_strong", p.border_strong),
+            ] {
+                let c = gpui_kit::Rgba::from(surface);
+                let (low, high) = (c.r.min(c.g).min(c.b), c.r.max(c.g).max(c.b));
+                assert!((high - low) * 255. <= 3., "{name} is tinted: {c:?}");
+            }
+            // A selected row stands out more than a hovered one.
+            for base in [p.panel, p.sidebar, p.tools, p.popover, p.screen] {
+                assert!(base.l - p.surface_hover.l > 0.01, "hover on {base:?}");
+                assert!(base.l - p.raised.l > (base.l - p.surface_hover.l) * 1.5);
+            }
+        }
+    }
+
+    #[test]
+    fn paper_dark_resolves_its_flat_roles() {
+        let catalog = crate::shared::themes::load_catalog(Vec::new(), Vec::new());
+        let paper = catalog.iter().find(|t| t.name == "Paper Dark").unwrap();
+        let hex = |c: u32| Hsla::from(rgb(c));
+        for transparency in [0., 0.6, 1.] {
+            let p = Palette::new(paper, clear_at(transparency));
+            assert!(!p.light);
+            assert!(p.flush);
+            for (name, found, expected) in [
+                ("window", p.window_bg, 0x131313),
+                ("panel", p.panel, 0x131313),
+                ("tools", p.tools, 0x131313),
+                ("sidebar", p.sidebar, 0x383838),
+                ("surface", p.surface, 0x1f1f1f),
+                ("popover", p.popover, 0x1f1f1f),
+                ("raised", p.raised, 0x1f1f1f),
+                ("hover", p.surface_hover, 0x292929),
+                ("border", p.border, 0x323232),
+                ("border_strong", p.border_strong, 0x3d3d3d),
+                // Authored colors already read on every backing: no nudge.
+                ("fg", p.fg, 0xececea),
+                ("muted", p.muted, 0xb3b3af),
+                ("faint", p.faint, 0x969692),
+                ("accent", p.accent, 0x52adff),
+            ] {
+                assert_eq!(found, hex(expected), "{name} at {transparency}");
+            }
+        }
+    }
+
+    /// Only a theme that names them, or whose sidebar swallows the thin line,
+    /// gets a left side unlike the rest.
+    #[test]
+    fn only_paper_dark_paints_its_left_side_its_own_way() {
+        let hex = |c: u32| Hsla::from(rgb(c));
+        let catalog = crate::shared::themes::load_catalog(Vec::new(), Vec::new());
+        for theme in &catalog {
+            for transparency in [0., 0.6, 1.] {
+                let p = Palette::new(theme, clear_at(transparency));
+                let found = (p.sidebar_selected, p.sidebar_hover, p.sidebar_edge);
+                let name = &theme.name;
+                if name == "Paper Dark" {
+                    // The edge: the thin line's step, taken from the sidebar.
+                    let expected = (hex(0x505050), hex(0x454545), hex(0x4f4f4f));
+                    assert_eq!(found, expected, "{name}");
+                } else {
+                    assert_eq!(found, (p.selected, p.surface_hover, p.border), "{name}");
+                }
+            }
+        }
+    }
+
+    /// Menus, the palette and the composer's idle send sit on cards: their
+    /// fill must not be the card's own.
+    #[test]
+    fn a_selected_fill_stands_out_from_its_card_and_menu() {
+        let rgb = |c: Hsla| {
+            let c = gpui_kit::Rgba::from(c);
+            [c.r, c.g, c.b]
+        };
+        let catalog = crate::shared::themes::load_catalog(Vec::new(), Vec::new());
+        for theme in &catalog {
+            for transparency in [0., 0.6, 1.] {
+                let p = Palette::new(theme, clear_at(transparency));
+                let _theme = themes::palette_for_test(p);
+                let name = &theme.name;
+                assert_ne!(rgb(raised()), rgb(surface()), "{name}");
+                assert_ne!(rgb(raised()), rgb(popover_bg()), "{name}");
+                assert_eq!(message_bg(), p.raised, "{name}");
+                // Only where the authored fill would vanish does it change.
+                if name == "Paper Dark" {
+                    assert_eq!(rgb(raised()), rgb(p.surface_hover));
+                } else {
+                    assert_eq!(raised(), p.raised, "{name}");
+                }
+            }
+        }
+    }
+
+    /// The kit's menus, lists and tabs take the same selected fill.
+    #[gpui::test]
+    fn the_kits_selected_rows_show_on_paper_dark_menus(cx: &mut gpui_kit::TestAppContext) {
+        let _theme = themes::palette_for_test(themes::builtin_palette_for_test("Paper Dark"));
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            themes::init(cx);
+            apply_theme(cx);
+            let colors = &gpui_kit::component::Theme::global(cx).colors;
+            for (name, fill) in [
+                ("list", colors.list_active),
+                ("button", colors.button_active),
+                ("secondary", colors.secondary_active),
+                ("tab", colors.tab_active),
+            ] {
+                assert_eq!(fill, surface_hover(), "{name}");
+                assert_ne!(fill, colors.popover, "{name}");
+            }
+        });
+    }
+
+    #[test]
+    fn only_a_flush_theme_grounds_the_window_in_its_panes_color() {
+        let catalog = crate::shared::themes::load_catalog(Vec::new(), Vec::new());
+        let paper = catalog.iter().find(|t| t.name == "Paper Light").unwrap();
+        let hex = |c: u32| Hsla::from(rgb(c));
+        for transparency in [0., 0.6, 1.] {
+            let flat = Palette::new(paper, clear_at(transparency));
+            assert!(flat.flush);
+            assert_eq!(flat.window_bg, flat.panel);
+            let mut framed = paper.clone();
+            framed.flush = false;
+            let framed = Palette::new(&framed, clear_at(transparency));
+            assert!(!framed.flush);
+            assert_eq!(framed.window_bg, hex(0xf8f8f8));
+            assert_eq!(framed.panel, flat.panel);
+        }
+    }
+
+    #[test]
+    fn flush_inline_code_is_neutral() {
+        let framed = {
+            let _flush = flush_for_test(false);
+            (inline_code(), code_backing())
+        };
+        let _flush = flush_for_test(true);
+        let flat = inline_code();
+        assert_eq!(flat.color, Some(champagne()));
+        assert_eq!(flat.background_color, Some(border()));
+        assert_eq!(code_backing(), border());
+        assert_ne!(framed.0.color, flat.color);
+        assert_ne!(framed.1, border());
+    }
+
+    #[test]
+    fn themes_without_panel_roles_paint_both_sides_like_the_panes() {
+        let catalog = crate::shared::themes::load_catalog(Vec::new(), Vec::new());
+        let unnamed = |t: &&Theme| t.sidebar_bg.is_none() && t.tools_bg.is_none();
+        for theme in catalog.iter().filter(unnamed) {
+            for transparency in [0., 0.6, 1.] {
+                let p = Palette::new(theme, clear_at(transparency));
+                assert_eq!(p.sidebar, p.panel, "{}", theme.name);
+                assert_eq!(p.tools, p.panel, "{}", theme.name);
+            }
+        }
+    }
+
+    #[test]
+    fn panel_roles_are_glass_like_the_panes_and_their_text_stays_readable() {
+        // Each role alone is darker than the theme's own backings, so text
+        // has to be made to read on it too.
+        for role in [
+            "desktopPanelBg",
+            "desktopSidebarBg",
+            "desktopToolsBg",
+            "desktopSurfaceBg",
+            "desktopHoverBg",
+        ] {
+            let text = format!(
+                r##"{{"name": "Sides", "vars": {{"bg": "#ffffff", "{role}": "#b8c0c4"}},
+                    "colors": {{"text": "#555555", "muted": "#666666", "accent": "#2563c9"}}}}"##
+            );
+            let theme = crate::shared::themes::parse_pi_theme(
+                &text,
+                crate::shared::themes::Source::Pi,
+                None,
+            )
+            .unwrap();
+            let p = Palette::new(&theme, clear_at(1.));
+            let own = match role {
+                "desktopPanelBg" => p.panel,
+                "desktopSidebarBg" => p.sidebar,
+                "desktopToolsBg" => p.tools,
+                "desktopSurfaceBg" => p.surface,
+                _ => p.surface_hover,
+            };
+            let mut expected = Hsla::from(rgb(0xb8c0c4));
+            expected.a = own.a;
+            assert_eq!(own, expected, "{role}");
+            assert!(own.a < 1., "{role} fades with the glass");
+            assert_eq!((p.sidebar.a, p.tools.a), (p.panel.a, p.panel.a));
+            let p = Palette::new(
+                &theme,
+                Glass {
+                    opacity: 1.,
+                    ..clear_at(1.)
+                },
+            );
+            for backdrop in gentle_core::contrast::WORST_BACKDROPS {
+                for (name, ratio, target) in contrasts(&p, backdrop, false) {
+                    assert!(ratio >= target, "{role}: {name} {ratio:.2} < {target}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn each_surface_role_changes_only_what_it_names() {
+        let palette = |vars: &str| {
+            let text = format!(
+                r##"{{"name": "Solid", "solid": true, "vars": {{"bg": "#ffffff"{vars}}},
+                    "colors": {{"text": "#111111", "accent": "#1459b8"}}}}"##
+            );
+            let theme = crate::shared::themes::parse_pi_theme(
+                &text,
+                crate::shared::themes::Source::Pi,
+                None,
+            )
+            .unwrap();
+            Palette::new(&theme, clear_at(0.6))
+        };
+        let plain = palette("");
+        let hex = |c: u32| Hsla::from(rgb(c));
+        assert_eq!(
+            palette(r#", "desktopSurfaceBg": "x", "desktopHoverBg": 999, "desktopTint": """#),
+            plain
+        );
+        // Surfaces and lines only: the ink follows whatever backs it.
+        let surfaces = |p: Palette| {
+            [
+                p.window_bg,
+                p.panel,
+                p.sidebar,
+                p.tools,
+                p.surface,
+                p.surface_hover,
+                p.raised,
+                p.well,
+                p.popover,
+                p.screen,
+                p.border,
+                p.border_strong,
+            ]
+        };
+        assert_eq!(
+            surfaces(palette(r##", "desktopSurfaceBg": "#fefefe""##)),
+            surfaces(Palette {
+                surface: hex(0xfefefe),
+                popover: hex(0xfefefe),
+                ..plain
+            })
+        );
+        assert_eq!(
+            surfaces(palette(r##", "desktopHoverBg": "#f1f1ef""##)),
+            surfaces(Palette {
+                surface_hover: hex(0xf1f1ef),
+                ..plain
+            })
+        );
+        // The tint replaces the text and accent mix wherever it was used.
+        let tinted = |amount| hex(mix(0xffffff, 0x96968c, amount));
+        let p = palette(r##", "desktopTint": "#96968c""##);
+        assert_eq!(
+            (p.panel, p.surface, p.surface_hover),
+            (tinted(0.045), tinted(0.09), tinted(0.15))
+        );
+        assert_eq!(
+            (p.border, p.popover, p.screen),
+            (tinted(0.2), tinted(0.065), tinted(0.055))
+        );
+        assert_eq!(
+            (p.window_bg, p.raised, p.well, p.border_strong, p.fg),
+            (
+                plain.window_bg,
+                plain.raised,
+                plain.well,
+                plain.border_strong,
+                plain.fg
+            )
+        );
     }
 
     #[test]

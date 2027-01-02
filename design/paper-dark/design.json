@@ -1,0 +1,14 @@
+{
+  "title": "Paper Dark desktop",
+  "brief": "The Gentle Shell desktop with the Paper Dark theme: a charcoal navigator beside a near-black conversation and composer, with the Files tool panel closed until its toggle opens it",
+  "feature": "odd/tasks/paper-light.md",
+  "artboards": [
+    {
+      "file": "01-workspace.html",
+      "title": "Workspace",
+      "tradeoff": "Follows the dark reference (lighter charcoal navigator, near-black canvas, raised composer) with Gentle Shell's own controls; faint hairlines and a selected fill close to the canvas trade some boundary contrast for calm, and the sidebar selected and hover fills need native roles",
+      "width": 1495,
+      "height": 1290
+    }
+  ]
+}

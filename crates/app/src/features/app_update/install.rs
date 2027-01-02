@@ -450,6 +450,26 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// The bundle of an update may be named otherwise than the installed one
+    /// (the app was renamed): the new one goes to the installed path.
+    #[test]
+    fn a_renamed_bundle_keeps_the_installed_path() {
+        let dir = temp_dir("swap-renamed");
+        let old = fake_bundle(&dir, "Gentle Shell.app", "old");
+        let download = dir.join("download");
+        fake_bundle(&download, "Dash Shell.app", "new");
+        let new = find_payload("macos", &download, "0.2.0", &Words::english()).unwrap();
+        assert_eq!(new, download.join("Dash Shell.app"));
+        let staged = stage_beside(&new, &old).unwrap();
+        swap_dir(&old, &staged).unwrap();
+        assert_eq!(
+            fs::read_to_string(old.join("Contents/MacOS").join(BINARY)).unwrap(),
+            "new"
+        );
+        assert!(!dir.join("Dash Shell.app").exists());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn failed_swap_keeps_the_original() {
         let dir = temp_dir("swap-fail");

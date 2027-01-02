@@ -4,6 +4,7 @@
 pub mod integration;
 pub(crate) mod shortcuts;
 
+use crate::platform::APP_NAME;
 use std::path::PathBuf;
 use std::rc::Rc;
 
@@ -191,7 +192,7 @@ pub fn run(
             window_min_size: Some(size(px(720.), px(480.))),
             window_background: crate::shared::themes::window_background(),
             titlebar: Some(TitlebarOptions {
-                title: Some("Gentle Shell".into()),
+                title: Some(APP_NAME.into()),
                 appears_transparent: true,
                 // Centered in the 36 px title bar (workspace.rs).
                 traffic_light_position: Some(point(px(14.), px(11.))),
@@ -243,9 +244,7 @@ pub fn run(
         });
         // The window opens on a later turn of the loop.
         cx.spawn(async move |cx| {
-            let (handle, _) = opening
-                .await
-                .expect("failed to open the Gentle Shell window");
+            let (handle, _) = opening.await.expect("failed to open the app window");
             // Weak, so quitting releases the workspace (and stops its tabs' backends).
             let workspace = built.take().expect("open_window ran its build closure");
             // ⌘Q / Ctrl+Q and the menu's Quit ask first too. A key's action
@@ -791,7 +790,7 @@ const TERMINAL_KEEPS: [&str; 26] = [
 /// registers): the labels are fixed when `cx.set_menus` receives them.
 fn set_menus(cx: &mut App) {
     let menu = Menu {
-        name: "Gentle Shell".into(),
+        name: APP_NAME.into(),
         items: vec![
             MenuItem::action(language::text(cx, "menu.new_tab"), NewTab),
             MenuItem::action(language::text(cx, "menu.new_terminal_tab"), NewTerminalTab),

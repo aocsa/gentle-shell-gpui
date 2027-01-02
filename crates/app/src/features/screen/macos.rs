@@ -7,6 +7,7 @@
 //! Recording permission, input needs Accessibility; both are granted to the
 //! app the agent runs in (Gentle Shell), which macOS asks about once.
 
+use crate::platform::APP_NAME;
 use core_foundation::array::CFArray;
 use core_foundation::base::{CFType, TCFType};
 use core_foundation::boolean::CFBoolean;
@@ -249,7 +250,9 @@ pub fn capture_screen() -> Result<RgbImage, String> {
 /// Recording permission macOS answers with the desktop only, or nothing.
 fn rgb(image: Option<CGImage>) -> Result<RgbImage, String> {
     let refused = || {
-        "macOS gave no picture: allow Gentle Shell in System Settings › Privacy & Security › Screen & System Audio Recording".to_string()
+        format!(
+            "macOS gave no picture: allow {APP_NAME} in System Settings › Privacy & Security › Screen & System Audio Recording"
+        )
     };
     let image = image.ok_or_else(refused)?;
     let (width, height, row) = (image.width(), image.height(), image.bytes_per_row());
@@ -311,7 +314,9 @@ pub fn input_ready() -> Result<(), String> {
     if unsafe { AXIsProcessTrustedWithOptions(options.as_concrete_TypeRef()) } {
         Ok(())
     } else {
-        Err("allow Gentle Shell in System Settings › Privacy & Security › Accessibility, then try again".into())
+        Err(format!(
+            "allow {APP_NAME} in System Settings › Privacy & Security › Accessibility, then try again"
+        ))
     }
 }
 

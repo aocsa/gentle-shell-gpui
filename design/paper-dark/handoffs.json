@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "chosen": "01-workspace.html",
+  "handoffs": {
+    "01-workspace.html": {
+      "status": "in_progress",
+      "queued": false,
+      "sentAt": "2027-01-01T22:32:46.583Z",
+      "startedAt": "2027-01-01T22:33:23.334Z",
+      "implementedAt": null,
+      "feature": "odd/tasks/paper-light.md",
+      "note": "Theme file written; native registration, sidebar selected/hover roles and agent icons follow the shared workspace changes."
+    }
+  }
+}

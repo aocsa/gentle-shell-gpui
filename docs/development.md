@@ -1,6 +1,8 @@
 # Development
 
-How to build, run, test and release Gentle Shell GPUI, and how to work on the project day to day without touching the developer's real app or data. Boundaries and code rules live in [`architecture.md`](architecture.md) and in the [ADRs](adr/); this page only links to them.
+How to build, run, test and release Dash Shell, and how to work on the project day to day without touching the developer's real app or data. Boundaries and code rules live in [`architecture.md`](architecture.md) and in the [ADRs](adr/); this page only links to them.
+
+The app is named **Dash Shell**. The repository, crates, programs, the data folder on Windows and Linux (`gentle-shell-gpui`), the Linux and Windows identifiers (`app_id` and launcher file, `AppId`) and release asset names keep the old `gentle-shell-gpui` name, so that the settings, launchers and updates of existing installs carry over. On macOS it is an app apart from Gentle Shell: its bundle identifier ([macOS](#macos)) and its data folder (`dash-shell`) are its own, so both can be installed and open. **Gentle Shell** alone is the CLI the app drives.
 
 ## Requirements
 
@@ -76,7 +78,7 @@ Practical consequence: with your installed app open, `cargo run` **does not open
 
 ### Data dir
 
-Everything the app stores lives under `dirs::data_dir()/gentle-shell-gpui/`, or under `GENTLE_SHELL_GPUI_DATA_DIR` when it is set (`shared/data_dir.rs`, see [Isolated testing](#isolated-testing)):
+Everything the app stores lives under `dirs::data_dir()/gentle-shell-gpui/` (`dash-shell/` on macOS), or under `GENTLE_SHELL_GPUI_DATA_DIR` when it is set (`shared/data_dir.rs`, see [Isolated testing](#isolated-testing)):
 
 | File | Owner |
 | --- | --- |
@@ -143,7 +145,7 @@ To try a branch with your Gentle Shell, providers and sign-ins as they are, chan
 git fetch origin pull/<N>/head:pr-<N> && git switch pr-<N>
 cargo build --release
 sandbox="$(mktemp -d)"
-cp "$HOME/Library/Application Support/gentle-shell-gpui/settings.json" "$sandbox/"  # optional: your theme, no welcome screen
+cp "$HOME/Library/Application Support/dash-shell/settings.json" "$sandbox/"  # optional: your theme, no welcome screen
 GENTLE_SHELL_GPUI_DATA_DIR="$sandbox" ./target/release/gentle-shell-gpui "$(mktemp -d)"
 ```
 
@@ -151,7 +153,7 @@ The branch must contain `shared/data_dir.rs`: an older one ignores the variable 
 
 On Linux the settings are in `~/.local/share/gentle-shell-gpui/`; on Windows (PowerShell) `$env:APPDATA\gentle-shell-gpui\`, with `$env:GENTLE_SHELL_GPUI_DATA_DIR = "<folder>"` before running the exe. Unlike a temporary `HOME`, this also isolates the app on Windows.
 
-What stays shared: agent tabs run your real Gentle Shell, so sessions, memories and sign-ins are the real ones, and an agent edits the folder you open (hence the empty `mktemp -d` folder above). The toolchain the app installs (Maestro, Java, music, the diagram renderer) isn't in the new folder; link it if a test needs it: `ln -s "$HOME/Library/Application Support/gentle-shell-gpui/toolchain" "$sandbox/toolchain"`.
+What stays shared: agent tabs run your real Gentle Shell, so sessions, memories and sign-ins are the real ones, and an agent edits the folder you open (hence the empty `mktemp -d` folder above). The toolchain the app installs (Maestro, Java, music, the diagram renderer) isn't in the new folder; link it if a test needs it: `ln -s "$HOME/Library/Application Support/dash-shell/toolchain" "$sandbox/toolchain"`.
 
 Local agent tabs run in this machine's `gentle-shell-server`, the one beside the app's program (`target/<profile>/gentle-shell-server`: build it too, `cargo build -p gentle-shell-gpui -p gentle-shell-server`), else one on the PATH; with neither, the tab says so and how to build it (an installed app on Windows or Linux first downloads the server from its own release, see [How the updater consumes them](#how-the-updater-consumes-them)), and its Try again asks the server again (agents never run inside the app). An isolated app gets a server of its own, with its state in `<data dir>/server`, so it never meets your installed app's server or its agents. That server outlives the app: stop it with `GENTLE_SHELL_SERVER_DIR="$sandbox/server" ./target/release/gentle-shell-server stop` before deleting the folder.
 
@@ -375,7 +377,7 @@ Workflow steps:
 1. `version`: reads `[workspace.package] version` from `Cargo.toml`. On a tag, it fails if `GITHUB_REF_NAME != v<version>`; on `workflow_dispatch`, the optional `version` input must match.
 2. `build`: restores the `dist-<target>` cache (`save-if: false`), installs libraries on Linux and packages: `packaging/macos/bundle.sh <target> <v>` (with `MACOSX_DEPLOYMENT_TARGET=11.0`, ad hoc signing `codesign --sign -`, zip with `ditto` without `._*`, DMG with a shortcut to `/Applications`) and `packaging/server/package.sh <target> <v>` (the server, ad hoc signed, with its README), `packaging/linux/package.sh <target> <v>` (binary, `.desktop`, `icon-512.png`), and on Windows `cargo build --profile dist`, `packaging/windows/conpty.ps1` (Microsoft's `conpty.dll` and `OpenConsole.exe` from a pinned release of microsoft/terminal, refused unless the SHA-256 matches), `Compress-Archive`, `ISCC` on `packaging/windows/installer.iss` (installs Inno Setup with `choco` if missing) and `packaging/server/package.ps1` (the server, static CRT, checked like the app).
 3. `server-linux`: on a native runner per architecture, installs `musl-tools` (ring's C code) and runs `packaging/server/package.sh` for the `*-unknown-linux-musl` target; fails unless `file` says the binary is statically linked (or static-pie linked), and runs it once.
-4. `release`: copies the two install scripts, checks that all fourteen files are present, writes `SHA256SUMS` and, only on `push`, publishes with `gh release create --verify-tag --generate-notes`, title `Gentle Shell <v>`. A version with `-` (`0.2.0-rc.1`) is published as `--prerelease`. On `workflow_dispatch` it uploads everything as a `release-dry-run-<v>` artifact without publishing.
+4. `release`: copies the two install scripts, checks that all fourteen files are present, writes `SHA256SUMS` and, only on `push`, publishes with `gh release create --verify-tag --generate-notes`, title `Dash Shell <v>`. A version with `-` (`0.2.0-rc.1`) is published as `--prerelease`. On `workflow_dispatch` it uploads everything as a `release-dry-run-<v>` artifact without publishing.
 
 ### Cutting a release
 
@@ -407,7 +409,7 @@ Therefore: renaming an asset, changing the `SHA256SUMS` format or the binary nam
 
 ### macOS
 
-- `packaging/macos/Info.plist` (identifier `io.github.ismaelosuna7824.gentle-shell-gpui`, `@VERSION@` and `@MIN_MACOS@` replaced by `bundle.sh`; the identifier predates the move to Gentleman-Programming and stays, since changing it makes macOS treat the app as a different one: its permissions and saved state). `GENTLE_BIN=<path>` packages an already built binary.
+- `packaging/macos/Info.plist` (identifier `io.github.aocsa.dash-shell`, `@VERSION@` and `@MIN_MACOS@` replaced by `bundle.sh`; the identifier is Dash Shell's own, so macOS tells it from an installed Gentle Shell, `io.github.ismaelosuna7824.gentle-shell-gpui`, and keeps each app's permissions apart. Don't change it: macOS would take the app for a new one and ask for its permissions again). `GENTLE_BIN=<path>` packages an already built binary.
 - Outside a `.app` (`cargo run`), `platform/icons.rs` (`set_dock_icon`) sets the Dock icon at runtime from `icon-512.png`; inside the bundle it uses `AppIcon.icns`.
 - Ad hoc signing, not notarized: Gatekeeper blocks the first launch ([install](install.md#easiest-download-a-release)). `bundle.sh` clears xattrs before signing because they would break the seal.
 
@@ -416,7 +418,7 @@ Therefore: renaming an asset, changing the `SHA256SUMS` format or the binary nam
 - `main.rs`: `#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]`. A release build has no console (no visible `stderr`); a debug build does.
 - Every child process goes through `pi_rpc::command` (`CREATE_NO_WINDOW`) so it does not open console windows.
 - `crates/app/build.rs` embeds `packaging/icons/icon.ico` (resource 1, the one GPUI uses for the window) and the package version with `embed-resource`.
-- `installer.iss`: per user (`PrivilegesRequired=lowest`), in `{localappdata}\Programs\Gentle Shell`, `CloseApplications=yes` for the app alone, `RestartApplications=yes`. Windows can't close the server, which has no window, and asking it to ends a silent Setup with exit code 5 before any file; `StopServer` stops it as its file's turn comes, and moves the exe of one that doesn't stop to `.old`, so the new one takes its place. Setup still ends with exit code 5 when an earlier `.old` is locked too: end the `gentle-shell-server` processes and run it again. `RedirectionGuard=no` (Inno Setup 6.7+): a per-user Setup passes that mitigation on to the app it starts, and from it to the server and every agent, which then can't follow pnpm's junctions; the app also starts itself again through the desktop shell when it has it (`platform::redirection_guard`). Do not change `AppId`: Windows identifies updates and the uninstaller by it.
+- `installer.iss`: per user (`PrivilegesRequired=lowest`), in `{localappdata}\Programs\Dash Shell` (an upgrade stays in the folder it was in), `CloseApplications=yes` for the app alone, `RestartApplications=yes`. Windows can't close the server, which has no window, and asking it to ends a silent Setup with exit code 5 before any file; `StopServer` stops it as its file's turn comes, and moves the exe of one that doesn't stop to `.old`, so the new one takes its place. Setup still ends with exit code 5 when an earlier `.old` is locked too: end the `gentle-shell-server` processes and run it again. `RedirectionGuard=no` (Inno Setup 6.7+): a per-user Setup passes that mitigation on to the app it starts, and from it to the server and every agent, which then can't follow pnpm's junctions; the app also starts itself again through the desktop shell when it has it (`platform::redirection_guard`). Do not change `AppId`: Windows identifies updates and the uninstaller by it.
 
 ### Linux
 
@@ -427,13 +429,13 @@ Therefore: renaming an asset, changing the `SHA256SUMS` format or the binary nam
 
 ### Icons
 
-Source: `packaging/icons/generate.py`, which draws the app's icon and the phone client's (`crates/server/web/icon.svg`). After editing it, on macOS:
+Source: `packaging/icons/Icon.swift`, which draws the app's icon (a tile with a margin and a drop shadow) and the phone client's (the same mark on a full square, as `icon.svg`, `icon-192.png` and `icon-512.png`, because a phone cuts it to its own shape). After editing it, on macOS:
 
 ```bash
 packaging/icons/generate.sh
 ```
 
-It runs `generate.py` (SVG), `render.swift` (PNG in several sizes), `iconutil` (`AppIcon.icns`) and `ico.py` (`icon.ico`), and writes `icon-1024.png`, `icon-512.png`, and the phone client's `icon-192.png` and `icon-512.png`. CI never runs it: commit the results. `icon-512.png` is embedded in the binary with `include_bytes!`, so an icon change requires a rebuild.
+It runs `Icon.swift` (the iconset and every PNG size), `iconutil` (`AppIcon.icns`) and `ico.py` (`icon.ico`), and writes `icon-1024.png`, `icon-512.png` and the phone client's three. CI never runs it: commit the results. `icon-512.png` is embedded in the binary with `include_bytes!`, so an icon change requires a rebuild. The Linux launcher command removes and updates only icons it installed: before changing the icon, freeze the released one beside `platform/desktop_entry/` (`icon-v1.png`, `icon-v2.png`) and recognize it there.
 
 ## A new gentle-ai
 

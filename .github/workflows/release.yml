@@ -165,7 +165,7 @@ jobs:
             packaging/windows/installer.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $setup = (Get-Item "dist/gentle-shell-gpui-$env:VERSION-windows-x86_64-setup.exe").VersionInfo
-          if ("$($setup.ProductName)".Trim() -ne 'Gentle Shell' -or "$($setup.ProductVersion)".Trim() -ne $env:VERSION) {
+          if ("$($setup.ProductName)".Trim() -ne 'Dash Shell' -or "$($setup.ProductVersion)".Trim() -ne $env:VERSION) {
             throw "Unexpected installer version info: '$($setup.ProductName)' '$($setup.ProductVersion)'"
           }
           # The headless server, for install.ps1 (same static CRT).
@@ -285,7 +285,7 @@ jobs:
           gh release create "$GITHUB_REF_NAME" dist/* \
             --repo "$GITHUB_REPOSITORY" \
             --verify-tag \
-            --title "Gentle Shell $VERSION" \
+            --title "Dash Shell $VERSION" \
             --notes "[Code signing policy](https://github.com/$GITHUB_REPOSITORY/blob/main/docs/code-signing-policy.md) · [Privacy](https://github.com/$GITHUB_REPOSITORY/blob/main/docs/privacy.md)" \
             --generate-notes \
             "${flags[@]}"

@@ -1,4 +1,4 @@
-# Installs gentle-shell-server, the headless Gentle Shell server, on Windows
+# Installs gentle-shell-server, the headless Dash Shell server, on Windows
 # 10 or 11 from the project's GitHub releases, checking its SHA-256 against
 # the release's SHA256SUMS. No administrator needed.
 #
@@ -102,7 +102,7 @@ try {
         Write-Output "      Install it and sign in to a provider on this machine first."
     }
     if (-not (Get-Service sshd -ErrorAction SilentlyContinue)) {
-        Write-Output "note: OpenSSH Server is not installed; Gentle Shell Desktop reaches this machine over SSH or Tailscale."
+        Write-Output "note: OpenSSH Server is not installed; Dash Shell reaches this machine over SSH or Tailscale."
         Write-Output "      As administrator: Add-WindowsCapability -Online -Name OpenSSH.Server~~~~0.0.1.0; Start-Service sshd"
     }
 
@@ -115,7 +115,7 @@ try {
         }
     } elseif (-not $DryRun) {
         Write-Output "Next: 'gentle-shell-server install' starts it now and when you sign in; or connect from"
-        Write-Output "Gentle Shell Desktop with ssh://$env:USERNAME@$env:COMPUTERNAME, which starts it on demand."
+        Write-Output "Dash Shell with ssh://$env:USERNAME@$env:COMPUTERNAME, which starts it on demand."
     }
 } finally {
     Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $tmp

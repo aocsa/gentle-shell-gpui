@@ -1,4 +1,4 @@
-//! The server end to end, as Gentle Shell Desktop reaches it over SSH: a
+//! The server end to end, as Dash Shell reaches it over SSH: a
 //! client runs `gentle-shell-server stdio` (here directly, as ssh would on
 //! the other machine), which starts the server, and drives an agent through
 //! it. The agent is a stand-in script named by `GENTLE_SHELL_BIN`.

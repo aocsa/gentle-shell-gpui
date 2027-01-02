@@ -1,6 +1,6 @@
 # Remote work
 
-How Gentle Shell Desktop runs agents in a `gentle-shell-server` that outlives the app: on this computer for its local tabs, and on another machine (a build box, a cloud VM, a Linux PC with no one at it), or in another computer's open app. This page is the overview, with diagrams. The exact messages, files and edge cases are in [`integrations.md`](integrations.md#remote-access-featuresremote); how to try it without touching your real app is in [`development.md`](development.md#isolated-testing).
+How Dash Shell runs agents in a `gentle-shell-server` that outlives the app: on this computer for its local tabs, and on another machine (a build box, a cloud VM, a Linux PC with no one at it), or in another computer's open app. This page is the overview, with diagrams. The exact messages, files and edge cases are in [`integrations.md`](integrations.md#remote-access-featuresremote); how to try it without touching your real app is in [`development.md`](development.md#isolated-testing).
 
 ## Quick start: your phone in five minutes
 
@@ -13,13 +13,13 @@ Your phone talks to one machine, the **host**, which reaches every other machine
    gentle-shell-server install --tailnet --web   # starts with the machine, reachable on the tailnet, phone access on
    ```
    On Linux, keep it running while you're logged out: `sudo loginctl enable-linger $USER`.
-   On Windows, skip this step: Gentle Shell Desktop runs the server on that PC (see step 4).
-3. **Every other machine reachable**: in Gentle Shell Desktop, Configuration → Remote access → **Reachable from the tailnet**, or `gentle-shell-server install --tailnet` on a machine without the app.
+   On Windows, skip this step: Dash Shell runs the server on that PC (see step 4).
+3. **Every other machine reachable**: in Dash Shell, Configuration → Remote access → **Reachable from the tailnet**, or `gentle-shell-server install --tailnet` on a machine without the app.
 4. **Make it the host**:
    - **macOS or Linux host**: Configuration → Remote access → Machines → **Add a machine** (`tailscale://<host>`), then **Make host** on its row, and switch **Phone access** on.
-   - **Windows host**: Gentle Shell Desktop on that PC runs its server. In Configuration → Remote access → Machines, select **Make host** on **This machine** before adding any server. If you already added your own tailnet address, remove that entry first (the trash button on its row): an added server blocks first-host promotion on Windows. Then switch **Phone access** on under Tailnet. Keep the PC awake and stay signed in to Windows.
+   - **Windows host**: Dash Shell on that PC runs its server. In Configuration → Remote access → Machines, select **Make host** on **This machine** before adding any server. If you already added your own tailnet address, remove that entry first (the trash button on its row): an added server blocks first-host promotion on Windows. Then switch **Phone access** on under Tailnet. Keep the PC awake and stay signed in to Windows.
 5. **Put it on HTTPS**: run, on the host, the command the page shows, `tailscale serve --bg http://127.0.0.1:47472/<secret>`; on a host without the app, `gentle-shell-server phone-url` prints it. If Tailscale answers *Access denied*, run `sudo tailscale set --operator=$USER` once and try again.
-6. **On the phone**: once step 5's `tailscale serve` runs, open `https://<host>.<tailnet>.ts.net/`, add it to the home screen, and in the **Settings** tab → Notifications switch **Notify this phone** on and **Send a test**. Not the Tailnet card's `tailscale://<host>.<tailnet>.ts.net:47471`: that address is for Gentle Shell on your other devices, and a browser can't open it.
+6. **On the phone**: once step 5's `tailscale serve` runs, open `https://<host>.<tailnet>.ts.net/`, add it to the home screen, and in the **Settings** tab → Notifications switch **Notify this phone** on and **Send a test**. Not the Tailnet card's `tailscale://<host>.<tailnet>.ts.net:47471`: that address is for Dash Shell on your other devices, and a browser can't open it.
 
 <table>
   <tr>
@@ -35,7 +35,7 @@ Your phone talks to one machine, the **host**, which reaches every other machine
 Paste this into Gentle Shell (or any coding agent with a shell) on the computer you use every day. It sets everything up as described above, asks before anything that needs `sudo`, and never prints the secret path.
 
 ```text
-Set up Gentle Shell's remote and phone access for me, following
+Set up Dash Shell's remote and phone access for me, following
 https://github.com/Gentleman-Programming/gentle-shell-gpui/blob/main/docs/remote.md
 (read "Quick start", "Make host", "Phone access" and "Setting up a server" first).
 
@@ -283,7 +283,7 @@ flowchart LR
   Then open https://<machine>.<tailnet>.ts.net/ on your phone, on the same tailnet, signed in to Tailscale as this machine's owner.
   ```
   `gentle-shell-server status` adds one line while phone access is on, `` phone access: serving; `gentle-shell-server phone-url` says how to reach it `` or `phone access: not serving (<reason>)`, and never prints the prefix, so its output can go in a bug report.
-- **Not the tailnet address.** The server's tailnet listener (`tailscale://<machine>.<tailnet>.ts.net:47471`, the Tailnet card's address and QR) speaks the protocol Gentle Shell's own clients use, not HTTP: a phone's browser opening it gets nothing. The phone uses the `https://` address `tailscale serve` puts the page on.
+- **Not the tailnet address.** The server's tailnet listener (`tailscale://<machine>.<tailnet>.ts.net:47471`, the Tailnet card's address and QR) speaks the protocol Dash Shell's own clients use, not HTTP: a phone's browser opening it gets nothing. The phone uses the `https://` address `tailscale serve` puts the page on.
 - **Who can reach it.** By default, only connections from the host itself, naming it as `127.0.0.1`, `localhost`, `::1` or the host's own MagicDNS name (as `tailscale status` says it; another `*.ts.net` name gets 403). `tailscale serve` adds `Tailscale-User-Login`, which must be the host's owner in Tailscale (`tailscale status`, read again every 5 minutes); anyone else gets 403. A request without that header gets 403 too, unless the server runs with `--web-local` and the peer is on loopback (`--web-local` is for testing on the host itself; from any other peer, a request without the header still gets 403). Any process on the host, another account's included, can connect to loopback and forge those headers, so everything is served only under a secret path prefix (32 random bytes in hex, owner-only in `<server state>/web-prefix`, made on first start) that only the owner and `tailscale serve` know; any other path gets 404. To rotate it, delete that file, switch Phone access off and on, and run the new command.
   The prefix belongs to whom Phone access lets in (`<server state>/web-prefix-identity.json`; without that file, the host's owner in Tailscale): when that changes (another identity header or owner, back to Tailscale, or replacing saved proxy settings that can't be used), however it changes (the app, the options, `web.json` edited or deleted before a start), Phone access serves under a new one and the old one gets 404, so a route left from before reaches nothing. Any other change (bind address, trusted proxies, public host, port, the switch, a restart, an update) keeps it.
   [Behind your own proxy](#behind-your-own-proxy) three things change, and only then. With `--web-trusted-proxy`, the peers listed there are served as well as the host itself; any other peer gets 403 (`phone access answers only on this machine or through a trusted proxy`). With `--web-identity-header`, that header must carry the owner's login (`--web-owner`, compared ignoring upper and lower case) and `Tailscale-User-Login` is ignored: Tailscale is never asked who the owner is. Another login gets 403, and so does a request without the header (`phone access answers through your proxy, to its owner`), from every peer, loopback included: `--web-local` lets a request without a header in only while no identity header is set. With `--web-host`, that name is let in as `Host`, like the MagicDNS one. The secret path prefix is still required.

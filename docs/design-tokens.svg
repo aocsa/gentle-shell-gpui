@@ -1,7 +1,7 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="3930" viewBox="0 0 1000 3930">
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="5014" viewBox="0 0 1000 5014">
 <style>text{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif;font-size:12px}.m{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11px}.b{font-weight:600}.h{font-size:11px;font-weight:600;letter-spacing:.06em}.c{text-anchor:middle}.t{font-size:20px}.n{font-size:17px}.s{font-size:11px}</style>
-<rect x="0" y="0" width="1000" height="3930" rx="0" fill="#0f0f12"/>
-<text x="20" y="34" class="b t" fill="#f4f4f6">Gentle Shell Desktop · design tokens</text>
+<rect x="0" y="0" width="1000" height="5014" rx="0" fill="#0f0f12"/>
+<text x="20" y="34" class="b t" fill="#f4f4f6">Dash Shell · design tokens</text>
 <text x="20" y="58" fill="#b4b4bc">Glass: transparency 0.60, blur 0.00, opacity 0.00 (the macOS and Windows defaults; Linux starts at 0.15). Glass is shown over each theme&apos;s own background.</text>
 <text x="20" y="80" fill="#b4b4bc">Generated from the palette code (ui::Palette::new) and checked on every pull request, so it depicts the code at this commit. Regenerate with:</text>
 <text x="20" y="100" class="m" fill="#8c8c96">UPDATE_DESIGN_TOKENS=1 cargo test -p gentle-shell-gpui --bin gentle-shell-gpui design_tokens</text>
@@ -928,5 +928,269 @@
 <text x="680" y="3880" class="c" fill="#7e7a72">card</text>
 <text x="790" y="3880" class="c" fill="#7e7a72">raised</text>
 <text x="900" y="3880" class="c" fill="#7e7a72">well</text>
+</g>
+<g>
+<rect x="20" y="3930" width="960" height="522" rx="14" fill="#ffffff"/>
+<rect x="20" y="3930" width="960" height="522" rx="14" fill="#ffffff"/>
+<text x="40" y="3962" class="b n" fill="#1b1b19">Paper Light</text>
+<text x="166" y="3962" fill="#60605d">light · solid · window #ffffff</text>
+<text x="40" y="3990" class="h" fill="#73736e">TEXT</text>
+<rect x="40" y="4000" width="22" height="22" rx="5" fill="#1b1b19" stroke="#60605d" stroke-opacity="0.35"/>
+<text x="70" y="4009" class="b" fill="#1b1b19">fg</text>
+<text x="70" y="4022" class="m" fill="#60605d">#1b1b19</text>
+<rect x="40" y="4030" width="22" height="22" rx="5" fill="#60605d" stroke="#60605d" stroke-opacity="0.35"/>
+<text x="70" y="4039" class="b" fill="#1b1b19">muted</text>
+<text x="70" y="4052" class="m" fill="#60605d">#60605d</text>
+<rect x="40" y="4060" width="22" height="22" rx="5" fill="#73736e" stroke="#60605d" stroke-opacity="0.35"/>
+<text x="70" y="4069" class="b" fill="#1b1b19">faint</text>
+<text x="70" y="4082" class="m" fill="#60605d">#73736e</text>
+<rect x="40" y="4090" width="22" height="22" rx="5" fill="#1459b8" stroke="#60605d" stroke-opacity="0.35"/>
+<text x="70" y="4099" class="b" fill="#1b1b19">accent</text>
+<text x="70" y="4112" class="m" fill="#60605d">#1459b8</text>
+<rect x="40" y="4120" width="22" height="22" rx="5" fill="#ffffff" stroke="#60605d" stroke-opacity="0.35"/>
+<text x="70" y="4129" class="b" fill="#1b1b19">on_accent</text>
+<text x="70" y="4142" class="m" fill="#60605d">#ffffff</text>
+<rect x="40" y="4150" width="22" height="22" rx="5" fill="#1459b8" stroke="#60605d" stroke-opacity="0.35"/>
+<text x="70" y="4159" class="b" fill="#1b1b19">petal</text>
+<text x="70" y="4172" class="m" fill="#60605d">#1459b8</text>
+<rect x="40" y="4180" width="22" height="22" rx="5" fill="#104a99" stroke="#60605d" stroke-opacity="0.35"/>
+<text x="70" y="4189" class="b" fill="#1b1b19">petal_active</text>
+<text x="70" y="4202" class="m" fill="#60605d">#104a99</text>
+<rect x="40" y="4210" width="22" height="22" rx="5" fill="#181816" stroke="#60605d" stroke-opacity="0.35"/>
+<text x="70" y="4219" class="b" fill="#1b1b19">champagne</text>
+<text x="70" y="4232" class="m" fill="#60605d">#181816</text>
+<text x="280" y="3990" class="h" fill="#73736e">STATUS</text>
+<rect x="280" y="4000" width="22" height="22" rx="5" fill="#1f6f9f" stroke="#60605d" stroke-opacity="0.35"/>
+<text x="310" y="4009" class="b" fill="#1b1b19">info</text>
+<text x="310" y="4022" class="m" fill="#60605d">#1f6f9f</text>
+<rect x="280" y="4030" width="22" height="22" rx="5" fill="#1a7f45" stroke="#60605d" stroke-opacity="0.35"/>
+<text x="310" y="4039" class="b" fill="#1b1b19">success</text>
+<text x="310" y="4052" class="m" fill="#60605d">#1a7f45</text>
+<rect x="280" y="4060" width="22" height="22" rx="5" fill="#c0362c" stroke="#60605d" stroke-opacity="0.35"/>
+<text x="310" y="4069" class="b" fill="#1b1b19">danger</text>
+<text x="310" y="4082" class="m" fill="#60605d">#c0362c</text>
+<rect x="280" y="4090" width="22" height="22" rx="5" fill="#8f5b00" stroke="#60605d" stroke-opacity="0.35"/>
+<text x="310" y="4099" class="b" fill="#1b1b19">warning</text>
+<text x="310" y="4112" class="m" fill="#60605d">#8f5b00</text>
+<rect x="280" y="4120" width="22" height="22" rx="5" fill="#6a1f9f" stroke="#60605d" stroke-opacity="0.35"/>
+<text x="310" y="4129" class="b" fill="#1b1b19">purple</text>
+<text x="310" y="4142" class="m" fill="#60605d">#6a1f9f</text>
+<rect x="280" y="4150" width="22" height="22" rx="5" fill="#1f9f8e" stroke="#60605d" stroke-opacity="0.35"/>
+<text x="310" y="4159" class="b" fill="#1b1b19">teal</text>
+<text x="310" y="4172" class="m" fill="#60605d">#1f9f8e</text>
+<text x="520" y="3990" class="h" fill="#73736e">SURFACES</text>
+<rect x="520" y="4000" width="22" height="22" rx="5" fill="#ffffff" stroke="#60605d" stroke-opacity="0.35"/>
+<text x="550" y="4009" class="b" fill="#1b1b19">panel</text>
+<text x="550" y="4022" class="m" fill="#60605d">#ffffff</text>
+<rect x="520" y="4030" width="22" height="22" rx="5" fill="#ffffff" stroke="#60605d" stroke-opacity="0.35"/>
+<text x="550" y="4039" class="b" fill="#1b1b19">surface</text>
+<text x="550" y="4052" class="m" fill="#60605d">#ffffff</text>
+<rect x="520" y="4060" width="22" height="22" rx="5" fill="#f1f1ef" stroke="#60605d" stroke-opacity="0.35"/>
+<text x="550" y="4069" class="b" fill="#1b1b19">surface_hover</text>
+<text x="550" y="4082" class="m" fill="#60605d">#f1f1ef</text>
+<rect x="520" y="4090" width="22" height="22" rx="5" fill="#e9e9e7" stroke="#60605d" stroke-opacity="0.35"/>
+<text x="550" y="4099" class="b" fill="#1b1b19">raised</text>
+<text x="550" y="4112" class="m" fill="#60605d">#e9e9e7</text>
+<rect x="520" y="4120" width="22" height="22" rx="5" fill="#f7f7f7" stroke="#60605d" stroke-opacity="0.35"/>
+<text x="550" y="4129" class="b" fill="#1b1b19">well</text>
+<text x="550" y="4142" class="m" fill="#60605d">#f7f7f7</text>
+<rect x="520" y="4150" width="22" height="22" rx="5" fill="#f9f9f9" stroke="#60605d" stroke-opacity="0.35"/>
+<text x="550" y="4159" class="b" fill="#1b1b19">screen_bg</text>
+<text x="550" y="4172" class="m" fill="#60605d">#f9f9f9</text>
+<rect x="520" y="4180" width="22" height="22" rx="5" fill="#ffffff" stroke="#60605d" stroke-opacity="0.35"/>
+<text x="550" y="4189" class="b" fill="#1b1b19">popover_bg</text>
+<text x="550" y="4202" class="m" fill="#60605d">#ffffff</text>
+<rect x="520" y="4210" width="22" height="22" rx="5" fill="#000000" fill-opacity="0.25" stroke="#60605d" stroke-opacity="0.35"/>
+<text x="550" y="4219" class="b" fill="#1b1b19">backdrop</text>
+<text x="550" y="4232" class="m" fill="#60605d">#000000 25%</text>
+<text x="760" y="3990" class="h" fill="#73736e">LINES</text>
+<rect x="760" y="4000" width="22" height="22" rx="5" fill="#eaeae8" stroke="#60605d" stroke-opacity="0.35"/>
+<text x="790" y="4009" class="b" fill="#1b1b19">border</text>
+<text x="790" y="4022" class="m" fill="#60605d">#eaeae8</text>
+<rect x="760" y="4030" width="22" height="22" rx="5" fill="#dededc" stroke="#60605d" stroke-opacity="0.35"/>
+<text x="790" y="4039" class="b" fill="#1b1b19">border_strong</text>
+<text x="790" y="4052" class="m" fill="#60605d">#dededc</text>
+<rect x="760" y="4060" width="22" height="22" rx="5" fill="#858584" stroke="#60605d" stroke-opacity="0.35"/>
+<text x="790" y="4069" class="b" fill="#1b1b19">input</text>
+<text x="790" y="4082" class="m" fill="#60605d">#858584</text>
+<text x="40" y="4276" class="h" fill="#73736e">CONTRAST · WCAG AA 4.5 (text), 3 (faint)</text>
+<rect x="40" y="4286" width="142" height="148" rx="10" fill="#ffffff"/>
+<text x="52" y="4308" class="b" fill="#60605d">panel</text>
+<text x="52" y="4336" fill="#1b1b19">fg 17.2:1 AA</text>
+<text x="52" y="4362" fill="#60605d">muted 6.3:1 AA</text>
+<text x="52" y="4388" fill="#73736e">faint 4.7:1 AA</text>
+<text x="52" y="4414" fill="#1459b8">accent 6.6:1 AA</text>
+<rect x="192" y="4286" width="142" height="148" rx="10" fill="#ffffff"/>
+<text x="204" y="4308" class="b" fill="#60605d">surface</text>
+<text x="204" y="4336" fill="#1b1b19">fg 17.2:1 AA</text>
+<text x="204" y="4362" fill="#60605d">muted 6.3:1 AA</text>
+<text x="204" y="4388" fill="#73736e">faint 4.7:1 AA</text>
+<text x="204" y="4414" fill="#1459b8">accent 6.6:1 AA</text>
+<rect x="344" y="4286" width="142" height="148" rx="10" fill="#ffffff"/>
+<text x="356" y="4308" class="b" fill="#60605d">popover_bg</text>
+<text x="356" y="4336" fill="#1b1b19">fg 17.2:1 AA</text>
+<text x="356" y="4362" fill="#60605d">muted 6.3:1 AA</text>
+<text x="356" y="4388" fill="#73736e">faint 4.7:1 AA</text>
+<text x="356" y="4414" fill="#1459b8">accent 6.6:1 AA</text>
+<text x="510" y="4276" class="h" fill="#73736e">ANATOMY</text>
+<rect x="510" y="4286" width="450" height="148" rx="10" fill="#ffffff"/>
+<rect x="520" y="4300" width="100" height="30" rx="7" fill="#1459b8"/>
+<text x="570" y="4319" class="c b" fill="#ffffff">Primary</text>
+<rect x="630" y="4300" width="100" height="30" rx="7" fill="#ffffff"/>
+<text x="680" y="4319" class="c" fill="#1b1b19">Secondary</text>
+<rect x="740" y="4300" width="100" height="30" rx="7" fill="#f7f7f7" stroke="#858584"/>
+<text x="750" y="4319" fill="#73736e">Search…</text>
+<rect x="850" y="4300" width="100" height="30" rx="7" fill="#f7f7f7" stroke="#1459b8" stroke-width="2"/>
+<text x="860" y="4319" fill="#1b1b19">Focused</text>
+<text x="570" y="4346" class="c" fill="#73736e">primary</text>
+<text x="680" y="4346" class="c" fill="#73736e">secondary</text>
+<text x="790" y="4346" class="c" fill="#73736e">input</text>
+<text x="900" y="4346" class="c" fill="#73736e">focus ring</text>
+<rect x="546" y="4373" width="48" height="20" rx="6" fill="#1459b8" fill-opacity="0.12" stroke="#1459b8" stroke-opacity="0.22"/>
+<text x="570" y="4387" class="c s" fill="#1459b8">chip</text>
+<rect x="630" y="4360" width="100" height="46" rx="10" fill="#ffffff" stroke="#eaeae8"/>
+<text x="640" y="4379" class="b" fill="#1b1b19">Card</text>
+<text x="640" y="4395" fill="#60605d">muted body</text>
+<rect x="740" y="4360" width="100" height="46" rx="10" fill="#e9e9e7"/>
+<text x="750" y="4387" fill="#1b1b19">User message</text>
+<rect x="850" y="4360" width="100" height="46" rx="7" fill="#f7f7f7" stroke="#eaeae8"/>
+<text x="860" y="4379" class="m" fill="#181816">fn main()</text>
+<text x="860" y="4395" class="m" fill="#1b1b19">cargo test</text>
+<text x="570" y="4422" class="c" fill="#73736e">chip</text>
+<text x="680" y="4422" class="c" fill="#73736e">card</text>
+<text x="790" y="4422" class="c" fill="#73736e">raised</text>
+<text x="900" y="4422" class="c" fill="#73736e">well</text>
+</g>
+<g>
+<rect x="20" y="4472" width="960" height="522" rx="14" fill="#131313"/>
+<rect x="20" y="4472" width="960" height="522" rx="14" fill="#131313"/>
+<text x="40" y="4504" class="b n" fill="#ececea">Paper Dark</text>
+<text x="156" y="4504" fill="#b3b3af">dark · solid · window #131313</text>
+<text x="40" y="4532" class="h" fill="#969692">TEXT</text>
+<rect x="40" y="4542" width="22" height="22" rx="5" fill="#ececea" stroke="#b3b3af" stroke-opacity="0.35"/>
+<text x="70" y="4551" class="b" fill="#ececea">fg</text>
+<text x="70" y="4564" class="m" fill="#b3b3af">#ececea</text>
+<rect x="40" y="4572" width="22" height="22" rx="5" fill="#b3b3af" stroke="#b3b3af" stroke-opacity="0.35"/>
+<text x="70" y="4581" class="b" fill="#ececea">muted</text>
+<text x="70" y="4594" class="m" fill="#b3b3af">#b3b3af</text>
+<rect x="40" y="4602" width="22" height="22" rx="5" fill="#969692" stroke="#b3b3af" stroke-opacity="0.35"/>
+<text x="70" y="4611" class="b" fill="#ececea">faint</text>
+<text x="70" y="4624" class="m" fill="#b3b3af">#969692</text>
+<rect x="40" y="4632" width="22" height="22" rx="5" fill="#52adff" stroke="#b3b3af" stroke-opacity="0.35"/>
+<text x="70" y="4641" class="b" fill="#ececea">accent</text>
+<text x="70" y="4654" class="m" fill="#b3b3af">#52adff</text>
+<rect x="40" y="4662" width="22" height="22" rx="5" fill="#181f26" stroke="#b3b3af" stroke-opacity="0.35"/>
+<text x="70" y="4671" class="b" fill="#ececea">on_accent</text>
+<text x="70" y="4684" class="m" fill="#b3b3af">#181f26</text>
+<rect x="40" y="4692" width="22" height="22" rx="5" fill="#52adff" stroke="#b3b3af" stroke-opacity="0.35"/>
+<text x="70" y="4701" class="b" fill="#ececea">petal</text>
+<text x="70" y="4714" class="m" fill="#b3b3af">#52adff</text>
+<rect x="40" y="4722" width="22" height="22" rx="5" fill="#7cc2ff" stroke="#b3b3af" stroke-opacity="0.35"/>
+<text x="70" y="4731" class="b" fill="#ececea">petal_active</text>
+<text x="70" y="4744" class="m" fill="#b3b3af">#7cc2ff</text>
+<rect x="40" y="4752" width="22" height="22" rx="5" fill="#f5f5f3" stroke="#b3b3af" stroke-opacity="0.35"/>
+<text x="70" y="4761" class="b" fill="#ececea">champagne</text>
+<text x="70" y="4774" class="m" fill="#b3b3af">#f5f5f3</text>
+<text x="280" y="4532" class="h" fill="#969692">STATUS</text>
+<rect x="280" y="4542" width="22" height="22" rx="5" fill="#6fbee8" stroke="#b3b3af" stroke-opacity="0.35"/>
+<text x="310" y="4551" class="b" fill="#ececea">info</text>
+<text x="310" y="4564" class="m" fill="#b3b3af">#6fbee8</text>
+<rect x="280" y="4572" width="22" height="22" rx="5" fill="#5ccb8a" stroke="#b3b3af" stroke-opacity="0.35"/>
+<text x="310" y="4581" class="b" fill="#ececea">success</text>
+<text x="310" y="4594" class="m" fill="#b3b3af">#5ccb8a</text>
+<rect x="280" y="4602" width="22" height="22" rx="5" fill="#ff7b72" stroke="#b3b3af" stroke-opacity="0.35"/>
+<text x="310" y="4611" class="b" fill="#ececea">danger</text>
+<text x="310" y="4624" class="m" fill="#b3b3af">#ff7b72</text>
+<rect x="280" y="4632" width="22" height="22" rx="5" fill="#e5b45c" stroke="#b3b3af" stroke-opacity="0.35"/>
+<text x="310" y="4641" class="b" fill="#ececea">warning</text>
+<text x="310" y="4654" class="m" fill="#b3b3af">#e5b45c</text>
+<rect x="280" y="4662" width="22" height="22" rx="5" fill="#b66fe8" stroke="#b3b3af" stroke-opacity="0.35"/>
+<text x="310" y="4671" class="b" fill="#ececea">purple</text>
+<text x="310" y="4684" class="m" fill="#b3b3af">#b66fe8</text>
+<rect x="280" y="4692" width="22" height="22" rx="5" fill="#6fe8d8" stroke="#b3b3af" stroke-opacity="0.35"/>
+<text x="310" y="4701" class="b" fill="#ececea">teal</text>
+<text x="310" y="4714" class="m" fill="#b3b3af">#6fe8d8</text>
+<text x="520" y="4532" class="h" fill="#969692">SURFACES</text>
+<rect x="520" y="4542" width="22" height="22" rx="5" fill="#131313" stroke="#b3b3af" stroke-opacity="0.35"/>
+<text x="550" y="4551" class="b" fill="#ececea">panel</text>
+<text x="550" y="4564" class="m" fill="#b3b3af">#131313</text>
+<rect x="520" y="4572" width="22" height="22" rx="5" fill="#1f1f1f" stroke="#b3b3af" stroke-opacity="0.35"/>
+<text x="550" y="4581" class="b" fill="#ececea">surface</text>
+<text x="550" y="4594" class="m" fill="#b3b3af">#1f1f1f</text>
+<rect x="520" y="4602" width="22" height="22" rx="5" fill="#292929" stroke="#b3b3af" stroke-opacity="0.35"/>
+<text x="550" y="4611" class="b" fill="#ececea">surface_hover</text>
+<text x="550" y="4624" class="m" fill="#b3b3af">#292929</text>
+<rect x="520" y="4632" width="22" height="22" rx="5" fill="#1f1f1f" stroke="#b3b3af" stroke-opacity="0.35"/>
+<text x="550" y="4641" class="b" fill="#ececea">raised</text>
+<text x="550" y="4654" class="m" fill="#b3b3af">#1f1f1f</text>
+<rect x="520" y="4662" width="22" height="22" rx="5" fill="#161616" stroke="#b3b3af" stroke-opacity="0.35"/>
+<text x="550" y="4671" class="b" fill="#ececea">well</text>
+<text x="550" y="4684" class="m" fill="#b3b3af">#161616</text>
+<rect x="520" y="4692" width="22" height="22" rx="5" fill="#1b1b1b" stroke="#b3b3af" stroke-opacity="0.35"/>
+<text x="550" y="4701" class="b" fill="#ececea">screen_bg</text>
+<text x="550" y="4714" class="m" fill="#b3b3af">#1b1b1b</text>
+<rect x="520" y="4722" width="22" height="22" rx="5" fill="#1f1f1f" stroke="#b3b3af" stroke-opacity="0.35"/>
+<text x="550" y="4731" class="b" fill="#ececea">popover_bg</text>
+<text x="550" y="4744" class="m" fill="#b3b3af">#1f1f1f</text>
+<rect x="520" y="4752" width="22" height="22" rx="5" fill="#000000" fill-opacity="0.44" stroke="#b3b3af" stroke-opacity="0.35"/>
+<text x="550" y="4761" class="b" fill="#ececea">backdrop</text>
+<text x="550" y="4774" class="m" fill="#b3b3af">#000000 44%</text>
+<text x="760" y="4532" class="h" fill="#969692">LINES</text>
+<rect x="760" y="4542" width="22" height="22" rx="5" fill="#323232" stroke="#b3b3af" stroke-opacity="0.35"/>
+<text x="790" y="4551" class="b" fill="#ececea">border</text>
+<text x="790" y="4564" class="m" fill="#b3b3af">#323232</text>
+<rect x="760" y="4572" width="22" height="22" rx="5" fill="#3d3d3d" stroke="#b3b3af" stroke-opacity="0.35"/>
+<text x="790" y="4581" class="b" fill="#ececea">border_strong</text>
+<text x="790" y="4594" class="m" fill="#b3b3af">#3d3d3d</text>
+<rect x="760" y="4602" width="22" height="22" rx="5" fill="#818181" stroke="#b3b3af" stroke-opacity="0.35"/>
+<text x="790" y="4611" class="b" fill="#ececea">input</text>
+<text x="790" y="4624" class="m" fill="#b3b3af">#818181</text>
+<text x="40" y="4818" class="h" fill="#969692">CONTRAST · WCAG AA 4.5 (text), 3 (faint)</text>
+<rect x="40" y="4828" width="142" height="148" rx="10" fill="#131313"/>
+<text x="52" y="4850" class="b" fill="#b3b3af">panel</text>
+<text x="52" y="4878" fill="#ececea">fg 15.7:1 AA</text>
+<text x="52" y="4904" fill="#b3b3af">muted 8.8:1 AA</text>
+<text x="52" y="4930" fill="#969692">faint 6.2:1 AA</text>
+<text x="52" y="4956" fill="#52adff">accent 7.7:1 AA</text>
+<rect x="192" y="4828" width="142" height="148" rx="10" fill="#1f1f1f"/>
+<text x="204" y="4850" class="b" fill="#b3b3af">surface</text>
+<text x="204" y="4878" fill="#ececea">fg 13.9:1 AA</text>
+<text x="204" y="4904" fill="#b3b3af">muted 7.8:1 AA</text>
+<text x="204" y="4930" fill="#969692">faint 5.5:1 AA</text>
+<text x="204" y="4956" fill="#52adff">accent 6.8:1 AA</text>
+<rect x="344" y="4828" width="142" height="148" rx="10" fill="#1f1f1f"/>
+<text x="356" y="4850" class="b" fill="#b3b3af">popover_bg</text>
+<text x="356" y="4878" fill="#ececea">fg 13.9:1 AA</text>
+<text x="356" y="4904" fill="#b3b3af">muted 7.8:1 AA</text>
+<text x="356" y="4930" fill="#969692">faint 5.5:1 AA</text>
+<text x="356" y="4956" fill="#52adff">accent 6.8:1 AA</text>
+<text x="510" y="4818" class="h" fill="#969692">ANATOMY</text>
+<rect x="510" y="4828" width="450" height="148" rx="10" fill="#131313"/>
+<rect x="520" y="4842" width="100" height="30" rx="7" fill="#52adff"/>
+<text x="570" y="4861" class="c b" fill="#181f26">Primary</text>
+<rect x="630" y="4842" width="100" height="30" rx="7" fill="#1f1f1f"/>
+<text x="680" y="4861" class="c" fill="#ececea">Secondary</text>
+<rect x="740" y="4842" width="100" height="30" rx="7" fill="#161616" stroke="#818181"/>
+<text x="750" y="4861" fill="#969692">Search…</text>
+<rect x="850" y="4842" width="100" height="30" rx="7" fill="#161616" stroke="#52adff" stroke-width="2"/>
+<text x="860" y="4861" fill="#ececea">Focused</text>
+<text x="570" y="4888" class="c" fill="#969692">primary</text>
+<text x="680" y="4888" class="c" fill="#969692">secondary</text>
+<text x="790" y="4888" class="c" fill="#969692">input</text>
+<text x="900" y="4888" class="c" fill="#969692">focus ring</text>
+<rect x="546" y="4915" width="48" height="20" rx="6" fill="#52adff" fill-opacity="0.12" stroke="#52adff" stroke-opacity="0.22"/>
+<text x="570" y="4929" class="c s" fill="#52adff">chip</text>
+<rect x="630" y="4902" width="100" height="46" rx="10" fill="#1f1f1f" stroke="#323232"/>
+<text x="640" y="4921" class="b" fill="#ececea">Card</text>
+<text x="640" y="4937" fill="#b3b3af">muted body</text>
+<rect x="740" y="4902" width="100" height="46" rx="10" fill="#1f1f1f"/>
+<text x="750" y="4929" fill="#ececea">User message</text>
+<rect x="850" y="4902" width="100" height="46" rx="7" fill="#161616" stroke="#323232"/>
+<text x="860" y="4921" class="m" fill="#f5f5f3">fn main()</text>
+<text x="860" y="4937" class="m" fill="#ececea">cargo test</text>
+<text x="570" y="4964" class="c" fill="#969692">chip</text>
+<text x="680" y="4964" class="c" fill="#969692">card</text>
+<text x="790" y="4964" class="c" fill="#969692">raised</text>
+<text x="900" y="4964" class="c" fill="#969692">well</text>
 </g>
 </svg>

@@ -26,12 +26,12 @@ BEGIN
   BEGIN
     BLOCK "040904B0"
     BEGIN
-      VALUE "CompanyName", "Gentle Shell"
+      VALUE "CompanyName", "Dash Shell"
       VALUE "FileDescription", "{description}"
       VALUE "FileVersion", "{version}"
       VALUE "InternalName", "{program}"
       VALUE "OriginalFilename", "{program}.exe"
-      VALUE "ProductName", "Gentle Shell"
+      VALUE "ProductName", "Dash Shell"
       VALUE "ProductVersion", "{version}"
       VALUE "LegalCopyright", "MIT License"
     END

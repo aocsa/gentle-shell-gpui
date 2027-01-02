@@ -510,7 +510,7 @@ impl CardLayout {
 // ── The command line ────────────────────────────────────────────────────────
 
 pub const USAGE: &str = "\
-gentle-browser: drive a page in the Gentle Shell app's browser
+gentle-browser: drive a page in the Dash Shell app's browser
 
   gentle-browser open <url> [--name N] [--profile P] [--hidden]
   gentle-browser tabs

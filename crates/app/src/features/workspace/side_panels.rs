@@ -172,9 +172,12 @@ impl Workspace {
 mod tests {
     use std::time::{Duration, Instant};
 
-    use gpui_kit::{Entity, Modifiers, TestAppContext, VisualTestContext, px, size};
+    use gpui_kit::{
+        Entity, Focusable as _, Modifiers, TestAppContext, VisualTestContext, px, size,
+    };
 
     use super::super::command_center::tests::{act, launched, nodes, saved_agent};
+    use super::super::render::tests::drawn_workspace;
     use super::super::{
         OpenPalette, Overlay, PaletteAction, Side, TabLayout, ToolPlacement, Workspace,
     };
@@ -182,6 +185,7 @@ mod tests {
     use crate::features::remote::{self, MachineState};
     use crate::features::workspaces::LayoutTool;
     use crate::shared::ui;
+    use crate::shared::ui::{painted, painted_at};
 
     const SIDEBAR: &str = "tabs-slide-row";
     const TOGGLE: &str = "title-toggle-tabs-sidebar";
@@ -271,6 +275,275 @@ mod tests {
                 assert_eq!(kept(&workspace, &mut cx), TabsSidebar::Automatic);
             }
         }
+    }
+
+    #[track_caller]
+    fn close(found: gpui_kit::Pixels, expected: f32, what: &str) {
+        assert!(
+            (found - px(expected)).abs() <= px(1.),
+            "{what}: {found:?} is not {expected}"
+        );
+    }
+
+    /// S7, S8: a flush theme runs the sides to the window's edges, square,
+    /// each with one line toward the panes; the others keep their inset cards.
+    #[gpui_kit::test]
+    fn flush_panels_run_to_the_window_edges(cx: &mut TestAppContext) {
+        for flush in [true, false] {
+            let _flush = ui::flush_for_test(flush);
+            for width in [720., 1280.] {
+                for scale in [0.8, 1., 1.5] {
+                    let what = format!("flush {flush}, {width} px at {scale}");
+                    let (workspace, mut cx) = home(cx, false);
+                    resize(&workspace, &mut cx, width, scale);
+                    let inset = if flush { 0. } else { 6. * scale };
+                    let bottom = 600. - inset;
+
+                    let side = cx.debug_bounds("tabs-slide-surface").expect(&what);
+                    close(side.left(), inset, &what);
+                    close(side.top(), 36. * scale, &what);
+                    close(side.bottom(), bottom, &what);
+                    let frame = painted("tabs-slide-surface", &mut cx);
+                    assert_eq!(frame.radius > 0., !flush, "{what}: {frame:?}");
+                    let widths = if flush { [0., 1., 0., 0.] } else { [1.; 4] };
+                    assert_eq!(frame.widths, widths, "{what}");
+
+                    let rail = cx.debug_bounds("layout-right-rail").expect(&what);
+                    close(rail.right(), width - inset, &what);
+                    close(rail.bottom(), bottom, &what);
+                    let frame = painted("layout-right-rail", &mut cx);
+                    assert_eq!(frame.radius > 0., !flush, "{what}: {frame:?}");
+                    let widths = if flush { [0., 0., 0., 1.] } else { [1.; 4] };
+                    assert_eq!(frame.widths, widths, "{what}");
+
+                    // The title bar keeps its height, with a line when flush.
+                    let bar = gpui_kit::Bounds::new(
+                        gpui_kit::point(px(0.), px(0.)),
+                        size(px(width), px(36. * scale)),
+                    );
+                    let below = painted_at(bar, &mut cx).widths[2];
+                    assert_eq!(below, if flush { 1. } else { 0. }, "{what}");
+
+                    close_all(&workspace, &mut cx);
+                    let body = cx.debug_bounds("sidebar-adjacent-body").expect(&what);
+                    close(body.left(), inset, &what);
+                    close(body.right(), width - inset, &what);
+                    close(body.bottom(), bottom, &what);
+                }
+            }
+        }
+    }
+
+    /// S8, S11: with a tool on the left rail, a flush theme fills the gap
+    /// between the rail and the tab sidebar; the others leave it open.
+    #[gpui_kit::test]
+    fn a_flush_left_rail_has_no_stripe_before_the_sidebar(cx: &mut TestAppContext) {
+        for flush in [true, false] {
+            let _flush = ui::flush_for_test(flush);
+            for scale in [0.8, 1., 1.5] {
+                let what = format!("flush {flush} at {scale}");
+                let (workspace, mut cx) = home(cx, false);
+                resize(&workspace, &mut cx, 1280., scale);
+                act(&workspace, &mut cx, |ws, _, _| {
+                    let profile = ws.layout_profiles.current_mut();
+                    profile.place(LayoutTool::Git, ToolPlacement::Left);
+                });
+                let gap = cx.debug_bounds("flush-rail-gap");
+                assert_eq!(gap.is_some(), flush, "{what}");
+                let Some(gap) = gap else { continue };
+                let rail = cx.debug_bounds("layout-left-rail").expect(&what);
+                let side = cx.debug_bounds("tabs-slide-surface").expect(&what);
+                close(gap.left(), f32::from(rail.right()), &what);
+                close(gap.right(), f32::from(side.left()), &what);
+            }
+        }
+    }
+
+    /// S7, S8: the 6 px handle still sizes the tab sidebar, and its edge
+    /// follows the pointer with or without the window inset.
+    #[gpui_kit::test]
+    fn the_sidebar_edge_follows_its_handle_flush_or_not(cx: &mut TestAppContext) {
+        use gpui_kit::{MouseButton, point};
+
+        for flush in [true, false] {
+            let _flush = ui::flush_for_test(flush);
+            let (workspace, mut cx) = home(cx, false);
+            resize(&workspace, &mut cx, 1280., 1.);
+            cx.update(|window, _| window.activate_window());
+            let side = cx.debug_bounds("tabs-slide-surface").unwrap();
+            let from = point(side.right() + px(3.), px(300.));
+            let to = point(px(330.), px(300.));
+            cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+            cx.simulate_mouse_move(to, Some(MouseButton::Left), Modifiers::none());
+            cx.simulate_mouse_move(to, Some(MouseButton::Left), Modifiers::none());
+            cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+            act(&workspace, &mut cx, |_, _, cx| cx.notify());
+            let side = cx.debug_bounds("tabs-slide-surface").unwrap();
+            close(side.right(), 330., &format!("flush {flush}"));
+        }
+    }
+
+    /// S7, S8: the Files panel, docked or floating.
+    #[gpui_kit::test]
+    fn the_flush_files_panel_has_one_edge_docked_or_floating(cx: &mut TestAppContext) {
+        for flush in [true, false] {
+            let _flush = ui::flush_for_test(flush);
+            for (width, scale) in [(1280., 1.), (1280., 1.5), (620., 1.)] {
+                let what = format!("flush {flush}, {width} px at {scale}");
+                let dir = crate::TestDir::new();
+                let space = super::super::Space::new("app".into(), dir.0.clone());
+                let (workspace, mut cx) = drawn_workspace(cx, space, width, scale);
+                resize(&workspace, &mut cx, width, scale);
+                cx.update(|window, cx| {
+                    crate::features::files::init(cx);
+                    crate::app::integration::attach_sidebar(&workspace, window, cx);
+                    workspace.update(cx, |ws, cx| ws.toggle_sidebar(window, cx));
+                });
+                cx.run_until_parked();
+                act(&workspace, &mut cx, |_, _, cx| cx.notify());
+                let inset = if flush { 0. } else { 6. * scale };
+                let floating = cx.debug_bounds("close-responsive-tool").is_some();
+                assert_eq!(floating, width < 700., "{what}");
+                let side = cx.debug_bounds("files-slide-surface").expect(&what);
+                // Beside its rail, across the 6 px gap, when there is one.
+                let beside = cx
+                    .debug_bounds("layout-right-rail")
+                    .map_or(width - inset, |rail| f32::from(rail.left()) - 6. * scale);
+                close(side.right(), beside, &what);
+                close(side.bottom(), 600. - inset, &what);
+                let frame = painted("files-slide-surface", &mut cx);
+                assert_eq!(frame.radius > 0., !flush, "{what}: {frame:?}");
+                let widths = if flush { [0., 0., 0., 1.] } else { [1.; 4] };
+                assert_eq!(frame.widths, widths, "{what}");
+            }
+        }
+    }
+
+    /// S7, S8: a flush theme's edge is its faint line; what the person chose
+    /// for the panel borders still wins.
+    #[gpui_kit::test]
+    fn flush_keeps_the_chosen_panel_borders(cx: &mut TestAppContext) {
+        use crate::shared::panel_borders::edge_of;
+        use gentle_core::panel_borders::PanelBorders;
+
+        let (_workspace, mut cx) = home(cx, false);
+        for flush in [true, false] {
+            let _flush = ui::flush_for_test(flush);
+            cx.update(|_, cx| {
+                let neutral = edge_of(PanelBorders::Neutral, cx);
+                if flush {
+                    assert_eq!(neutral, ui::border());
+                } else {
+                    assert_eq!(neutral.a, 0.14);
+                }
+                assert_eq!(edge_of(PanelBorders::Off, cx).a, 0.);
+                assert_eq!(edge_of(PanelBorders::Theme, cx), ui::border_strong());
+            });
+        }
+    }
+
+    /// S7, S8: the shown tab and the current workspace are marked by their
+    /// fill alone; the search shows a ring only with the keyboard.
+    #[gpui_kit::test]
+    fn flush_navigator_selection_is_neutral_and_focus_is_ringed(cx: &mut TestAppContext) {
+        for flush in [true, false] {
+            let _flush = ui::flush_for_test(flush);
+            let space = super::super::Space::new("app".into(), std::env::temp_dir());
+            let (workspace, mut cx) = drawn_workspace(cx, space, 1280., 1.);
+            act(&workspace, &mut cx, |ws, window, cx| {
+                ws.set_tab_layout(TabLayout::Vertical, cx);
+                ws.open_workspace_tab(0, crate::shared::pane::PaneKind::Terminal, window, cx);
+            });
+            let petal = ui::petal();
+            let marked = |cx: &mut VisualTestContext| {
+                let side = cx.debug_bounds("tabs-slide-surface").unwrap();
+                cx.update(|window, _| {
+                    let scale = window.scale_factor();
+                    window.painted_quads().into_iter().any(|quad| {
+                        let width = quad.bounds.size.width.as_f32() / scale;
+                        let left = quad.bounds.origin.x.as_f32() / scale;
+                        left < f32::from(side.right())
+                            && width <= 3.
+                            && quad.background.as_solid() == Some(petal)
+                    })
+                })
+            };
+            assert_eq!(marked(&mut cx), !flush, "accent bar, flush {flush}");
+
+            let ringed = |cx: &mut VisualTestContext| {
+                cx.update(|window, _| {
+                    let scale = window.scale_factor();
+                    let quads = window.painted_quads();
+                    quads.into_iter().any(|quad| {
+                        quad.border_color == ui::accent()
+                            && (quad.border_widths.top.as_f32() / scale - 2.).abs() < 0.1
+                    })
+                })
+            };
+            assert!(!ringed(&mut cx), "{flush}");
+            act(&workspace, &mut cx, |ws, window, cx| {
+                let search = ws.tab_search.read(cx).focus_handle(cx);
+                search.focus(window, cx);
+            });
+            assert_eq!(ringed(&mut cx), flush, "{flush}");
+
+            act(&workspace, &mut cx, |ws, _, cx| {
+                ws.toggle_sidebar_compact(cx)
+            });
+            cx.executor().advance_clock(Duration::from_secs(1));
+            act(&workspace, &mut cx, |_, _, cx| cx.notify());
+            let tile = painted("compact-workspace-0", &mut cx);
+            assert_eq!(
+                tile.widths,
+                if flush { [0.; 4] } else { [1.; 4] },
+                "{flush}"
+            );
+        }
+    }
+
+    /// S10, S11: the charcoal navigator paints its own selected and hovered
+    /// rows, and the lines drawn on it still show.
+    #[gpui_kit::test]
+    fn paper_dark_navigator_has_its_own_fills_and_edges(cx: &mut TestAppContext) {
+        use crate::shared::themes;
+        use gentle_core::contrast::{Rgb, ratio};
+
+        let _theme = themes::palette_for_test(themes::builtin_palette_for_test("Paper Dark"));
+        let hex = |c: u32| gpui_kit::Hsla::from(gpui_kit::rgb(c));
+        let (selected, hovered) = (hex(0x505050), hex(0x454545));
+        let space = super::super::Space::new("app".into(), std::env::temp_dir());
+        let (workspace, mut cx) = drawn_workspace(cx, space, 1280., 1.);
+        act(&workspace, &mut cx, |ws, window, cx| {
+            ws.set_tab_layout(TabLayout::Vertical, cx);
+            ws.open_workspace_tab(0, crate::shared::pane::PaneKind::Terminal, window, cx);
+            ws.open_workspace_tab(0, crate::shared::pane::PaneKind::Terminal, window, cx);
+        });
+        let shows = |cx: &mut VisualTestContext, selector: &'static str| {
+            let line = painted(selector, cx).line.expect(selector);
+            let rgb = |c: gpui_kit::Hsla| {
+                let c = gpui_kit::Rgba::from(c);
+                Rgb([c.r, c.g, c.b].map(f64::from))
+            };
+            let found = ratio(rgb(line), rgb(hex(0x383838)));
+            assert!(found > 1.3, "{selector}: {found:.2}");
+        };
+        assert_eq!(painted("sidebar-tab-0-1", &mut cx).fill, [selected]);
+        assert_eq!(painted("sidebar-tab-0-0", &mut cx).fill, []);
+        let idle = cx.debug_bounds("sidebar-tab-0-0").unwrap().center();
+        cx.simulate_mouse_move(idle, None, Modifiers::none());
+        act(&workspace, &mut cx, |_, _, cx| cx.notify());
+        assert_eq!(painted("sidebar-tab-0-0", &mut cx).fill, [hovered]);
+        shows(&mut cx, "sidebar-search");
+        shows(&mut cx, "sidebar-add-agent");
+        shows(&mut cx, "sidebar-add-terminal");
+
+        act(&workspace, &mut cx, |ws, _, cx| {
+            ws.toggle_sidebar_compact(cx)
+        });
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.simulate_mouse_move(gpui_kit::point(px(900.), px(300.)), None, Modifiers::none());
+        act(&workspace, &mut cx, |_, _, cx| cx.notify());
+        assert_eq!(painted("compact-workspace-0", &mut cx).fill, [selected]);
     }
 
     /// D1: until every machine says what it has, the sides are as saved.

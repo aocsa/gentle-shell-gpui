@@ -13,9 +13,12 @@ use gentle_core::workspaces::{ProjectSection, project_sections};
 mod accordion;
 mod bots;
 mod compact;
+mod faces;
 mod keys;
 mod machine_spaces;
 mod machines;
+#[cfg(all(test, unix))]
+mod navigator_tests;
 pub(super) mod parts;
 mod projects;
 #[cfg(all(test, unix))]
@@ -431,7 +434,7 @@ impl Workspace {
                 .cursor_pointer()
                 .invisible()
                 .group_hover(hover.clone(), |s| s.visible())
-                .hover(|d| d.bg(ui::surface_hover()))
+                .hover(|d| d.bg(ui::sidebar_hover()))
                 .child(Icon::new(icon).xsmall().text_color(ui::muted()))
                 .tooltip(move |window, cx| ui::tooltip(tooltip.clone()).build(window, cx))
         };
@@ -445,6 +448,10 @@ impl Workspace {
         h_flex()
             .id(hover.clone())
             .group(hover.clone())
+            .debug_selector({
+                let selector = format!("sidebar-group-{title}");
+                move || selector
+            })
             .relative()
             .flex_none()
             .rounded_md()
@@ -453,8 +460,8 @@ impl Workspace {
             .when(compact, |d| d.w(rems(28. / 16.)).justify_center())
             .when(!compact, |d| d.w_full().min_w_0().pl(rems(4. / 16.)).pr_2())
             .cursor_pointer()
-            .when(holds_current, |d| d.bg(ui::raised()))
-            .hover(|d| d.bg(ui::surface_hover()))
+            .when(holds_current, |d| d.bg(ui::sidebar_selected()))
+            .hover(|d| d.bg(ui::sidebar_hover()))
             .when(!self.popups_open(), |d| {
                 let title = title.clone();
                 d.tooltip(move |window, cx| ui::title_tooltip(title.clone()).build(window, cx))
@@ -479,11 +486,15 @@ impl Workspace {
                             IconName::ChevronRight
                         })
                         .xsmall()
-                        .text_color(ui::faint()),
+                        .text_color(ui::sidebar_faint(holds_current)),
                     ),
                 )
             })
-            .child(super::badge::workspace_avatar(&mark))
+            .child(if compact {
+                super::badge::workspace_avatar(&mark)
+            } else {
+                super::badge::sidebar_avatar(&mark)
+            })
             .when(!compact, |d| {
                 d.map(|d| {
                     if renaming {
@@ -836,6 +847,15 @@ impl Workspace {
             tab.tone()
         };
         Icon::new(tab.kind.icon()).small().text_color(color)
+    }
+
+    /// A tab's mark: its agent's face in a flush theme, else its kind icon.
+    pub(super) fn tab_mark(&self, tab: &TabEntry, cx: &App) -> AnyElement {
+        let leaf = self.focused_leaf(tab);
+        match self.agent_face(tab.space, tab.id, leaf, tab.kind, cx) {
+            Some(face) => faces::face_image(face, format!("agent-face-{}", tab.id)),
+            None => Self::tab_icon(tab).into_any_element(),
+        }
     }
 
     /// A New workspace button: the workspace switcher, like Search

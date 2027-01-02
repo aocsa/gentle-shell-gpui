@@ -9,8 +9,20 @@ use crate::shared::language;
 /// The title bar's height; overlay screens open below it.
 pub(super) const TITLE_BAR_HEIGHT: f32 = 36.;
 
+/// The room between the panels and the window's edges, at 16 px: none for a
+/// flush theme.
+fn edge_inset() -> f32 {
+    if ui::flush_panels() {
+        0.
+    } else {
+        responsive::ROW_GAP
+    }
+}
+
 /// Paint and clip the content inside the width allocated by the row; `edge`
-/// is the panel border's color ([`crate::shared::panel_borders::edge`]).
+/// is the panel border's color ([`crate::shared::panel_borders::edge`]). Each
+/// side has its own background role, docked or floating. A flush theme's is
+/// square, with `edge` only toward the panes.
 fn sidebar_surface(side: Side, edge: Hsla, content: impl IntoElement) -> Div {
     div()
         .size_full()
@@ -19,9 +31,15 @@ fn sidebar_surface(side: Side, edge: Hsla, content: impl IntoElement) -> Div {
             Side::Tabs => "tabs-slide-surface".into(),
             Side::Files => "files-slide-surface".into(),
         })
-        .rounded_xl()
-        .bg(ui::panel())
-        .border_1()
+        .bg(match side {
+            Side::Tabs => ui::sidebar_panel(),
+            Side::Files => ui::tools_panel(),
+        })
+        .map(|d| match (ui::flush_panels(), side) {
+            (false, _) => d.rounded_xl().border_1(),
+            (true, Side::Tabs) => d.border_r_1(),
+            (true, Side::Files) => d.border_l_1(),
+        })
         .border_color(edge)
         .overflow_hidden()
         .child(content)
@@ -201,7 +219,7 @@ impl Workspace {
         if drag.revision.get() != revision {
             return;
         }
-        // The row's horizontal padding is 6 px at 100% interface scale.
+        // The row's horizontal padding is `edge_inset` at 100% interface scale.
         let rail = if (matches!(drag.side, Side::Files) && right_rail)
             || (matches!(drag.side, Side::Tabs) && left_rail)
         {
@@ -209,7 +227,7 @@ impl Workspace {
         } else {
             0.
         };
-        let pointer = f32::from(distance) / scale - 6. - rail;
+        let pointer = f32::from(distance) / scale - edge_inset() - rail;
         let window_width = f32::from(window.viewport_size().width) / scale;
         let effective =
             self.responsive_geometry(window_width, scale, std::time::Instant::now(), cx);
@@ -354,9 +372,11 @@ impl Render for Workspace {
         if self.files_sidebar_motion.suspended {
             self.refocus_after_sidebar_hide(window, cx);
         }
+        let flush = ui::flush_panels();
+        let inset = edge_inset();
         let rail_width = responsive::ROW_GAP + right_sidebar::ACTIVITY_BAR_WIDTH;
-        let floating_left = responsive::ROW_GAP + rail_width * left_went + tabs_width + tabs_gap;
-        let floating_right = responsive::ROW_GAP + rail_width * right_went;
+        let floating_left = inset + rail_width * left_went + tabs_width + tabs_gap;
+        let floating_right = inset + rail_width * right_went;
         let floating_width = (window_px_at_100 - floating_left - floating_right).max(0.);
         self.apply_responsive_docks(
             plan,
@@ -701,6 +721,10 @@ impl Render for Workspace {
                     )
                     .h(rems(TITLE_BAR_HEIGHT / 16.))
                     .bg(gpui_kit::transparent_black())
+                    // Flush panels start at the bar: its line parts them.
+                    .when(flush, |bar| {
+                        bar.border_color(crate::shared::panel_borders::edge(cx))
+                    })
                     .child(
                         h_flex()
                             // Fill gpui-component's bar without counting toward
@@ -957,9 +981,27 @@ impl Render for Workspace {
                 h_flex()
                     .flex_1()
                     .min_h_0()
-                    .px_1p5()
-                    .pb_1p5()
+                    .when(!flush, |row| row.px_1p5().pb_1p5())
                     .gap_1p5()
+                    // Flush: the sidebar's color fills the gap after the left
+                    // rail, or a stripe of the panes' would split the two.
+                    .when(
+                        flush && left_rail && vertical_tabs && tabs_width > 0.,
+                        |row| {
+                            row.relative().child(
+                                div()
+                                    .absolute()
+                                    .debug_selector(|| "flush-rail-gap".into())
+                                    .left(rems(
+                                        (rail_width * left_went - responsive::ROW_GAP) / 16.,
+                                    ))
+                                    .top_0()
+                                    .bottom_0()
+                                    .w_1p5()
+                                    .bg(ui::sidebar_panel()),
+                            )
+                        },
+                    )
                     .on_drag_move(cx.listener(
                         |this, event: &DragMoveEvent<SidebarDrag>, window, cx| {
                             this.resize_sidebar(event, window, cx);
@@ -1083,8 +1125,8 @@ impl Render for Workspace {
                         .id("responsive-tool-overlay")
                         .track_focus(&self.right_sidebar_focus)
                         .absolute()
-                        .top(rems((TITLE_BAR_HEIGHT + responsive::ROW_GAP) / 16.))
-                        .bottom(rems(responsive::ROW_GAP / 16.))
+                        .top(rems((TITLE_BAR_HEIGHT + inset) / 16.))
+                        .bottom(rems(inset / 16.))
                         .right(rems(floating_right / 16.))
                         .w(rems(overlay_width / 16.))
                         .min_w_0()
@@ -1180,12 +1222,12 @@ impl Render for Workspace {
                     .absolute()
                     .top(rems(TITLE_BAR_HEIGHT / 16.))
                     .left(rems(if left_rail {
-                        (right_sidebar::ACTIVITY_BAR_WIDTH + 6.) / 16.
+                        (right_sidebar::ACTIVITY_BAR_WIDTH + inset) / 16.
                     } else {
                         0.
                     }))
                     .right(rems(if right_rail {
-                        (right_sidebar::ACTIVITY_BAR_WIDTH + 6.) / 16.
+                        (right_sidebar::ACTIVITY_BAR_WIDTH + inset) / 16.
                     } else {
                         0.
                     }))
@@ -1200,12 +1242,12 @@ impl Render for Workspace {
                         .absolute()
                         .top(rems(TITLE_BAR_HEIGHT / 16.))
                         .left(rems(if left_rail {
-                            (right_sidebar::ACTIVITY_BAR_WIDTH + 6.) / 16.
+                            (right_sidebar::ACTIVITY_BAR_WIDTH + inset) / 16.
                         } else {
                             0.
                         }))
                         .right(rems(if right_rail {
-                            (right_sidebar::ACTIVITY_BAR_WIDTH + 6.) / 16.
+                            (right_sidebar::ACTIVITY_BAR_WIDTH + inset) / 16.
                         } else {
                             0.
                         }))
@@ -1220,8 +1262,8 @@ impl Render for Workspace {
                     div()
                         .absolute()
                         .top(rems(TITLE_BAR_HEIGHT / 16.))
-                        .bottom(rems(6. / 16.))
-                        .left(rems(6. / 16.))
+                        .bottom(rems(inset / 16.))
+                        .left(rems(inset / 16.))
                         .w(rems(right_sidebar::ACTIVITY_BAR_WIDTH / 16.))
                         .child(self.render_activity_bar(ToolPlacement::Left, cx)),
                 )
@@ -1231,8 +1273,8 @@ impl Render for Workspace {
                     div()
                         .absolute()
                         .top(rems(TITLE_BAR_HEIGHT / 16.))
-                        .bottom(rems(6. / 16.))
-                        .right(rems(6. / 16.))
+                        .bottom(rems(inset / 16.))
+                        .right(rems(inset / 16.))
                         .w(rems(right_sidebar::ACTIVITY_BAR_WIDTH / 16.))
                         .child(self.render_activity_bar(ToolPlacement::Right, cx)),
                 )

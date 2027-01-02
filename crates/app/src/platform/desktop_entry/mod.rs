@@ -11,6 +11,8 @@ const ICON_BYTES: &[u8] = include_bytes!("../../../../../packaging/icons/icon-51
 // Keep the original bundle frozen, just like launcher-v1.desktop. Ownership
 // requires an exact match to a marked release, not merely a PNG with the marker.
 const ICON_V1: &[u8] = include_bytes!("icon-v1.png");
+// The three threads icon, which builds before the Dash Shell rename installed.
+const ICON_V2: &[u8] = include_bytes!("icon-v2.png");
 const MARKER: &str = "# Gentle Shell launcher: ";
 
 fn launcher(template: &str, exe: &Path) -> io::Result<String> {
@@ -139,8 +141,12 @@ fn change_with_assets(
     let previous_icon = previous_icon.as_deref();
     let owned_icon = match previous_icon {
         None => false,
-        Some(bytes) if bytes == bundle || bytes == ICON_V1 => false,
-        Some(bytes) if bytes == icon || bytes == marked_icon(ICON_V1) => true,
+        Some(bytes) if [bundle, ICON_V1, ICON_V2].contains(&bytes) => false,
+        Some(bytes)
+            if bytes == icon || [ICON_V1, ICON_V2].iter().any(|v| bytes == marked_icon(v)) =>
+        {
+            true
+        }
         Some(_) => return Err(conflict(&icon_path)),
     };
 
@@ -276,7 +282,7 @@ pub fn run(install: bool) -> Result<Outcome, String> {
     let exe = std::env::current_exe().ok();
     if install {
         if !exe.as_deref().is_some_and(is_executable) {
-            return Err("The running executable is no longer available or executable. Restart Gentle Shell from its current installation and try again.".into());
+            return Err("The running executable is no longer available or executable. Restart Dash Shell from its current installation and try again.".into());
         }
         fs::create_dir_all(&data).map_err(|e| e.to_string())?;
     }

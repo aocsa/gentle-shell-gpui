@@ -2,7 +2,7 @@
 
 # Install
 
-How to install, run and update the Gentle Shell app. The [README](../README.md) has the short version; [Features](features.md) covers what the app does.
+How to install, run and update Dash Shell, the desktop app for Gentle Shell. The [README](../README.md) has the short version; [Features](features.md) covers what the app does.
 
 ## Requirements
 
@@ -20,23 +20,25 @@ On first launch, or whenever something required is missing, a setup screen check
 
 Download the asset for your system from [Releases](https://github.com/Gentleman-Programming/gentle-shell-gpui/releases) (names under [Packages and releases](#packages-and-releases)).
 
-- **macOS:** open `gentle-shell-gpui-<version>-macos-aarch64.dmg` (Apple silicon) or `…-macos-x86_64.dmg` (Intel) and drag **Gentle Shell** onto **Applications**. The app is ad-hoc signed, not notarized, so the first launch is blocked: right-click the app → **Open** → **Open**, or allow it in System Settings → Privacy & Security → **Open Anyway**. From a terminal, `xattr -dr com.apple.quarantine /Applications/"Gentle Shell.app"` does the same. Later versions install from inside the app ([Updating the app](#updating-the-app)).
-- **Windows:** run `gentle-shell-gpui-<version>-windows-x86_64-setup.exe`. It installs for your user only (no admin rights) into `%LOCALAPPDATA%\Programs\Gentle Shell`, adds Gentle Shell to the Start menu (and the desktop if you tick it) and to Apps → Installed apps for uninstalling, and puts the `gsd` command on your user PATH; installing a newer setup over it upgrades in place. SmartScreen may warn about an unknown publisher: **More info** → **Run anyway**. The `…-windows-x86_64.zip` holds the same programs without an installer (the in-app updater uses it): keep them together, since the app finds its server and its terminals' pseudoconsole beside it. Windows release builds link the MSVC C runtime statically, so the installer, portable executable and in-app updates do not need a separate Visual C++ Redistributable. The in-app browser uses the Microsoft Edge WebView2 Runtime, which Windows 11 and updated Windows 10 already have.
+- **macOS:** open `gentle-shell-gpui-<version>-macos-aarch64.dmg` (Apple silicon) or `…-macos-x86_64.dmg` (Intel) and drag **Dash Shell** onto **Applications**. The app is ad-hoc signed, not notarized, so the first launch is blocked: right-click the app → **Open** → **Open**, or allow it in System Settings → Privacy & Security → **Open Anyway**. From a terminal, `xattr -dr com.apple.quarantine /Applications/"Dash Shell.app"` does the same. Later versions install from inside the app ([Updating the app](#updating-the-app)).
+- **Windows:** run `gentle-shell-gpui-<version>-windows-x86_64-setup.exe`. It installs for your user only (no admin rights) into `%LOCALAPPDATA%\Programs\Dash Shell`, adds Dash Shell to the Start menu (and the desktop if you tick it) and to Apps → Installed apps for uninstalling, and puts the `gsd` command on your user PATH; installing a newer setup over it upgrades in place. SmartScreen may warn about an unknown publisher: **More info** → **Run anyway**. The `…-windows-x86_64.zip` holds the same programs without an installer (the in-app updater uses it): keep them together, since the app finds its server and its terminals' pseudoconsole beside it. Windows release builds link the MSVC C runtime statically, so the installer, portable executable and in-app updates do not need a separate Visual C++ Redistributable. The in-app browser uses the Microsoft Edge WebView2 Runtime, which Windows 11 and updated Windows 10 already have.
 - **Linux:** extract the tarball and run `gentle-shell-gpui-<version>/gentle-shell-gpui`. Open the command palette (Ctrl+K) and choose **Install desktop entry** to add the app and its icon to your launcher. Choose **Remove desktop entry** to remove the app-managed launcher and icon. A matching older, unmarked launcher and an existing unmarked icon are left in place; files that conflict with the installation are not overwritten. The app links WebKitGTK 4.1 for its in-app browser: on Debian or Ubuntu (22.04 or newer) `sudo apt install libwebkit2gtk-4.1-0` if it isn't installed yet. Video theme backgrounds play through GStreamer, which WebKitGTK already brings: WebM (VP8/VP9) needs `gstreamer1.0-plugins-good`, MP4/MOV with H.264 or HEVC also `gstreamer1.0-libav`.
 
 ## Uninstall
 
 | System | Remove the app | Its data |
 | --- | --- | --- |
-| **Windows** | Settings → Apps → Installed apps → **Gentle Shell** → Uninstall | `%APPDATA%\gentle-shell-gpui` and `%LOCALAPPDATA%\gentle-shell-server` |
-| **macOS** | Move **Gentle Shell** from Applications to the Trash | `~/Library/Application Support/gentle-shell-gpui` and `~/Library/Application Support/gentle-shell-server` |
+| **Windows** | Settings → Apps → Installed apps → **Dash Shell** → Uninstall | `%APPDATA%\gentle-shell-gpui` and `%LOCALAPPDATA%\gentle-shell-server` |
+| **macOS** | Move **Dash Shell** from Applications to the Trash | `~/Library/Application Support/dash-shell` and, if you don't use the Gentle Shell app too, `~/Library/Application Support/gentle-shell-server` |
 | **Linux** | Choose **Remove desktop entry** in the command palette, then delete the folder you extracted | `~/.local/share/gentle-shell-gpui` and `~/.local/state/gentle-shell-server` |
 
 Before removing the app, stop its server, which can keep running after you quit. This also undoes starting it with your computer:
 
-- **Windows** (PowerShell): `& "$env:LOCALAPPDATA\Programs\Gentle Shell\gentle-shell-server.exe" uninstall`
-- **macOS**: `"/Applications/Gentle Shell.app/Contents/MacOS/gentle-shell-server" uninstall` (if you built it from source, the app is in `~/Applications`)
+- **Windows** (PowerShell): `& "$env:LOCALAPPDATA\Programs\Dash Shell\gentle-shell-server.exe" uninstall`
+- **macOS**: `"/Applications/Dash Shell.app/Contents/MacOS/gentle-shell-server" uninstall` (if you built it from source, the app is in `~/Applications`)
 - **Linux**: `./gentle-shell-server uninstall`, from the folder you extracted
+
+An install from before the app was renamed to Dash Shell may keep its old name on disk: on Windows an upgrade stays in `Programs\Gentle Shell`, and on macOS an in-app update keeps `Gentle Shell.app`. Use that name in the commands above.
 
 Data folders stay until you delete them. Gentle Shell itself is separate: your sessions and sign-ins live in `~/.gentle-shell` (`~/.pi/agent` if you linked it to Pi; for the copy Gentle AI installs, `~/.local/share/gentle-shell` or, on Windows, `%LOCALAPPDATA%\gentle-shell`). Other installs of Gentle Shell or Pi may use those folders too, so delete them only if you no longer need them.
 
@@ -56,8 +58,8 @@ Data folders stay until you delete them. Gentle Shell itself is separate: your s
 
    ```bash
    packaging/macos/bundle.sh aarch64-apple-darwin 0.1.0   # x86_64-apple-darwin on Intel
-   cp -R "dist/Gentle Shell.app" ~/Applications/
-   open ~/Applications/"Gentle Shell.app"
+   cp -R "dist/Dash Shell.app" ~/Applications/
+   open ~/Applications/"Dash Shell.app"
    ```
 
 A build from source never updates itself; `git pull` and run `cargo run --release` again.
@@ -93,11 +95,11 @@ The check cache and the skipped version are in `<data dir>/gentle-shell-gpui/app
 
 What each release ships, how to build the packages yourself, and how a release is cut. The full release pipeline is in [Development → Releases](development.md#releases).
 
-The app icon (a prompt that splits into three threads) lives in `packaging/icons/`. `generate.py` draws it; run `packaging/icons/generate.sh` on macOS after editing and commit the outputs (`AppIcon.icns`, `icon.ico`, PNGs). A bare `cargo run` shows a generic icon in the Dock; the bundled app shows the icon.
+The app icon (four ribbons woven into a diamond) lives in `packaging/icons/`. `Icon.swift` draws it; run `packaging/icons/generate.sh` on macOS after editing and commit the outputs (`AppIcon.icns`, `icon.ico`, PNGs). A bare `cargo run` shows a generic icon in the Dock; the bundled app shows the icon.
 
 Build packages locally:
 
-- macOS: `packaging/macos/bundle.sh aarch64-apple-darwin 0.1.0` → `dist/Gentle Shell.app`, `dist/gentle-shell-gpui-0.1.0-macos-aarch64.zip` and `.dmg` (`x86_64-apple-darwin` for Intel; it cross-compiles from Apple silicon). `GENTLE_BIN=<path>` packages an existing build instead.
+- macOS: `packaging/macos/bundle.sh aarch64-apple-darwin 0.1.0` → `dist/Dash Shell.app`, `dist/gentle-shell-gpui-0.1.0-macos-aarch64.zip` and `.dmg` (`x86_64-apple-darwin` for Intel; it cross-compiles from Apple silicon). `GENTLE_BIN=<path>` packages an existing build instead.
 - Linux: `packaging/linux/package.sh x86_64-unknown-linux-gnu 0.1.0` → `dist/gentle-shell-gpui-0.1.0-linux-x86_64.tar.gz`.
 - Windows: the icon and version info are embedded in the exe by `crates/app/build.rs`; the installer is `packaging/windows/installer.iss` (Inno Setup 6: `packaging\windows\conpty.ps1 -OutDir <conpty>` first, then `ISCC /DAppVersion=<v> /DSourceExe=<exe> /DServerExe=<server exe> /DConptyDir=<conpty> /DOutputDir=dist /DIconFile=packaging\icons\icon.ico packaging\windows\installer.iss`).
 
@@ -111,6 +113,6 @@ Cut a release:
 2. Optional dry run: Actions → Release → Run workflow. It builds all four targets and uploads the assets and `SHA256SUMS` as an artifact without publishing.
 3. `git tag v0.2.0 && git push origin main v0.2.0`. The Release workflow checks the tag against the workspace version, builds macOS (arm64 and x86_64), Windows and Linux, writes `SHA256SUMS` and publishes the GitHub release with generated notes. A version with `-` (`0.2.0-rc.1`) is a prerelease.
 
-Assets: `gentle-shell-gpui-<v>-macos-aarch64.dmg` / `.zip` and `…-macos-x86_64.dmg` / `.zip` (the same ad-hoc signed `Gentle Shell.app`: the DMG to install by dragging, the zip for the in-app updater), `…-windows-x86_64-setup.exe` (the installer) and `…-windows-x86_64.zip` (the bare exe, for the in-app updater), `…-linux-x86_64.tar.gz` (binary, `.desktop`, icon) and `SHA256SUMS`. The in-app updater relies on these names.
+Assets: `gentle-shell-gpui-<v>-macos-aarch64.dmg` / `.zip` and `…-macos-x86_64.dmg` / `.zip` (the same ad-hoc signed `Dash Shell.app`: the DMG to install by dragging, the zip for the in-app updater), `…-windows-x86_64-setup.exe` (the installer) and `…-windows-x86_64.zip` (the bare exe, for the in-app updater), `…-linux-x86_64.tar.gz` (binary, `.desktop`, icon) and `SHA256SUMS`. The in-app updater relies on these names.
 
 <p align="right"><a href="#top">Back to top ↑</a></p>

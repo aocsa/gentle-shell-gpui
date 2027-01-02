@@ -7,7 +7,7 @@
 //! `Server::hibernate`): its agent stops, its MCP servers with it, and it
 //! stays listed, asleep, saved as such, until a client attaches to it or
 //! writes to it, which starts the agent again on its own conversation.
-//! Other machines reach it over SSH: Gentle Shell Desktop runs
+//! Other machines reach it over SSH: Dash Shell runs
 //! `ssh HOST gentle-shell-server stdio`, which joins this socket, starting
 //! the server when none runs. With `--tailnet`, or switched on from this
 //! machine, it also listens on the machine's Tailscale addresses, for its
@@ -84,7 +84,7 @@ Commands:
              your tailnet (with its secret path), and the address to open
              on your phone; or why the phone can't reach this machine
   stdio      Bridge stdin and stdout to the server, starting it if needed;
-             Gentle Shell Desktop runs this over SSH
+             Dash Shell runs this over SSH
   list       List this machine's sessions: id, state, title, folder
              (--json: a JSON array)
   rpc <id>   Speak Pi's RPC protocol (JSONL) on stdin and stdout for the
@@ -121,19 +121,19 @@ Options (run, start, install):
   --web-host=NAME             The public host name your proxy serves it as
                               (phone-url prints https://NAME/<secret>/)
 
-Without --tailnet, the server listens on the tailnet when Gentle Shell Desktop
+Without --tailnet, the server listens on the tailnet when Dash Shell
 on this machine switched it on (Configuration > Remote access > Reachable from
 the tailnet); it keeps that choice across restarts. Phone access is kept the
 same way (Configuration > Remote access > Phone access), in
 <server state>/web.json: install saves the --web, --web-bind,
 --web-trusted-proxy, --web-identity-header, --web-owner and --web-host it is
-given there, not in the service's command line, so a later change in Gentle
-Shell Desktop survives a restart; start passes them to the server it starts,
+given there, not in the service's command line, so a later change in Dash
+Shell survives a restart; start passes them to the server it starts,
 which saves them, and changes nothing when a server already runs.
 
 The server listens on its own machine only (a socket in its state folder, or
-on Windows a loopback port with a private token). Connect from Gentle Shell
-Desktop under Configuration > Remote access > Machines with ssh://user@host,
+on Windows a loopback port with a private token). Connect from Dash Shell
+under Configuration > Remote access > Machines with ssh://user@host,
 or tailscale://host with --tailnet.
 ";
 

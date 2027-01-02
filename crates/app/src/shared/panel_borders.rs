@@ -46,8 +46,12 @@ pub fn custom_color(cx: &App) -> Option<Hsla> {
     saved(cx).color.map(|c| rgb(c).into())
 }
 
-/// The neutral line: light over a dark theme, dark over a light one.
+/// The neutral line: light over a dark theme, dark over a light one. A flush
+/// theme's is its own faint line.
 fn neutral() -> Hsla {
+    if ui::flush_panels() {
+        return ui::border();
+    }
     let base = if themes::palette(|p| p.light) {
         black()
     } else {

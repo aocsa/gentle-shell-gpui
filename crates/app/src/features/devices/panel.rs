@@ -842,9 +842,15 @@ impl Render for DevicePanel {
                 .w(px(DOCK_WIDTH * self.slide_progress()))
                 .flex_none()
                 .h_full()
-                .rounded_xl()
                 .bg(ui::panel())
-                .border_1()
+                // Flush: square, with one edge toward the panes.
+                .map(|dock| {
+                    if ui::flush_panels() {
+                        dock.border_l_1()
+                    } else {
+                        dock.rounded_xl().border_1()
+                    }
+                })
                 .border_color(crate::shared::panel_borders::edge(cx))
                 .overflow_hidden()
                 .child(

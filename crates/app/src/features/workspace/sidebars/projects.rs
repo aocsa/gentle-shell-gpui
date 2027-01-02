@@ -116,7 +116,7 @@ impl Workspace {
                                 .border_1()
                                 .border_color(transparent_black())
                                 .cursor_pointer()
-                                .hover(|d| d.bg(ui::surface_hover()))
+                                .hover(|d| d.bg(ui::sidebar_hover()))
                                 .tooltip(move |window, cx| {
                                     Tooltip::new(new_label.clone()).build(window, cx)
                                 })
@@ -244,8 +244,8 @@ impl Workspace {
                 .border_1()
                 .border_color(transparent_black())
                 .cursor_pointer()
-                .when(on, |d| d.bg(ui::raised()))
-                .hover(|d| d.bg(ui::surface_hover()))
+                .when(on, |d| d.bg(ui::sidebar_selected()))
+                .hover(|d| d.bg(ui::sidebar_hover()))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.open_project_session(open.session.clone(), open.name.clone(), window, cx)
                 }))
@@ -275,7 +275,7 @@ impl Workspace {
             div()
                 .flex_none()
                 .text_size(rems(ui::SIDEBAR_METADATA_SIZE / 16.))
-                .text_color(ui::faint())
+                .text_color(ui::sidebar_faint(on))
                 .group_hover("sidebar-project", |s| s.invisible())
                 .child(age),
         )
@@ -292,10 +292,10 @@ impl Workspace {
                 .items_center()
                 .justify_center()
                 .rounded_md()
-                .text_color(ui::faint())
+                .text_color(ui::sidebar_faint(on))
                 .invisible()
                 .group_hover("sidebar-project", |s| s.visible())
-                .hover(|s| s.bg(ui::surface_hover()).text_color(ui::fg()))
+                .hover(|s| s.bg(ui::sidebar_hover()).text_color(ui::fg()))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                     cx.stop_propagation();
@@ -554,9 +554,13 @@ impl Workspace {
                     } else {
                         transparent_black()
                     })
-                    .bg(if on { ui::raised() } else { ui::surface() })
+                    .bg(if on {
+                        ui::sidebar_selected()
+                    } else {
+                        ui::surface()
+                    })
                     .cursor_pointer()
-                    .hover(|d| d.bg(ui::surface_hover()))
+                    .hover(|d| d.bg(ui::sidebar_hover()))
                     .text_size(rems(12. / 16.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(if on { ui::fg() } else { ui::muted() })
@@ -586,7 +590,7 @@ impl Workspace {
                 .border_1()
                 .border_color(transparent_black())
                 .cursor_pointer()
-                .hover(|d| d.bg(ui::surface_hover()))
+                .hover(|d| d.bg(ui::sidebar_hover()))
                 .tooltip(move |window, cx| Tooltip::new(new_label.clone()).build(window, cx))
                 .on_click(cx.listener(|this, _, window, cx| this.open_new_project(window, cx)))
                 .child(

@@ -263,7 +263,7 @@ impl Workspace {
                                 .justify_center()
                                 .rounded_md()
                                 .cursor_pointer()
-                                .hover(|d| d.bg(ui::surface_hover()))
+                                .hover(|d| d.bg(ui::sidebar_hover()))
                                 .tooltip({
                                     let tip: SharedString = language::text(cx, "bots.new").into();
                                     move |window, cx| Tooltip::new(tip.clone()).build(window, cx)
@@ -351,7 +351,7 @@ impl Workspace {
                     .border_color(gpui_kit::transparent_black())
                     .focus_visible(|s| s.border_color(ui::petal()))
                     .cursor_pointer()
-                    .hover(|d| d.bg(ui::surface_hover()))
+                    .hover(|d| d.bg(ui::sidebar_hover()))
                     .when(!self.popups_open(), |d| {
                         d.tooltip(move |window, cx| {
                             ui::title_tooltip(tip.clone()).build(window, cx)
@@ -414,7 +414,7 @@ impl Workspace {
                             // The same space in every row, shown on hover.
                             .invisible()
                             .group_hover("sidebar-bot", |s| s.visible())
-                            .hover(|s| s.bg(ui::surface_hover()).text_color(ui::fg()))
+                            .hover(|s| s.bg(ui::sidebar_hover()).text_color(ui::fg()))
                             .tooltip(move |window, cx| {
                                 Tooltip::new(settings_tip.clone()).build(window, cx)
                             })
@@ -597,8 +597,8 @@ impl Workspace {
             .border_color(gpui_kit::transparent_black())
             .focus_visible(|s| s.border_color(ui::petal()))
             .cursor_pointer()
-            .when(shown, |d| d.bg(ui::raised()))
-            .when(!shown, |d| d.hover(|d| d.bg(ui::surface_hover())))
+            .when(shown, |d| d.bg(ui::sidebar_selected()))
+            .when(!shown, |d| d.hover(|d| d.bg(ui::sidebar_hover())))
             .when(!self.popups_open(), |d| {
                 d.tooltip(move |window, cx| ui::title_tooltip(tip.clone()).build(window, cx))
             })
@@ -627,8 +627,10 @@ impl Workspace {
                     .debug_selector(move || tag)
                     .text_size(rems(ui::SIDEBAR_METADATA_SIZE / 16.))
                     .text_color(match doing {
-                        Doing::NeedsYou | Doing::NotDelivered | Doing::Unconfirmed => ui::warning(),
-                        _ => ui::faint(),
+                        Doing::NeedsYou | Doing::NotDelivered | Doing::Unconfirmed => {
+                            ui::sidebar_warning(shown)
+                        }
+                        _ => ui::sidebar_faint(shown),
                     })
                     .child(word),
             )
@@ -740,7 +742,7 @@ impl Workspace {
             .cursor_pointer()
             .text_size(rems(ui::SIDEBAR_TEXT_SIZE / 16.))
             .text_color(ui::faint())
-            .hover(|d| d.bg(ui::surface_hover()).text_color(ui::muted()))
+            .hover(|d| d.bg(ui::sidebar_hover()).text_color(ui::muted()))
     }
 
     /// A sheet hung below the row it belongs to, over everything else and
@@ -2079,6 +2081,47 @@ mod tests {
                 && r["type"] != "bot_assignment_start"),
             "{asked:?}"
         );
+    }
+
+    /// S10, S11: a bot and the assignment its tab shows take the sidebar's
+    /// fills on a theme that names them.
+    #[gpui_kit::test]
+    fn bot_rows_take_the_sidebar_fills(cx: &mut TestAppContext) {
+        use crate::shared::themes;
+        use crate::shared::ui::{self, painted};
+
+        let _theme = themes::palette_for_test(themes::builtin_palette_for_test("Paper Dark"));
+        let scratch = Scratch::new("fills");
+        let (_workspace, mut cx) = window(cx, scratch.0.join("not-present"), 1280., 1.);
+        let relay = attach(&mut cx, &SavedMachine::this_machine(), &runs_hello());
+        listed(&mut cx, &relay, LOCAL, &[bot(BOT, "Notes", "/srv")]);
+        let assignment = "0000000000000041";
+        let session = "0000000000000042";
+        let listed_session = SessionInfo {
+            activity: Some(Activity::Idle),
+            ..SessionInfo::named(session, "Notes")
+        };
+        sessions(&mut cx, &relay, LOCAL, &[listed_session]);
+        expand(
+            &mut cx,
+            &relay,
+            LOCAL,
+            BOT,
+            &[record(BOT, assignment, "Review the notes")],
+            json!({assignment: live(session)}),
+        );
+        let bot_row = sel(format!("bot-{LOCAL}-{BOT}"));
+        let row = sel(format!("bot-assignment-{assignment}"));
+        for row in [bot_row, row] {
+            let at = cx.debug_bounds(row).unwrap().center();
+            cx.simulate_mouse_move(at, None, Modifiers::none());
+            redraw_until(&mut cx, |_| true);
+            assert_eq!(painted(row, &mut cx).fill, [ui::sidebar_hover()], "{row}");
+        }
+        click(&mut cx, row);
+        redraw_until(&mut cx, |cx| {
+            painted(row, cx).fill == [ui::sidebar_selected()]
+        });
     }
 
     #[gpui_kit::test]

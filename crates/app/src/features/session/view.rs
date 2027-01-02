@@ -123,7 +123,18 @@ const STOPPED_CARD_STDERR_LINES: usize = 13;
 /// The space between the pane's sides and the composer: less in a narrow
 /// pane.
 fn composer_gutter(narrow: bool) -> Rems {
-    rems(if narrow { 12. } else { 24. } / 16.)
+    let wide = if ui::flush_panels() { 32. } else { 24. };
+    rems(if narrow { 12. } else { wide } / 16.)
+}
+
+/// A flush theme's transcript type: 14.5 px on 1.65 lines.
+fn flush_prose<E: Styled>(element: E) -> E {
+    if !ui::flush_panels() {
+        return element;
+    }
+    element
+        .text_size(rems(14.5 / 16.))
+        .line_height(relative(1.65))
 }
 
 /// The composer's width in a pane `pane` px wide: the pane less its gutters
@@ -542,7 +553,7 @@ impl SessionView {
                 view: cx.entity().downgrade(),
             })
         };
-        let mut column = v_flex().gap_2();
+        let mut column = flush_prose(v_flex().gap_2());
         match plan {
             gentle_core::markdown::MarkdownPlan::Segmented(segments)
                 if segments
@@ -2950,7 +2961,15 @@ impl SessionView {
                         super::chat_width::cap(gentle_core::chat_width::READING_WIDTH, cx),
                         |d, max| d.max_w(max),
                     )
-                    .map(|d| if narrow { d.px_3() } else { d.px_6() })
+                    .map(|d| {
+                        if narrow {
+                            d.px_3()
+                        } else if ui::flush_panels() {
+                            d.px_8()
+                        } else {
+                            d.px_6()
+                        }
+                    })
                     // The column's top padding before each row.
                     .when(!tight, |d| d.pt(rems(24. / 16.)))
                     .when(card_gap, |d| d.pt(rems(8. / 16.)))
@@ -3260,9 +3279,10 @@ impl Render for SessionView {
                                 .border_color(ui::border())
                                 .bg(ui::surface().opacity(0.35))
                                 // Its bottom corners follow the pane's.
-                                .rounded_b_xl()
+                                .when(!ui::flush_panels(), |d| d.rounded_b_xl())
                         })
                         .pb_2()
+                        .when(ui::flush_panels() && !dock, |d| d.pb_4())
                         .child(
                             // The `@` menu opens over the composer, above it.
                             v_flex()
@@ -4000,15 +4020,26 @@ fn user_bubble(
     // unwrapped text, so in a narrow pane it overflows (clipped on the left).
     h_flex().w_full().min_w_0().justify_end().child(
         v_flex()
+            .debug_selector(move || format!("user-bubble-{ix}"))
             .min_w_0()
             .max_w(rems(560. / 16.))
             .gap_2()
             .px_4()
             .py_2p5()
             .rounded_2xl()
-            .bg(ui::raised())
+            .bg(ui::message_bg())
             .text_size(rems(14. / 16.))
             .text_color(ui::fg())
+            .map(|d| {
+                if !ui::flush_panels() {
+                    return d;
+                }
+                flush_prose(d)
+                    .max_w(relative(0.78))
+                    .px(rems(14. / 16.))
+                    .py(rems(8. / 16.))
+                    .rounded(rems(14. / 16.))
+            })
             .when_some(skill.map(|(_, row)| row), |this, row| {
                 this.child(
                     // The row's own padding, undone so its label lines up
@@ -4825,6 +4856,166 @@ mod tests {
                 "inline code backing must be painted"
             );
         });
+    }
+
+    /// S7, S8: a flush composer is a white soft box on a thin gray line that
+    /// darkens with the keyboard, its send muted until there is something to
+    /// send. The saved style and its controls stay.
+    #[gpui::test]
+    fn flush_composer_is_neutral_until_there_is_something_to_send(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use crate::shared::ui;
+        use crate::shared::ui::painted;
+
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_reduce_motion(true);
+        });
+        let _flush = ui::flush_for_test(true);
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            let mut view = super::SessionView::new(std::env::temp_dir(), None, window, cx, false);
+            view.backend.started = true;
+            view.enable_test_composer(cx);
+            view
+        });
+        cx.run_until_parked();
+        let send = painted("composer-send", cx);
+        let size = cx.debug_bounds("composer-send").unwrap().size;
+        assert_eq!(size, gpui_kit::size(gpui_kit::px(30.), gpui_kit::px(30.)));
+        assert_eq!(send.fill, [ui::raised()]);
+
+        let radius = painted("composer-box", cx);
+        assert_eq!(radius.radius, 20., "{radius:?}");
+        assert_eq!(radius.widths, [1.; 4]);
+        cx.update(|window, cx| {
+            window.activate_window();
+            view.update(cx, |view, cx| {
+                view.composer
+                    .update(cx, |state, cx| state.focus(window, cx));
+            });
+        });
+        cx.run_until_parked();
+        assert_eq!(painted("composer-box", cx).line, Some(ui::faint()));
+        cx.update(|window, cx| window.blur(cx));
+        cx.run_until_parked();
+        assert_eq!(painted("composer-box", cx).line, Some(ui::border_strong()));
+
+        cx.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                view.composer
+                    .update(cx, |state, cx| state.set_value("go", window, cx));
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+        assert_eq!(painted("composer-send", cx).fill, [ui::accent()]);
+    }
+
+    /// S10, S11: Paper Dark's card and authored message fill are one color,
+    /// so the idle send circle takes the fill that shows on the composer,
+    /// and the message keeps the authored one on the darker pane.
+    #[gpui::test]
+    fn paper_dark_idle_send_and_message_both_show(cx: &mut gpui_kit::TestAppContext) {
+        use crate::shared::ui::painted;
+        use crate::shared::{themes, ui};
+        use gpui_kit::{ParentElement as _, Render, Styled as _};
+
+        struct Bubble;
+        impl Render for Bubble {
+            fn render(
+                &mut self,
+                _: &mut gpui_kit::Window,
+                _: &mut gpui_kit::Context<Self>,
+            ) -> impl gpui_kit::IntoElement {
+                gpui_kit::div()
+                    .w(gpui_kit::px(1000.))
+                    .child(super::user_bubble(
+                        0,
+                        &super::BubbleText::new("short"),
+                        Vec::new(),
+                        true,
+                        None,
+                        None,
+                        &Default::default(),
+                    ))
+            }
+        }
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_reduce_motion(true);
+        });
+        let _theme = themes::palette_for_test(themes::builtin_palette_for_test("Paper Dark"));
+        let hex = |c: u32| gpui_kit::Hsla::from(gpui_kit::rgb(c));
+        {
+            let (_view, cx) = cx.add_window_view(|window, cx| {
+                let mut view =
+                    super::SessionView::new(std::env::temp_dir(), None, window, cx, false);
+                view.backend.started = true;
+                view.enable_test_composer(cx);
+                view
+            });
+            cx.run_until_parked();
+            assert_eq!(ui::surface(), hex(0x1f1f1f));
+            assert_eq!(painted("composer-send", cx).fill, [hex(0x292929)]);
+        }
+        let (_view, cx) = cx.add_window_view(|_, _| Bubble);
+        cx.run_until_parked();
+        assert_eq!(painted("user-bubble-0", cx).fill, [hex(0x1f1f1f)]);
+    }
+
+    /// S8: the flush transcript's user bubble: 14.5 px on 1.65 lines, a
+    /// 14 px corner, at most 78 % of its column.
+    #[gpui::test]
+    fn flush_user_bubble_follows_the_artboard(cx: &mut gpui_kit::TestAppContext) {
+        use crate::shared::ui;
+        use crate::shared::ui::painted;
+        use gpui_kit::{ParentElement as _, Render, Styled as _};
+
+        struct Bubble(&'static str);
+        impl Render for Bubble {
+            fn render(
+                &mut self,
+                _: &mut gpui_kit::Window,
+                _: &mut gpui_kit::Context<Self>,
+            ) -> impl gpui_kit::IntoElement {
+                gpui_kit::div()
+                    .w(gpui_kit::px(1000.))
+                    .child(super::user_bubble(
+                        0,
+                        &super::BubbleText::new(self.0),
+                        Vec::new(),
+                        true,
+                        None,
+                        None,
+                        &Default::default(),
+                    ))
+            }
+        }
+        cx.update(gpui_kit::init);
+        for flush in [true, false] {
+            let _flush = ui::flush_for_test(flush);
+            let (view, cx) = cx.add_window_view(|_, _| Bubble("short"));
+            cx.run_until_parked();
+            let line = cx.debug_bounds("user-text-0").unwrap().size.height;
+            let corner = painted("user-bubble-0", cx).radius;
+            if flush {
+                assert!((f32::from(line) - 14.5 * 1.65).abs() <= 1., "{line:?}");
+                assert_eq!(corner, 14.);
+            } else {
+                assert_eq!(corner, 16.);
+            }
+            view.update(cx, |view, cx| {
+                view.0 = "a long message that goes on and on past the width of the bubble, \
+                          with words enough to wrap it more than once in any column, \
+                          and then a few more words to be sure of it, and more still";
+                cx.notify();
+            });
+            cx.run_until_parked();
+            let wide = cx.debug_bounds("user-bubble-0").unwrap().size.width;
+            let max = if flush { 780. } else { 560. };
+            assert_eq!(wide, gpui_kit::px(max), "{flush}");
+        }
     }
 
     /// What a card shows from its data, comparable.

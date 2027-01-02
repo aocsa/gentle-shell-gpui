@@ -2,13 +2,37 @@
 //! the compact search field, 26 px rows, section labels, and the Agent /
 //! Terminal tiles at the bottom.
 
-use super::super::badge::workspace_avatar;
+use super::super::badge::sidebar_avatar;
 use super::super::menu::WorkspaceMenuSource;
+use super::faces::face_image;
 use super::*;
 use crate::shared::language;
 
 /// A row, as tall as a Files tree row.
 pub(in super::super) const ROW: f32 = 26.;
+
+/// A tab's or a workspace's row, in px at 16 px: a flush theme's is 28.
+fn row_height() -> f32 {
+    if ui::flush_panels() { 28. } else { ROW }
+}
+/// A navigation line icon: in a flush theme 16 px and muted; elsewhere as
+/// `elsewhere` styles it.
+pub(in super::super) fn nav_icon(
+    name: IconName,
+    selector: &'static str,
+    elsewhere: impl FnOnce(Icon) -> Icon,
+) -> AnyElement {
+    if !ui::flush_panels() {
+        return elsewhere(Icon::new(name)).into_any_element();
+    }
+    div()
+        .flex_none()
+        .size(rems(1.))
+        .debug_selector(move || selector.into())
+        .child(Icon::new(name).size(rems(1.)).text_color(ui::muted()))
+        .into_any_element()
+}
+
 /// A tab row's indent under its workspace row: the chevron and its gap, so
 /// the tab's icon lines up with the workspace's badge.
 pub(super) const INDENT: f32 = 22.;
@@ -36,7 +60,7 @@ impl Workspace {
             .rounded_md()
             .cursor_pointer()
             .text_color(ui::muted())
-            .hover(|d| d.bg(ui::surface_hover()))
+            .hover(|d| d.bg(ui::sidebar_hover()))
             .tooltip(move |window, cx| {
                 Tooltip::new(ui::with_action_keys(
                     &language::text(cx, name),
@@ -47,11 +71,15 @@ impl Workspace {
                 .build(window, cx)
             })
             .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar_compact(cx)))
-            .child(Icon::new(if compact {
-                IconName::PanelLeftOpen
-            } else {
-                IconName::PanelLeftClose
-            }))
+            .child(nav_icon(
+                if compact {
+                    IconName::PanelLeftOpen
+                } else {
+                    IconName::PanelLeftClose
+                },
+                "nav-icon-compact",
+                |icon| icon,
+            ))
     }
 
     /// The search field; it filters the tabs of every workspace.
@@ -62,16 +90,44 @@ impl Workspace {
             .pb_1p5()
             .gap_1()
             .child(self.sidebar_compact_button(false, cx).test_support())
-            .child(
-                ui::field()
+            .child({
+                // Flush themes ring the field while it has the keyboard.
+                let focus = self.tab_search.read(cx).focus_handle(cx);
+                let ring = canvas(
+                    |_, _, _| (),
+                    move |bounds, _, window, _| {
+                        if focus.is_focused(window) {
+                            window.paint_quad(quad(
+                                bounds,
+                                px(11.),
+                                transparent_black(),
+                                px(2.),
+                                ui::accent(),
+                                BorderStyle::Solid,
+                            ));
+                        }
+                    },
+                )
+                .absolute()
+                .top(px(-4.))
+                .bottom(px(-4.))
+                .left(px(-4.))
+                .right(px(-4.));
+                ui::search_field()
+                    .debug_selector(|| "sidebar-search".into())
+                    .relative()
                     .flex_1()
                     .min_w_0()
-                    .h(rems(30. / 16.))
                     // The field's own Cut/Copy/Paste menu is the only one.
                     .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-                    .child(Icon::new(IconName::Search).small().text_color(ui::faint()))
-                    .child(Input::new(&self.tab_search).appearance(false).small()),
-            )
+                    .child(nav_icon(IconName::Search, "nav-icon-search", |icon| {
+                        icon.small().text_color(ui::faint())
+                    }))
+                    .child(Input::new(&self.tab_search).appearance(false).small())
+                    .when(ui::flush_panels(), |field| {
+                        field.border_color(ui::sidebar_edge()).child(ring)
+                    })
+            })
     }
 
     /// Workspace `index`'s tabs that match the search.
@@ -166,7 +222,9 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let tip = tab.tooltip(cx);
+        let flush = ui::flush_panels();
         let selected = self.is_tab_selected(tab.space, tab.id);
+        let faint = ui::sidebar_faint(tab.shown || selected);
         let id = tab.id;
         let close_tip: SharedString = format!(
             "{} \"{}\"",
@@ -184,27 +242,29 @@ impl Workspace {
             .child(self.track_tab_row(tab.id, TabListKind::Accordion))
             .flex_none()
             .w_full()
-            .h(rems(ROW / 16.))
+            .h(rems(row_height() / 16.))
             .pl(rems((6. + indent) / 16.))
             .pr_2()
             .gap_1p5()
             .rounded_md()
+            .when(flush, |d| d.rounded(rems(ui::FLUSH_RADIUS / 16.)))
             // Every row keeps the ring's width so none shifts when selected.
             .border_1()
             .border_color(gpui_kit::transparent_black())
-            .when(tab.shown || selected, |d| d.bg(ui::raised()))
+            .when(tab.shown || selected, |d| d.bg(ui::sidebar_selected()))
+            // The picked tabs of a multiple selection, apart from the shown one.
             .when(selected, |d| d.border_color(ui::petal().opacity(0.45)))
             .when(self.is_tab_highlighted(tab.id), |d| {
                 d.bg(ui::petal().opacity(0.18))
                     .child(self.reveal_highlight(tab.space))
             })
             .when(!tab.shown && !selected, |d| {
-                d.hover(|s| s.bg(ui::surface_hover()))
+                d.hover(|s| s.bg(ui::sidebar_hover()))
             })
             .when(!self.popups_open(), |d| {
                 d.tooltip(move |window, cx| ui::title_tooltip(tip.clone()).build(window, cx))
             })
-            .when(tab.shown, |d| {
+            .when(tab.shown && !flush, |d| {
                 d.child(
                     div()
                         .absolute()
@@ -216,15 +276,19 @@ impl Workspace {
                         .bg(ui::petal()),
                 )
             })
-            .child(Self::tab_icon(tab))
+            .child(self.tab_mark(tab, cx))
             .child(self.tab_title(
                 tab,
                 ui::SIDEBAR_TEXT_SIZE,
-                if tab.shown { ui::fg() } else { ui::muted() },
+                if tab.shown {
+                    ui::fg()
+                } else {
+                    ui::sidebar_muted(selected)
+                },
                 cx,
             ))
             .when(tab.pinned, |d| {
-                d.child(Icon::new(IconName::Pin).xsmall().text_color(ui::faint()))
+                d.child(Icon::new(IconName::Pin).xsmall().text_color(faint))
             })
             .children(tab.status_dot(cx.reduce_motion()))
             .when_some(
@@ -245,7 +309,7 @@ impl Workspace {
                         .flex_none()
                         .font_family(ui::mono())
                         .text_size(ui::code_rems(ui::SIDEBAR_METADATA_SIZE))
-                        .text_color(ui::faint())
+                        .text_color(faint)
                         .child(tab.panes.to_string()),
                 )
             })
@@ -260,7 +324,7 @@ impl Workspace {
                     .items_center()
                     .justify_center()
                     .rounded_md()
-                    .text_color(ui::faint())
+                    .text_color(faint)
                     // Reserve the same space in every row, even before hover.
                     .when(!tab.shown, |d| {
                         d.invisible().group_hover("sidebar-tab", |s| s.visible())
@@ -268,7 +332,7 @@ impl Workspace {
                     // No `.occlude()`: it would stop the row from counting as
                     // hovered, hiding this button the moment the pointer
                     // reaches it. Mouse-down (either button) and click stop propagation.
-                    .hover(|s| s.bg(ui::surface_hover()).text_color(ui::fg()))
+                    .hover(|s| s.bg(ui::sidebar_hover()).text_color(ui::fg()))
                     .tooltip(move |window, cx| {
                         ui::title_tooltip(close_tip.clone()).build(window, cx)
                     })
@@ -352,9 +416,17 @@ impl Workspace {
                         .gap_1p5()
                         .rounded_md()
                         .cursor_pointer()
-                        .when(selected, |d| d.bg(ui::raised()))
-                        .hover(|d| d.bg(ui::surface_hover()))
-                        .child(Icon::new(kind.icon()).small().text_color(color))
+                        .when(selected, |d| d.bg(ui::sidebar_selected()))
+                        .hover(|d| d.bg(ui::sidebar_hover()))
+                        .child(match self.agent_face(space, tab_id, index, kind, cx) {
+                            Some(face) => {
+                                face_image(face, format!("agent-face-{tab_id}-pane-{index}"))
+                            }
+                            None => Icon::new(kind.icon())
+                                .small()
+                                .text_color(color)
+                                .into_any_element(),
+                        })
                         .child(
                             div()
                                 .flex_1()
@@ -419,14 +491,17 @@ impl Workspace {
             .relative()
             .flex_none()
             .w_full()
-            .h(rems(ROW / 16.))
+            .h(rems(row_height() / 16.))
             .pl(rems(4. / 16.))
             .pr_2()
             .gap_1p5()
             .rounded_md()
+            .when(ui::flush_panels(), |d| {
+                d.rounded(rems(ui::FLUSH_RADIUS / 16.))
+            })
             .cursor_pointer()
-            .when(space.current, |d| d.bg(ui::raised()))
-            .hover(|d| d.bg(ui::surface_hover()))
+            .when(space.current, |d| d.bg(ui::sidebar_selected()))
+            .hover(|d| d.bg(ui::sidebar_hover()))
             .when(!self.popups_open(), |d| {
                 d.tooltip(move |window, cx| ui::title_tooltip(tip.clone()).build(window, cx))
             })
@@ -465,7 +540,7 @@ impl Workspace {
                                 IconName::ChevronRight
                             })
                             .xsmall()
-                            .text_color(ui::faint()),
+                            .text_color(ui::sidebar_faint(space.current)),
                         )
                         .test_support(),
                 )
@@ -488,7 +563,7 @@ impl Workspace {
                             }))
                         },
                     )
-                    .child(workspace_avatar(&space.mark))
+                    .child(sidebar_avatar(&space.mark))
                     .map(|d| {
                         if self.renaming_workspace(index, WorkspaceMenuSource::SidebarRow) {
                             d.child(self.workspace_rename_input(cx))
@@ -519,7 +594,7 @@ impl Workspace {
                             .flex_none()
                             .font_family(ui::mono())
                             .text_size(ui::code_rems(ui::SIDEBAR_METADATA_SIZE))
-                            .text_color(ui::faint())
+                            .text_color(ui::sidebar_faint(space.current))
                             .child(space.tabs.to_string()),
                     )
                     .test_support(),
@@ -534,7 +609,7 @@ impl Workspace {
                     .justify_center()
                     .rounded_md()
                     .cursor_pointer()
-                    .hover(|d| d.bg(ui::surface_hover()))
+                    .hover(|d| d.bg(ui::sidebar_hover()))
                     .when(!self.popups_open(), |d| {
                         d.tooltip(|window, cx| {
                             Tooltip::new(language::text(

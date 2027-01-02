@@ -179,7 +179,7 @@ fn wait_for_started(
 /// `web.json`, either kept as saved when not given; the options for the
 /// service `install` sets up, without them. The server reads `web.json` at
 /// every start, so a service restarted later keeps a change made since from
-/// Gentle Shell Desktop instead of going back to the options it was
+/// Dash Shell instead of going back to the options it was
 /// installed with. Saved proxy settings that can't be used are not replaced
 /// by the default ones: that fails, saying why, before `stop` runs. Once
 /// `stop` returns, what `options` give is saved again over what `web.json`
@@ -418,8 +418,8 @@ pub fn phone_url(paths: &Paths) -> Result<()> {
             bail!("{why}");
         }
         bail!(
-            "phone access is off; start the server with --web, or switch it on in Gentle Shell \
-             Desktop under Configuration > Remote access > Tailnet > Phone access"
+            "phone access is off; start the server with --web, or switch it on in Dash Shell \
+             under Configuration > Remote access > Tailnet > Phone access"
         );
     }
     if let Some(error) = phone_url_error_text(&web) {
@@ -792,7 +792,7 @@ fn unit_text(exe: &Path, args: &[String], log: &Path, path: Option<&str>) -> Str
     let log = log.display();
     format!(
         "[Unit]\n\
-         Description=Gentle Shell server (agent sessions for Gentle Shell Desktop)\n\
+         Description=Dash Shell server (agent sessions)\n\
          \n\
          [Service]\n\
          {environment}\
@@ -1121,7 +1121,7 @@ mod tests {
     /// `install` keeps the phone access switch and proxy options in
     /// `web.json`, which the server reads at every start, and leaves them off
     /// the service's command line: a restart keeps a change made since from
-    /// Gentle Shell Desktop.
+    /// Dash Shell.
     #[test]
     fn install_keeps_the_proxy_options_in_web_json_and_off_the_service_command() {
         let dir = std::env::temp_dir().join(format!("gss-svc-web-{}", std::process::id()));
@@ -1435,7 +1435,7 @@ mod tests {
     }
 
     /// The server `install` stops can write `web.json` until it is gone (a
-    /// switch-only change from Gentle Shell Desktop writes its own proxy
+    /// switch-only change from Dash Shell writes its own proxy
     /// settings back): `install` saves its settings again once it stopped,
     /// and says so when that fails.
     #[test]

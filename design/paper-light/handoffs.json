@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "chosen": "01-workspace.html",
+  "handoffs": {
+    "01-workspace.html": {
+      "status": "in_progress",
+      "queued": true,
+      "sentAt": "2027-01-01T22:07:44.097Z",
+      "startedAt": "2027-01-01T22:09:11.122Z",
+      "implementedAt": null,
+      "feature": "odd/tasks/paper-light.md",
+      "note": "Implementing the selected artboard in native GPUI: white panels, warm navigator, neutral controls and flush workspace edges, scoped to Paper Light."
+    }
+  }
+}

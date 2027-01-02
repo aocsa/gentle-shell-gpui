@@ -1,6 +1,6 @@
-; Windows installer for Gentle Shell (Inno Setup 6). Per-user: no admin rights,
-; installs into %LOCALAPPDATA%\Programs\Gentle Shell, so the in-app updater can
-; replace the exe there. Built by the Release workflow:
+; Windows installer for Dash Shell (Inno Setup 6). Per-user: no admin rights,
+; installs into %LOCALAPPDATA%\Programs\Dash Shell (an upgrade stays where it
+; was), so the in-app updater can replace the exe there. Built by the Release workflow:
 ;   ISCC /DAppVersion=<version> /DSourceExe=<path to gentle-shell-gpui.exe>
 ;        /DServerExe=<path to gentle-shell-server.exe>
 ;        /DConptyDir=<folder conpty.ps1 filled>
@@ -17,35 +17,35 @@
 [Setup]
 ; Never change: Windows matches upgrades and the uninstaller by this id.
 AppId={{EA8317C7-3FC6-4F38-B4D6-C32357A71260}
-AppName=Gentle Shell
+AppName=Dash Shell
 AppVersion={#AppVersion}
-AppVerName=Gentle Shell {#AppVersion}
+AppVerName=Dash Shell {#AppVersion}
 AppPublisher=Ismael Osuna
 AppPublisherURL=https://github.com/Gentleman-Programming/gentle-shell-gpui
 AppSupportURL=https://github.com/Gentleman-Programming/gentle-shell-gpui/issues
 AppUpdatesURL=https://github.com/Gentleman-Programming/gentle-shell-gpui/releases
 ; The same product name and version as the programs, as code signing requires.
 VersionInfoVersion={#NumericVersion}
-VersionInfoProductName=Gentle Shell
+VersionInfoProductName=Dash Shell
 VersionInfoProductTextVersion={#AppVersion}
 ; Shown before installing: what leaves the computer. An in-place upgrade shows
 ; it again; the in-app updater doesn't run this installer.
 InfoBeforeFile=privacy.txt
 PrivilegesRequired=lowest
-DefaultDirName={localappdata}\Programs\Gentle Shell
+DefaultDirName={localappdata}\Programs\Dash Shell
 DisableProgramGroupPage=yes
 DisableDirPage=auto
 OutputDir={#OutputDir}
 OutputBaseFilename=gentle-shell-gpui-{#AppVersion}-windows-x86_64-setup
 SetupIconFile={#IconFile}
 UninstallDisplayIcon={app}\gentle-shell-gpui.exe
-UninstallDisplayName=Gentle Shell
+UninstallDisplayName=Dash Shell
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 WizardStyle=modern
 Compression=lzma2/max
 SolidCompression=yes
-; Close a running Gentle Shell before replacing it, and start it again after.
+; Close a running Dash Shell before replacing it, and start it again after.
 CloseApplications=yes
 ; Only the app is asked to. Windows can't close its server nor the terminals'
 ; OpenConsole.exe, neither of which has a window, and one that can't be closed
@@ -82,16 +82,22 @@ Source: "{#ServerExe}"; DestDir: "{app}"; Flags: ignoreversion; BeforeInstall: S
 Source: "{#ConptyDir}\OpenConsole.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#ConptyDir}\conpty.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#ConptyDir}\ConPTY-LICENSE.txt"; DestDir: "{app}"; Flags: ignoreversion
-; `gsd`: open Gentle Shell from any terminal folder (see crates/app/src/platform/gsd.rs).
+; `gsd`: open Dash Shell from any terminal folder (see crates/app/src/platform/gsd.rs).
 Source: "gsd.cmd"; DestDir: "{app}\bin"; Flags: ignoreversion
 Source: "..\..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 
+[InstallDelete]
+; The shortcuts of the app under its previous name, which an upgrade would
+; otherwise keep beside the new ones.
+Type: files; Name: "{autoprograms}\Gentle Shell.lnk"
+Type: files; Name: "{autodesktop}\Gentle Shell.lnk"
+
 [Icons]
-Name: "{autoprograms}\Gentle Shell"; Filename: "{app}\gentle-shell-gpui.exe"
-Name: "{autodesktop}\Gentle Shell"; Filename: "{app}\gentle-shell-gpui.exe"; Tasks: desktopicon
+Name: "{autoprograms}\Dash Shell"; Filename: "{app}\gentle-shell-gpui.exe"
+Name: "{autodesktop}\Dash Shell"; Filename: "{app}\gentle-shell-gpui.exe"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\gentle-shell-gpui.exe"; Description: "{cm:LaunchProgram,Gentle Shell}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\gentle-shell-gpui.exe"; Description: "{cm:LaunchProgram,Dash Shell}"; Flags: nowait postinstall skipifsilent
 
 [UninstallDelete]
 ; The previous files an in-app update leaves until the next start.

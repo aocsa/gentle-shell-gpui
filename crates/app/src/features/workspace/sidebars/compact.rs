@@ -12,6 +12,7 @@
 
 use super::super::command_center::Entry;
 use super::super::menu::WorkspaceMenuSource;
+use super::faces::{face_image, rail_signals};
 use super::*;
 use crate::shared::language;
 
@@ -53,6 +54,16 @@ fn compact_agent_status(
                 .border_color(ui::success().opacity(0.65)),
         ),
     }
+}
+
+/// A session's number on its tile, smaller beside a face so two digits fit.
+fn rail_number(number: usize, color: Hsla, face: bool) -> Div {
+    div()
+        .text_xs()
+        .when(face, |d| d.text_size(rems(10. / 16.)))
+        .font_family(ui::mono())
+        .text_color(color)
+        .child(number.to_string())
 }
 
 impl Workspace {
@@ -126,14 +137,19 @@ impl Workspace {
                 .flex_none()
                 .justify_center()
                 .rounded_md()
-                .bg(color.opacity(0.12))
+                // A flush theme fills the current tile instead of ringing it.
+                .bg(if space.current && ui::flush_panels() {
+                    ui::sidebar_selected()
+                } else {
+                    color.opacity(0.12)
+                })
                 .border_1()
-                .border_color(if space.current {
+                .border_color(if space.current && !ui::flush_panels() {
                     color
                 } else {
                     gpui_kit::transparent_black()
                 })
-                .hover(|d| d.bg(ui::surface_hover()))
+                .hover(|d| d.bg(ui::sidebar_hover()))
                 .cursor_pointer()
                 .when(!self.popups_open(), |d| {
                     d.tooltip(move |window, cx| ui::title_tooltip(tip.clone()).build(window, cx))
@@ -238,15 +254,21 @@ impl Workspace {
                         number += 1;
                         let selected = tab.shown && pane.is_some() && pane == tab.pane;
                         let asleep = pane.is_some_and(|id| self.pane_asleep(id, cx));
-                        let color = match tab_status(needs_you, running, done_unseen) {
+                        let face = self.agent_face(index, tab_id, leaf, kind, cx);
+                        let status = tab_status(needs_you, running, done_unseen);
+                        let broken =
+                            status.is_none() && pane.is_some_and(|id| self.pane_failed(id, cx));
+                        let color = match status {
                             Some(TabStatus::NeedsYou) => ui::warning(),
                             Some(TabStatus::Running) => ui::accent(),
                             Some(TabStatus::DoneUnseen) => ui::success(),
-                            None if pane.is_some_and(|id| self.pane_failed(id, cx)) => ui::danger(),
-                            None if asleep => ui::faint(),
+                            None if broken => ui::danger(),
+                            None if asleep => ui::sidebar_faint(selected),
                             None if selected => ui::fg(),
                             None => ui::muted(),
                         };
+                        let failed = face.is_some() && broken;
+                        let asleep = status.is_none() && !broken && asleep;
                         let tip: SharedString =
                             format!("{} · {} · {}", space.name, number, title).into();
                         list = list.child(
@@ -267,26 +289,34 @@ impl Workspace {
                                 .justify_center()
                                 .rounded_md()
                                 .cursor_pointer()
-                                .when(selected, |d| d.bg(ui::raised()))
-                                .hover(|d| d.bg(ui::surface_hover()))
+                                .when(selected, |d| d.bg(ui::sidebar_selected()))
+                                .hover(|d| d.bg(ui::sidebar_hover()))
                                 .when(!self.popups_open(), |d| {
                                     d.tooltip(move |window, cx| {
                                         ui::title_tooltip(tip.clone()).build(window, cx)
                                     })
                                 })
-                                .child(Icon::new(kind.icon()).xsmall().text_color(color))
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .font_family(ui::mono())
-                                        .text_color(color)
-                                        .child(number.to_string()),
-                                )
+                                .map(|d| match face {
+                                    Some(face) => d.child(face_image(
+                                        face,
+                                        format!("agent-face-{tab_id}-pane-{leaf}"),
+                                    )),
+                                    None => {
+                                        d.child(Icon::new(kind.icon()).xsmall().text_color(color))
+                                    }
+                                })
+                                .child(rail_number(number, color, face.is_some()))
                                 .children(compact_agent_status(
                                     running,
                                     needs_you,
                                     done_unseen,
                                     cx.reduce_motion(),
+                                ))
+                                .children(rail_signals(
+                                    &format!("{tab_id}-pane-{leaf}"),
+                                    failed,
+                                    face.is_some() && asleep,
+                                    selected,
                                 ))
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     if let Some(pane) = pane {
@@ -314,6 +344,15 @@ impl Workspace {
                 number += 1;
                 let tip: SharedString =
                     format!("{} · {} · {}", space.name, number, tab.tooltip(cx)).into();
+                let face = self.agent_face(index, tab.id, 0, tab.kind, cx);
+                // What only the icon's tone said, which a face can't.
+                let quiet = face.is_some() && !tab.needs_you && !tab.running;
+                let failed = quiet && tab.failed;
+                let asleep = quiet && !tab.failed && !tab.done_unseen && tab.asleep;
+                let tone = match tab.tone() {
+                    faint if faint == ui::faint() => ui::sidebar_faint(tab.shown),
+                    tone => tone,
+                };
                 let row = h_flex()
                     .id(("compact-tab", tab.id))
                     .relative()
@@ -325,27 +364,26 @@ impl Workspace {
                     .gap_px()
                     .justify_center()
                     .rounded_md()
-                    .when(tab.shown, |d| d.bg(ui::raised()))
-                    .hover(|d| d.bg(ui::surface_hover()))
+                    .when(tab.shown, |d| d.bg(ui::sidebar_selected()))
+                    .hover(|d| d.bg(ui::sidebar_hover()))
                     .when(!self.popups_open(), |d| {
                         d.tooltip(move |window, cx| {
                             ui::title_tooltip(tip.clone()).build(window, cx)
                         })
                     })
-                    .child(Icon::new(tab.kind.icon()).xsmall().text_color(tab.tone()))
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_family(ui::mono())
-                            .text_color(tab.tone())
-                            .child(number.to_string()),
-                    )
+                    .map(|d| match face {
+                        Some(face) => d.child(face_image(face, format!("agent-face-{}", tab.id))),
+                        None => d.child(Icon::new(tab.kind.icon()).xsmall().text_color(tone)),
+                    })
+                    .child(rail_number(number, tone, face.is_some()))
                     .children(compact_agent_status(
                         tab.running,
                         tab.needs_you,
-                        tab.done_unseen,
+                        // A failure outranks a finished run, as the tone did.
+                        tab.done_unseen && !failed,
                         cx.reduce_motion(),
                     ))
+                    .children(rail_signals(&tab.id.to_string(), failed, asleep, tab.shown))
                     .when_some(
                         tab.todo
                             .as_ref()
@@ -382,7 +420,7 @@ impl Workspace {
                     .justify_center()
                     .rounded_md()
                     .cursor_pointer()
-                    .hover(|d| d.bg(ui::surface_hover()))
+                    .hover(|d| d.bg(ui::sidebar_hover()))
                     .when(!self.popups_open(), |d| {
                         d.tooltip(|window, cx| {
                             Tooltip::new(language::text(
