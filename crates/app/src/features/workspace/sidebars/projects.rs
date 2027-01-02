@@ -465,7 +465,8 @@ impl Workspace {
         });
     }
 
-    /// The + sheet, under the section's heading.
+    /// The + sheet, under the section's heading, on the machine of the
+    /// shown project or tab when that one can take a project.
     pub(super) fn open_new_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_popups(window, cx);
         let recent: Vec<String> = workspaces::existing_folders(self.recent_folders.clone())
@@ -473,21 +474,40 @@ impl Workspace {
             .map(|folder| folder.to_string_lossy().into_owned())
             .collect();
         let folder = Some(self.root().to_string_lossy().into_owned());
-        let sheet = cx.new(|cx| NewProjectSheet::new(folder, recent, window, cx));
+        let shown = (self.shown_project(cx))
+            .and_then(|p| Some(projects::get(cx)?.machine_of(&p)?.to_string()));
+        let wanted = shown.or_else(|| self.focused_machine(cx));
+        let sheet = cx.new(|cx| NewProjectSheet::new(folder, recent, wanted, window, cx));
         let subscription = cx.subscribe_in(
             &sheet,
             window,
             |this, sheet, event: &NewProjectEvent, window, cx| match event {
-                NewProjectEvent::Browse(start) => {
-                    this.pick_project_folder(sheet.clone(), start.clone(), window, cx)
+                NewProjectEvent::Browse { machine, start } => {
+                    let (machine, start) = (machine.clone(), start.clone());
+                    this.pick_project_folder(sheet.clone(), machine, start, window, cx)
                 }
-                NewProjectEvent::Created { project, session } => {
+                NewProjectEvent::Created {
+                    machine,
+                    project,
+                    session,
+                    name,
+                } => {
                     this.projects_dock.new = None;
                     let name = projects::get(cx)
                         .and_then(|p| p.summary(project))
-                        .map(|p| p.name.clone())
-                        .unwrap_or_default();
-                    this.open_project_session(session.clone(), name, window, cx);
+                        .map_or_else(|| name.clone(), |p| p.name.clone());
+                    if machine == THIS_MACHINE {
+                        this.open_project_session(session.clone(), name, window, cx);
+                    } else {
+                        // Its list may not have come yet: it opens on its machine.
+                        let at = crate::features::remote::SessionRef {
+                            machine_name: crate::features::remote::machine_name(machine, cx),
+                            machine: machine.clone(),
+                            session: session.clone(),
+                            title: name,
+                        };
+                        this.open_relay_session(at, false, window, cx);
+                    }
                 }
                 NewProjectEvent::Close if window.has_active_dialog(cx) => {}
                 NewProjectEvent::Close => {
@@ -500,25 +520,38 @@ impl Workspace {
         cx.notify();
     }
 
+    /// The folder explorer of `machine`, to pick the new project's folder
+    /// there: this computer's, or the one "Add workspace…" uses for another.
     fn pick_project_folder(
         &mut self,
         sheet: Entity<NewProjectSheet>,
+        machine: String,
         start: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let dir = start.map_or_else(|| self.active_cwd(cx), PathBuf::from);
-        let recent = self.recent_folders(cx);
-        let backend = crate::features::backend::saved();
-        let view = cx.new(|cx| ExplorerView::new(dir, recent, backend, window, cx).picking());
+        let here = machine == THIS_MACHINE;
+        let view = if here {
+            let dir = start.map_or_else(|| self.active_cwd(cx), PathBuf::from);
+            let recent = self.recent_folders(cx);
+            let backend = crate::features::backend::saved();
+            cx.new(|cx| ExplorerView::new(dir, recent, backend, window, cx).picking())
+        } else {
+            let name = crate::features::remote::machine_name(&machine, cx);
+            let id = machine.clone();
+            cx.new(|cx| ExplorerView::remote(id, name, start, window, cx).picking())
+        };
         let subscription = cx.subscribe_in(
             &view,
             window,
             move |this, _, event: &ExplorerEvent, window, cx| match event {
                 ExplorerEvent::Pick(folder) => {
                     this.close_overlay(window, cx);
-                    let folder = folder.to_string_lossy().into_owned();
-                    sheet.update(cx, |sheet, cx| sheet.set_folder(folder, cx));
+                    let folder = match here {
+                        true => folder.to_string_lossy().into_owned(),
+                        false => crate::features::explorer::remote_path(folder),
+                    };
+                    sheet.update(cx, |sheet, cx| sheet.set_folder(&machine, folder, cx));
                 }
                 ExplorerEvent::Close => this.close_overlay(window, cx),
                 _ => {}

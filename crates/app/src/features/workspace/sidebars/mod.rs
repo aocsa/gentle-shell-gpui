@@ -25,6 +25,8 @@ mod projects_asked_tests;
 #[cfg(all(test, unix))]
 mod projects_fit_tests;
 #[cfg(all(test, unix))]
+mod projects_form_tests;
+#[cfg(all(test, unix))]
 mod projects_machines_tests;
 #[cfg(all(test, unix))]
 mod projects_reviews_tests;
