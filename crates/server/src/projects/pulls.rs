@@ -37,8 +37,8 @@ impl Gh {
         }
     }
 
-    /// At `program` alone, for a test.
-    #[cfg(test)]
+    /// At `program` alone, for a test (they run a script, on Unix only).
+    #[cfg(all(test, unix))]
     pub fn at(program: &std::path::Path) -> Self {
         Self {
             places: vec![program.display().to_string()],
@@ -302,7 +302,7 @@ fn look(engine: &Projects, gh: &Gh, id: &str) -> (Vec<News>, bool) {
 
 /// What a look finds of project `id`'s followed pull requests that is news
 /// to their threads (the original's `pullNews`).
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub fn pull_news(engine: &Projects, gh: &Gh, id: &str) -> Vec<News> {
     look(engine, gh, id).0
 }
