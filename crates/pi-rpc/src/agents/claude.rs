@@ -645,9 +645,7 @@ impl Claude {
         if let Some(cost) = record["total_cost_usd"].as_f64().filter(|cost| *cost > 0.0) {
             pi.cost(cost);
         }
-        let errors = record["errors"].as_array().into_iter().flatten();
-        let errors: Vec<_> = errors.filter_map(Value::as_str).collect();
-        let errors = errors.join("\n");
+        let errors = crate::direct::claude_errors(record);
         let compacted = self.compact_result.take();
         if let Some(reply) = self.compact.take() {
             let nothing = || Err("Claude didn't compact the conversation".into());
@@ -713,10 +711,8 @@ impl Agent for Claude {
     fn command(&mut self, cwd: &Path, pi: &mut Pi) -> anyhow::Result<Command> {
         let mut command = crate::command(self.options.program()?);
         command.current_dir(cwd);
-        command.args(["-p", "--verbose"]);
-        command.args(["--input-format", "stream-json"]);
-        command.args(["--output-format", "stream-json"]);
-        command.arg("--include-partial-messages");
+        command.arg("-p");
+        crate::direct::claude_stream_json(&mut command);
         // Tells when it takes in a message sent while it worked.
         command.arg("--replay-user-messages");
         command.arg("--forward-subagent-text");

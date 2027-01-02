@@ -39,6 +39,7 @@
 
 mod client;
 mod connection;
+pub mod conversations;
 mod devices;
 mod exec;
 mod host;
@@ -57,6 +58,7 @@ pub mod tailnet;
 #[cfg(test)]
 mod tests;
 mod tls;
+pub mod turn;
 mod workflows;
 pub mod wsl;
 

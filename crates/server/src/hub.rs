@@ -1341,11 +1341,8 @@ impl Hub {
         match target {
             Target::This => {
                 let socket = local::connect(&self.paths)?;
-                let connection =
-                    Connection::plain(local::relay_stream(socket), "this machine".into())?;
-                let hello = plain::greet(&connection, HELLO_DEADLINE)?
-                    .ok_or_else(|| anyhow!("this machine's server did not answer"))?;
-                Ok((connection, hello))
+                plain::join(local::relay_stream(socket), "this machine", HELLO_DEADLINE)?
+                    .ok_or_else(|| anyhow!("this machine's server did not answer"))
             }
             other => connect(other),
         }

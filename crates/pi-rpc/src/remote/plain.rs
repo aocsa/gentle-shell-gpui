@@ -18,7 +18,7 @@
 //! compares with its own to tell itself in its machine list), or the
 //! server answers `refused` with why it won't serve this caller.
 
-use super::{Connection, PROTOCOL_VERSION};
+use super::{Connection, PROTOCOL_VERSION, Stream};
 use anyhow::{Result, bail};
 use serde_json::{Value, json};
 use std::sync::mpsc;
@@ -137,6 +137,14 @@ pub fn redirection_guarded(hello: &Value) -> bool {
 /// machine list (`make_host`).
 pub fn is_host(hello: &Value) -> bool {
     hello["host"] == true
+}
+
+/// Join an already running server over an authenticated plain stream.
+/// Return its capabilities with the connection, or `None` if it did not
+/// answer before the deadline. This never starts or replaces a server.
+pub fn join(stream: Stream, peer: &str, deadline: Duration) -> Result<Option<(Connection, Value)>> {
+    let connection = Connection::plain(stream, peer.into())?;
+    Ok(greet(&connection, deadline)?.map(|reply| (connection, reply)))
 }
 
 /// Send `hello` on `connection` and wait up to `deadline` for the server's.

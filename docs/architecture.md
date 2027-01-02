@@ -309,6 +309,20 @@ flowchart LR
 
 Effects must not hide state changes. Results return to the feature so it decides how to represent them.
 
+### Agent clients
+
+The Rust libraries support clients with and without a GPUI window. Pick the entry point that owns the conversation.
+
+| Task | Entry point |
+| --- | --- |
+| Run a single Codex or Claude Code CLI turn | `pi_rpc::direct::run_agent` accepts a working directory, explicit permissions, an optional provider session ID and a cancellation flag. It streams text and tool events and returns the provider session ID for resumption. |
+| Browse a server's conversations | `pi_rpc::remote::conversations::list` reads session and project membership on one connection. It leaves sleeping agents asleep. |
+| Read or act on a server session | Use `conversations::check_session` or `project_member` on the same connection before attaching or answering. An attachment can wake an agent. Use `can_prompt` on the snapshot before sending. |
+| Run a noninteractive server turn | `pi_rpc::remote::turn::run` owns its connection through detach, declines interactive requests and aborts only after submitting a prompt. Interactive tabs keep using `RemoteSession`. |
+| Reconstruct history | `gentle_core::transcript::Transcript::load_snapshot` restores the live state of unfinished tools. `transcript::conversations::history` returns a text timeline. `projects::chat` identifies delegations and filters internal messages. |
+
+Run blocking calls off the UI thread. Use a dedicated connection for blocking conversation requests so another reader cannot consume the reply. The caller chooses the server and authorizes access. Provider session IDs belong to the CLI that issued them. Server session IDs belong to the server that opened them.
+
 ## Dependency rules
 
 1. `pi-rpc` may depend on `core`; it **does not depend** on `app` or GPUI.

@@ -14,7 +14,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail};
-use pi_rpc::remote::{Connection, Stream, plain};
+use pi_rpc::remote::{Stream, plain};
 
 use crate::paths::Paths;
 
@@ -286,10 +286,10 @@ pub fn answers_within(paths: &Paths, deadline: Duration) -> bool {
     let Ok(stream) = connect(paths) else {
         return false;
     };
-    let Ok(connection) = Connection::plain(relay_stream(stream), "local".into()) else {
-        return false;
-    };
-    matches!(plain::greet(&connection, budget), Ok(Some(_)))
+    matches!(
+        plain::join(relay_stream(stream), "local", budget),
+        Ok(Some(_))
+    )
 }
 
 /// The relay's stream over a local connection.

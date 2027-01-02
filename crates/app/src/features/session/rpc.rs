@@ -1569,10 +1569,8 @@ impl SessionView {
         if messages.is_empty() {
             return;
         }
-        self.transcript.load_messages(messages);
-        if self.transcript.running {
-            self.transcript.resume(messages);
-        }
+        self.transcript
+            .load_snapshot(messages, self.transcript.running);
         self.seed_prompt_history();
         self.markdown.clear();
         self.sync_todo_from_history();
