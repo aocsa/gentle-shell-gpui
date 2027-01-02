@@ -32,6 +32,7 @@ mod asks;
 pub(crate) mod chat;
 mod client;
 mod context;
+pub(crate) mod files;
 mod machines;
 mod new_project;
 mod own;
@@ -47,7 +48,7 @@ mod views;
 mod tests;
 
 #[cfg(test)]
-pub(crate) use previews::preview_size;
+pub(crate) use previews::{preview_size, preview_texts};
 #[cfg(test)]
 pub(crate) use tips::tips_built_take;
 

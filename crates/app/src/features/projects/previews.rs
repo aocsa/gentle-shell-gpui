@@ -1,17 +1,23 @@
 //! What the panel shows of a file besides its name: its size, a small
 //! picture of an image file, a picture of a canvas, and the first lines of a
-//! document. All of it is read off the UI thread, once per version of the
-//! file, and only for files of this computer: one elsewhere keeps its icon.
-//! Pictures come from files of at most [`MAX_BYTES`], as the original's
+//! document, or a document whole. All of it is read off the UI thread, once
+//! per version of the file: from this computer's own path, or from the
+//! project's machine over its link (`files.rs` says which); one of yet
+//! another machine keeps its icon. Pictures come from files of at most
+//! [`MAX_BYTES`] (over a link at most [`FS_READ_LIMIT`]), as the original's
 //! thumbnails do, and are kept small: never the whole picture.
 
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use gentle_core::canvas::{Color, Doc, Kind, Rect, Shape, Style};
 use gpui_kit::*;
+use pi_rpc::remote::relay::FS_READ_LIMIT;
 
+use super::files::Source;
+use crate::features::remote::Runner;
 use crate::shared::language;
 
 /// The biggest file a picture is drawn from.
@@ -38,6 +44,9 @@ pub(crate) enum Want {
     Board { width: u32, height: u32 },
     /// A document's first lines.
     Text,
+    /// A document whole (another machine's: a page or a document shown in
+    /// a view).
+    Whole,
 }
 
 impl Want {
@@ -48,24 +57,39 @@ impl Want {
             Want::Small => (72, 72),
             Want::Large => (240, 150),
             Want::Board { width, height } => (width, height),
-            Want::Text => (0, 0),
+            Want::Text | Want::Whole => (0, 0),
         }
     }
 }
 
 /// What was read of a file.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct Look {
     /// Its size; none when it can't be read.
     pub(crate) bytes: Option<u64>,
     pub(crate) picture: Option<Arc<RenderImage>>,
     pub(crate) text: Option<String>,
+    /// Why it isn't the file as it is now on its machine: what was read
+    /// before stays. None while it is.
+    pub(crate) said: Option<Said>,
     /// The file's time and size when it was read.
-    stamp: Option<(std::time::SystemTime, u64)>,
+    stamp: Option<(SystemTime, u64)>,
 }
 
-/// A file, what is wanted of it, and whether for a light theme.
-type Key = (String, Want, bool);
+/// Why another machine's file shows as it was, or not at all.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Said {
+    /// The machine isn't connected.
+    Offline,
+    /// The machine couldn't read it.
+    Failed,
+    /// It is larger than a read over the link brings.
+    TooLarge,
+}
+
+/// The machine's key (empty for this computer), a file, what is wanted of
+/// it, and whether for a light theme.
+type Key = (String, String, Want, bool);
 
 /// What is known of one file, and for which turn of what names it.
 struct Entry {
@@ -75,11 +99,18 @@ struct Entry {
     tokens: Vec<String>,
     look: Option<Arc<Look>>,
     reading: bool,
+    /// The read on its way: only its answer is kept.
+    asked: u64,
+    /// Its machine was seen offline since the last read: a read that didn't
+    /// work is tried again once it is back.
+    down: bool,
 }
 
 #[derive(Default)]
 struct Previews {
     looks: HashMap<Key, Entry>,
+    /// The last read asked.
+    asked: u64,
 }
 
 impl Global for Previews {}
@@ -90,15 +121,33 @@ pub(crate) fn is_picture(name: &str) -> bool {
         .is_some_and(|(_, end)| PICTURES.contains(&end.to_ascii_lowercase().as_str()))
 }
 
-/// What is known of file `path` of this computer; none until it is first
-/// read, and windows draw again once it is. `token` is the artifact's
-/// `version` or the time of what shows the file (a thread's last activity,
-/// the project's revision): a new one has the file looked at again, off the
-/// UI thread, and read anew only when its time or size changed. Nothing
-/// polls: a file is looked at again only when what shows it says so.
-pub(crate) fn look(path: &str, token: &str, want: Want, cx: &mut App) -> Option<Arc<Look>> {
+/// What is known of file `path` where `from` reads it; none until it is
+/// first read (or of yet another machine), and windows draw again once it
+/// is. `token` is the artifact's `version` or the time of what shows the
+/// file (a thread's last activity, the project's revision): a new one has
+/// the file looked at again, off the UI thread, and read anew only when its
+/// time or size changed. One read at a time for each; nothing polls: a file
+/// is looked at again only when what shows it says so, or when its machine
+/// is back after a read that didn't work. While its machine is offline,
+/// what was read stays, said so, and nothing is asked.
+pub(crate) fn look(
+    from: &Source,
+    path: &str,
+    token: &str,
+    want: Want,
+    cx: &mut App,
+) -> Option<Arc<Look>> {
+    let there = match from {
+        Source::Here => None,
+        Source::There(runner) => Some(runner.clone()),
+        Source::Elsewhere => return None,
+    };
+    let online = there.as_ref().is_none_or(|runner| {
+        super::get(cx).is_some_and(|projects| projects.connected(runner.fingerprint()))
+    });
     let light = crate::shared::themes::palette(|p| p.light);
-    let key = (path.to_string(), want, light);
+    let machine = there.as_ref().map_or("", |runner| runner.fingerprint());
+    let key = (machine.to_string(), path.to_string(), want, light);
     let previews = cx.default_global::<Previews>();
     if previews.looks.len() >= KEPT && !previews.looks.contains_key(&key) {
         previews.looks.clear();
@@ -107,26 +156,55 @@ pub(crate) fn look(path: &str, token: &str, want: Want, cx: &mut App) -> Option<
         tokens: Vec::new(),
         look: None,
         reading: false,
+        asked: 0,
+        down: false,
     });
     let shown = entry.look.clone();
-    if entry.reading || (entry.tokens.iter().any(|t| t == token) && shown.is_some()) {
+    if !online {
+        entry.down = true;
+        if shown
+            .as_ref()
+            .is_some_and(|look| look.said == Some(Said::Offline))
+        {
+            return shown;
+        }
+        let mut look = shown.as_deref().cloned().unwrap_or_default();
+        look.said = Some(Said::Offline);
+        let look = Arc::new(look);
+        entry.look = Some(look.clone());
+        return Some(look);
+    }
+    let back = entry.down && shown.as_ref().is_some_and(|look| look.said.is_some());
+    let known = entry.tokens.iter().any(|t| t == token);
+    if entry.reading || (!back && known && shown.is_some()) {
         return shown;
     }
+    entry.down = false;
     // One asked while reading isn't kept: the next draw looks once more.
-    entry.tokens.push(token.to_string());
+    if !known {
+        entry.tokens.push(token.to_string());
+    }
     if entry.tokens.len() > TOKENS {
         entry.tokens.remove(0);
     }
+    previews.asked += 1;
+    let asked = previews.asked;
     entry.reading = true;
-    let file = std::path::PathBuf::from(path);
+    entry.asked = asked;
+    let file = path.to_string();
     let old = shown.clone();
-    let read = cx
-        .background_executor()
-        .spawn(async move { read_again(&file, want, light, old) });
+    let read = cx.background_executor().spawn(async move {
+        match there {
+            None => read_again(Path::new(&file), want, light, old),
+            Some(runner) => read_there(&runner, &file, want, light, old),
+        }
+    });
     cx.spawn(async move |cx| {
         let look = read.await;
         cx.update(|cx| {
-            if let Some(entry) = cx.default_global::<Previews>().looks.get_mut(&key) {
+            let looks = &mut cx.default_global::<Previews>().looks;
+            // A stale answer never replaces a newer one.
+            if let Some(entry) = looks.get_mut(&key).filter(|entry| entry.asked == asked) {
                 entry.look = Some(look);
                 entry.reading = false;
             }
@@ -143,15 +221,26 @@ pub(crate) fn preview_size(path: &str, cx: &mut App) -> Option<(i32, i32)> {
     cx.default_global::<Previews>()
         .looks
         .iter()
-        .filter(|((file, ..), _)| file == path)
+        .filter(|((_, file, ..), _)| file == path)
         .find_map(|(_, entry)| {
             let size = entry.look.as_ref()?.picture.as_ref()?.size(0);
             Some((size.width.0, size.height.0))
         })
 }
 
+/// The texts read of `path`, of any machine.
+#[cfg(test)]
+pub(crate) fn preview_texts(path: &str, cx: &mut App) -> Vec<String> {
+    cx.default_global::<Previews>()
+        .looks
+        .iter()
+        .filter(|((_, file, ..), _)| file == path)
+        .filter_map(|(_, entry)| entry.look.as_ref()?.text.clone())
+        .collect()
+}
+
 /// When `path` last changed and how big it is.
-fn stamp(path: &Path) -> Option<(std::time::SystemTime, u64)> {
+fn stamp(path: &Path) -> Option<(SystemTime, u64)> {
     let meta = std::fs::metadata(path).ok().filter(|meta| meta.is_file())?;
     Some((meta.modified().ok()?, meta.len()))
 }
@@ -187,15 +276,7 @@ fn read(path: &Path, want: Want, light: bool) -> Look {
         Want::Small | Want::Large if is_picture(&name) => {
             look.picture = image::open(path)
                 .ok()
-                .map(|picture| {
-                    // Smaller ones as they are: never drawn bigger.
-                    if picture.width() <= width && picture.height() <= height {
-                        picture.to_rgba8()
-                    } else {
-                        picture.thumbnail(width, height).to_rgba8()
-                    }
-                })
-                .and_then(render);
+                .and_then(|picture| small(picture, width, height));
         }
         Want::Board { .. } => {
             look.picture = std::fs::read_to_string(path)
@@ -210,6 +291,92 @@ fn read(path: &Path, want: Want, light: bool) -> Look {
         _ => {}
     }
     look
+}
+
+/// `old` again when file `path` of the machine `runner` reaches has its
+/// time and size still, else what `want` asks of it read anew there. What
+/// was read stays when it can't be read now, said so.
+fn read_there(
+    runner: &Runner,
+    path: &str,
+    want: Want,
+    light: bool,
+    old: Option<Arc<Look>>,
+) -> Arc<Look> {
+    let failed = |said| {
+        let mut look = old.as_deref().cloned().unwrap_or_default();
+        look.said = Some(said);
+        Arc::new(look)
+    };
+    let stamp_of = |file: &pi_rpc::remote::relay::FsFile| {
+        let modified = file.modified?;
+        Some((UNIX_EPOCH + Duration::from_millis(modified), file.len))
+    };
+    let Ok(file) = runner.read(Path::new(path), 0) else {
+        return failed(Said::Failed);
+    };
+    let now = stamp_of(&file);
+    if let Some(old) = old.as_ref().filter(|old| now.is_some() && old.stamp == now) {
+        if old.said.is_none_or(|said| said == Said::TooLarge) {
+            return old.clone();
+        }
+        let mut look = (**old).clone();
+        look.said = None;
+        return Arc::new(look);
+    }
+    let mut look = Look {
+        bytes: Some(file.len),
+        stamp: now,
+        ..Look::default()
+    };
+    let content = match want {
+        Want::Small | Want::Large => is_picture(path),
+        Want::Board { .. } | Want::Text | Want::Whole => true,
+    };
+    if !content || file.len == 0 {
+        return Arc::new(look);
+    }
+    if file.len > FS_READ_LIMIT {
+        look.said = Some(Said::TooLarge);
+        return Arc::new(look);
+    }
+    let Ok(file) = runner.read(Path::new(path), FS_READ_LIMIT) else {
+        return failed(Said::Failed);
+    };
+    look.bytes = Some(file.len);
+    look.stamp = stamp_of(&file);
+    if file.truncated {
+        look.said = Some(Said::TooLarge);
+        return Arc::new(look);
+    }
+    let (width, height) = want.pixels();
+    match want {
+        Want::Small | Want::Large => {
+            look.picture = image::load_from_memory(&file.data)
+                .ok()
+                .and_then(|picture| small(picture, width, height));
+        }
+        Want::Board { .. } => {
+            look.picture = std::str::from_utf8(&file.data)
+                .ok()
+                .and_then(|json| board(json, width, height, light));
+        }
+        Want::Text => {
+            look.text = std::str::from_utf8(&file.data).ok().map(first_lines);
+        }
+        Want::Whole => look.text = String::from_utf8(file.data).ok(),
+    }
+    Arc::new(look)
+}
+
+/// `picture` in at most `width` × `height` pixels: smaller ones as they
+/// are, never drawn bigger.
+fn small(picture: image::DynamicImage, width: u32, height: u32) -> Option<Arc<RenderImage>> {
+    render(if picture.width() <= width && picture.height() <= height {
+        picture.to_rgba8()
+    } else {
+        picture.thumbnail(width, height).to_rgba8()
+    })
 }
 
 /// Straight RGBA as GPUI paints it (BGRA).
@@ -402,7 +569,7 @@ fn scaled(bytes: u64) -> (String, usize) {
 
 #[cfg(test)]
 mod tests {
-    use super::{Kind, Previews, Want, canvas_doc, first_lines, is_picture, look, scaled};
+    use super::{Kind, Previews, Source, Want, canvas_doc, first_lines, is_picture, look, scaled};
 
     /// Two rows that show one file with tokens of their own share what was
     /// read of it: drawing them in turn doesn't read it again and again.
@@ -414,12 +581,12 @@ mod tests {
         std::fs::write(&file, "# Notes").unwrap();
         let path = file.to_string_lossy().into_owned();
         for token in ["a", "b"] {
-            cx.update(|cx| look(&path, token, Want::Small, cx));
+            cx.update(|cx| look(&Source::Here, &path, token, Want::Small, cx));
             cx.run_until_parked();
         }
         for token in ["a", "b", "a", "b"] {
             cx.update(|cx| {
-                assert!(look(&path, token, Want::Small, cx).is_some());
+                assert!(look(&Source::Here, &path, token, Want::Small, cx).is_some());
                 let looks = &cx.default_global::<Previews>().looks;
                 assert!(!looks.values().any(|e| e.reading), "{token} read again");
             });

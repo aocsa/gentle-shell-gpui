@@ -23,6 +23,8 @@ mod projects_apart_tests;
 #[cfg(all(test, unix))]
 mod projects_asked_tests;
 #[cfg(all(test, unix))]
+mod projects_files_tests;
+#[cfg(all(test, unix))]
 mod projects_fit_tests;
 #[cfg(all(test, unix))]
 mod projects_form_tests;

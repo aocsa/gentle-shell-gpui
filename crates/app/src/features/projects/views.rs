@@ -7,7 +7,8 @@
 //! again after it changed (its `version`), always in the app's sandbox for
 //! agent-written HTML (no network, scripts only). An empty view picks one of
 //! the project's artifacts or asks the orchestrator for a new one, which
-//! starts a request in its composer for the person to finish and send.
+//! starts a request in its composer for the person to finish and send. The
+//! artifacts of a project of another machine are read there (`files.rs`).
 
 use std::rc::Rc;
 use std::sync::Arc;
@@ -21,6 +22,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use pi_rpc::remote::relay::projects::{ArtifactView, ProjectEdit, ProjectView};
 
+use super::files::{self, Source};
 use super::panel::{PanelEvent, ProjectPanel};
 use super::{now_ms, threads};
 use crate::features::browser::{Sandbox, SandboxPage, WebSurface, sandbox_url};
@@ -182,13 +184,9 @@ pub(super) fn strip(
                     .map(str::to_string)
             });
             let new = !artifact.missing && seen.as_deref() != Some(mark(artifact).as_str());
-            let tip: SharedString = artifact.id.clone().into();
-            let (id, marked, path, here) = (
-                artifact.id.clone(),
-                mark(artifact),
-                std::path::PathBuf::from(&artifact.id),
-                super::is_here(&project, &artifact.machine, cx) && !artifact.missing,
-            );
+            let (id, marked, path) = (artifact.id.clone(), mark(artifact), artifact.id.clone());
+            let from = files::source(&project, &artifact.machine, cx);
+            let here = from.shows() && !artifact.missing;
             let project = project.clone();
             // A picture where one is cheap: a canvas drawn, a document's
             // first lines; read off the UI thread.
@@ -202,7 +200,12 @@ pub(super) fn strip(
             };
             let look = want
                 .filter(|_| here)
-                .and_then(|want| super::previews::look(&artifact.id, &marked, want, cx));
+                .and_then(|want| super::previews::look(&from, &artifact.id, &marked, want, cx));
+            let trouble = files::said(&from, look.as_deref(), cx);
+            let tip: SharedString = match &trouble {
+                Some(said) => format!("{}\n{said}", artifact.id).into(),
+                None => artifact.id.clone().into(),
+            };
             let picture = look.as_ref().and_then(|look| look.picture.clone());
             let text = look
                 .as_ref()
@@ -262,6 +265,8 @@ pub(super) fn strip(
                                 .text_color(ui::faint())
                                 .child(if artifact.missing {
                                     language::text(cx, "projects.missing")
+                                } else if let Some(said) = trouble.clone() {
+                                    said
                                 } else {
                                     kind_name(&artifact.kind, cx)
                                 }),
@@ -294,6 +299,7 @@ pub(super) fn strip(
                         if artifact.missing {
                             said.push(language::text(cx, "projects.missing"));
                         }
+                        said.extend(trouble.clone());
                         if new {
                             said.push(language::text(cx, "projects.new_badge"));
                         }
@@ -311,10 +317,15 @@ pub(super) fn strip(
                     .cursor_pointer()
                     .hover(|s| s.bg(ui::surface_hover()))
                     .tooltip(move |window, cx| ui::tooltip(tip.clone()).build(window, cx))
-                    .on_click(cx.listener(move |_, _, _, cx| {
+                    .on_click(cx.listener(move |_, _, window, cx| {
                         super::change_own(cx, |own| own.see_artifact(&project, &id, &marked));
-                        if here {
-                            cx.emit(PanelEvent::OpenFile(path.clone()));
+                        match &from {
+                            _ if !here => {}
+                            Source::Here => cx.emit(PanelEvent::OpenFile(path.clone().into())),
+                            Source::There(runner) => {
+                                files::open_there(runner, &project, &path, window, cx)
+                            }
+                            Source::Elsewhere => {}
                         }
                     }))
                     .child(well)
@@ -677,9 +688,12 @@ impl ProjectPanel {
         else {
             return self.nothing(view, &id, true, cx).into_any_element();
         };
-        // Only a file of this computer is read here, as in the strip.
-        if !super::is_here(&view.id, &found.machine, cx) {
-            return cannot(&id, "projects.elsewhere", cx).into_any_element();
+        // A file of this computer or of the project's machine, as in the
+        // strip.
+        let from = files::source(&view.id, &found.machine, cx);
+        if !from.shows() {
+            let why = language::text(cx, "projects.elsewhere");
+            return cannot(&id, why).into_any_element();
         }
         let version = mark(&found);
         let opened = super::get(cx)
@@ -702,7 +716,8 @@ impl ProjectPanel {
         match found.kind.as_str() {
             "widget" => {
                 if page_open {
-                    self.page(&id, &found, &version, cx).into_any_element()
+                    self.page(&id, &found, &version, &from, cx)
+                        .into_any_element()
                 } else {
                     self.closed(view, &id, &found, opened.is_some(), cx)
                         .into_any_element()
@@ -711,10 +726,12 @@ impl ProjectPanel {
             "board" => {
                 // Read only and at once, as the original's board: the canvas
                 // drawn for its version, with "Open in a tab" to change it.
-                let path = std::path::PathBuf::from(&found.id);
+                let (path, project) = (found.id.clone(), view.id.clone());
                 let open = format!("project-view-{id}-open");
                 let drawn = format!("project-view-{id}-canvas");
+                let said_id = format!("project-view-{id}-said");
                 let look = super::previews::look(
+                    &from,
                     &found.id,
                     &version,
                     super::previews::Want::Board {
@@ -724,7 +741,8 @@ impl ProjectPanel {
                     cx,
                 );
                 let picture = look.as_ref().and_then(|look| look.picture.clone());
-                let unreadable = look.is_some() && picture.is_none();
+                let said = files::said(&from, look.as_deref(), cx);
+                let unreadable = look.is_some() && picture.is_none() && said.is_none();
                 v_flex()
                     .size_full()
                     .min_h_0()
@@ -752,11 +770,15 @@ impl ProjectPanel {
                                     .xsmall()
                                     .label(language::text(cx, "projects.view_open_tab"))
                                     .debug_selector(move || open)
-                                    .on_click(cx.listener(move |_, _, _, cx| {
-                                        cx.emit(PanelEvent::OpenFile(path.clone()))
+                                    .on_click(cx.listener(move |_, _, window, cx| match &from {
+                                        Source::There(runner) => {
+                                            files::open_there(runner, &project, &path, window, cx)
+                                        }
+                                        _ => cx.emit(PanelEvent::OpenFile(path.clone().into())),
                                     })),
                             )),
                     )
+                    .children(said.map(|said| said_line(said_id, said)))
                     .child(
                         div()
                             .w_full()
@@ -802,16 +824,41 @@ impl ProjectPanel {
                     .into_any_element()
             }
             _ => {
-                let Some(text) = self.document(&id, &found, &version) else {
-                    return cannot(&id, "projects.view_unreadable", cx).into_any_element();
+                let (text, said) = match &from {
+                    Source::There(_) => {
+                        let want = super::previews::Want::Whole;
+                        let Some(look) =
+                            super::previews::look(&from, &found.id, &version, want, cx)
+                        else {
+                            return loading(&id, cx).into_any_element();
+                        };
+                        let said = files::said(&from, Some(&look), cx);
+                        match look.text.clone() {
+                            Some(text) => (text, said),
+                            None => {
+                                let why = said.unwrap_or_else(|| failed(&from, cx));
+                                return cannot(&id, why).into_any_element();
+                            }
+                        }
+                    }
+                    _ => match self.document(&id, &found, &version) {
+                        Some(text) => (text, None),
+                        None => {
+                            let why = language::text(cx, "projects.view_unreadable");
+                            return cannot(&id, why).into_any_element();
+                        }
+                    },
                 };
+                let document = format!("project-view-{id}-document");
                 v_flex()
-                    .id(SharedString::from(format!("project-view-{id}-document")))
+                    .id(SharedString::from(document.clone()))
+                    .debug_selector(move || document)
                     .size_full()
                     .overflow_y_scroll()
                     .p_3()
                     .text_sm()
                     .text_color(ui::fg())
+                    .children(said.map(|said| said_line(format!("project-view-{id}-said"), said)))
                     .child(
                         TextView::markdown(SharedString::from(format!("project-doc-{id}")), text)
                             .selectable(true)
@@ -888,12 +935,14 @@ impl ProjectPanel {
             ))
     }
 
-    /// A page, running in the sandbox for agent-written HTML.
+    /// A page, running in the sandbox for agent-written HTML: read here, or
+    /// on the project's machine (nothing runs while it loads).
     fn page(
         &mut self,
         id: &str,
         artifact: &ArtifactView,
         version: &str,
+        from: &Source,
         cx: &mut Context<Self>,
     ) -> Div {
         let running = self
@@ -905,8 +954,28 @@ impl ProjectPanel {
         let page = match running {
             Some(page) => page,
             None => {
-                let Ok(html) = std::fs::read_to_string(&artifact.id) else {
-                    return cannot(id, "projects.view_unreadable", cx);
+                let html = match from {
+                    Source::There(_) => {
+                        let want = super::previews::Want::Whole;
+                        let Some(look) =
+                            super::previews::look(from, &artifact.id, version, want, cx)
+                        else {
+                            return loading(id, cx);
+                        };
+                        match look.text.clone() {
+                            Some(html) => html,
+                            None => {
+                                let said = files::said(from, Some(&look), cx);
+                                return cannot(id, said.unwrap_or_else(|| failed(from, cx)));
+                            }
+                        }
+                    }
+                    _ => match std::fs::read_to_string(&artifact.id) {
+                        Ok(html) => html,
+                        Err(_) => {
+                            return cannot(id, language::text(cx, "projects.view_unreadable"));
+                        }
+                    },
                 };
                 let (ipc, _) = async_channel::unbounded();
                 let sandbox = Sandbox {
@@ -1001,8 +1070,8 @@ impl ProjectPanel {
     }
 }
 
-/// Why view `id` can't show its artifact: the text of `key`.
-fn cannot(id: &str, key: &'static str, cx: &App) -> Div {
+/// Why view `id` can't show its artifact: `why`.
+fn cannot(id: &str, why: String) -> Div {
     let selector = format!("project-view-{id}-cannot");
     v_flex()
         .debug_selector(move || selector)
@@ -1017,8 +1086,36 @@ fn cannot(id: &str, key: &'static str, cx: &App) -> Div {
                 .text_color(ui::muted())
                 .text_center()
                 .whitespace_normal()
-                .child(language::text(cx, key)),
+                .child(why),
         )
+}
+
+/// View `id` while its artifact is read on its machine: quiet, where its
+/// text comes.
+fn loading(id: &str, cx: &App) -> Div {
+    let selector = format!("project-view-{id}-loading");
+    v_flex()
+        .debug_selector(move || selector)
+        .p_3()
+        .text_sm()
+        .text_color(ui::faint())
+        .child(language::text(cx, "projects.file_loading"))
+}
+
+/// That a read on its machine didn't work, in words with its name.
+fn failed(from: &Source, cx: &App) -> String {
+    files::words(from, super::previews::Said::Failed, cx).unwrap_or_default()
+}
+
+/// What is said of an artifact read on its machine, above what shows of it.
+fn said_line(selector: String, said: String) -> Div {
+    div()
+        .debug_selector(move || selector)
+        .pb_2()
+        .text_xs()
+        .text_color(ui::muted())
+        .whitespace_normal()
+        .child(said)
 }
 
 /// The tabs of the custom views, after Machines: each with its id and name.
