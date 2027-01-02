@@ -355,6 +355,8 @@ fn the_sheet_fits_a_narrow_window_at_200_percent(cx: &mut TestAppContext) {
     redraw_until(&mut cx, |cx| drawn(cx, "new-project-machine-1"));
     let sheet = cx.debug_bounds("new-project-sheet").unwrap();
     assert!(sheet.left() >= gpui_kit::px(0.) && sheet.right() <= gpui_kit::px(480.));
+    let height = cx.update(|window, _| window.viewport_size().height);
+    assert!(sheet.top() >= gpui_kit::px(0.) && sheet.bottom() <= height);
     for part in [
         "new-project-runs",
         "new-project-machine-1",
@@ -368,4 +370,19 @@ fn the_sheet_fits_a_narrow_window_at_200_percent(cx: &mut TestAppContext) {
             "{part}: {at:?} in {sheet:?}"
         );
     }
+}
+
+/// Tab goes through the whole form, in the order it is read.
+#[gpui_kit::test]
+fn tab_reaches_every_part_of_the_form(cx: &mut TestAppContext) {
+    let scratch = Scratch::new("form-tab");
+    let (_workspace, mut cx, _here, there) = two_at(cx, &scratch, 1280., 1.);
+    open_sheet(&mut cx);
+    cx.simulate_input("sample");
+    // Runs on: the other machine, by the keyboard alone.
+    cx.simulate_keystrokes("tab down down enter");
+    redraw_until(&mut cx, |cx| drawn(cx, "new-project-stays"));
+    // The folder there: Enter browses that machine.
+    cx.simulate_keystrokes("tab enter");
+    assert_eq!(next_of(&mut cx, &there, "browse")["path"], "~");
 }

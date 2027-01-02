@@ -413,12 +413,12 @@ impl Workspace {
                 };
                 let recent = self.recent_folders(cx);
                 let backend = crate::features::backend::saved();
-                cx.new(|cx| ExplorerView::new(dir, recent, backend, window, cx).picking())
+                cx.new(|cx| ExplorerView::new(dir, recent, backend, window, cx).picking_files())
             }
             Some(runner) => {
                 let (key, name) = (runner.fingerprint().to_string(), runner.name().to_string());
                 let start = Some(start).filter(|start| !start.is_empty());
-                cx.new(|cx| ExplorerView::remote(key, name, start, window, cx).picking())
+                cx.new(|cx| ExplorerView::remote(key, name, start, window, cx).picking_files())
             }
         };
         let here = there.is_none();

@@ -10,10 +10,9 @@ use std::time::Duration;
 
 use super::machines::launcher_tests::redraw_until;
 use super::projects::tests::{
-    Scratch, attach, click, drain, drawn, id, ipc, next_of, projects_hello, summary, thread, view,
-    window,
+    Scratch, attach, click, drain, drawn, id, ipc, next_of, panel_with, projects_hello, summary,
+    thread, view, window,
 };
-use crate::features::explorer::ExplorerEvent;
 use crate::features::files::FileView;
 use crate::features::projects;
 use crate::features::remote;
@@ -409,16 +408,24 @@ fn adding_a_file_names_its_path_there_and_the_edit_goes_there(cx: &mut TestAppCo
     let _ = edits(&mut cx, &here);
     click(&mut cx, "project-files-add");
     // The explorer browses the project's folder there.
-    assert_eq!(next_of(&mut cx, &there, "browse")["path"], "/far/app");
-    cx.update(|_, cx| {
-        workspace.update(cx, |ws, cx| {
-            let Some((Overlay::Explorer(explorer), _)) = &ws.overlay else {
-                panic!("no explorer");
+    let browse = next_of(&mut cx, &there, "browse");
+    assert_eq!(browse["path"], "/far/app");
+    there
+        .send(
+            &json!({"type": "folder", "id": browse["id"], "path": "/far/app",
+            "entries": [{"name": "src", "dir": true}, {"name": "data.csv", "dir": false}]}),
+        )
+        .unwrap();
+    wait_for(&mut cx, |cx| {
+        cx.update(|_, cx| {
+            let Some((Overlay::Explorer(explorer), _)) = &workspace.read(cx).overlay else {
+                return false;
             };
-            let picked = std::path::PathBuf::from("/far/app/data.csv");
-            explorer.update(cx, |_, cx| cx.emit(ExplorerEvent::Pick(picked)));
+            explorer.read(cx).lists("data.csv")
         })
     });
+    cx.simulate_input("data");
+    cx.simulate_keystrokes("enter");
     let edit = next_of(&mut cx, &there, "project_edit");
     assert_eq!(edit["project"], "p2");
     assert_eq!(edit["edit"]["do"], "add_files");
@@ -484,5 +491,41 @@ fn a_file_opens_read_on_the_other_machine(cx: &mut TestAppContext) {
             .iter()
             .any(|m| m["type"] == "fs_read" && m["path"] == notes.as_str()),
         "{asked:?}"
+    );
+}
+
+/// + picks a file of this computer for a project of this computer.
+#[gpui_kit::test]
+fn a_file_of_this_computer_is_picked_too(cx: &mut TestAppContext) {
+    let scratch = Scratch::new("files-add-here");
+    let root = scratch.0.join("shop");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(root.join("data.csv"), "1,2").unwrap();
+    let (_workspace, mut cx, here) = panel_with(cx, &scratch, vec![], vec![]);
+    let mut view = super::projects::tests::view("p1", "o1", vec![]);
+    view.folder = root.display().to_string();
+    view.revision = 2;
+    here.send(&json!({"type": "projects_changed", "project": "p1", "revision": 2}))
+        .unwrap();
+    let get = next_of(&mut cx, &here, "project_get");
+    here.send(&project_answer(get["id"].as_str().unwrap(), &view))
+        .unwrap();
+    click(&mut cx, "project-tab-context");
+    wait_for(&mut cx, |cx| {
+        cx.update(|_, cx| {
+            let view = crate::features::projects::get(cx).and_then(|p| p.view("p1"));
+            view.is_some_and(|v| v.revision == 2)
+        })
+    });
+    click(&mut cx, "project-files-add");
+    wait_for(&mut cx, |cx| drawn(cx, "explorer"));
+    settle(&mut cx);
+    cx.simulate_input("data");
+    cx.simulate_keystrokes("enter");
+    let edit = next_of(&mut cx, &here, "project_edit");
+    let path = root.join("data.csv").display().to_string();
+    assert_eq!(
+        edit["edit"]["files"],
+        json!([{"machine": "local", "path": path}])
     );
 }
