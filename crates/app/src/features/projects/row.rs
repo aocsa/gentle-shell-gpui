@@ -14,6 +14,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use pi_rpc::remote::relay::projects::ThreadAct;
 
+use super::files::{self, Source};
 use super::panel::{PanelEvent, ProjectPanel};
 use super::threads;
 use crate::shared::{language, ui};
@@ -569,23 +570,39 @@ fn outputs(row: &RowOf<'_>, cx: &mut Context<ProjectPanel>) -> Option<Div> {
     let (mut pictures, mut others) = (0, 0);
     for (at, file) in thread.files.iter().enumerate() {
         let name = file_name(&file.path);
-        let path = std::path::PathBuf::from(&file.path);
-        let tip: SharedString = file.path.clone().into();
+        let path = file.path.clone();
         let selector = format!("project-thread-{session}-file-{at}");
-        let here = super::is_here(row.project, &file.machine, cx);
-        let picture = (here && super::previews::is_picture(&file.path))
+        let from = files::source(row.project, &file.machine, cx);
+        let here = from.shows();
+        let is_picture = super::previews::is_picture(&file.path);
+        let look = (here && is_picture)
             .then(|| {
                 // Looked at again when the thread was active since.
                 let token = thread.at.to_string();
-                super::previews::look(&file.path, &token, super::previews::Want::Large, cx)
+                let want = super::previews::Want::Large;
+                super::previews::look(&from, &file.path, &token, want, cx)
             })
-            .flatten()
-            .and_then(|look| look.picture.clone());
+            .flatten();
+        let said = files::said(&from, look.as_deref(), cx);
+        let tip: SharedString = match &said {
+            Some(said) => format!("{}\n{said}", file.path).into(),
+            None => file.path.clone().into(),
+        };
+        // Another machine's picture keeps its place while it loads.
+        let loading = is_picture && matches!(from, Source::There(_)) && look.is_none();
+        let picture = look.and_then(|look| look.picture.clone());
         let open = cx.listener({
-            let path = path.clone();
-            move |_, _, _, cx| cx.emit(PanelEvent::OpenFile(path.clone()))
+            let (from, project) = (from.clone(), row.project.to_string());
+            move |_, _, window, cx| match &from {
+                Source::Here => cx.emit(PanelEvent::OpenFile(path.clone().into())),
+                Source::There(runner) => files::open_there(runner, &project, &path, window, cx),
+                Source::Elsewhere => {}
+            }
         });
-        let label = language::text(cx, "projects.open_file").replace("{}", &name);
+        let mut label = language::text(cx, "projects.open_file").replace("{}", &name);
+        if let Some(said) = &said {
+            label = format!("{label}, {said}");
+        }
         if !here {
             // A file of another machine: named, not opened on this computer.
             if others == OTHERS {
@@ -604,12 +621,13 @@ fn outputs(row: &RowOf<'_>, cx: &mut Context<ProjectPanel>) -> Option<Div> {
             );
             continue;
         }
-        if let Some(picture) = picture {
+        if picture.is_some() || loading {
             if pictures == PICTURES {
                 continue;
             }
             pictures += 1;
             let drawn = format!("{selector}-picture");
+            let waits = format!("{selector}-loading");
             chips = chips.child(ui::tab_stop(
                 div()
                     .id(SharedString::from(selector.clone()))
@@ -628,12 +646,15 @@ fn outputs(row: &RowOf<'_>, cx: &mut Context<ProjectPanel>) -> Option<Div> {
                     .hover(|s| s.border_color(ui::border_strong()))
                     .tooltip(move |window, cx| ui::tooltip(tip.clone()).build(window, cx))
                     .on_click(open)
-                    .child(
-                        img(picture)
-                            .debug_selector(move || drawn)
-                            .size_full()
-                            .object_fit(ObjectFit::Cover),
-                    ),
+                    .map(|d| match picture {
+                        Some(picture) => d.child(
+                            img(picture)
+                                .debug_selector(move || drawn)
+                                .size_full()
+                                .object_fit(ObjectFit::Cover),
+                        ),
+                        None => d.child(div().debug_selector(move || waits).size_full()),
+                    }),
             ));
             continue;
         }

@@ -387,8 +387,9 @@ impl Workspace {
         }
     }
 
-    /// The Context tab's add: a file or folder of this computer, picked
-    /// with the explorer, is added to `project`.
+    /// The Context tab's add: a file or folder of the project's machine,
+    /// picked with the explorer there (this computer's, or that machine's
+    /// over its link), is added to `project`.
     fn pick_project_files(
         &mut self,
         project: String,
@@ -397,24 +398,44 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         use crate::features::explorer::{ExplorerEvent, ExplorerView};
-        let dir = std::path::PathBuf::from(&start);
-        let dir = if dir.is_dir() {
-            dir
-        } else {
-            self.active_cwd(cx)
+        use crate::features::projects::files::{self, Source};
+        let there = match files::source(&project, crate::features::projects::HOME, cx) {
+            Source::There(runner) => Some(runner),
+            _ => None,
         };
-        let recent = self.recent_folders(cx);
-        let backend = crate::features::backend::saved();
-        let view = cx.new(|cx| ExplorerView::new(dir, recent, backend, window, cx).picking());
+        let view = match &there {
+            None => {
+                let dir = std::path::PathBuf::from(&start);
+                let dir = if dir.is_dir() {
+                    dir
+                } else {
+                    self.active_cwd(cx)
+                };
+                let recent = self.recent_folders(cx);
+                let backend = crate::features::backend::saved();
+                cx.new(|cx| ExplorerView::new(dir, recent, backend, window, cx).picking())
+            }
+            Some(runner) => {
+                let (key, name) = (runner.fingerprint().to_string(), runner.name().to_string());
+                let start = Some(start).filter(|start| !start.is_empty());
+                cx.new(|cx| ExplorerView::remote(key, name, start, window, cx).picking())
+            }
+        };
+        let here = there.is_none();
         let subscription = cx.subscribe_in(
             &view,
             window,
             move |this, _, event: &ExplorerEvent, window, cx| match event {
                 ExplorerEvent::Pick(path) => {
                     this.close_overlay(window, cx);
+                    let path = if here {
+                        path.to_string_lossy().into_owned()
+                    } else {
+                        crate::features::explorer::remote_path(path)
+                    };
                     let file = gentle_core::projects::model::ProjectFile {
                         machine: crate::features::projects::HOME.into(),
-                        path: path.to_string_lossy().into_owned(),
+                        path,
                     };
                     projects::edit(
                         &project,
