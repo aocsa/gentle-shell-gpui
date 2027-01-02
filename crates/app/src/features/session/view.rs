@@ -3295,7 +3295,8 @@ impl Render for SessionView {
                                     cx,
                                 ))
                                 .children(self.render_path_menu(cx))
-                                .child(composer),
+                                .child(composer)
+                                .children(self.project_machine(cx)),
                         ),
                 )
                 .children(strip)

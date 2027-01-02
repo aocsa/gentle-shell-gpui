@@ -507,7 +507,7 @@ fn unticked_machines_an_older_server_and_the_last_place_are_refused() {
     let refused = start_on(&client, home, &main, "Far", "x", "box");
     let why = refused["error"].as_str().unwrap_or_default();
     assert!(
-        why.starts_with("projects: this project's threads run only on its own machine until the person ticks others."),
+        why == "projects: this project works on its own machine only, and work on another machine needs a project made there.",
         "{refused}"
     );
     assert!(

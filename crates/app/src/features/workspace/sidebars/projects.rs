@@ -1107,7 +1107,7 @@ pub(super) mod tests {
         let tool = workspace.read_with(&cx, |ws, cx| ws.active_right_tool(cx));
         assert_eq!(tool, LayoutTool::Projects);
         assert!(drawn(&mut cx, "project-tab-threads") && drawn(&mut cx, "project-tab-context"));
-        assert!(drawn(&mut cx, "project-tab-machines") && drawn(&mut cx, "project-tab-settings"));
+        assert!(!drawn(&mut cx, "project-tab-machines") && drawn(&mut cx, "project-tab-settings"));
         assert!(drawn(&mut cx, "project-no-threads"));
         assert!(cx.update(|_, cx| projects::get(cx).unwrap().own().opened("p1")));
         // Closed, it stays closed when the project shows again.

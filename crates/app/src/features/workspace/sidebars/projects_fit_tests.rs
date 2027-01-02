@@ -1219,6 +1219,13 @@ fn twelve_views_are_all_reached(cx: &mut TestAppContext) {
             artifact: None,
         })
         .collect();
+    // A place on another machine gives it the Machines tab.
+    shown.places = vec![gentle_core::projects::model::Place {
+        machine: "ssh://me@box".into(),
+        name: "box".into(),
+        folder: "/srv".into(),
+        vms: false,
+    }];
     let mut all: Vec<String> = ["threads", "context", "machines"]
         .map(String::from)
         .to_vec();

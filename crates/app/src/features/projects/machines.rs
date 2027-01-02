@@ -1,13 +1,15 @@
 //! The Machines tab, and the settings behind the gear.
 //!
-//! Machines: this computer (`local`, the project's home) and the machines of
-//! the app's own list, a line each, matched to the project's places by that
-//! list's id. Ticked, a machine says under its name the folder threads start
-//! in and whether their builds go to a Boxery box; each says how many open
-//! threads it has, and why it can't be used or reached. With none ticked,
-//! threads run at home: the first tick of another ticks the home too, and
-//! the last one threads can start on can't be unticked. A machine paired
-//! with this computer can't run threads: its key is the app's.
+//! A project works on its own machine only. The tab is there only for a
+//! project that already uses another machine too: a place there, or a
+//! thread that runs there. It lists the project's own machine (`local`,
+//! its home) and the machines it has places on, a line each. Ticked, a
+//! machine says under its name the folder threads start in and whether
+//! their builds go to a Boxery box; each says how many open threads it has,
+//! and why it can't be used or reached. Another machine can only be
+//! unticked, the home ticked again; the last one threads can start on
+//! can't be unticked. A machine paired with this computer can't run
+//! threads: its key is the app's.
 
 use gentle_core::projects::model::{NAME_MAX, Place};
 use gentle_core::remote_machines::THIS_MACHINE;
@@ -41,8 +43,15 @@ pub(crate) struct Line {
     pub open: usize,
 }
 
-/// The tab's lines: the home first, then the app's machines, then places of
-/// machines the app no longer lists.
+/// Whether project `view` uses a machine besides its own: a place or a
+/// thread there. Only such a project has the Machines tab.
+pub(crate) fn others(view: &ProjectView) -> bool {
+    view.places.iter().any(|place| place.machine != HOME)
+        || view.threads.iter().any(|thread| thread.machine != HOME)
+}
+
+/// The tab's lines: the project's own machine first, then the machines it
+/// has places on.
 pub(crate) fn lines(view: &ProjectView, cx: &App) -> Vec<Line> {
     let open = |id: &str| {
         (view.threads.iter())
@@ -57,9 +66,18 @@ pub(crate) fn lines(view: &ProjectView, cx: &App) -> Vec<Line> {
                 .unwrap_or_else(|| language::text(cx, "projects.machine.offline"))
         })
     };
-    let home_name = remote::this_computer(cx)
-        .map(|m| m.saved.name.clone())
-        .unwrap_or_else(|| language::text(cx, "settings.remote.this_machine"));
+    // The machine the project lives on: this computer, or another one.
+    let on = super::get(cx)
+        .and_then(|p| p.machine_of(&view.id))
+        .unwrap_or(THIS_MACHINE);
+    let here = on == THIS_MACHINE || remote::is_this_computer(on, cx);
+    let home_name = if here {
+        remote::this_computer(cx)
+            .map(|m| m.saved.name.clone())
+            .unwrap_or_else(|| language::text(cx, "settings.remote.this_machine"))
+    } else {
+        remote::machine_name(on, cx)
+    };
     let place = |id: &str| view.places.iter().find(|p| p.machine == id).cloned();
     let mut lines = vec![Line {
         id: HOME.into(),
@@ -70,43 +88,46 @@ pub(crate) fn lines(view: &ProjectView, cx: &App) -> Vec<Line> {
         never: false,
         open: open(HOME),
     }];
-    for machine in remote::get(cx).map(|r| r.machines()).unwrap_or_default() {
-        let id = machine.saved.fingerprint.clone();
-        if id == THIS_MACHINE || machine.saved.is_this_machine() {
-            continue;
-        }
-        let never = !machine.saved.is_server();
-        let why = if never {
-            Some(language::text(cx, "projects.machine.paired"))
-        } else if let Some(down) = link(&id) {
-            Some(down)
-        } else if machine.state != MachineState::Connected {
-            Some(language::text(cx, "projects.machine.offline"))
-        } else {
-            None
+    // The app's list names this computer's places; another computer's are
+    // named as it saved them.
+    let listed = match remote::get(cx) {
+        Some(remote) if here => remote.machines(),
+        _ => &[],
+    };
+    for place in view.places.iter().filter(|p| p.machine != HOME) {
+        let id = place.machine.clone();
+        let machine =
+            (listed.iter()).find(|m| m.saved.fingerprint == id && !m.saved.is_this_machine());
+        let (name, never, why) = match machine {
+            Some(machine) => {
+                let never = !machine.saved.is_server();
+                let why = if never {
+                    Some(language::text(cx, "projects.machine.paired"))
+                } else if let Some(down) = link(&id) {
+                    Some(down)
+                } else if machine.state != MachineState::Connected {
+                    Some(language::text(cx, "projects.machine.offline"))
+                } else {
+                    None
+                };
+                (machine.saved.name.clone(), never, why)
+            }
+            None if here => (
+                place.name.clone(),
+                false,
+                Some(language::text(cx, "projects.machine.gone")),
+            ),
+            None => (place.name.clone(), false, link(&id)),
         };
         lines.push(Line {
-            place: place(&id),
-            name: machine.saved.name.clone(),
+            place: Some(place.clone()),
             open: open(&id),
             implied: false,
+            name,
             why,
             never,
             id,
         });
-    }
-    for gone in &view.places {
-        if !lines.iter().any(|line| line.id == gone.machine) {
-            lines.push(Line {
-                id: gone.machine.clone(),
-                name: gone.name.clone(),
-                place: Some(gone.clone()),
-                implied: false,
-                why: Some(language::text(cx, "projects.machine.gone")),
-                never: false,
-                open: open(&gone.machine),
-            });
-        }
     }
     lines
 }
@@ -132,6 +153,7 @@ fn ticked(lines: &[Line], line: &Line) -> (bool, bool) {
 }
 
 /// What a tick of `line` changes: the edits to send, none when it can't.
+/// No machine is added: only the home can be ticked again.
 pub(crate) fn tick(view: &ProjectView, lines: &[Line], line: &Line) -> Vec<ProjectEdit> {
     let (ticked, last) = ticked(lines, line);
     if line.never || (!ticked && line.why.is_some()) {
@@ -147,24 +169,13 @@ pub(crate) fn tick(view: &ProjectView, lines: &[Line], line: &Line) -> Vec<Proje
             place: None,
         }];
     }
-    let mut edits = Vec::new();
-    // With none ticked, threads ran at home: it stays, beside the new one.
-    if view.places.is_empty() {
-        edits.push(ProjectEdit::Place {
-            machine: HOME.into(),
-            place: Some(home_place(view, lines)),
-        });
+    if line.id != HOME {
+        return Vec::new();
     }
-    edits.push(ProjectEdit::Place {
-        machine: line.id.clone(),
-        place: Some(Place {
-            machine: line.id.clone(),
-            name: line.name.chars().take(NAME_MAX).collect(),
-            folder: "~".into(),
-            vms: false,
-        }),
-    });
-    edits
+    vec![ProjectEdit::Place {
+        machine: HOME.into(),
+        place: Some(home_place(view, lines)),
+    }]
 }
 
 /// A square that is ticked or not.

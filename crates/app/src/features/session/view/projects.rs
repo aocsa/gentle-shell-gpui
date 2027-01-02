@@ -1,18 +1,23 @@
 //! A project's conversation: its deliveries and the calls that hand work to
 //! threads drawn as their threads' lines (`features::projects::chat`), the
-//! threads at work above the composer, and the ways to begin in an empty
-//! orchestrator's chat.
+//! threads at work above the composer, the ways to begin in an empty
+//! orchestrator's chat, and under the composer the machine of a project on
+//! another machine.
 
 use std::rc::Rc;
 
+use gentle_core::remote_machines::THIS_MACHINE;
 use gentle_core::transcript::Item;
-use gpui_kit::component::v_flex;
+use gpui_kit::assets::IconName;
+use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::*;
 
 use super::super::message::Message;
 use super::SessionView;
 use super::transcript_list::GroupRow;
 use crate::features::projects::chat;
+use crate::features::remote;
+use crate::shared::{language, ui};
 
 impl SessionView {
     /// Item `i` as a project draws it, when it does: a delivery anywhere, a
@@ -157,5 +162,29 @@ impl SessionView {
         self.composer
             .update(cx, |input, cx| input.focus(window, cx));
         cx.notify();
+    }
+
+    /// The machine a project's chat on another machine runs on, quiet under
+    /// the message box.
+    pub(super) fn project_machine(&self, cx: &App) -> Option<Stateful<Div>> {
+        self.project_session(cx)?;
+        let at = (self.remote.as_ref()).filter(|at| {
+            at.machine != THIS_MACHINE && !remote::is_this_computer(&at.machine, cx)
+        })?;
+        Some(
+            h_flex()
+                .id("session-project-machine")
+                .debug_selector(|| "session-project-machine".into())
+                .role(Role::Label)
+                .aria_label(
+                    language::text(cx, "projects.chat.machine").replace("{}", &at.machine_name),
+                )
+                .justify_end()
+                .gap_1()
+                .text_xs()
+                .text_color(ui::faint())
+                .child(Icon::new(IconName::Server).xsmall())
+                .child(at.machine_name.clone()),
+        )
     }
 }

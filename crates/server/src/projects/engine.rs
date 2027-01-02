@@ -60,6 +60,18 @@ pub fn role(project: &Saved, session: &str) -> Role {
     }
 }
 
+/// Whether `project` uses no machine but its own: no place and no thread on
+/// another one. Its agents then hear nothing of other machines.
+pub fn alone(project: &Saved) -> bool {
+    let own = &project.orchestrator.machine;
+    project
+        .record
+        .places
+        .iter()
+        .all(|place| place.machine == *own)
+        && project.threads.iter().all(|thread| thread.machine == *own)
+}
+
 /// How `project` stands for its member `member`, as agents are told it
 /// (the original's `worker.ts` render).
 pub fn context(project: &Saved, member: &Member, machine: &str) -> ProjectContext {
@@ -95,9 +107,9 @@ pub fn context(project: &Saved, member: &Member, machine: &str) -> ProjectContex
     ProjectContext {
         instructions: record.instructions.clone(),
         memory: record.memory.clone(),
-        places: record
-            .places
-            .iter()
+        // A project on its own machine alone tells of no places.
+        places: (record.places.iter())
+            .filter(|_| !alone(project))
             .map(|place| PlaceNow {
                 name: place.name.clone(),
                 at: location_words(&place.machine, &place.folder),
@@ -853,5 +865,40 @@ mod tests {
         let back = file.exists();
         let _ = std::fs::remove_dir_all(&state);
         assert!(!back, "written back after its removal");
+    }
+
+    /// A project whose machines are its own alone tells its orchestrator of
+    /// no places, also where its own one is ticked; another machine's place
+    /// or thread keeps the places as they are.
+    #[test]
+    fn a_project_on_its_own_machine_tells_of_no_places() {
+        let place = |machine: &str| Place {
+            machine: machine.into(),
+            name: machine.into(),
+            folder: "/w".into(),
+            vms: false,
+        };
+        let mut project = Saved {
+            id: "p1".into(),
+            name: "Shop".into(),
+            created: 1,
+            revision: 1,
+            record: Default::default(),
+            orchestrator: Member::new("m", "/w", MACHINE, "Shop", 1),
+            threads: Vec::new(),
+            deliveries: Vec::new(),
+            added: Default::default(),
+            questions: Vec::new(),
+        };
+        project.record.places = vec![place(MACHINE)];
+        let places = |project: &Saved| context(project, &project.orchestrator, "mac").places.len();
+        assert_eq!(places(&project), 0);
+        project
+            .threads
+            .push(Member::new("t", "/w", "ssh://me@box", "T", 1));
+        assert_eq!(places(&project), 1);
+        project.threads.clear();
+        project.record.places.push(place("ssh://me@box"));
+        assert_eq!(places(&project), 2);
     }
 }
