@@ -253,7 +253,11 @@ fn every_reason_a_machine_has_no_workflows_is_said_with_its_name(cx: &mut TestAp
     click(cx, "retry");
     assert!(cx.debug_bounds("start-disabled").is_some());
 
-    // No SSH to reach, or an address ssh is not given: nothing is called.
+    // Paired and tailnet machines have no SSH route. Script the missing
+    // server too, so the test never depends on the host's bridge.
+    for id in ["SHA256:abc", "tailscale://box:47471"] {
+        fake::set_at(id, |_, _| Err(Error::Remote(Failure::NoServer)));
+    }
     for (id, words) in [
         ("SHA256:abc", "isn't registered over SSH"),
         ("tailscale://box:47471", "isn't registered over SSH"),

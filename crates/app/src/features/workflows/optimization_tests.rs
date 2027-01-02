@@ -114,15 +114,7 @@ fn answers(
     let shared = service.clone();
     move |method: &str, params: &Value| {
         let mut s = shared.borrow_mut();
-        let refused = |message: &str| -> Result<Value, Error> {
-            #[cfg(unix)]
-            return Err(Error::Service(message.into()));
-            #[cfg(not(unix))]
-            {
-                _ = message;
-                Err(Error::Invalid)
-            }
-        };
+        let refused = |message: &str| Err(Error::Service(message.into()));
         if method.starts_with("optimization.") && !s.offers {
             return refused("unknown method");
         }
