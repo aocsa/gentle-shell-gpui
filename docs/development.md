@@ -47,8 +47,9 @@ Profiles (`Cargo.toml`):
 ## Build and run
 
 ```bash
-cargo run                         # dev
-cargo run --release -- .          # optimized, opens the current folder
+cargo build -p gentle-shell-server                # agents run in it: build it too
+cargo run -p gentle-shell-gpui                    # dev
+cargo run --release -p gentle-shell-gpui -- .     # optimized, opens the current folder (build the server with --release)
 cargo build --profile dist -p gentle-shell-gpui   # as in a release
 ```
 
@@ -169,7 +170,7 @@ export GENTLE_SHELL_SERVER_DIR="$(mktemp -d)"
 ./target/release/gentle-shell-server stop
 ```
 
-To reach a server from the app over SSH, install the binary on the other machine (`packaging/server/install.sh` or `install.ps1` from a release, or copy it into `~/.local/bin` or anywhere on its PATH), check that `ssh user@host gentle-shell-server version` works without a prompt, then in an isolated app (above) add `ssh://user@host` under Configuration → Remote access → Machines. `localhost` works too when this machine runs sshd. `gentle-shell-server install` keeps it running (systemd on Linux, launchd on macOS, the Run key on Windows). `cargo test -p gentle-shell-server` drives a server end to end through `stdio` (with a stand-in agent on Unix) and through its local endpoint on every system.
+To reach a server from the app over SSH, install the binary on the other machine (`packaging/server/install.sh` or `install.ps1` from a release, or, with no release published, [build it from source](../packaging/server/README.md#build-from-source) and copy it into `~/.local/bin` or anywhere on its PATH), check that `ssh user@host gentle-shell-server version` works without a prompt, then in an isolated app (above) add `ssh://user@host` under Configuration → Remote access → Machines. `localhost` works too when this machine runs sshd. `gentle-shell-server install` keeps it running (systemd on Linux, launchd on macOS, the Run key on Windows). `cargo test -p gentle-shell-server` drives a server end to end through `stdio` (with a stand-in agent on Unix) and through its local endpoint on every system.
 
 To try the install script before a release, package a server and point the script at the folder: `GENTLE_SERVER_BIN=target/release/gentle-shell-server packaging/server/package.sh aarch64-apple-darwin 9.9.9`, `(cd dist && shasum -a 256 gentle-shell-server-9.9.9-*.tar.gz > SHA256SUMS)`, then `GENTLE_SHELL_SERVER_BASE_URL=file://$PWD/dist sh packaging/server/install.sh --version 9.9.9 --prefix "$(mktemp -d)"`.
 
@@ -381,6 +382,8 @@ Workflow steps:
 
 ### Cutting a release
 
+Releases are published by this repository, [`aocsa/gentle-shell-gpui`](https://github.com/aocsa/gentle-shell-gpui), which is where installed apps and the server install scripts look. It was forked at the original project's version, so **a release needs a version above the one installed**: the updater offers nothing at the same or a lower version. A build of `0.2.1` is only offered `0.2.2` or later.
+
 1. On an up-to-date `main` (a full clone, not shallow), run `scripts/credits.sh`. It regenerates `CREDITS.md`, the list Configuration › About shows, from the git history. If someone appears without an `@login` (or twice), add a line for their address to `.mailmap` and run it again. If the file changed, commit it on its own (`docs(credits): update contributors`).
 2. Change `version` in `[workspace.package]` of the root `Cargo.toml` and run `cargo check` so `Cargo.lock` updates.
 3. Commit only those two files: `release: X.Y.Z`. Push to `main`.
@@ -395,9 +398,9 @@ Workflow steps:
 
 | Module | Role |
 | --- | --- |
-| `network.rs` | `GET https://api.github.com/repos/Gentleman-Programming/gentle-shell-gpui/releases/latest` (or `releases/tags/v<version>` for the repair), download with SHA-256 and progress. |
+| `network.rs` | `GET https://api.github.com/repos/aocsa/gentle-shell-gpui/releases/latest` (or `releases/tags/v<version>` for the repair), download with SHA-256 and progress. The repository is `REPO` in `mod.rs`. A 404 from `latest` means no release is published yet: no update, no error. |
 | `release.rs` | Only counts published releases, not `draft`, not `prerelease`, with a stable `vX.Y.Z`. `asset_name(version, os, arch)` picks `macos-<arch>.zip`, `windows-x86_64.zip` or `linux-x86_64.tar.gz` (there is no asset for Linux/Windows aarch64). `expected_digest` reads `SHA256SUMS`. `is_dev`: `0.0.0` or a non-stable version does not check at startup. |
-| `cache.rs` | `app-update.json`: 6 h cache (`TTL_MS`), skipped version and the version that downloaded its archive for `repair_conpty` (`conptyDownloaded`). |
+| `cache.rs` | `app-update.json`: 6 h cache (`TTL_MS`, also of there being no release), skipped version and the version that downloaded its archive for `repair_conpty` (`conptyDownloaded`). It carries the repository it is about (`repo`); a file of another one, or without it, is ignored whole. |
 | `archive.rs` | Safe zip and tar.gz extraction. |
 | `install.rs` | `install_target`: on macOS replaces the `.app` that contains the executable (without a bundle, or under `AppTranslocation`, it does not install); on Linux the executable (keeps permissions); on Windows the running exe. The server and, on Windows, the pseudoconsole beside it are replaced too; one that is running moves to `*.old`. On Windows and Linux it rejects executables under `target/[<triple>/]{debug,release,dist}/` (`in_cargo_target`). |
 | `repair.rs` | `repair_server`: an installed app (not a Cargo build) on Windows or Linux, with a stable version, that finds no `gentle-shell-server` beside it nor on the PATH downloads its own version's archive (`releases/tags/v<version>`, not `latest`), verifies it against that release's `SHA256SUMS`, and puts the server it holds beside the app with the update's `replace_server` (staged and renamed, so a failure leaves no partial file). Once per app run; it runs on the thread that reaches this machine's server. It exists because 0.1.31's updater replaced only the app. `repair_conpty` does the same at startup, on Windows, for the pseudoconsole the terminals run in (`install::CONPTY`), which updaters before it was shipped leave out; until then, or if it can't, they use Windows' own. A version downloads its archive whole at most once for it, whatever comes of it; a download that fails is tried again at the next start. If the server can't be brought (macOS, a development version, no network, a digest mismatch), the tab shows the usual "isn't beside this app nor on the PATH" message plus the reason. |
@@ -457,7 +460,7 @@ On a user's computer, a harness that can't be made leaves the previous one in us
 | A global `gentle-pi` on the PATH is not used | The standalone install, or on Windows gentle-ai's managed install (`bundled_launcher`), wins unless you set `GENTLE_SHELL_BIN`. |
 | Windows: Setup offers "Open terminal" with `gentle-ai` for Gentle Shell | The app runs gentle-ai's managed install (`%LOCALAPPDATA%\gentle-shell\install`), which gentle-ai updates and repairs: run `gentle-ai` and use its Gentle Shell screens. |
 | The welcome screen appears on every launch | `onboarding.done` is missing from `settings.json` in the data dir (normal with a temporary `HOME`). |
-| The app does not offer or does not install an update | Not offered: development version (`is_dev`), 6 h cache in `app-update.json`, skipped version, or the latest release is a prerelease. Not installed: binary outside a `.app` (macOS) or under `target/` (`install_target`). |
+| The app does not offer or does not install an update | Not offered: no release published, a release at the installed version or lower, development version (`is_dev`), 6 h cache in `app-update.json`, skipped version, or the latest release is a prerelease. Not installed: binary outside a `.app` (macOS) or under `target/` (`install_target`). |
 | Signing in to or out of a provider restarts the tabs | The backend only reads credentials at startup; this is intentional (README, Providers). |
 | CI fails only on Linux | Missing system libraries, or code under `cfg(target_os = "linux")` that is not compiled on macOS; check the clippy warnings for that platform. |
 | `--locked` fails in CI | `Cargo.lock` was not committed after changing dependencies or the version. |

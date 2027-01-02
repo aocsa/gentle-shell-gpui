@@ -18,7 +18,7 @@ On first launch, or whenever something required is missing, a setup screen check
 
 ## Easiest: download a release
 
-Download the asset for your system from [Releases](https://github.com/Gentleman-Programming/gentle-shell-gpui/releases) (names under [Packages and releases](#packages-and-releases)).
+Dash Shell has no published release yet: [build from source](#from-source-no-release-installed) until it does. Then, download the asset for your system from [Releases](https://github.com/aocsa/gentle-shell-gpui/releases) (names under [Packages and releases](#packages-and-releases)).
 
 - **macOS:** open `gentle-shell-gpui-<version>-macos-aarch64.dmg` (Apple silicon) or `…-macos-x86_64.dmg` (Intel) and drag **Dash Shell** onto **Applications**. The app is ad-hoc signed, not notarized, so the first launch is blocked: right-click the app → **Open** → **Open**, or allow it in System Settings → Privacy & Security → **Open Anyway**. From a terminal, `xattr -dr com.apple.quarantine /Applications/"Dash Shell.app"` does the same. Later versions install from inside the app ([Updating the app](#updating-the-app)).
 - **Windows:** run `gentle-shell-gpui-<version>-windows-x86_64-setup.exe`. It installs for your user only (no admin rights) into `%LOCALAPPDATA%\Programs\Dash Shell`, adds Dash Shell to the Start menu (and the desktop if you tick it) and to Apps → Installed apps for uninstalling, and puts the `gsd` command on your user PATH; installing a newer setup over it upgrades in place. SmartScreen may warn about an unknown publisher: **More info** → **Run anyway**. The `…-windows-x86_64.zip` holds the same programs without an installer (the in-app updater uses it): keep them together, since the app finds its server and its terminals' pseudoconsole beside it. Windows release builds link the MSVC C runtime statically, so the installer, portable executable and in-app updates do not need a separate Visual C++ Redistributable. The in-app browser uses the Microsoft Edge WebView2 Runtime, which Windows 11 and updated Windows 10 already have.
@@ -48,9 +48,10 @@ Data folders stay until you delete them. Gentle Shell itself is separate: your s
 2. Build and run:
 
    ```bash
-   git clone https://github.com/Gentleman-Programming/gentle-shell-gpui.git
+   git clone https://github.com/aocsa/gentle-shell-gpui.git
    cd gentle-shell-gpui
-   cargo run --release -- .
+   cargo build --release -p gentle-shell-server
+   cargo run --release -p gentle-shell-gpui -- .
    ```
 
    The first build takes a few minutes. `.` opens the current folder as a workspace; pass any folder instead, or nothing to reopen the last workspace (with none saved, the Command center welcomes and asks for a folder with your first message). `--prompt "first message"` starts a new agent tab with that message.
@@ -62,12 +63,12 @@ Data folders stay until you delete them. Gentle Shell itself is separate: your s
    open ~/Applications/"Dash Shell.app"
    ```
 
-A build from source never updates itself; `git pull` and run `cargo run --release` again.
+A build from source never updates itself; `git pull` and run both commands again.
 
 ## Options
 
 ```bash
-cargo run --release -- [FOLDER] [--prompt "first message"]
+cargo run --release -p gentle-shell-gpui -- [FOLDER] [--prompt "first message"]
 ```
 
 | Variable | Effect |
@@ -81,13 +82,15 @@ Gentle Shell's own variables (`GENTLE_PI_CONFIG_HOME`, `GENTLE_SHELL_NO_AUTO_SET
 
 ## Updating the app
 
-On startup (at most every 6 hours) the app checks this repo's GitHub releases and shows an **Update** pill in the title bar when a newer version exists. Configuration → App shows the current version and has Check for updates, Release notes, **Download & install** and Skip this version. Nothing installs without your click; the download is verified against the release's `SHA256SUMS` first. Then **Restart now** saves your workspaces, quits and opens the new version.
+On startup (at most every 6 hours) the app checks the GitHub releases of [`aocsa/gentle-shell-gpui`](https://github.com/aocsa/gentle-shell-gpui/releases), Dash Shell's own repository, never the original Gentle Shell app's, and shows an **Update** pill in the title bar when a newer version exists. Configuration → App shows the current version and has Check for updates, Release notes, **Download & install** and Skip this version. Nothing installs without your click; the download is verified against the release's `SHA256SUMS` first. Then **Restart now** saves your workspaces, quits and opens the new version.
 
 - macOS: the `.app` is replaced in place; if its folder isn't writable (e.g. `/Applications` without permission) the app says so. Builds run with `cargo run` don't self-update.
 - Windows: the old files are kept as `*.old` (`gentle-shell-gpui.exe.old`) until the next start.
 - Linux: the binary is replaced in place, keeping its permissions.
 
-The check cache and the skipped version are in `<data dir>/gentle-shell-gpui/app-update.json`.
+While no release is published there is no update: nothing is shown on startup, and Check for updates says no newer release is available.
+
+The check cache and the skipped version are in `<data dir>/gentle-shell-gpui/app-update.json`. One written by the original app (on Windows and Linux an upgrade keeps it) is ignored.
 
 <a id="packages-and-releases"></a>
 

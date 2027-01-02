@@ -1,8 +1,10 @@
 # Installs gentle-shell-server, the headless Dash Shell server, on Windows
-# 10 or 11 from the project's GitHub releases, checking its SHA-256 against
-# the release's SHA256SUMS. No administrator needed.
+# 10 or 11 from Dash Shell's GitHub releases, checking its SHA-256 against
+# the release's SHA256SUMS. No administrator needed. Until a release is
+# published, build the server from source instead (see README.md beside this
+# script).
 #
-#   irm https://raw.githubusercontent.com/Gentleman-Programming/gentle-shell-gpui/main/packaging/server/install.ps1 | iex
+#   irm https://raw.githubusercontent.com/aocsa/gentle-shell-gpui/main/packaging/server/install.ps1 | iex
 #
 # With options, run it as a script block:
 #
@@ -30,7 +32,7 @@ $ProgressPreference = 'SilentlyContinue'
 # Windows PowerShell 5.1 may default to TLS 1.0, which GitHub refuses.
 [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 
-$repo = if ($env:GENTLE_SHELL_SERVER_REPO) { $env:GENTLE_SHELL_SERVER_REPO } else { 'Gentleman-Programming/gentle-shell-gpui' }
+$repo = if ($env:GENTLE_SHELL_SERVER_REPO) { $env:GENTLE_SHELL_SERVER_REPO } else { 'aocsa/gentle-shell-gpui' }
 
 switch ($env:PROCESSOR_ARCHITECTURE) {
     'AMD64' { $arch = 'x86_64' }
@@ -45,8 +47,18 @@ if (-not $Version) {
     $request = [Net.WebRequest]::Create("https://github.com/$repo/releases/latest")
     $request.AllowAutoRedirect = $false
     $response = $request.GetResponse()
-    $Version = ([string]$response.Headers['Location'] -split '/releases/tag/')[-1]
+    $location = [string]$response.Headers['Location']
     $response.Close()
+    # With no release published, GitHub sends `latest` back to the release list.
+    if ($location -match '/releases$') {
+        throw @"
+$repo has no published release to install yet.
+Build the server from source instead (needs Rust and the Visual Studio C++ build tools), in a clone of https://github.com/$repo :
+  cargo build --profile dist --locked -p gentle-shell-server
+  copy target\dist\gentle-shell-server.exe to $InstallDir
+"@
+    }
+    $Version = ($location -split '/releases/tag/')[-1]
     if ($Version -notmatch '^v\d') { throw "Could not read the latest release of $repo; pass -Version" }
 }
 $Version = $Version -replace '^v', ''

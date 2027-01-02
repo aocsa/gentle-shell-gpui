@@ -7,9 +7,9 @@ How Dash Shell runs agents in a `gentle-shell-server` that outlives the app: on 
 Your phone talks to one machine, the **host**, which reaches every other machine for you. Pick an always-on one (a Linux mini PC, a home server, a Mac that stays awake); this computer works too. On Windows, it can be the first host only when no other host or server is configured and you stay signed in with the PC awake ([why](#windows-a-machine-to-reach-not-one-to-rely-on-while-youre-away)).
 
 1. **Tailscale everywhere.** Install [Tailscale](https://tailscale.com/download) on the host, on each machine with agents and on the phone, all signed in to your account. In the admin console, turn on MagicDNS and HTTPS certificates.
-2. **The server on the host** (Gentle Shell installed and signed in there):
+2. **The server on the host** (Gentle Shell installed and signed in there). Dash Shell has no published release yet, so first [build the server from source](../packaging/server/README.md#build-from-source); with a release, the `curl` line installs it instead:
    ```sh
-   curl -fsSL https://raw.githubusercontent.com/Gentleman-Programming/gentle-shell-gpui/main/packaging/server/install.sh | sh
+   curl -fsSL https://raw.githubusercontent.com/aocsa/gentle-shell-gpui/main/packaging/server/install.sh | sh   # once there is a release
    gentle-shell-server install --tailnet --web   # starts with the machine, reachable on the tailnet, phone access on
    ```
    On Linux, keep it running while you're logged out: `sudo loginctl enable-linger $USER`.
@@ -36,7 +36,7 @@ Paste this into Gentle Shell (or any coding agent with a shell) on the computer 
 
 ```text
 Set up Dash Shell's remote and phone access for me, following
-https://github.com/Gentleman-Programming/gentle-shell-gpui/blob/main/docs/remote.md
+https://github.com/aocsa/gentle-shell-gpui/blob/main/docs/remote.md
 (read "Quick start", "Make host", "Phone access" and "Setting up a server" first).
 
 1. Ask me which machine should be the host (always on) and how you reach it
@@ -45,10 +45,11 @@ https://github.com/Gentleman-Programming/gentle-shell-gpui/blob/main/docs/remote
    (`tailscale status`), with MagicDNS and HTTPS certificates on. Confirm the
    host's SSH key fingerprint with me the first time you connect.
 2. On the host: check `gentle-shell --version` (installed and signed in; if not,
-   stop and tell me). Install the server with packaging/server/install.sh, or, if
-   that build lacks phone access (`gentle-shell-server --help` has no --web),
-   build it from source: `cargo build --release --locked -p gentle-shell-server`
-   and put the binary in ~/.local/bin. Then run
+   stop and tell me). Build the server from source, in a clone of
+   https://github.com/aocsa/gentle-shell-gpui:
+   `cargo build --profile dist --locked -p gentle-shell-server`, and copy
+   target/dist/gentle-shell-server to ~/.local/bin (once that repository
+   publishes a release, packaging/server/install.sh does this). Then run
    `gentle-shell-server install --tailnet --web` and check the service is active.
    On Linux, if `loginctl show-user $USER -p Linger` says no, ask me to run
    `sudo loginctl enable-linger $USER`.
@@ -741,16 +742,18 @@ A remote tab shows its conversation, and its Git when that machine's server runs
 
 ## Setting up a server
 
+There is no published release yet, so the install scripts below stop and say so: until there is one, [build the server from source](../packaging/server/README.md#build-from-source) (`cargo build --profile dist --locked -p gentle-shell-server`, then copy `target/dist/gentle-shell-server` to `~/.local/bin`) and skip the `curl` or `irm` line.
+
 On the machine, as the account the agents should run as:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/Gentleman-Programming/gentle-shell-gpui/main/packaging/server/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/aocsa/gentle-shell-gpui/main/packaging/server/install.sh | sh
 gentle-shell-server install                 # starts with the machine (systemd user unit, launchd agent or Run key)
 gentle-shell-server install --tailnet       # same, also listening on Tailscale
 gentle-shell-server status                  # lists its sessions, and whether it serves the phone
 ```
 
-Windows: `irm https://raw.githubusercontent.com/Gentleman-Programming/gentle-shell-gpui/main/packaging/server/install.ps1 | iex`. Gentle Shell and its sign-ins must be set up on that machine: the server starts agents the way the app does (`$GENTLE_SHELL_BIN`, the self-contained install, else `gentle-shell` on the login PATH).
+Windows: `irm https://raw.githubusercontent.com/aocsa/gentle-shell-gpui/main/packaging/server/install.ps1 | iex`. Gentle Shell and its sign-ins must be set up on that machine: the server starts agents the way the app does (`$GENTLE_SHELL_BIN`, the self-contained install, else `gentle-shell` on the login PATH).
 
 Then in the app: Configuration → Remote access → Machines → **Add a machine** → `ssh://user@host` or `tailscale://host` → **Add**.
 

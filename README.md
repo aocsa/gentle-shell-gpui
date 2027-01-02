@@ -9,7 +9,7 @@
 <p align="center"><strong>The desktop app for Gentle Shell: a native workspace for AI coding agents, with your terminals, files, Git and previews in one window.</strong></p>
 
 <p align="center">
-  <a href="https://github.com/Gentleman-Programming/gentle-shell-gpui/releases/latest"><img src="https://img.shields.io/github/v/release/Gentleman-Programming/gentle-shell-gpui?style=for-the-badge&labelColor=1A1218&color=F095C8" alt="Latest release"></a>
+  <a href="https://github.com/aocsa/gentle-shell-gpui/releases"><img src="https://img.shields.io/github/v/release/aocsa/gentle-shell-gpui?style=for-the-badge&labelColor=1A1218&color=F095C8" alt="Latest release"></a>
   <a href="https://github.com/Gentleman-Programming/gentle-shell-gpui/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/Gentleman-Programming/gentle-shell-gpui/ci.yml?branch=main&style=for-the-badge&labelColor=1A1218&label=CI" alt="CI"></a>
   <a href="#get-started"><img src="https://img.shields.io/badge/macOS%20·%20Windows%20·%20Linux-F095C8?style=for-the-badge&labelColor=1A1218" alt="macOS, Windows and Linux"></a>
   <img src="https://img.shields.io/badge/license-MIT-F095C8?style=for-the-badge&labelColor=1A1218" alt="MIT license">
@@ -19,7 +19,7 @@
 
 <p align="center">
   <strong>
-    <a href="https://github.com/Gentleman-Programming/gentle-shell-gpui/releases/latest">Download</a>
+    <a href="#get-started">Download</a>
     &nbsp;·&nbsp;
     <a href="#get-started">Quickstart</a>
     &nbsp;·&nbsp;
@@ -52,7 +52,7 @@ https://github.com/user-attachments/assets/d13d60f2-48e3-414a-8bb4-4af1ef76e45e
 
 <br>
 
-<a href="https://github.com/Gentleman-Programming/gentle-shell-gpui/releases/latest"><img width="100%" src="docs/images/gentle-shell-app.jpg" alt="Dash Shell on a new agent tab"></a>
+<a href="#get-started"><img width="100%" src="docs/images/gentle-shell-app.jpg" alt="Dash Shell on a new agent tab"></a>
 
 <p align="center"><sub>A new agent tab, ready for your first message.</sub></p>
 
@@ -350,7 +350,7 @@ Your existing Gentle Shell setup (home, models, profiles, sign-ins, permission m
 
 ### Download — Easiest, no build needed
 
-**[Download the latest release →](https://github.com/Gentleman-Programming/gentle-shell-gpui/releases/latest)**
+Dash Shell has **no published release yet**: build it [from source](#from-source). Once there is one, it appears under **[Releases →](https://github.com/aocsa/gentle-shell-gpui/releases)** with the files below. The original Gentle Shell app's downloads are a different app.
 
 | Your computer | Download | Then |
 | --- | --- | --- |
@@ -373,9 +373,10 @@ On first launch a setup screen checks what the app needs: Node.js, Gentle Shell 
 Needs Gentle Shell, Node.js and Rust 1.100 or newer ([requirements](docs/install.md#requirements)).
 
 ```bash
-git clone https://github.com/Gentleman-Programming/gentle-shell-gpui.git
+git clone https://github.com/aocsa/gentle-shell-gpui.git
 cd gentle-shell-gpui
-cargo run --release -- .
+cargo build --release -p gentle-shell-server
+cargo run --release -p gentle-shell-gpui -- .
 ```
 
 `.` opens the current folder as a workspace; `--prompt "first message"` starts a new agent tab with that message.

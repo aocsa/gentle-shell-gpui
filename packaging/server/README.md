@@ -4,10 +4,32 @@ The headless Dash Shell server: agent sessions on a machine without a desktop (a
 
 ## Install
 
+**There is no published release yet**, so the scripts below stop and say so, installing nothing. Until there is one, [build from source](#build-from-source).
+
+### Build from source
+
+On the machine that will run the server, with Rust 1.100 or newer and a C compiler, in a clone of [this repository](https://github.com/aocsa/gentle-shell-gpui):
+
+```sh
+cargo build --profile dist --locked -p gentle-shell-server
+mkdir -p ~/.local/bin
+cp target/dist/gentle-shell-server ~/.local/bin/
+```
+
+The app looks there over SSH even when it isn't on your PATH. On Windows (PowerShell, with the Visual Studio C++ build tools), copy the program to the folder the app looks in, and add that folder to your user PATH:
+
+```powershell
+cargo build --profile dist --locked -p gentle-shell-server
+New-Item -ItemType Directory -Force "$env:LOCALAPPDATA\Programs\gentle-shell-server" | Out-Null
+Copy-Item target\dist\gentle-shell-server.exe "$env:LOCALAPPDATA\Programs\gentle-shell-server\"
+```
+
+### From a release
+
 Linux (any distribution, x86-64 or ARM64) and macOS:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/Gentleman-Programming/gentle-shell-gpui/main/packaging/server/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/aocsa/gentle-shell-gpui/main/packaging/server/install.sh | sh
 ```
 
 It downloads the latest release, checks its SHA-256 and installs `gentle-shell-server` into `~/.local/bin` (`--system` for `/usr/local/bin`, `--prefix DIR` elsewhere, `--version X.Y.Z` for another release, `--dry-run` to see what it would do). Pass options after `sh -s --`:
@@ -20,12 +42,12 @@ curl -fsSL …/install.sh | sh -s -- --service -- --tailnet # … listening on T
 Windows 10 or 11 (PowerShell):
 
 ```powershell
-irm https://raw.githubusercontent.com/Gentleman-Programming/gentle-shell-gpui/main/packaging/server/install.ps1 | iex
+irm https://raw.githubusercontent.com/aocsa/gentle-shell-gpui/main/packaging/server/install.ps1 | iex
 ```
 
 It installs into `%LOCALAPPDATA%\Programs\gentle-shell-server` and adds it to your user PATH. For options: `& ([scriptblock]::Create((irm …/install.ps1))) -Service -ServiceArgs '--tailnet'`.
 
-Or download the archive for your system from the [releases](https://github.com/Gentleman-Programming/gentle-shell-gpui/releases) and put `gentle-shell-server` on your PATH.
+Or download the archive for your system from the [releases](https://github.com/aocsa/gentle-shell-gpui/releases) and put `gentle-shell-server` on your PATH.
 
 The machine also needs Gentle Shell itself (`gentle-shell`), signed in to a provider: the server starts it for each session.
 

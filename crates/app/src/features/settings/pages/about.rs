@@ -46,7 +46,7 @@ pub(crate) fn privacy_link(id: &'static str, cx: &App) -> ActionButton {
     link(
         id,
         language::text(cx, "settings.about.use"),
-        "https://github.com/Gentleman-Programming/gentle-shell-gpui/blob/main/docs/privacy.md#subscription-agents",
+        "https://github.com/aocsa/gentle-shell-gpui/blob/main/docs/privacy.md#subscription-agents",
     )
     .ghost()
     .xsmall()

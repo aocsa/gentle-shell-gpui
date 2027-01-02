@@ -1,4 +1,4 @@
-//! Updates for this app itself, from its GitHub releases.
+//! Updates for this app itself, from the GitHub releases of [`REPO`].
 //!
 //! The latest release is checked on startup (stable builds only, cached for
 //! six hours) and on demand from Configuration → App. Nothing is installed
@@ -8,7 +8,8 @@
 //!
 //! The cache, the "Skip this version" choice and the version that already
 //! downloaded its missing pseudoconsole live in
-//! `<data dir>/gentle-shell-gpui/app-update.json`.
+//! `<data dir>/gentle-shell-gpui/app-update.json`, which counts only for the
+//! repository that wrote it. A repository with no release yet has no update.
 
 use crate::platform::APP_NAME;
 use std::io;
@@ -38,8 +39,10 @@ use relaunch::{remove_leftovers, spawn_relaunch};
 use release::{Outcome, platform_asset};
 
 pub const CURRENT: &str = env!("CARGO_PKG_VERSION");
-pub const RELEASES_URL: &str =
-    "https://github.com/Gentleman-Programming/gentle-shell-gpui/releases";
+/// Where this app's releases come from: Dash Shell's own repository, not the
+/// original project it was forked from, whose releases would replace it.
+pub const REPO: &str = "aocsa/gentle-shell-gpui";
+pub const RELEASES_URL: &str = "https://github.com/aocsa/gentle-shell-gpui/releases";
 const SUMS: &str = "SHA256SUMS";
 /// The executable inside every archive (`.exe` on Windows).
 const BINARY: &str = "gentle-shell-gpui";
