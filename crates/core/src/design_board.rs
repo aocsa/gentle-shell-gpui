@@ -339,7 +339,7 @@ fn header(out: &mut String, board: &Board) {
     );
     let _ = writeln!(
         out,
-        r#"<text x="{MARGIN}" y="34" {title}>Gentle Shell Desktop · design tokens</text>"#
+        r#"<text x="{MARGIN}" y="34" {title}>Dash Shell · design tokens</text>"#
     );
     text(
         out,

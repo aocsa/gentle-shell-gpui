@@ -486,8 +486,39 @@ static ACTIVE: LazyLock<RwLock<Resolved>> = LazyLock::new(|| {
     RwLock::new(Resolved::new(&cute, Glass::DEFAULT))
 });
 
+#[cfg(test)]
+thread_local! {
+    static TEST_PALETTE: std::cell::Cell<Option<ui::Palette>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// Draw this test thread's views with `palette`, leaving the process-wide
+/// active theme alone, until the guard drops.
+#[cfg(test)]
+pub(crate) fn palette_for_test(palette: ui::Palette) -> impl Drop {
+    struct Restore(Option<ui::Palette>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            TEST_PALETTE.set(self.0);
+        }
+    }
+    Restore(TEST_PALETTE.replace(Some(palette)))
+}
+
+/// The palette of the built-in theme `name`, as it opens.
+#[cfg(test)]
+pub(crate) fn builtin_palette_for_test(name: &str) -> ui::Palette {
+    let catalog = load_catalog(Vec::new(), Vec::new());
+    let theme = catalog.iter().find(|t| t.name == name).expect(name);
+    ui::Palette::new(theme, Glass::DEFAULT)
+}
+
 /// Read the active UI palette.
 pub fn palette<R>(read: impl FnOnce(&ui::Palette) -> R) -> R {
+    #[cfg(test)]
+    if let Some(palette) = TEST_PALETTE.get() {
+        return read(&palette);
+    }
     let active = ACTIVE.read().unwrap_or_else(|e| e.into_inner());
     read(&active.palette)
 }

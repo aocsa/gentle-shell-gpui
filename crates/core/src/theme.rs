@@ -29,6 +29,8 @@ pub const EMBEDDED: &[&str] = &[
     include_str!("../themes/Studio-Light.json"),
     include_str!("../themes/Clay.json"),
     include_str!("../themes/Clay-Light.json"),
+    include_str!("../themes/Paper-Light.json"),
+    include_str!("../themes/Paper-Dark.json"),
 ];
 
 /// The extension of a shared theme: one JSON file with its scene and image inside.
@@ -96,6 +98,9 @@ pub struct Theme<Background = ()> {
     /// the theme file sets `"solid": true` (`ui::Palette::new` keeps every
     /// glass role alpha 1.0, like OLED's layers but not black).
     pub solid: bool,
+    /// Flat desktop layout: the panels run to the window's edges, square,
+    /// with one edge between zones (the theme file sets `"flush": true`).
+    pub flush: bool,
     pub bg: u32,
     pub fg: u32,
     pub muted: u32,
@@ -106,6 +111,23 @@ pub struct Theme<Background = ()> {
     pub raised: u32,
     /// The strong border.
     pub border: u32,
+    /// Optional desktop panel backgrounds (`vars.desktopPanelBg`,
+    /// `desktopSidebarBg`, `desktopToolsBg`): the panes, the left side and the
+    /// right side. Without them `ui::Palette::new` paints what it always did.
+    pub panel_bg: Option<u32>,
+    pub sidebar_bg: Option<u32>,
+    pub tools_bg: Option<u32>,
+    /// Optional desktop surfaces (`vars.desktopSurfaceBg`, `desktopHoverBg`,
+    /// `desktopTint`): cards, fields and menus; hovered rows; and the color
+    /// the remaining surfaces and thin lines lean toward.
+    pub surface_bg: Option<u32>,
+    pub hover_bg: Option<u32>,
+    pub tint: Option<u32>,
+    /// Optional selected and hovered rows of the left side
+    /// (`vars.desktopSidebarSelectedBg`, `desktopSidebarHoverBg`), for a
+    /// sidebar too far from the panes to share their fills.
+    pub sidebar_selected_bg: Option<u32>,
+    pub sidebar_hover_bg: Option<u32>,
     /// Tool titles, headings.
     pub heading: u32,
     pub info: u32,
@@ -310,6 +332,7 @@ pub fn parse_pi_theme<Background>(
         light,
         oled: false,
         solid: value.get("solid").and_then(Value::as_bool).unwrap_or(false),
+        flush: value.get("flush").and_then(Value::as_bool).unwrap_or(false),
         bg,
         fg,
         muted,
@@ -318,6 +341,14 @@ pub fn parse_pi_theme<Background>(
         accent_active,
         raised: color("userMessageBg").unwrap_or_else(|| mix(bg, accent, 0.14)),
         border: color("border").unwrap_or_else(|| mix(bg, fg, 0.25)),
+        panel_bg: var("desktopPanelBg"),
+        sidebar_bg: var("desktopSidebarBg"),
+        tools_bg: var("desktopToolsBg"),
+        surface_bg: var("desktopSurfaceBg"),
+        hover_bg: var("desktopHoverBg"),
+        tint: var("desktopTint"),
+        sidebar_selected_bg: var("desktopSidebarSelectedBg"),
+        sidebar_hover_bg: var("desktopSidebarHoverBg"),
         heading: color("toolTitle")
             .or_else(|| color("mdHeading"))
             .unwrap_or(warning),
@@ -409,6 +440,10 @@ fn gentle_ansi(name: &str) -> Option<[u32; 16]> {
         "Clay Light" => [
             0x3e3d39, 0xb0413a, 0x4f7a43, 0x94661a, 0x4a6d8c, 0xa15c74, 0x3f7d78, 0x7d7870,
             0x9a958b, 0xc9544c, 0x64945a, 0xb08124, 0x6a8aa6, 0xb8748c, 0x54938d, 0x2b2a27,
+        ],
+        "Paper Light" => [
+            0x1b1b19, 0xc0362c, 0x1a7f45, 0x8f5b00, 0x1459b8, 0x8a3fb8, 0x0f766e, 0x7b7b76,
+            0x8f8f8a, 0xd1483d, 0x2c9458, 0xa86f0a, 0x3478d2, 0xa45bce, 0x168a81, 0x181816,
         ],
         _ => return None,
     })
@@ -510,6 +545,7 @@ fn from_scheme<Background>(s: &Scheme) -> Theme<Background> {
         light: s.light,
         oled: false,
         solid: false,
+        flush: false,
         bg: s.bg,
         fg: s.fg,
         muted: mix(s.fg, s.bg, 0.35),
@@ -518,6 +554,14 @@ fn from_scheme<Background>(s: &Scheme) -> Theme<Background> {
         accent_active: mix(s.accent, s.fg, 0.3),
         raised: mix(s.bg, s.accent, if s.light { 0.1 } else { 0.14 }),
         border: mix(s.bg, s.fg, 0.25),
+        panel_bg: None,
+        sidebar_bg: None,
+        tools_bg: None,
+        surface_bg: None,
+        hover_bg: None,
+        tint: None,
+        sidebar_selected_bg: None,
+        sidebar_hover_bg: None,
         heading: a[3],
         info: a[4],
         success: a[2],
@@ -548,6 +592,7 @@ fn oled_black<Background>() -> Theme<Background> {
         light: false,
         oled: true,
         solid: false,
+        flush: false,
         bg: 0x000000,
         fg: 0xdcd4d9,
         muted: 0x958590,
@@ -556,6 +601,14 @@ fn oled_black<Background>() -> Theme<Background> {
         accent_active: 0xffb1dd,
         raised: 0x1a0d15,
         border: 0x3a2230,
+        panel_bg: None,
+        sidebar_bg: None,
+        tools_bg: None,
+        surface_bg: None,
+        hover_bg: None,
+        tint: None,
+        sidebar_selected_bg: None,
+        sidebar_hover_bg: None,
         heading: 0xe0c27a,
         info: 0xa9c7ee,
         success: 0xb4e7c7,
@@ -817,6 +870,133 @@ mod tests {
             parse(EMBEDDED[6], Source::Gentle).unwrap().ansi,
             gentle_ansi("Clay Light").unwrap()
         );
+    }
+
+    #[test]
+    fn parses_paper_light() {
+        let all: Vec<Theme> = catalog(embedded_gentle(), Vec::new(), builtin_themes());
+        let found: Vec<_> = all.iter().filter(|t| t.name == "Paper Light").collect();
+        assert_eq!(found.len(), 1, "Paper Light should appear once");
+        let paper = found[0];
+        assert_eq!(paper.source, Source::Gentle);
+        assert!(paper.solid);
+        assert!(paper.flush);
+        assert!(paper.light);
+        assert_eq!(paper.bg, 0xffffff);
+        assert_eq!(paper.fg, 0x1b1b19);
+        assert_eq!(paper.muted, 0x60605d);
+        assert_eq!(paper.faint, 0x73736e);
+        assert_eq!(paper.accent, 0x1459b8);
+        assert_eq!(paper.accent_active, 0x104a99);
+        assert_eq!(paper.raised, 0xe9e9e7);
+        assert_eq!(paper.border, 0xdededc);
+        assert_eq!(paper.heading, 0x181816);
+        assert_eq!(paper.success, 0x1a7f45);
+        assert_eq!(paper.warning, 0x8f5b00);
+        assert_eq!(paper.danger, 0xc0362c);
+        assert_eq!(paper.selection, 0xd6e4f7);
+        assert_eq!(paper.info, 0x1f6f9f);
+        assert_eq!(paper.panel_bg, Some(0xffffff));
+        assert_eq!(paper.sidebar_bg, Some(0xfbfbfa));
+        assert_eq!(paper.tools_bg, Some(0xffffff));
+        assert_eq!(paper.surface_bg, Some(0xffffff));
+        assert_eq!(paper.hover_bg, Some(0xf1f1ef));
+        assert_eq!(paper.tint, Some(0x96968c));
+        assert_eq!(paper.ansi, gentle_ansi("Paper Light").unwrap());
+        // Appended: the embedded themes before it keep their places.
+        assert_eq!(all[7].name, "Paper Light");
+    }
+
+    #[test]
+    fn parses_paper_dark() {
+        let all: Vec<Theme> = catalog(embedded_gentle(), Vec::new(), builtin_themes());
+        let found: Vec<_> = all.iter().filter(|t| t.name == "Paper Dark").collect();
+        assert_eq!(found.len(), 1, "Paper Dark should appear once");
+        let paper = found[0];
+        assert_eq!(paper.source, Source::Gentle);
+        assert!(paper.solid);
+        assert!(paper.flush);
+        assert!(!paper.light);
+        assert_eq!(paper.bg, 0x131313);
+        assert_eq!(paper.fg, 0xececea);
+        assert_eq!(paper.muted, 0xb3b3af);
+        assert_eq!(paper.faint, 0x969692);
+        assert_eq!(paper.accent, 0x52adff);
+        assert_eq!(paper.raised, 0x1f1f1f);
+        assert_eq!(paper.border, 0x3d3d3d);
+        assert_eq!(paper.panel_bg, Some(0x131313));
+        assert_eq!(paper.sidebar_bg, Some(0x383838));
+        assert_eq!(paper.tools_bg, Some(0x131313));
+        assert_eq!(paper.surface_bg, Some(0x1f1f1f));
+        assert_eq!(paper.hover_bg, Some(0x292929));
+        assert_eq!(paper.tint, Some(0xacacac));
+        assert_eq!(paper.sidebar_selected_bg, Some(0x505050));
+        assert_eq!(paper.sidebar_hover_bg, Some(0x454545));
+        // Right after Paper Light, which keeps its place.
+        assert_eq!(all[7].name, "Paper Light");
+        assert_eq!(all[8].name, "Paper Dark");
+    }
+
+    #[test]
+    fn a_flush_layout_is_opt_in() {
+        let flush = |key: &str| {
+            let text = format!(r##"{{"name": "Flat"{key}}}"##);
+            parse(&text, Source::Pi).unwrap().flush
+        };
+        assert!(flush(r#", "flush": true"#));
+        for other in [
+            "",
+            r#", "flush": false"#,
+            r#", "flush": "yes""#,
+            r#", "solid": true"#,
+        ] {
+            assert!(!flush(other), "{other}");
+        }
+        let all: Vec<Theme> = catalog(embedded_gentle(), Vec::new(), builtin_themes());
+        let flat = all.iter().filter(|t| t.flush).map(|t| t.name.as_str());
+        assert_eq!(flat.collect::<Vec<_>>(), ["Paper Light", "Paper Dark"]);
+    }
+
+    #[test]
+    fn desktop_roles_are_optional_one_by_one() {
+        const ROLES: [&str; 8] = [
+            "desktopPanelBg",
+            "desktopSidebarBg",
+            "desktopToolsBg",
+            "desktopSurfaceBg",
+            "desktopHoverBg",
+            "desktopTint",
+            "desktopSidebarSelectedBg",
+            "desktopSidebarHoverBg",
+        ];
+        let roles = |vars: String| {
+            let text = format!(r##"{{"name": "Roles", "vars": {{{vars}}}}}"##);
+            let t = parse(&text, Source::Pi).unwrap();
+            [
+                t.panel_bg,
+                t.sidebar_bg,
+                t.tools_bg,
+                t.surface_bg,
+                t.hover_bg,
+                t.tint,
+                t.sidebar_selected_bg,
+                t.sidebar_hover_bg,
+            ]
+        };
+        assert_eq!(roles(String::new()), [None; 8]);
+        for (i, role) in ROLES.iter().enumerate() {
+            let mut only = [None; 8];
+            only[i] = Some(0x123456);
+            assert_eq!(roles(format!(r##""{role}": "#123456""##)), only, "{role}");
+            // A value that names no color is as good as none.
+            for invalid in [r#""nope""#, r#""""#, r##""#12""##, "999", "true"] {
+                assert_eq!(
+                    roles(format!(r#""{role}": {invalid}"#)),
+                    [None; 8],
+                    "{role}: {invalid}"
+                );
+            }
+        }
     }
 
     #[test]
