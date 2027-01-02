@@ -6,8 +6,14 @@ use std::io::{Read as _, Write as _};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
 
-/// The stack of a dispatch worker, where the view parses a long text.
-const WORKER: usize = 512 * 1024;
+/// GPUI uses the Windows thread pool. Test with the default MSVC reserve
+/// of 1 MiB, even though the app requests 8 MiB. Keep the smaller dispatch
+/// worker budget on Unix.
+const WORKER: usize = if cfg!(windows) {
+    1024 * 1024
+} else {
+    512 * 1024
+};
 
 /// Markdown `n` levels deep in each way it nests.
 fn shape(kind: &str, n: usize) -> String {
@@ -446,9 +452,11 @@ fn random_documents_the_view_is_given_never_overflow_a_worker() {
     let third = overflowing(&given, WORKER / 3);
     println!(
         "cases={cases} accepted={accepted} parsed={} with_written_images={images} \
-         overflow_at_512KiB={} overflow_at_170KiB={} slowest={slowest:?}",
+         overflow_at_{}KiB={} overflow_at_{}KiB={} slowest={slowest:?}",
         given.len(),
+        WORKER / 1024,
         worker.len(),
+        WORKER / 3 / 1024,
         third.len()
     );
     for &n in worker.iter().chain(&third).take(5) {
