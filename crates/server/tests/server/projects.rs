@@ -860,7 +860,7 @@ fn refusals_say_why_as_the_original_does() {
     );
     let why = elsewhere["result"]["block"].as_str().unwrap();
     assert!(
-        why.starts_with("projects: this project's threads run only on its own machine until the person ticks others."),
+        why == "projects: this project works on its own machine only, and work on another machine needs a project made there.",
         "{why}"
     );
     let fine = call(

@@ -8,8 +8,10 @@
 //! in ([`ToolNames`]), and the host's name ([`super::HOST_NAME`]). A few
 //! lines are ours, each beside the original's words it bears on: when the
 //! orchestrator does a task itself (`host_first`), how it changes a
-//! repository (`own_copy`), and how small tasks are briefed and reported
-//! (`small_brief`, `small_report`, `small_thread`).
+//! repository (`own_copy`), how small tasks are briefed and reported
+//! (`small_brief`, `small_report`, `small_thread`), and that a project with
+//! no other machine works on its own alone (`places_words` without places,
+//! `not_own`).
 //!
 //! Ported from pi-roam-projects' `src/agents/prompt.ts` and `places.ts`
 //! (MIT, Ben Vinegar).
@@ -194,7 +196,8 @@ pub fn project_prompt(
     lines.join("\n")
 }
 
-/// Where the orchestrator may start threads.
+/// Where the orchestrator may start threads: the original's words where the
+/// person ticked machines, else all is on the project's own machine.
 pub fn places_words(places: &[PlaceNow], own: Option<&str>) -> Vec<String> {
     if !places.is_empty() {
         let mut lines = vec!["The person chose where threads run, so that no one machine carries all the work. Start every thread with one of these locations, the one with the fewest open threads first unless the work needs a certain machine. Starting or moving one anywhere else is refused. Files are not shared between machines: say where things are.".to_string()];
@@ -208,15 +211,14 @@ pub fn places_words(places: &[PlaceNow], own: Option<&str>) -> Vec<String> {
         })));
         return lines;
     }
-    let first = match own {
-        None => "This project works on no machine, so neither do its threads".to_string(),
+    // Ours: a project works on its own machine only, so nothing is said of
+    // others.
+    vec![match own {
+        None => "This project works on no machine, so neither do its threads.".to_string(),
         Some(own) => format!(
-            "Threads run only on this project's own machine: leave `location` out, or give this one, in any folder there: `{own}`"
+            "This project and its threads work on this machine: leave `location` out, or give this one, in any folder here: `{own}`."
         ),
-    };
-    vec![format!(
-        "{first}. Starting one on another machine, or moving one there, is refused until the person ticks that machine in the project's Machines tab (beside Context), so don't try others: ask the person when work needs one."
-    )]
+    }]
 }
 
 /// How a thread keeps heavy work off a machine that has Boxery.
@@ -453,28 +455,19 @@ pub fn follows_main(choices: &Choices) -> bool {
     choices.name.is_some() && !choices.archived && !choices.location
 }
 
-const TICK: &str = "the project's Machines tab (beside Context)";
+/// Why a thread of a project on its own machine only may not work on
+/// another one. Ours.
+pub const ONLY_OWN: &str = "projects: this project works on its own machine only, and work on another machine needs a project made there.";
 
 /// Why a thread may not work on `asked`, as the call names it, in a project
-/// whose Machines nobody changed yet: its own machine alone counts as ticked
-/// there. `own` is that machine, none where the project works nowhere;
-/// `machines` are the session's, which no longer has an `own` that was
-/// removed from the host.
+/// on its own machine only: any other machine is refused. Ours. `own` is
+/// that machine, none where the project works nowhere; `machines` are the
+/// session's.
 pub fn not_own(asked: &str, own: Option<&str>, machines: &[Machine]) -> Option<String> {
-    let own = match own {
-        Some(own) if machines.iter().any(|one| one.machine == own) => own,
-        _ => {
-            return Some(format!(
-                "projects: this project's own machine isn't in {HOST_NAME}, and no other is ticked for its threads. Ask the person to tick one in {TICK}."
-            ));
-        }
-    };
-    if machine_named(asked, machines).as_deref() == Some(own) {
+    if own.is_some() && machine_named(asked, machines).as_deref() == own {
         return None;
     }
-    Some(format!(
-        "projects: this project's threads run only on its own machine until the person ticks others. Leave `location` out, or give `machine: \"{own}\"`. If the work can only be done elsewhere, ask the person to tick that machine in {TICK}."
-    ))
+    Some(ONLY_OWN.into())
 }
 
 #[cfg(test)]

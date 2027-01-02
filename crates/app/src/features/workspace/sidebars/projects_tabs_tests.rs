@@ -322,9 +322,9 @@ fn files_are_pinned_removed_opened_and_added(cx: &mut TestAppContext) {
     redraw_until(&mut cx, |cx| drawn(cx, "project-file-0-missing"));
 }
 
-/// The Machines tab lists the app's machines; the first tick of another
-/// ticks the home too; the last one can't be unticked; a paired machine
-/// can't be used, and says why.
+/// The Machines tab of a project with a place on another machine lists
+/// that machine beside the home; the last one ticked can't be unticked, and
+/// the home is ticked again.
 #[gpui_kit::test]
 fn machines_are_ticked_with_the_home_kept(cx: &mut TestAppContext) {
     let scratch = Scratch::new("machines");
@@ -342,23 +342,29 @@ fn machines_are_ticked_with_the_home_kept(cx: &mut TestAppContext) {
         )
     });
     let list = [summary("p1", "Shop", "o1", 10, 0)];
-    serve_list(&mut cx, &relay, &list, &[view("p1", "o1", vec![])]);
+    let mut shown = view("p1", "o1", vec![]);
+    shown.places = vec![Place {
+        machine: box_machine.fingerprint.clone(),
+        name: box_machine.name.clone(),
+        folder: "/srv".into(),
+        vms: false,
+    }];
+    serve_list(&mut cx, &relay, &list, &[shown]);
     click(&mut cx, "project-row-p1");
     click(&mut cx, "project-tab-machines");
     let home = "project-machine-local";
     let other = format!("project-machine-{}", box_machine.fingerprint);
     redraw_until(&mut cx, |cx| drawn(cx, home) && drawn(cx, &other));
-    // With none ticked, threads run at home, which is the last: it stays.
-    assert!(drawn(&mut cx, &format!("{home}-last")));
+    // Only the other is ticked, so it is the last: it stays.
+    assert!(drawn(&mut cx, &format!("{other}-last")));
     click(&mut cx, &format!("{other}-tick"));
+    click(&mut cx, &format!("{home}-tick"));
     let first = edit(&mut cx, &relay);
     assert_eq!(
         (first["do"].clone(), first["machine"].clone()),
         (json!("place"), json!("local"))
     );
-    let second = edit(&mut cx, &relay);
-    assert_eq!(second["machine"], json!(box_machine.fingerprint));
-    assert_eq!(second["place"]["name"], json!(box_machine.name));
+    assert_eq!(first["place"]["folder"], json!("/w"));
     let _ = id;
 }
 
@@ -378,11 +384,18 @@ fn a_paired_machine_says_why_it_cant_be_used(cx: &mut TestAppContext) {
     cx.update(|_, cx| {
         remote::serve_machine(paired.clone(), placeholder, &plain::hello(), vec![], cx)
     });
+    let mut shown = view("p1", "o1", vec![]);
+    shown.places = vec![Place {
+        machine: paired.fingerprint.clone(),
+        name: paired.name.clone(),
+        folder: "/".into(),
+        vms: false,
+    }];
     serve_list(
         &mut cx,
         &relay,
         &[summary("p1", "Shop", "o1", 10, 0)],
-        &[view("p1", "o1", vec![])],
+        &[shown],
     );
     click(&mut cx, "project-row-p1");
     click(&mut cx, "project-tab-machines");
@@ -400,12 +413,20 @@ fn a_paired_machine_says_why_it_cant_be_used(cx: &mut TestAppContext) {
 fn a_ticked_machine_shows_its_folder_and_box(cx: &mut TestAppContext) {
     let scratch = Scratch::new("place");
     let mut shown = view("p1", "o1", vec![]);
-    shown.places = vec![Place {
-        machine: "local".into(),
-        name: "This machine".into(),
-        folder: "/w".into(),
-        vms: false,
-    }];
+    shown.places = vec![
+        Place {
+            machine: "local".into(),
+            name: "This machine".into(),
+            folder: "/w".into(),
+            vms: false,
+        },
+        Place {
+            machine: "ssh://me@box".into(),
+            name: "box".into(),
+            folder: "/srv".into(),
+            vms: false,
+        },
+    ];
     let (_workspace, mut cx, relay) = opened(cx, &scratch, shown, "machines");
     redraw_until(&mut cx, |cx| drawn(cx, "project-machine-local-folder"));
     click(&mut cx, "project-machine-local-vms");
