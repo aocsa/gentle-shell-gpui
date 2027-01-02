@@ -17,21 +17,21 @@ use std::time::Instant;
 
 /// A machine of a test: a scratch with a home of its own, whose servers
 /// find the stand-in `ssh` in `bin` first.
-struct Machine {
-    scratch: Scratch,
-    bin: PathBuf,
+pub(super) struct Machine {
+    pub(super) scratch: Scratch,
+    pub(super) bin: PathBuf,
 }
 
 impl Machine {
-    fn dir(&self) -> &Path {
+    pub(super) fn dir(&self) -> &Path {
         &self.scratch.0
     }
 
-    fn folder(&self) -> String {
+    pub(super) fn folder(&self) -> String {
         self.dir().join("project").display().to_string()
     }
 
-    fn command(&self, arg: &str) -> Command {
+    pub(super) fn command(&self, arg: &str) -> Command {
         let mut command = self.scratch.command(arg);
         command
             .env("HOME", self.dir().join("home"))
@@ -68,7 +68,7 @@ impl Machine {
         panic!("the server did not start");
     }
 
-    fn client(&self) -> Connection {
+    pub(super) fn client(&self) -> Connection {
         Scratch::greet(self.command("stdio")).0
     }
 
@@ -163,13 +163,13 @@ exec sh -c "$last"
 
 /// A home and the other machines of a test, linked by the stand-in ssh: the
 /// machines' names are `box`, `box2`….
-struct World {
-    home: Machine,
-    boxes: Vec<Machine>,
+pub(super) struct World {
+    pub(super) home: Machine,
+    pub(super) boxes: Vec<Machine>,
 }
 
 impl World {
-    fn new(name: &str, boxes: usize) -> Self {
+    pub(super) fn new(name: &str, boxes: usize) -> Self {
         // The home's scratch holds the stand-in; it is made first.
         let probe = scratch(&format!("{name}h"));
         let names: Vec<String> = (0..boxes)
