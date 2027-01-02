@@ -84,6 +84,8 @@ pub struct ExplorerView {
     remote: Option<RemoteMachine>,
     /// Opened to pick a folder: its main action chooses one.
     pick: bool,
+    /// While picking, a file can be chosen too.
+    pick_files: bool,
     /// The listing on its way is of a folder chosen while picking, from its
     /// parent's listing: the folder it lists is chosen once it works.
     pick_listed: bool,
@@ -187,6 +189,18 @@ impl ExplorerView {
         self
     }
 
+    /// [`Self::picking`], and entering a file chooses it.
+    pub fn picking_files(mut self) -> Self {
+        self.pick_files = true;
+        self.picking()
+    }
+
+    /// Whether the folder shown lists `name`.
+    #[cfg(test)]
+    pub(crate) fn lists(&self, name: &str) -> bool {
+        self.shown.iter().any(|entry| entry.name == name)
+    }
+
     /// Nothing read yet, the filter focused.
     fn empty(
         start: PathBuf,
@@ -218,6 +232,7 @@ impl ExplorerView {
             backend,
             remote,
             pick: false,
+            pick_files: false,
             pick_listed: false,
             typed: None,
             asked: None,
@@ -573,6 +588,8 @@ impl ExplorerView {
         let path = self.child(&entry.name);
         if entry.is_dir {
             self.load(path, None, window, cx);
+        } else if self.pick_files {
+            self.choose(path, cx);
         } else if self.remote.is_none() && !self.pick {
             cx.emit(ExplorerEvent::OpenFile(path));
         }

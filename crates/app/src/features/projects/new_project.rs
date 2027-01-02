@@ -199,9 +199,9 @@ impl NewProjectSheet {
             recent: Vec::new(),
             menu: None,
             runs_focus,
-            folder_focus: cx.focus_handle(),
+            folder_focus: cx.focus_handle().tab_stop(true),
             recent_focus: Vec::new(),
-            create_focus: cx.focus_handle(),
+            create_focus: cx.focus_handle().tab_stop(true),
             saving: false,
             error: None,
             _subscriptions: subscriptions,
@@ -218,7 +218,7 @@ impl NewProjectSheet {
             recent_on(&self.machine.0, cx)
         };
         recent.truncate(RECENT);
-        self.recent_focus = recent.iter().map(|_| cx.focus_handle()).collect();
+        self.recent_focus = (recent.iter().map(|_| cx.focus_handle().tab_stop(true))).collect();
         self.recent = recent;
     }
 
@@ -599,10 +599,13 @@ impl Render for NewProjectSheet {
                 .child(language::text(cx, "projects.new.stays").replace("{}", &place))
         });
         let sheet = ui::island(cx)
+            .id("new-project-sheet")
             .debug_selector(|| "new-project-sheet".into())
             .occlude()
             .w(rems(SHEET_WIDTH / 16.))
             .max_w(window.viewport_size().width - px(16.))
+            .max_h(window.viewport_size().height - px(20.))
+            .overflow_y_scroll()
             .p_3()
             .gap_1()
             .text_size(rems(13. / 16.))
@@ -710,7 +713,7 @@ impl Render for NewProjectSheet {
         if cx.reduce_motion() {
             sheet.into_any_element()
         } else {
-            ui::popover_in("new-project-in", sheet).into_any_element()
+            ui::popover_in("new-project-in", div().child(sheet)).into_any_element()
         }
     }
 }
