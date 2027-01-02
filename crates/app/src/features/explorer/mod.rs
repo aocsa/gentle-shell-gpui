@@ -1184,6 +1184,7 @@ impl Render for ExplorerView {
             open_here.primary()
         };
         let open_tip = match &remote {
+            _ if self.pick_files => crate::shared::language::text(cx, "explorer.pick_file_tip"),
             _ if self.pick => crate::shared::language::text(cx, "explorer.pick_tip"),
             Some(name) => {
                 crate::shared::language::text(cx, "explorer.open_tip_remote").replace("{}", name)
@@ -1195,7 +1196,13 @@ impl Render for ExplorerView {
         let open_here = if pick {
             open_here
                 .icon(Icon::new(IconName::Check))
-                .label(crate::shared::language::text(cx, "explorer.pick"))
+                .label(crate::shared::language::text(
+                    cx,
+                    match self.pick_files {
+                        true => "explorer.pick_or_file",
+                        false => "explorer.pick",
+                    },
+                ))
         } else {
             open_here
                 .icon(Icon::new(IconName::Bot))

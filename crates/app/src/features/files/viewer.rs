@@ -119,6 +119,9 @@ struct Remote {
     /// The file's stamp there when last read.
     stamp: Option<Stamp>,
     _poll: Task<()>,
+    /// Waits for its machine to be connected again, after a read that
+    /// failed while it wasn't.
+    _back: Option<Subscription>,
 }
 
 /// What a diff pane runs git for.
@@ -295,6 +298,7 @@ impl FileView {
                 root,
                 stamp: None,
                 _poll: Task::ready(()),
+                _back: None,
             }),
         };
         this.load_there(false, window, cx);
@@ -311,6 +315,15 @@ impl FileView {
                 load_anyway: false,
                 ..
             } => Some(format!("{title}: {detail}")),
+            _ => None,
+        }
+    }
+
+    /// The text it shows; `None` while it shows none (tests).
+    #[cfg(test)]
+    pub(crate) fn shown_text(&self, cx: &App) -> Option<String> {
+        match &self.body {
+            Body::Code(editor) => Some(editor.read(cx).text().to_string()),
             _ => None,
         }
     }
@@ -333,13 +346,43 @@ impl FileView {
                     Ok((text, size, stamp)) => {
                         this.show_text(text, size, Some(stamp), asked, window, cx)
                     }
-                    Err(notice) => this.show_notice(notice, cx),
+                    Err(notice) => {
+                        this.show_notice(notice, cx);
+                        this.read_when_back(asked, window, cx);
+                    }
                 }
                 this.refocus(focused, window, cx);
                 cx.notify();
             });
         })
         .detach();
+    }
+
+    /// Another machine's file that couldn't be read while the machine
+    /// wasn't connected: read once more when it is connected again.
+    /// Nothing polls: it waits for the machine's news.
+    fn read_when_back(&mut self, asked: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(remote) = self.remote.as_mut() else {
+            return;
+        };
+        let Some(key) = remote.root.machine().map(|m| m.fingerprint().to_string()) else {
+            return;
+        };
+        if crate::features::remote::is_up(&key, cx) {
+            return;
+        }
+        remote._back = Some(cx.observe_global_in::<crate::features::remote::Remote>(
+            window,
+            move |this, window, cx| {
+                if !crate::features::remote::is_up(&key, cx) {
+                    return;
+                }
+                if let Some(remote) = this.remote.as_mut() {
+                    remote._back = None;
+                }
+                this.load_there(asked, window, cx);
+            },
+        ));
     }
 
     /// The file past its soft size limit: read off the UI thread, then shown.

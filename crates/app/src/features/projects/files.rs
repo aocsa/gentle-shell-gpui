@@ -47,6 +47,15 @@ pub(crate) fn source(project: &str, machine: &str, cx: &App) -> Source {
         .map_or(Source::Elsewhere, Source::There)
 }
 
+/// Why nothing is added to `project` now: its machine can't be reached.
+pub(crate) fn unreached(project: &str, cx: &App) -> String {
+    let name = super::get(cx)
+        .and_then(|projects| projects.machine_of(project))
+        .map(|machine| remote::machine_name(machine, cx))
+        .unwrap_or_default();
+    language::text(cx, "workspace.machines.not_connected").replace("{}", &name)
+}
+
 /// Open `path`, a file of `project`'s machine that `runner` reaches, in its
 /// own tab, read there: from the project's folder, as the Files panel opens
 /// one.

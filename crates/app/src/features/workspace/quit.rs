@@ -11,6 +11,26 @@ use gentle_core::quit::Running;
 use super::*;
 use crate::shared::language;
 
+/// Whether the machine whose key is `machine` is this computer.
+fn on_this_computer(machine: &str, cx: &App) -> bool {
+    machine == gentle_core::remote_machines::THIS_MACHINE
+        || crate::features::remote::is_this_computer(machine, cx)
+}
+
+/// Whether a project's thread `session` runs on this computer: at its
+/// project's home when the project is this computer's, or at a place here.
+fn thread_here(session: &str, cx: &App) -> bool {
+    use crate::features::projects;
+    let Some((view, thread)) = projects::get(cx).and_then(|p| p.thread(session)) else {
+        return true;
+    };
+    if thread.machine == projects::HOME {
+        let machine = projects::get(cx).and_then(|p| p.machine_of(&view.id));
+        return machine.is_none_or(|machine| on_this_computer(machine, cx));
+    }
+    on_this_computer(&thread.machine, cx)
+}
+
 /// The question is up: another ⌘Q doesn't stack a second one.
 struct Asking(bool);
 
@@ -51,12 +71,18 @@ impl Workspace {
             if let Some(agent) = agent {
                 let agent = agent.read(cx);
                 let busy = agent.needs_you() || agent.in_turn() || agent.is_running_shell();
-                // A project's session of another machine goes on there too.
-                let served =
-                    (agent.served().map(str::to_string)).or_else(|| agent.project_session(cx));
-                if let Some(served) = served {
-                    // It goes on in the server.
-                    running.continuing += usize::from(busy);
+                // A project's session goes on in its machine's server too.
+                let here = gentle_core::remote_machines::THIS_MACHINE;
+                let project = (agent.remote_session())
+                    .filter(|at| crate::features::projects::keeps_running(&at.session, cx))
+                    .map(|at| (at.machine.as_str(), at.session.clone()));
+                let served = (agent.served().map(|id| (here, id.to_string()))).or(project);
+                if let Some((machine, served)) = served {
+                    // It goes on in the server. Another machine's, like its
+                    // sessions without a tab, needs no word.
+                    if on_this_computer(machine, cx) {
+                        running.continuing += usize::from(busy);
+                    }
                     if pane.session.is_some() {
                         open.push(served);
                     }
@@ -75,10 +101,11 @@ impl Workspace {
                 }
             }
         }
-        // A project's threads at work go on in the server too, tab or not.
+        // A project's threads at work go on in the server too, tab or not;
+        // only this computer's are said.
         running.continuing += crate::features::projects::working_threads(cx)
             .iter()
-            .filter(|session| !open.contains(session))
+            .filter(|session| !open.contains(session) && thread_here(session, cx))
             .count();
         running
     }

@@ -400,8 +400,14 @@ impl Workspace {
         use crate::features::explorer::{ExplorerEvent, ExplorerView};
         use crate::features::projects::files::{self, Source};
         let there = match files::source(&project, crate::features::projects::HOME, cx) {
+            Source::Here => None,
             Source::There(runner) => Some(runner),
-            _ => None,
+            // Never this computer's files for another machine's project.
+            Source::Elsewhere => {
+                let why = files::unreached(&project, cx);
+                window.push_notification(Notification::warning(why), cx);
+                return;
+            }
         };
         let view = match &there {
             None => {

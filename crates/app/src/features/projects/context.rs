@@ -742,9 +742,15 @@ impl ContextTab {
     /// a project of another machine none is added, and that is said.
     fn dropped(&mut self, paths: &ExternalPaths, pin: bool, cx: &mut Context<Self>) {
         self.refused_drop = None;
-        if let Source::There(runner) = files::source(&self.project, super::HOME, cx) {
-            let why = language::text(cx, "projects.drop_there").replace("{}", runner.name());
-            self.refused_drop = Some(why);
+        let why = match files::source(&self.project, super::HOME, cx) {
+            Source::Here => None,
+            Source::There(runner) => {
+                Some(language::text(cx, "projects.drop_there").replace("{}", runner.name()))
+            }
+            Source::Elsewhere => Some(files::unreached(&self.project, cx)),
+        };
+        if why.is_some() {
+            self.refused_drop = why;
             cx.notify();
             return;
         }

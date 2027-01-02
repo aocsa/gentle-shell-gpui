@@ -59,6 +59,15 @@ fn attach_far(cx: &mut VisualTestContext) -> Connection {
 /// The other machine reads its files from `disk` for the app from now on,
 /// on a thread of its own: what it is asked.
 fn serve_files(cx: &mut VisualTestContext, disk: &Disk) -> Heard {
+    let (desktop, heard) = files_server(disk);
+    let key = far().fingerprint;
+    cx.update(|_, cx| remote::run_over(&key, desktop, cx));
+    heard
+}
+
+/// A server reading its files from `disk`, on a thread of its own: the
+/// app's end, and what it is asked.
+fn files_server(disk: &Disk) -> (Connection, Heard) {
     let (desktop, server) = ipc();
     let heard = Heard::default();
     let (log, disk) = (heard.clone(), disk.clone());
@@ -92,9 +101,7 @@ fn serve_files(cx: &mut VisualTestContext, disk: &Disk) -> Heard {
             }
         }
     });
-    let key = far().fingerprint;
-    cx.update(|_, cx| remote::run_over(&key, desktop, cx));
-    heard
+    (desktop, heard)
 }
 
 /// `relay`'s server answers its list with `list`, and the views it is asked
@@ -528,4 +535,123 @@ fn a_file_of_this_computer_is_picked_too(cx: &mut TestAppContext) {
         edit["edit"]["files"],
         json!([{"machine": "local", "path": path}])
     );
+}
+
+/// An agent's page opened again after it changed runs as it is now, never
+/// an earlier version; offline it says so and runs nothing.
+#[gpui_kit::test]
+fn a_changed_page_never_runs_as_it_was(cx: &mut TestAppContext) {
+    let scratch = Scratch::new("files-page");
+    let Files { notes, shot, disk } = files(&scratch);
+    let page = "/far/app/report.html";
+    let at = |version: &str, revision: u64| {
+        let mut shown = far_view(&notes, &shot, "1");
+        shown.revision = revision;
+        shown.views[0].artifact = Some(ViewArtifact {
+            thing: page.into(),
+            name: "report.html".into(),
+        });
+        shown.artifacts = vec![artifact(page, "widget", version)];
+        shown
+    };
+    let put = |text: &str, when: u64| {
+        let mut disk = disk.lock().unwrap();
+        disk.insert(page.into(), (text.as_bytes().to_vec(), when));
+    };
+    put("<p>first</p>", 1_000);
+    let (workspace, mut cx, _here, there, _heard) = two(cx, &scratch, at("1", 0), &disk);
+    let html = |cx: &mut VisualTestContext| {
+        cx.update(|_, cx| {
+            let dock = &workspace.read(cx).projects_dock;
+            let panel = dock.panel.as_ref().unwrap().0.clone();
+            panel.read(cx).page_html("v1").unwrap_or_default()
+        })
+    };
+    let changes = |cx: &mut VisualTestContext, version: &str, revision: u64| {
+        there
+            .send(&json!({"type": "projects_changed", "project": "p2", "revision": revision}))
+            .unwrap();
+        let mut list = summary("p2", "Far", "o2", 20, 0);
+        list.revision = revision;
+        answer(cx, &there, &[list], &[at(version, revision)]);
+        wait_for(cx, |cx| {
+            cx.update(|_, cx| projects::get(cx).unwrap().view("p2").unwrap().revision == revision)
+        });
+    };
+    show_view(&mut cx);
+    click(&mut cx, "project-view-v1-open");
+    wait_for(&mut cx, |cx| html(cx) == "<p>first</p>");
+
+    put("<p>second</p>", 2_000);
+    changes(&mut cx, "2", 2);
+    click(&mut cx, "project-view-v1-open");
+    wait_for(&mut cx, |cx| drawn(cx, "project-view-page"));
+    assert_eq!(html(&mut cx), "<p>second</p>");
+
+    put("<p>third</p>", 3_000);
+    changes(&mut cx, "3", 3);
+    let key = far().fingerprint;
+    cx.update(|_, cx| remote::reconnect(&key, None, &projects_hello(), cx));
+    redraw_until(&mut cx, |cx| drawn(cx, "project-view-v1-open"));
+    click(&mut cx, "project-view-v1-open");
+    wait_for(&mut cx, |cx| drawn(cx, "project-view-v1-cannot"));
+    assert!(!drawn(&mut cx, "project-view-page"));
+    assert_eq!(html(&mut cx), "<p>second</p>", "the third never ran");
+}
+
+/// An empty document is empty, not one that can't be read.
+#[gpui_kit::test]
+fn an_empty_document_shows_as_one(cx: &mut TestAppContext) {
+    let scratch = Scratch::new("files-empty");
+    let Files { notes, shot, disk } = files(&scratch);
+    disk.lock()
+        .unwrap()
+        .insert(notes.clone(), (Vec::new(), 1_000));
+    let shown = far_view(&notes, &shot, "1");
+    let (_workspace, mut cx, _here, _there, _heard) = two(cx, &scratch, shown, &disk);
+    show_view(&mut cx);
+    wait_for(&mut cx, |cx| drawn(cx, "project-view-v1-document"));
+    assert!(!drawn(&mut cx, "project-view-v1-cannot"));
+}
+
+/// A file opened while its machine is offline says it can't be read; once
+/// the machine is connected again it is read there by itself, once.
+#[gpui_kit::test]
+fn a_file_opened_offline_is_read_once_back(cx: &mut TestAppContext) {
+    let scratch = Scratch::new("files-open-offline");
+    let Files { notes, shot, disk } = files(&scratch);
+    let shown = far_view(&notes, &shot, "1");
+    let (workspace, mut cx, _here, _there, _heard) = two(cx, &scratch, shown, &disk);
+    click(&mut cx, "project-tab-context");
+    let key = far().fingerprint;
+    cx.update(|_, cx| remote::reconnect(&key, None, &projects_hello(), cx));
+    wait_for(&mut cx, |cx| {
+        label("project-file-0", cx).contains("Can't reach")
+    });
+    click(&mut cx, "project-file-0-open");
+    let file = |cx: &mut VisualTestContext| {
+        workspace.read_with(cx, |ws, cx| {
+            let view = (ws.panes.values())
+                .find_map(|pane| pane.item.view.clone().downcast::<FileView>().ok())?;
+            let view = view.read(cx);
+            Some((view.refused(), view.shown_text(cx)))
+        })
+    };
+    wait_for(&mut cx, |cx| {
+        file(cx).is_some_and(|(refused, _)| refused.is_some())
+    });
+
+    // Back, its files read by a server that answers.
+    let (desktop, back) = ipc();
+    let (files, heard) = files_server(&disk);
+    cx.update(|_, cx| {
+        remote::reconnect(&key, Some(desktop), &projects_hello(), cx);
+        remote::run_over(&key, files, cx);
+    });
+    answer(&mut cx, &back, &[summary("p2", "Far", "o2", 30, 0)], &[]);
+    wait_for(&mut cx, |cx| {
+        file(cx).is_some_and(|(_, text)| text.as_deref() == Some(FAR_NOTES))
+    });
+    settle(&mut cx);
+    assert_eq!(reads(&heard, &notes), 1, "read once");
 }

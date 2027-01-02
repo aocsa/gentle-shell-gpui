@@ -3245,6 +3245,12 @@ pub(crate) fn ask_session(
     Some(answered)
 }
 
+/// Whether the machine whose key is `fingerprint` is connected now, its
+/// connection up: what it is asked goes there.
+pub(crate) fn is_up(fingerprint: &str, cx: &App) -> bool {
+    Machine::connected(fingerprint, cx).is_some_and(|machine| machine.connection.is_some())
+}
+
 /// Whether the machine whose key is `fingerprint` is in the list, and out of
 /// reach. This computer isn't while it is reached by another address.
 pub fn out_of_reach(fingerprint: &str, cx: &App) -> bool {
