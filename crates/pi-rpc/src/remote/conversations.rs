@@ -197,6 +197,17 @@ pub fn check_session(
     session: &str,
     action: Action,
 ) -> Result<()> {
+    session_for_action(conn, hello, session, action).map(|_| ())
+}
+
+/// Return the verified session so clients can resolve file paths without
+/// another list request. Some agents omit the directory from their snapshot.
+pub fn session_for_action(
+    conn: &Connection,
+    hello: &Value,
+    session: &str,
+    action: Action,
+) -> Result<SessionInfo> {
     let current = list(conn, hello)?
         .into_iter()
         .find(|s| s.id == session)
@@ -227,7 +238,7 @@ pub fn check_session(
         ),
         Action::History => {}
     }
-    Ok(())
+    Ok(current)
 }
 
 /// Answer an unattached session. The server matches the dialog against the
@@ -438,12 +449,15 @@ pub fn prompt_preview(conn: Connection, session: &str, command: Value) -> Result
         Some(&mut |msg| {
             if !done {
                 done = text.record(msg);
+            } else if text.tools && turn_ended(msg) {
+                // A fast tool can finish before the acknowledgement.
+                text.tools = false;
             }
         }),
     )?;
     // Extension commands may succeed without starting an assistant turn.
     if response["record"]["data"]["disposition"] == "handled" {
-        text.body.clear();
+        text = PreviewText::default();
         done = true;
     }
     Ok(PromptPreview {
@@ -457,7 +471,44 @@ pub fn prompt_preview(conn: Connection, session: &str, command: Value) -> Result
 impl PromptPreview {
     /// Emit only new text from the first assistant message. A timeout, disconnect or
     /// tool boundary ends the preview without changing the accepted command.
-    pub fn follow(mut self, mut show: impl FnMut(&str)) {
+    pub fn follow(mut self, show: impl FnMut(&str)) {
+        self.read_text(show);
+    }
+
+    /// End the text preview with `None` and keep watching a tool-using turn
+    /// on its original attachment. Each change is a hint to reread history.
+    /// Neither callback receives tool inputs, results or later messages.
+    pub fn follow_with_activity(
+        mut self,
+        mut preview: impl FnMut(Option<&str>),
+        mut changed: impl FnMut(),
+    ) {
+        self.read_text(|text| preview(Some(text)));
+        preview(None);
+        if !self.text.tools {
+            return;
+        }
+        let _ = wait_for(&self.conn, Duration::from_secs(120), |msg| {
+            if msg["session"] != self.session {
+                return false;
+            }
+            if turn_ended(msg) {
+                return true;
+            }
+            if msg["type"] == "event"
+                && matches!(
+                    msg["record"]["type"].as_str(),
+                    Some("tool_execution_start" | "tool_execution_end" | "message_end")
+                )
+            {
+                changed();
+            }
+            false
+        });
+        changed();
+    }
+
+    fn read_text(&mut self, mut show: impl FnMut(&str)) {
         if !self.text.body.is_empty() {
             show(&self.text.body);
         }
@@ -478,24 +529,49 @@ impl PromptPreview {
     }
 }
 
+fn turn_ended(msg: &Value) -> bool {
+    match msg["type"].as_str() {
+        Some("detached" | "agent_replaced" | "error" | "snapshot") => true,
+        Some("event") => {
+            // Older agents omit willRetry and never emit agent_settled.
+            let record = &msg["record"];
+            record["type"] == "agent_settled"
+                || (record["type"] == "agent_end" && record["willRetry"].is_null())
+        }
+        _ => false,
+    }
+}
+
 #[derive(Default)]
 struct PreviewText {
     body: String,
     block: Option<u64>,
+    tools: bool,
 }
 
 impl PreviewText {
     // Return true at the first boundary where saved history should take over.
     fn record(&mut self, msg: &Value) -> bool {
-        match msg["type"].as_str() {
-            Some("detached" | "agent_replaced" | "error" | "snapshot") => return true,
-            Some("event") => {}
-            _ => return false,
+        if turn_ended(msg) {
+            return true;
+        }
+        if msg["type"] != "event" {
+            return false;
         }
         let record = &msg["record"];
         match record["type"].as_str() {
-            Some("agent_settled" | "agent_end" | "tool_execution_start") => true,
-            Some("message_end") => record["message"]["role"] == "assistant",
+            Some("tool_execution_start") => {
+                self.tools = true;
+                true
+            }
+            Some("message_end") if record["message"]["role"] == "assistant" => {
+                let message = &record["message"];
+                self.tools = message["stopReason"] == "toolUse"
+                    || message["content"].as_array().is_some_and(|blocks| {
+                        blocks.iter().any(|block| block["type"] == "toolCall")
+                    });
+                true
+            }
             Some("message_update") => {
                 let update = &record["assistantMessageEvent"];
                 if update["type"] == "text_delta"
