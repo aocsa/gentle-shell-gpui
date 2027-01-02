@@ -572,7 +572,7 @@ fn outputs(row: &RowOf<'_>, cx: &mut Context<ProjectPanel>) -> Option<Div> {
         let path = std::path::PathBuf::from(&file.path);
         let tip: SharedString = file.path.clone().into();
         let selector = format!("project-thread-{session}-file-{at}");
-        let here = file.machine == super::HOME;
+        let here = super::is_here(row.project, &file.machine, cx);
         let picture = (here && super::previews::is_picture(&file.path))
             .then(|| {
                 // Looked at again when the thread was active since.

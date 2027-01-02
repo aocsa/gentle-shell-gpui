@@ -72,6 +72,10 @@ pub(crate) struct Own {
     /// restored tabs of projects out of the workspaces' lists at the start,
     /// before the server lists its projects again.
     known: BTreeMap<String, Known>,
+    /// By project of another machine, that machine's key; a project not
+    /// here is this computer's.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    machines: BTreeMap<String, String>,
 }
 
 /// A session of a project, as last listed.
@@ -227,6 +231,11 @@ impl Own {
         self.known.get(session)
     }
 
+    /// Every session of a project, as last listed.
+    pub(crate) fn all_known(&self) -> &BTreeMap<String, Known> {
+        &self.known
+    }
+
     /// Keeps `known` as the sessions of the projects; whether that changed.
     pub(crate) fn set_known(&mut self, known: BTreeMap<String, Known>) -> bool {
         if self.known == known {
@@ -236,20 +245,46 @@ impl Own {
         true
     }
 
-    /// Forgets what was kept of projects that are gone from the server.
-    pub(crate) fn keep_only<'a>(&mut self, living: impl Iterator<Item = &'a str>) -> bool {
+    /// The machine `project` is on, as last listed: `THIS_MACHINE` for this
+    /// computer's.
+    pub(crate) fn machine_of(&self, project: &str) -> &str {
+        self.machines
+            .get(project)
+            .map_or(gentle_core::remote_machines::THIS_MACHINE, String::as_str)
+    }
+
+    /// Notes that `project` is on `machine`; whether that changed.
+    pub(crate) fn set_machine(&mut self, project: &str, machine: &str) -> bool {
+        if machine == gentle_core::remote_machines::THIS_MACHINE {
+            self.machines.remove(project).is_some()
+        } else {
+            self.machines
+                .insert(project.to_string(), machine.to_string())
+                .as_deref()
+                != Some(machine)
+        }
+    }
+
+    /// Forgets what was kept of the projects of `machine` that are gone from
+    /// its server; those of other machines stay.
+    pub(crate) fn keep_only<'a>(
+        &mut self,
+        machine: &str,
+        living: impl Iterator<Item = &'a str>,
+    ) -> bool {
         let living: BTreeSet<&str> = living.collect();
         let before = self.clone();
-        self.seen.retain(|id, _| living.contains(id.as_str()));
-        self.opened.retain(|id| living.contains(id.as_str()));
-        self.removed.retain(|id| living.contains(id.as_str()));
-        self.folds.retain(|id, _| living.contains(id.as_str()));
-        self.tabs.retain(|id, _| living.contains(id.as_str()));
-        self.views.retain(|id, _| living.contains(id.as_str()));
-        self.artifacts.retain(|id, _| living.contains(id.as_str()));
-        self.pages.retain(|id, _| living.contains(id.as_str()));
-        self.known
-            .retain(|_, known| living.contains(known.project.as_str()));
+        let keeps = |id: &str| living.contains(id) || before.machine_of(id) != machine;
+        self.seen.retain(|id, _| keeps(id));
+        self.opened.retain(|id| keeps(id));
+        self.removed.retain(|id| keeps(id));
+        self.folds.retain(|id, _| keeps(id));
+        self.tabs.retain(|id, _| keeps(id));
+        self.views.retain(|id, _| keeps(id));
+        self.artifacts.retain(|id, _| keeps(id));
+        self.pages.retain(|id, _| keeps(id));
+        self.known.retain(|_, known| keeps(&known.project));
+        self.machines.retain(|id, _| keeps(id));
         *self != before
     }
 }
@@ -281,6 +316,33 @@ mod tests {
         assert!(back.folded("p9", "resolved") && !back.folded("p9", "idle"));
         assert_eq!(back.tab("p1"), Tab::Context);
         assert!(!path.with_extension("json.tmp").exists());
+    }
+
+    /// A file without machines is this computer's; a machine's list
+    /// forgets only that machine's projects.
+    #[test]
+    fn each_machine_forgets_only_its_own_projects() {
+        let dir = crate::TestDir::new();
+        let path = dir.0.join("projects.json");
+        std::fs::write(&path, r#"{"version":1,"opened":["p1"]}"#).unwrap();
+        let mut own = Own::read(&path);
+        assert_eq!(
+            own.machine_of("p1"),
+            gentle_core::remote_machines::THIS_MACHINE
+        );
+        assert!(own.set_machine("p2", "ssh://far"));
+        assert!(own.open("p2"));
+        assert!(!own.keep_only("ssh://far", ["p2"].into_iter()));
+        assert!(own.keep_only("ssh://far", std::iter::empty()));
+        assert!(own.opened("p1") && !own.opened("p2"));
+        assert!(own.open("p2") && own.set_machine("p2", "ssh://far"));
+        assert!(own.keep_only(
+            gentle_core::remote_machines::THIS_MACHINE,
+            std::iter::empty()
+        ));
+        assert!(!own.opened("p1") && own.opened("p2"));
+        own.write(&path).unwrap();
+        assert_eq!(Own::read(&path).machine_of("p2"), "ssh://far");
     }
 
     #[test]

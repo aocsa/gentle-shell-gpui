@@ -28,7 +28,7 @@ impl SessionView {
     ) -> Option<AnyElement> {
         let items = &self.transcript.items;
         let item = items.get(i)?;
-        let session = self.served().map(str::to_string);
+        let session = self.project_session(cx);
         // What the engine notes for the agent alone draws nothing, also
         // inside a run of steps.
         if chat::hides(item) {
@@ -147,7 +147,7 @@ impl SessionView {
         let pick: chat::Pick = Rc::new(move |text, window, cx| {
             let _ = weak.update(cx, |this, cx| this.begin_with(text, window, cx));
         });
-        chat::starters(self.served(), pick, cx)
+        chat::starters(self.project_session(cx).as_deref(), pick, cx)
     }
 
     /// Puts `text` in the composer ahead of what the person had typed there,

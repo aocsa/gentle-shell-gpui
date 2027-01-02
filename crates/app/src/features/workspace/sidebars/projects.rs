@@ -1,16 +1,19 @@
-//! The sidebar's Projects, above the workspaces: this computer's projects,
-//! the newest activity first, with an amber dot while a thread waits for the
-//! person; + makes one (a name and a folder). A row opens its orchestrator's
+//! The sidebar's Projects, above the workspaces: the projects of every
+//! machine in one list, the newest activity first, with an amber dot while a
+//! thread waits for the person; + makes one (a name and a folder). When any
+//! is another machine's, each row names its machine beside its age; one of a
+//! machine offline is dimmed, as last seen. A row opens its orchestrator's
 //! chat; its menu renames it, takes it off the list (Remove from Projects:
 //! the session is then an ordinary one, and its tab's menu puts it back), or
 //! deletes it after saying what stays. The compact rail has a tile each.
-//! Nothing shows while this computer's server runs no projects.
+//! Nothing shows while no machine's server runs projects.
 
 use super::parts::ROW;
 use super::*;
 use crate::features::explorer::{ExplorerEvent, ExplorerView};
 use crate::features::projects::{self, NewProjectEvent, NewProjectSheet, Support};
 use crate::shared::language;
+use gentle_core::remote_machines::THIS_MACHINE;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use pi_rpc::remote::relay::projects::ProjectSummary;
 use std::cell::Cell;
@@ -29,20 +32,25 @@ pub(in super::super) enum ProjectChoice {
 impl Workspace {
     /// What the menu of `tab` offers for projects.
     pub(in super::super) fn tab_project_choice(&self, tab: &Tab, cx: &App) -> ProjectChoice {
-        let supported = projects::get(cx).is_some_and(|p| p.support() == Support::Yes);
+        let supported = projects::get(cx).is_some_and(|p| p.runs_any());
         if !supported || !tab.is_built() {
             return ProjectChoice::None;
         }
+        // A session of this computer, or a project's on its own machine.
         let served = tab.leaves().into_iter().find_map(|id| {
             let agent = self.pane_agent(id, cx)?;
             let (machine, session) = agent.read(cx).on_server(cx)?;
-            crate::features::remote::is_this_computer(&machine, cx).then_some(session)
+            let here = crate::features::remote::is_this_computer(&machine, cx);
+            let project = projects::of_session_at(&machine, &session, cx);
+            (here || project.is_some()).then_some((session, project))
         });
-        let Some(session) = served else {
+        let Some((session, project)) = served else {
             return ProjectChoice::None;
         };
-        match projects::of_session(&session, cx) {
-            None => ProjectChoice::Make(session),
+        let here = projects::get(cx).is_some_and(|p| p.support() == Support::Yes);
+        match project {
+            None if here => ProjectChoice::Make(session),
+            None => ProjectChoice::None,
             Some((project, projects::Role::Orchestrator))
                 if projects::get(cx).is_some_and(|p| p.own().removed(&project)) =>
             {
@@ -67,16 +75,16 @@ impl Workspace {
         projects::of_session(&session, cx).map(|(project, _)| project)
     }
 
-    /// The section; none while the server runs no projects.
+    /// The section; none while no machine's server runs projects.
     pub(super) fn projects_section(&self, query: &str, cx: &mut Context<Self>) -> Option<Div> {
         let state = projects::get(cx)?;
-        if state.support() != Support::Yes {
+        if !state.runs_any() {
             return None;
         }
         let searching = !query.is_empty();
-        let listed: Vec<ProjectSummary> = state
-            .listed()
-            .unwrap_or_default()
+        let all = state.listed().unwrap_or_default();
+        let named = names_machines(&all, state);
+        let listed: Vec<ProjectSummary> = all
             .into_iter()
             .filter(|p| !searching || p.name.to_lowercase().contains(query))
             .cloned()
@@ -84,7 +92,7 @@ impl Workspace {
         if searching && listed.is_empty() {
             return None;
         }
-        let unreadable = state.unreadable().len();
+        let unreadable = state.unreadable();
         let waits: Vec<bool> = listed.iter().map(|p| state.waits(&p.id)).collect();
         let shown = self.shown_project(cx);
         let sheet = self
@@ -130,7 +138,12 @@ impl Workspace {
         let mut rows = v_flex().flex_none().gap_px();
         for (summary, waits) in listed.iter().zip(waits) {
             let on = shown.as_deref() == Some(summary.id.as_str());
-            rows = rows.child(self.project_row(summary, waits, on, cx));
+            // Offline says so also where no machine is named.
+            let machine = project_machine(&summary.id, cx).map(|m| Machine {
+                name: m.name.filter(|_| named),
+                ..m
+            });
+            rows = rows.child(self.project_row(summary, waits, on, machine, cx));
         }
         if unreadable > 0 && !searching {
             rows = rows.child(Self::quiet_row(
@@ -149,12 +162,15 @@ impl Workspace {
     }
 
     /// One project: the dot's column (always there, so a question arriving
-    /// moves no name), its name, and its age or the menu.
+    /// moves no name), its name, its machine when named, and its age or the
+    /// menu. A long name is cut before the machine. One of a machine offline
+    /// is dimmed and says so.
     fn project_row(
         &self,
         summary: &ProjectSummary,
         waits: bool,
         on: bool,
+        machine: Option<Machine>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let id = summary.id.clone();
@@ -216,15 +232,30 @@ impl Workspace {
         };
         let more_label = language::text(cx, "projects.menu");
         let working = summary.working > 0;
-        let label = if waits {
-            format!(
-                "{} · {}",
-                summary.name,
-                language::text(cx, "projects.needs_you")
-            )
-        } else {
-            summary.name.clone()
-        };
+        let offline = machine.as_ref().is_some_and(|m| m.offline);
+        let mut label = summary.name.clone();
+        if let Some(name) = machine.as_ref().and_then(|m| m.name.clone()) {
+            label = format!("{label} · {name}");
+        }
+        if offline {
+            label = format!(
+                "{label} · {}",
+                language::text(cx, "projects.machine.offline")
+            );
+        }
+        if waits {
+            label = format!("{label} · {}", language::text(cx, "projects.needs_you"));
+        }
+        let tip: SharedString = label.clone().into();
+        let machine_id = format!("project-row-{id}-machine");
+        let machine_name = machine.and_then(|m| m.name).map(|name| {
+            div()
+                .flex_none()
+                .max_w(rems(96. / 16.))
+                .truncate()
+                .debug_selector(move || machine_id)
+                .child(name)
+        });
         let more_id = format!("project-row-{id}-more");
         ui::tab_stop(
             h_flex()
@@ -245,6 +276,10 @@ impl Workspace {
                 .border_color(transparent_black())
                 .cursor_pointer()
                 .when(on, |d| d.bg(ui::raised()))
+                .when(offline, |d| {
+                    d.opacity(0.5)
+                        .tooltip(move |window, cx| ui::title_tooltip(tip.clone()).build(window, cx))
+                })
                 .hover(|d| d.bg(ui::surface_hover()))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.open_project_session(open.session.clone(), open.name.clone(), window, cx)
@@ -272,11 +307,13 @@ impl Workspace {
             d.child(ui::spinner(gpui_kit::component::Size::XSmall, ui::accent()))
         })
         .child(
-            div()
+            h_flex()
                 .flex_none()
+                .gap_1()
                 .text_size(rems(ui::SIDEBAR_METADATA_SIZE / 16.))
                 .text_color(ui::faint())
                 .group_hover("sidebar-project", |s| s.invisible())
+                .children(machine_name)
                 .child(age),
         )
         .child(
@@ -505,12 +542,12 @@ impl Workspace {
     /// The compact rail's projects: a tile each, its initial and the dot.
     pub(super) fn compact_projects(&self, cx: &mut Context<Self>) -> Option<Div> {
         let state = projects::get(cx)?;
-        if state.support() != Support::Yes {
+        if !state.runs_any() {
             return None;
         }
-        let listed: Vec<(ProjectSummary, bool)> = state
-            .listed()
-            .unwrap_or_default()
+        let all = state.listed().unwrap_or_default();
+        let named = names_machines(&all, state);
+        let listed: Vec<(ProjectSummary, bool)> = all
             .into_iter()
             .map(|p| (p.clone(), state.waits(&p.id)))
             .collect();
@@ -533,7 +570,17 @@ impl Workspace {
                 .next()
                 .map(|c| c.to_uppercase().collect())
                 .unwrap_or_default();
-            let tip: SharedString = summary.name.clone().into();
+            let machine = project_machine(&summary.id, cx);
+            let offline = machine.as_ref().is_some_and(|m| m.offline);
+            let mut tip = summary.name.clone();
+            if let Some(name) = machine.and_then(|m| m.name).filter(|_| named) {
+                tip = format!("{tip} · {name}");
+            }
+            if offline {
+                tip = format!("{tip} · {}", language::text(cx, "projects.machine.offline"));
+            }
+            let tip: SharedString = tip.into();
+            let label = tip.clone();
             let selector = format!("project-row-{}", summary.id);
             let open = summary.clone();
             column = column.child(ui::tab_stop(
@@ -541,9 +588,10 @@ impl Workspace {
                     .id(SharedString::from(selector.clone()))
                     .debug_selector(move || selector)
                     .role(Role::Button)
-                    .aria_label(summary.name.clone())
+                    .aria_label(label)
                     .relative()
                     .size(rems(28. / 16.))
+                    .when(offline, |d| d.opacity(0.5))
                     .flex()
                     .items_center()
                     .justify_center()
@@ -597,6 +645,40 @@ impl Workspace {
         ));
         Some(column.children(sheet))
     }
+}
+
+/// What a row says of a project's machine.
+#[derive(Clone)]
+struct Machine {
+    /// Its short name; none where no machine is named.
+    name: Option<String>,
+    offline: bool,
+}
+
+/// Whether the rows name their machines: a project of another machine than
+/// this computer is listed.
+fn names_machines(listed: &[&ProjectSummary], state: &projects::Projects) -> bool {
+    let other = |p: &&ProjectSummary| state.machine_of(&p.id).is_some_and(|m| m != THIS_MACHINE);
+    listed.iter().any(other)
+}
+
+/// The machine of `project`, as its row says it: its name up to the first
+/// dot, and whether it is offline.
+fn project_machine(project: &str, cx: &App) -> Option<Machine> {
+    let state = projects::get(cx)?;
+    let machine = state.machine_of(project)?;
+    let name = if machine == THIS_MACHINE {
+        crate::features::remote::this_computer(cx)
+            .map(|m| m.saved.name.clone())
+            .unwrap_or_else(|| language::text(cx, "settings.remote.this_machine"))
+    } else {
+        crate::features::remote::machine_name(machine, cx)
+    };
+    let short = name.split('.').next().unwrap_or(&name).to_string();
+    Some(Machine {
+        name: Some(short),
+        offline: !state.connected(machine),
+    })
 }
 
 #[cfg(all(test, unix))]
@@ -912,7 +994,7 @@ pub(super) mod tests {
         let said = cx.update(|_, cx| projects::get(cx).map(|p| p.support()));
         assert_eq!(said, Some(projects::Support::No));
         // Connecting again says nothing more: it was said.
-        cx.update(|_, cx| projects::connected(&plain::hello(), cx));
+        cx.update(|_, cx| projects::connected(THIS_MACHINE, &plain::hello(), cx));
         assert!(cx.update(|_, cx| projects::get(cx).is_some_and(|p| p.said_once())));
     }
 

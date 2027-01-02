@@ -208,9 +208,8 @@ impl Workspace {
                 let agent = session.read(cx);
                 // A project's sessions are called as the project and its threads.
                 let project = agent
-                    .on_server(cx)
-                    .filter(|(machine, _)| crate::features::remote::is_this_computer(machine, cx))
-                    .and_then(|(_, id)| crate::features::projects::tab_title(&id, cx));
+                    .project_session(cx)
+                    .and_then(|id| crate::features::projects::tab_title(&id, cx));
                 SharedString::from(project.unwrap_or_else(|| agent.title()))
             })
         };
