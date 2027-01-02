@@ -682,9 +682,18 @@ fn a_request_in_the_chat_keeps_the_draft(cx: &mut TestAppContext) {
     let scratch = Scratch::new("keeps-draft");
     let mut shown = super::projects::tests::view("p1", "o1", vec![]);
     shown.views = vec![empty_view("v1")];
+    // No agent starts: a computer with no Gentle Shell (CI) fails the
+    // start, which disables the composer.
+    cx.update(|cx| {
+        cx.set_global(crate::features::session::InertTestBackend(
+            Default::default(),
+        ))
+    });
     let (workspace, mut cx, _relay) = shop(cx, &scratch, shown);
     redraw_until(&mut cx, |_| true);
     let agent = chat_of(&workspace, "o1", &mut cx).unwrap();
+    cx.update(|_, cx| agent.update(cx, |view, cx| view.enable_test_composer(cx)));
+    cx.run_until_parked();
     cx.update(|window, cx| {
         let target = agent.read(cx).keyboard_target(cx);
         window.focus(&target, cx);

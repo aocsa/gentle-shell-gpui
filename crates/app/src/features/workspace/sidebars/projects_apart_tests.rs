@@ -14,7 +14,7 @@ use super::projects::tests::{
     summary, thread, view, window,
 };
 use crate::features::projects;
-use crate::features::session::SessionView;
+use crate::features::session::{InertTestBackend, SessionView};
 use gentle_core::remote_machines::THIS_MACHINE;
 use gpui_kit::{AppContext as _, Entity, TestAppContext, VisualTestContext};
 use pi_rpc::remote::Connection;
@@ -52,9 +52,17 @@ fn agent_of(
     })
 }
 
+/// Starts no agent in the tabs opened from now on: a computer with no
+/// Gentle Shell (CI) fails the start, which disables the composer.
+fn no_agent(cx: &mut TestAppContext) {
+    cx.update(|cx| cx.set_global(InertTestBackend(Default::default())));
+}
+
 /// Types `text` into the composer of `session`'s chat, as a person does.
 fn type_into(workspace: &Entity<Workspace>, session: &str, text: &str, cx: &mut VisualTestContext) {
     let agent = agent_of(workspace, session, cx).unwrap();
+    cx.update(|_, cx| agent.update(cx, |view, cx| view.enable_test_composer(cx)));
+    cx.run_until_parked();
     cx.update(|window, cx| {
         let target = agent.read(cx).keyboard_target(cx);
         window.focus(&target, cx);
@@ -375,6 +383,7 @@ fn an_orchestrator_taken_off_projects_lists_again(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn a_draft_in_the_orchestrator_is_there_after_a_thread(cx: &mut TestAppContext) {
     let scratch = Scratch::new("apart-draft");
+    no_agent(cx);
     let (workspace, mut cx, _relay) = listed_shop(cx, &scratch);
     open(&workspace, "o1", &mut cx);
     type_into(&workspace, "o1", "half a thought", &mut cx);
@@ -392,6 +401,7 @@ fn a_draft_in_the_orchestrator_is_there_after_a_thread(cx: &mut TestAppContext) 
 #[gpui_kit::test]
 fn unsent_words_keep_a_project_tab(cx: &mut TestAppContext) {
     let scratch = Scratch::new("apart-unsent");
+    no_agent(cx);
     let (workspace, mut cx, relay) = listed_shop(cx, &scratch);
     open(&workspace, "o1", &mut cx);
     type_into(&workspace, "o1", "not yet", &mut cx);

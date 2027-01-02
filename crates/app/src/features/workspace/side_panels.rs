@@ -395,6 +395,9 @@ mod tests {
                 let (workspace, mut cx) = drawn_workspace(cx, space, width, scale);
                 resize(&workspace, &mut cx, width, scale);
                 cx.update(|window, cx| {
+                    // The panel at its place, not sliding there: the slide
+                    // runs on the real clock, and docks it while narrow.
+                    cx.set_reduce_motion(true);
                     crate::features::files::init(cx);
                     crate::app::integration::attach_sidebar(&workspace, window, cx);
                     workspace.update(cx, |ws, cx| ws.toggle_sidebar(window, cx));

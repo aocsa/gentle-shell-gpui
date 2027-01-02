@@ -8630,7 +8630,10 @@ mod tests {
     /// nothing is listed or made for them.
     #[test]
     fn projects_are_for_the_machines_owner() {
+        #[cfg(unix)]
         let server = test_server("projects-via", None);
+        #[cfg(not(unix))]
+        let server = test_server("projects-via");
         for (via, why) in [
             (Via::Paired, "a paired device may not use its projects"),
             (
