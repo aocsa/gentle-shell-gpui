@@ -51,11 +51,14 @@ impl Workspace {
             if let Some(agent) = agent {
                 let agent = agent.read(cx);
                 let busy = agent.needs_you() || agent.in_turn() || agent.is_running_shell();
-                if let Some(served) = agent.served() {
+                // A project's session of another machine goes on there too.
+                let served =
+                    (agent.served().map(str::to_string)).or_else(|| agent.project_session(cx));
+                if let Some(served) = served {
                     // It goes on in the server.
                     running.continuing += usize::from(busy);
                     if pane.session.is_some() {
-                        open.push(served.to_string());
+                        open.push(served);
                     }
                 } else {
                     if busy && let Some(at) = agent.remote_session() {

@@ -15,6 +15,7 @@ use super::projects::tests::{
 };
 use crate::features::projects;
 use crate::features::session::SessionView;
+use gentle_core::remote_machines::THIS_MACHINE;
 use gpui_kit::{Entity, TestAppContext, VisualTestContext};
 use pi_rpc::remote::Connection;
 use pi_rpc::remote::relay::projects::{ProjectSummary, ProjectView, RunView, project_answer};
@@ -308,7 +309,7 @@ fn restored_sessions_stay_apart_before_the_list_and_list_once_deleted(cx: &mut T
     assert_eq!(workspace.read_with(&cx, |ws, _| ws.spaces[1].active), 4);
 
     // The list comes: the project was deleted.
-    cx.update(|_, cx| projects::connected(&projects_hello(), cx));
+    cx.update(|_, cx| projects::connected(THIS_MACHINE, &projects_hello(), cx));
     let asked = next_of(&mut cx, &relay, "project_list");
     relay
         .send(&json!({"type": "projects", "id": asked["id"], "projects": [], "unreadable": []}))

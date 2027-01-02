@@ -67,11 +67,14 @@ impl Workspace {
         self.projects_dock.panel = Some((panel, subscription));
     }
 
-    /// The shown tab's session on this computer's server.
+    /// The shown tab's session on this computer's server, or a project's
+    /// session on the project's own machine.
     pub(super) fn shown_served(&self, cx: &App) -> Option<String> {
         let session = self.tab_session(cx, |_| true)?;
         let (machine, id) = session.read(cx).on_server(cx)?;
-        crate::features::remote::is_this_computer(&machine, cx).then_some(id)
+        let ours = crate::features::remote::is_this_computer(&machine, cx)
+            || projects::of_session_at(&machine, &id, cx).is_some();
+        ours.then_some(id)
     }
 
     /// Point the panel at the shown tab; the first time a project shows on
@@ -299,10 +302,9 @@ impl Workspace {
         }
     }
 
-    /// Opens session `session` of this computer's server, a project's
-    /// orchestrator or thread, as a tab of its folder's workspace: the tab
-    /// that has it already, or a new one attached to it, never a second
-    /// agent.
+    /// Opens session `session`, a project's orchestrator or thread, as a tab
+    /// of its folder's workspace, on the project's own machine: the tab that
+    /// has it already, or a new one attached to it, never a second agent.
     pub(super) fn open_project_session(
         &mut self,
         session: String,
@@ -310,12 +312,16 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // A thread on another machine is a session of that machine's server.
+        // A thread on another machine than its project's home is a session
+        // of that machine's server; the others are of the project's machine.
         let elsewhere = projects::get(cx)
             .and_then(|p| p.thread(&session))
             .map(|(_, thread)| thread.machine.clone())
             .filter(|machine| machine != crate::features::projects::HOME);
-        let at = match elsewhere {
+        let home = projects::get(cx)
+            .and_then(|p| Some(p.machine_of(p.of_session(&session)?.0)?.to_string()))
+            .filter(|machine| machine != THIS_MACHINE);
+        let at = match elsewhere.or(home) {
             Some(machine) => crate::features::remote::SessionRef {
                 machine_name: crate::features::remote::machine_name(&machine, cx),
                 machine,
@@ -364,7 +370,7 @@ impl Workspace {
             .map(|listed| listed.title.clone())
             .filter(|title| !title.trim().is_empty());
         let name = name.map(|name| name.chars().take(projects::NAME_LIMIT).collect::<String>());
-        match projects::adopt(&session, name, cx) {
+        match projects::adopt(THIS_MACHINE, &session, name, cx) {
             Err(why) => window.push_notification(Notification::warning(why), cx),
             Ok(answer) => {
                 cx.spawn_in(window, async move |this, cx| {

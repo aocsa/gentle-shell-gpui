@@ -407,8 +407,9 @@ impl ProjectPanel {
 
     fn header(&self, cx: &mut Context<Self>) -> Div {
         let name = self
-            .view(cx)
-            .map(|view| view.name.clone())
+            .project
+            .as_deref()
+            .and_then(|project| super::panel_title(project, cx))
             .unwrap_or_else(|| language::text(cx, "projects.panel"));
         ui::screen_header()
             .px_3()
@@ -1092,7 +1093,8 @@ impl Render for ProjectPanel {
                 }
             }));
         let support = super::get(cx).map_or(Support::Unknown, Projects::support);
-        if support == Support::No {
+        // Another machine's project shows also where this computer runs none.
+        if support == Support::No && self.view(cx).is_none() {
             return frame.child(self.header(cx)).child(Self::note(
                 language::text(cx, "projects.unsupported"),
                 "project-unsupported",

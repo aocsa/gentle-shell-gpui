@@ -187,7 +187,7 @@ pub(super) fn strip(
                 artifact.id.clone(),
                 mark(artifact),
                 std::path::PathBuf::from(&artifact.id),
-                artifact.machine == "local" && !artifact.missing,
+                super::is_here(&project, &artifact.machine, cx) && !artifact.missing,
             );
             let project = project.clone();
             // A picture where one is cheap: a canvas drawn, a document's
@@ -678,7 +678,7 @@ impl ProjectPanel {
             return self.nothing(view, &id, true, cx).into_any_element();
         };
         // Only a file of this computer is read here, as in the strip.
-        if found.machine != super::HOME {
+        if !super::is_here(&view.id, &found.machine, cx) {
             return cannot(&id, "projects.elsewhere", cx).into_any_element();
         }
         let version = mark(&found);

@@ -1,14 +1,17 @@
 //! Projects (contract: `docs/projects.md`): one long conversation with an
-//! orchestrator, which hands work to threads, each a session of this
-//! computer's `gentle-shell-server`. The engine there is the only part that
-//! changes a project; the app lists them, draws one, and sends the person's
-//! decisions, all through the relay's `project_*` messages
+//! orchestrator, which hands work to threads, each a session of the
+//! `gentle-shell-server` of the project's machine: this computer's, or one
+//! the app reaches over SSH or the tailnet. The engine there is the only
+//! part that changes a project; the app lists them, draws one, and sends the
+//! person's decisions, all through the relay's `project_*` messages
 //! (`pi_rpc::remote::relay::projects`).
 //!
-//! - [`Projects`] (this file and `client.rs`): the list and the views of this
-//!   computer's projects, asked again whenever the server says one changed
-//!   (`projects_changed`), never polled. A server that doesn't offer them is
-//!   said once, and the feature stays away.
+//! - [`Projects`] (this file and `client.rs`): the lists and the views of the
+//!   projects of every machine, asked again whenever a server says one
+//!   changed (`projects_changed`), never polled. Project and session ids are
+//!   random, so they are the keys; each project knows its machine by the
+//!   list it came in. This computer's server that doesn't offer them is said
+//!   once; another machine's is only noted.
 //! - `own.rs`: what is the person's own on this computer (seen times, the
 //!   panel opened before, projects off the list, folds, the tab shown).
 //! - `threads.rs`: a view as the rules of `gentle_core::projects` take it,
@@ -51,18 +54,19 @@ pub(crate) use tips::tips_built_take;
 use std::collections::HashMap;
 use std::path::PathBuf;
 
+use gentle_core::remote_machines::THIS_MACHINE;
 use gpui_kit::*;
 use pi_rpc::remote::relay::projects::{ProjectSummary, ProjectView, ThreadView, Unreadable};
 
 pub(crate) use chat::{OpenThread, ShowPanel};
-pub(crate) use client::{adopt, connected, delete, edit, heard, lost, rename};
+pub(crate) use client::{adopt, connected, delete, edit, heard, lost, removed, rename};
 pub(crate) use machines::HOME;
 pub(crate) use new_project::{NewProjectEvent, NewProjectSheet};
 #[cfg(test)]
 pub(crate) use own::Own;
 pub(crate) use panel::{PanelEvent, ProjectPanel};
 
-/// Whether this computer's server runs projects for its owner.
+/// Whether a machine's server runs projects for this app.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Support {
     /// Not connected yet.
@@ -71,6 +75,9 @@ pub(crate) enum Support {
     Yes,
     /// Its `hello` doesn't offer them: an older server.
     No,
+    /// It refused its list: a paired device, or a client the tailnet only
+    /// identifies. It runs none for this app.
+    Refused,
 }
 
 /// What a session is to a project.
@@ -93,17 +100,30 @@ enum Pending {
     Answer(async_channel::Sender<serde_json::Value>),
 }
 
-/// The projects of this computer's server, as the app last heard them.
+/// What the app knows of one machine's projects.
 #[derive(Default)]
-pub(crate) struct Projects {
+struct Machine {
     support: Support,
-    /// It was said that the server runs no projects.
-    said: bool,
-    /// The list, newest activity first; `None` until it came.
+    /// Its list, newest activity first; `None` until it came. It stays as
+    /// last seen while the machine is offline.
     list: Option<Vec<ProjectSummary>>,
     unreadable: Vec<Unreadable>,
+    connected: bool,
+}
+
+/// The projects of every machine's server, as the app last heard them.
+#[derive(Default)]
+pub(crate) struct Projects {
+    /// By machine's key (`THIS_MACHINE` for this computer).
+    machines: HashMap<String, Machine>,
+    /// It was said that this computer's server runs no projects.
+    said: bool,
+    /// By project, the machine whose list named it first: only that one's
+    /// list and views show it.
+    owners: HashMap<String, String>,
     views: HashMap<String, ProjectView>,
-    pending: HashMap<String, Pending>,
+    /// By id, each request on its way and the machine it went to.
+    pending: HashMap<String, (String, Pending)>,
     next: u64,
     own: own::Own,
     /// Where `own` is kept; none in tests that set none.
@@ -178,8 +198,27 @@ pub(crate) fn get(cx: &App) -> Option<&Projects> {
 }
 
 impl Projects {
+    /// Whether this computer's server runs projects.
     pub(crate) fn support(&self) -> Support {
-        self.support
+        self.support_of(THIS_MACHINE)
+    }
+
+    /// Whether the server of the machine whose key is `machine` runs
+    /// projects.
+    pub(crate) fn support_of(&self, machine: &str) -> Support {
+        self.machines
+            .get(machine)
+            .map_or(Support::Unknown, |m| m.support)
+    }
+
+    /// Whether any machine's server runs projects, also one offline now.
+    pub(crate) fn runs_any(&self) -> bool {
+        self.machines.values().any(|m| m.support == Support::Yes)
+    }
+
+    /// Whether the machine whose key is `machine` is connected now.
+    pub(crate) fn connected(&self, machine: &str) -> bool {
+        self.machines.get(machine).is_some_and(|m| m.connected)
     }
 
     /// Whether it was said that the server runs no projects.
@@ -188,19 +227,69 @@ impl Projects {
         self.said
     }
 
-    /// The listed projects, newest activity first, without those taken off
-    /// the list; `None` until the server listed them.
-    pub(crate) fn listed(&self) -> Option<Vec<&ProjectSummary>> {
-        let list = self.list.as_ref()?;
-        Some(list.iter().filter(|p| !self.own.removed(&p.id)).collect())
+    /// The projects of `machine` that it shows: the first one to list a
+    /// project keeps it.
+    fn own_list<'a>(&'a self, machine: &'a str) -> impl Iterator<Item = &'a ProjectSummary> {
+        let list = self.machines.get(machine).and_then(|m| m.list.as_ref());
+        list.into_iter()
+            .flatten()
+            .filter(move |p| self.owners.get(&p.id).map(String::as_str) == Some(machine))
     }
 
-    pub(crate) fn unreadable(&self) -> &[Unreadable] {
-        &self.unreadable
+    /// Every machine's shown projects.
+    fn all(&self) -> impl Iterator<Item = &ProjectSummary> {
+        self.machines
+            .keys()
+            .flat_map(|machine| self.own_list(machine))
+    }
+
+    /// The listed projects of every machine, newest activity first, without
+    /// those taken off the list; `None` until a server listed them.
+    pub(crate) fn listed(&self) -> Option<Vec<&ProjectSummary>> {
+        if self.machines.values().all(|m| m.list.is_none()) {
+            return None;
+        }
+        let mut listed: Vec<_> = self.all().filter(|p| !self.own.removed(&p.id)).collect();
+        listed
+            .sort_by(|a, b| (b.last_activity.cmp(&a.last_activity)).then_with(|| a.id.cmp(&b.id)));
+        Some(listed)
+    }
+
+    /// The machine `project` is on: the one whose list named it first, else,
+    /// until its list comes, where it was last listed.
+    pub(crate) fn machine_of(&self, project: &str) -> Option<&str> {
+        if let Some(machine) = self.owners.get(project) {
+            return Some(machine);
+        }
+        let known = self.own.all_known().values().any(|k| k.project == project);
+        known.then(|| self.own.machine_of(project))
+    }
+
+    /// Whether `session` of the machine whose key is `machine` is a project's
+    /// session there: its project is on that machine, or both are this
+    /// computer, by any of its addresses.
+    pub(crate) fn of_session_at(
+        &self,
+        machine: &str,
+        session: &str,
+        cx: &App,
+    ) -> Option<(&str, Role)> {
+        let (project, role) = self.of_session(session)?;
+        let on = self.machine_of(project)?;
+        let same = on == machine
+            || (on == THIS_MACHINE && crate::features::remote::is_this_computer(machine, cx));
+        same.then_some((project, role))
+    }
+
+    /// How many lines the sidebar doesn't show because they can't be read,
+    /// on every machine.
+    pub(crate) fn unreadable(&self) -> usize {
+        self.machines.values().map(|m| m.unreadable.len()).sum()
     }
 
     pub(crate) fn summary(&self, project: &str) -> Option<&ProjectSummary> {
-        self.list.iter().flatten().find(|p| p.id == project)
+        let machine = self.owners.get(project)?;
+        self.own_list(machine).find(|p| p.id == project)
     }
 
     pub(crate) fn view(&self, project: &str) -> Option<&ProjectView> {
@@ -219,14 +308,10 @@ impl Projects {
     /// lists it, else, until its list or its project's view comes (right
     /// after the start), as it was last listed.
     pub(crate) fn of_session(&self, session: &str) -> Option<(&str, Role)> {
-        let list = self.list.iter().flatten();
-        if let Some(summary) = list.clone().find(|p| p.session == session) {
+        if let Some(summary) = self.all().find(|p| p.session == session) {
             return Some((&summary.id, Role::Orchestrator));
         }
-        if let Some(summary) = list
-            .clone()
-            .find(|p| p.sessions.iter().any(|s| s == session))
-        {
+        if let Some(summary) = self.all().find(|p| p.sessions.iter().any(|s| s == session)) {
             return Some((&summary.id, Role::Thread));
         }
         let live = self.views.values().find_map(|view| {
@@ -239,7 +324,9 @@ impl Projects {
             return live;
         }
         let known = self.own.known(session)?;
-        let unheard = match &self.list {
+        let machine = self.own.machine_of(&known.project);
+        let list = self.machines.get(machine).and_then(|m| m.list.as_ref());
+        let unheard = match list {
             None => true,
             // A listed orchestrator would have been found above.
             Some(list) => {
@@ -257,17 +344,21 @@ impl Projects {
     }
 
     /// Keeps the sessions of the projects as now listed, for the next start;
-    /// whether that changed what is kept.
+    /// whether that changed what is kept. Those of a machine that didn't
+    /// list its projects yet stay as they were.
     fn remember_sessions(&mut self) -> bool {
-        let Some(list) = &self.list else {
-            return false;
-        };
-        let mut known = std::collections::BTreeMap::new();
+        let listed = |machine: &str| self.machines.get(machine).is_some_and(|m| m.list.is_some());
+        let mut known: std::collections::BTreeMap<String, own::Known> =
+            (self.own.all_known().iter())
+                .filter(|(_, k)| !listed(self.own.machine_of(&k.project)))
+                .map(|(session, k)| (session.clone(), k.clone()))
+                .collect();
         let thread = |project: &str| own::Known {
             project: project.to_string(),
             orchestrator: false,
         };
-        for summary in list {
+        let list: Vec<&ProjectSummary> = self.all().collect();
+        for summary in &list {
             for session in &summary.sessions {
                 known.insert(session.clone(), thread(&summary.id));
             }
@@ -277,7 +368,7 @@ impl Projects {
                 known.insert(t.session.clone(), thread(&view.id));
             }
         }
-        for summary in list {
+        for summary in &list {
             let orchestrator = own::Known {
                 project: summary.id.clone(),
                 orchestrator: true,
@@ -333,10 +424,28 @@ pub(crate) fn change_own(cx: &mut App, change: impl FnOnce(&mut own::Own) -> boo
     }
 }
 
-/// The project and role of `session` of this computer's server.
+/// The project and role of `session`, of whichever machine: session ids
+/// don't repeat between machines.
 pub(crate) fn of_session(session: &str, cx: &App) -> Option<(String, Role)> {
     let (project, role) = get(cx)?.of_session(session)?;
     Some((project.to_string(), role))
+}
+
+/// The project and role of `session` of the machine whose key is `machine`,
+/// when it is a project's session there ([`Projects::of_session_at`]).
+pub(crate) fn of_session_at(machine: &str, session: &str, cx: &App) -> Option<(String, Role)> {
+    let (project, role) = get(cx)?.of_session_at(machine, session, cx)?;
+    Some((project.to_string(), role))
+}
+
+/// Whether what a project says is at `machine` (a file's, a thread's) is on
+/// this computer: at the project's home, and the project is this
+/// computer's.
+pub(crate) fn is_here(project: &str, machine: &str, cx: &App) -> bool {
+    machine == HOME
+        && get(cx)
+            .and_then(|p| p.machine_of(project))
+            .is_none_or(|m| m == THIS_MACHINE)
 }
 
 /// What a tab of `session` is called: its project's name for an
@@ -347,6 +456,20 @@ pub(crate) fn tab_title(session: &str, cx: &App) -> Option<String> {
     match projects.of_session(session)? {
         (project, Role::Orchestrator) => projects.summary(project).map(|p| p.name.clone()),
         (_, Role::Thread) => projects.thread(session).map(|(_, t)| t.name.clone()),
+    }
+}
+
+/// What the panel of `project` is called: its name, and its machine's when
+/// it isn't this computer's ("sample · zeno-01").
+pub(crate) fn panel_title(project: &str, cx: &App) -> Option<String> {
+    let projects = get(cx)?;
+    let name = projects.view(project)?.name.clone();
+    match projects.machine_of(project) {
+        Some(machine) if machine != THIS_MACHINE => Some(format!(
+            "{name} · {}",
+            crate::features::remote::machine_name(machine, cx)
+        )),
+        _ => Some(name),
     }
 }
 

@@ -4,6 +4,7 @@
 //! the name or ⌘↵ (Ctrl+↵) anywhere makes the project, which then opens.
 
 use gentle_core::list_nav;
+use gentle_core::remote_machines::THIS_MACHINE;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{Sizable as _, h_flex, v_flex};
@@ -120,7 +121,7 @@ impl NewProjectSheet {
         }
         let name = self.name.read(cx).value().to_string();
         let folder = self.folder.clone().unwrap_or_else(|| "~".into());
-        match super::client::create(&name, &folder, cx) {
+        match super::client::create(THIS_MACHINE, &name, &folder, cx) {
             Err(why) => self.error = Some(why),
             Ok(answer) => {
                 self.error = None;

@@ -477,7 +477,7 @@ impl ContextTab {
             return div().id(("project-item", n));
         };
         let missing = *kind == FileKind::Missing;
-        let here = file.machine == "local";
+        let here = (self.view(cx)).is_some_and(|view| super::is_here(&view.id, &file.machine, cx));
         let width = self.width.get();
         let narrow = width > 0. && width < 300.;
         // Its size and, for a picture, a small one: read off the UI thread,

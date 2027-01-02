@@ -444,7 +444,7 @@ impl SessionView {
             return None;
         };
         let skip = reviews::skip_of(title, options)?;
-        let (_, now) = reviews::home_of(self.served()?, cx)?;
+        let (_, now) = reviews::home_of(&self.project_session(cx)?, cx)?;
         if now != gentle_core::projects::reviews::Reviews::Ask {
             return None;
         }
