@@ -4,6 +4,7 @@
 //! boots the device and shows its tab), then reads the hub directly to wait
 //! for the device and print how to drive it with `agent-device`.
 
+use crate::platform::APP_NAME;
 use std::time::{Duration, Instant};
 
 use gentle_core::devices::{Device, Platform, State};
@@ -13,7 +14,7 @@ use crate::features::setup::devices as setup;
 use crate::platform::instance;
 
 const USAGE: &str = "\
-gentle-device: simulators and emulators in Gentle Shell's device panel
+gentle-device: simulators and emulators in Dash Shell's device panel
 
   gentle-device list               every iOS simulator and Android emulator
   gentle-device open <name|id>     boot it (if needed) and show it in the app
@@ -69,7 +70,7 @@ pub fn run(args: Vec<String>) -> i32 {
         ..Default::default()
     });
     if !sent {
-        eprintln!("gentle-device: the Gentle Shell app isn't running. Open it, then try again.");
+        eprintln!("gentle-device: the {APP_NAME} app isn't running. Open it, then try again.");
         return 1;
     }
     match request {

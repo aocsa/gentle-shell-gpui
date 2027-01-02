@@ -1493,7 +1493,7 @@ export function spacesScreen(was) {
   const heading = h('h1', { tabindex: '-1' }, ui('nav_spaces'));
   screen.replaceChildren(h('main', { class: 'session-page' },
     h('header', { class: 'topbar' },
-      h('span', { class: 'session-brand' }, icon('mark'), 'Gentle Shell'),
+      h('span', { class: 'session-brand' }, icon('mark'), 'Dash Shell'),
       h('a', { class: 'pri', href: '#/machines', 'aria-label': ui('new_session') }, h('span', {}, icon('plus', 'm'), ui('new_session')))),
     h('div', { class: 'scroll session-scroll' },
       h('div', { class: 'session-hero' },
@@ -1935,7 +1935,7 @@ function workspaceDetail(kind, id, root, requested, acknowledgedWorkspace) {
     const name = saved ? row?.name || id : folderName;
     if (title.textContent !== name) title.textContent = name;
     title.title = root ? `${name} · ${root}` : name;
-    document.title = `${name} · Gentle Shell`;
+    document.title = `${name} · Dash Shell`;
     options.hidden = !row || machine?.host !== true;
     options.disabled = !canRename();
     add.hidden = !available || !root;
@@ -2292,7 +2292,7 @@ function workspaceDetail(kind, id, root, requested, acknowledgedWorkspace) {
       left = true;
       menu?.close(false);
       sheetOpen?.();
-      document.title = 'Gentle Shell';
+      document.title = 'Dash Shell';
     },
   };
 }
@@ -2611,7 +2611,7 @@ export function center(was) {
     h('h1', { class: 'center-title', tabindex: '-1' }, ui('center_title')),
     h('div', { class: 'box center-box-input' }, thumbs, input, h('div', { class: 'ft' }, to, pasteImage, submit)), note, panel, forYou, failed, finding, boxes, air.el);
   const main = h('main', { class: 'session-page' },
-    h('header', { class: 'topbar' }, h('span', { class: 'session-brand' }, icon('mark'), 'Gentle Shell')), scroll, last, sections.nav);
+    h('header', { class: 'topbar' }, h('span', { class: 'session-brand' }, icon('mark'), 'Dash Shell')), scroll, last, sections.nav);
   screen.replaceChildren(main);
 
   const keyOf = (target) => (target ? key(target.machine, target.session) + (target.agent ? `\n${target.agent}` : '') : '');
@@ -5129,7 +5129,7 @@ export function conversation(machineId, sessionId) {
     const name = session?.title?.trim() || basename(session?.cwd) || 'Session';
     title.textContent = name;
     title.title = name;
-    document.title = `${name} · Gentle Shell`;
+    document.title = `${name} · Dash Shell`;
     machineChip.hidden = !machine;
     machineChip.replaceChildren(icon(osIcon(machine?.os), 'm'), machine?.name || '');
   }
@@ -6363,7 +6363,7 @@ export function conversation(machineId, sessionId) {
       document.removeEventListener('pointerup', release, true);
       document.removeEventListener('pointercancel', release, true);
       cancelAnimationFrame(frame);
-      document.title = 'Gentle Shell';
+      document.title = 'Dash Shell';
     },
   };
 }
@@ -6515,7 +6515,7 @@ function machinesScreen() {
       h('h2', { class: 'label eyebrow', id: 'start-on' }, 'Start a session on'),
       state.machines.length
         ? h('ul', { class: 'opts', role: 'radiogroup', 'aria-labelledby': 'start-on', onkeydown: radioKeys }, items)
-        : h('p', { class: 'hint' }, 'No machines yet. Add them in Gentle Shell on a computer: Settings › Remote access.'),
+        : h('p', { class: 'hint' }, 'No machines yet. Add them in Dash Shell on a computer: Settings › Remote access.'),
       state.machines.length && !state.machines.some((m) => m.status === 'connected')
         ? h('p', { class: 'hint' }, 'No machine is connected right now. Sessions can start once one is back.')
         : null,
@@ -7773,7 +7773,7 @@ export function settingsScreen() {
         h('h2', { class: 'label eyebrow' }, 'Machines'),
         h('div', { class: 'sgroup' }, state.machines.length
           ? state.machines.map(row)
-          : h('p', { class: 'hint' }, 'No machines yet. Add them in Gentle Shell on a computer: Settings › Remote access.')),
+          : h('p', { class: 'hint' }, 'No machines yet. Add them in Dash Shell on a computer: Settings › Remote access.')),
         hostMachine() ? h('p', { class: 'hint' }, ui('host_note', { host: hostMachine().name })) : null),
       lookSection(),
       h('div', {}, h('h2', { class: 'label eyebrow' }, ui('conversation')), h('div', { class: 'sgroup' }, thoughts)),

@@ -5,13 +5,13 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>en</string>
 	<key>CFBundleDisplayName</key>
-	<string>Gentle Shell</string>
+	<string>Dash Shell</string>
 	<key>CFBundleName</key>
-	<string>Gentle Shell</string>
+	<string>Dash Shell</string>
 	<key>CFBundleExecutable</key>
 	<string>gentle-shell-gpui</string>
 	<key>CFBundleIdentifier</key>
-	<string>io.github.ismaelosuna7824.gentle-shell-gpui</string>
+	<string>io.github.aocsa.dash-shell</string>
 	<key>CFBundleIconFile</key>
 	<string>AppIcon</string>
 	<key>CFBundleInfoDictionaryVersion</key>
@@ -29,7 +29,7 @@
 	<key>NSHighResolutionCapable</key>
 	<true/>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Gentle Shell uses the microphone to transcribe your dictation into the message draft.</string>
+	<string>Dash Shell uses the microphone to transcribe your dictation into the message draft.</string>
 	<key>NSSupportsAutomaticGraphicsSwitching</key>
 	<true/>
 	<key>NSHumanReadableCopyright</key>

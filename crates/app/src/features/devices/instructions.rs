@@ -12,9 +12,9 @@ use crate::features::setup::devices::Prefs;
 use crate::shared::backdrop;
 
 const PAGES: &str = "\
-## Gentle Shell app: pages and devices
+## Dash Shell app: pages and devices
 
-You run inside the Gentle Shell desktop app, where the user watches what you open.
+You run inside the Dash Shell desktop app, where the user watches what you open.
 
 - Web pages (a dev server, a preview, docs): run `gentle-open <url>`; the page opens where the user \
 chose (the app's browser unless they picked their own). Never use `open`, `xdg-open` or `start` \

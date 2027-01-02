@@ -10,6 +10,7 @@
 //! downloaded its missing pseudoconsole live in
 //! `<data dir>/gentle-shell-gpui/app-update.json`.
 
+use crate::platform::APP_NAME;
 use std::io;
 use std::path::PathBuf;
 
@@ -324,7 +325,7 @@ pub fn status(cx: &App) -> &Status {
 pub fn badge(cx: &App) -> Option<(String, String)> {
     let available = |version: &str| {
         format!(
-            "Gentle Shell {version} {}",
+            "{APP_NAME} {version} {}",
             language::text(cx, "app_update.available")
         )
     };
@@ -344,7 +345,7 @@ pub fn badge(cx: &App) -> Option<(String, String)> {
         Status::Ready { release: r, .. } => Some((
             language::text(cx, "app_update.badge.restart"),
             format!(
-                "Gentle Shell {} {}",
+                "{APP_NAME} {} {}",
                 r.version,
                 language::text(cx, "app_update.installed")
             ),
@@ -478,7 +479,7 @@ pub fn restart(cx: &mut App) {
         Err(e) => set_status(
             Status::Failed {
                 problem: Problem::new(format!(
-                    "Gentle Shell {} {} ({e}). {}",
+                    "{APP_NAME} {} {} ({e}). {}",
                     release.version,
                     language::text(cx, "app_update.error.restart_prefix"),
                     language::text(cx, "app_update.error.restart_suffix")

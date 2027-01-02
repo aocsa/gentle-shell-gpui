@@ -3029,7 +3029,7 @@ mod tests {
                 assert_eq!(view.machine(), Some(fingerprint.as_str()));
                 let why = view.machine_refusal().expect("why it can't sign in there");
                 assert!(
-                    why.starts_with("studio's Gentle Shell server is older"),
+                    why.starts_with("studio's Dash Shell server is older"),
                     "{why}"
                 );
                 assert!(why.contains("Open a terminal on studio"), "{why}");

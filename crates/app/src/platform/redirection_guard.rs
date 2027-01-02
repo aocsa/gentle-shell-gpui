@@ -61,7 +61,8 @@ mod windows_shell {
         if shell.is_invalid() {
             eprintln!(
                 "gentle-shell-gpui: Windows' RedirectionGuard is on and there is no desktop shell \
-                 to start again from: open Gentle Shell from the Start menu"
+                 to start again from: open {} from the Start menu",
+                crate::platform::APP_NAME
             );
             return false;
         }
@@ -70,7 +71,8 @@ mod windows_shell {
             Err(error) => {
                 eprintln!(
                     "gentle-shell-gpui: Windows' RedirectionGuard is on and starting again through \
-                     the desktop shell failed ({error}): open Gentle Shell from the Start menu"
+                     the desktop shell failed ({error}): open {} from the Start menu",
+                    crate::platform::APP_NAME
                 );
                 false
             }

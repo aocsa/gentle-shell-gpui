@@ -1,7 +1,7 @@
 {
-  "name": "Gentle Shell",
-  "short_name": "Gentle Shell",
-  "description": "Your Gentle Shell sessions on every machine.",
+  "name": "Dash Shell",
+  "short_name": "Dash Shell",
+  "description": "Your Dash Shell sessions on every machine.",
   "id": "./",
   "start_url": "./",
   "scope": "./",

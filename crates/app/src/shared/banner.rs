@@ -1,9 +1,9 @@
-//! Gentle Shell's startup banner: the braille rose and the pixel "Gentle Shell"
-//! wordmark, drawn as real pixels instead of terminal glyphs. The art comes
-//! from the brand assets `gentle_rose.txt` and `gentle_shell_combo.txt` (and
-//! their `_color` versions for the rose's shading and the wordmark's two
-//! tones); palettes and `banner.json` semantics from gentle-pi
-//! `extensions/startup-banner.ts`.
+//! Dash Shell's startup banner: the braille rose and the pixel "Dash Shell"
+//! wordmark, drawn as real pixels instead of terminal glyphs. The rose and
+//! "Shell" come from the brand assets `gentle_rose.txt` and
+//! `gentle_shell_combo.txt` (and their `_color` versions for the rose's shading
+//! and the wordmark's two tones); "Dash" is drawn to match them. Palettes and
+//! `banner.json` semantics from gentle-pi `extensions/startup-banner.ts`.
 
 use std::path::Path;
 use std::sync::LazyLock;
@@ -14,17 +14,13 @@ use gpui_kit::*;
 use crate::shared::themes;
 
 const TEXT_LOGO: &[&str] = &[
-    "              ▄▄▄▀▀▀▀▀██                              ▄▄▀▄▄          ▄▄█▀▀▀██         ▄▄▀▄▄           ▄▄▀▄▄    ▄▄▀▄▄",
-    "          ▄▄█▀▀▒▒▒▒▒▄▄█▀▒                 ▄██     ▄▄█▀█▄█▀▒▒       ▄█▀▀▒▒▒▄█▀▒    ▄▄█▀█▄█▀▒▒      ▄▄█▀█▄█▀▒▄▄█▀█▄█▀▒▒",
-    "      ▄▄██▀▒▒▒▒▒▄▄▄▀▀▒▒▒▒           ▀▀▀▀██▀▀▀▀▀███▀█▄▀▀▒▒▒▒      ██▄▄▒▒▒▒▒▒▒   ▄██▀█▄▀▀▒▒▒▒    ▄██▀█▄▀▀▒▄██▀█▄▀▀▒▒▒▒",
-    "    ▄██▀▒▒▒▒     ▒▒▄▄█ ▄▄▄▀██ █▄▀█▄  ▄██▀▒▒▒▒▄██▀▀▀▄▄▄▀██          ▀▀▀██▄▄   ▄███▀▀▒▒▄▄▄▀██  ▄██▀▀▀▒▒ ▄██▀▀▀▒▒",
-    "   ██▀▒▒▒     ▄▄▄███▀▄██▄▄█▀ ██▒▄█▀▄██▀▒▒▒▄▄██▀▒▒▄██▄▄█▀▒       ▄▄     ▀██ ▄██▀▒██▒▄██▄▄█▀▄▄██▀▒▒▒ ▄▄██▀▒▒▄▄▄",
-    "    ▀█▄▄▄▄▄▀▀▀█▄▄███▄█▀▀▄▄▄▀██▒▒█▄▀▒██▄▄▀▀▀▒▀█▄▄██▀▀▄▄▄▀▀        ▀█▄▄▄▄█▀▀█▀▀▒▒██▄▄█▀▀▄▄▄▀▀▒▀█▄▄▀▀▀▒▀█▄▄▀▀▀▒",
-    "     ▒▄▄▄█▀▀▀█▄█▀▀▒▒▒▒▒  ▒▒▒▒▒ ▒▒▒▒▒ ▒▒ ▒▒▒▒▒▒▒ ▒▒▒▒▒▒ ▒▒▒▒        ▒▀▀▀▀▒▒▒▒  ▒▒▒▒▒▒ ▒▒▒▒▒ ▒▒▒▒▒▒  ▒▒▒▒▒▒▒▒",
-    "  ▄▄▀▀ ▒▒▒▒▄██▀▒▒▒▒",
-    "▄█ ▒▒▒▄▄██▀▀▒▒▒▒",
-    " ▀▀▀▀▀▀▒▒▒▒▒▒",
-    "  ▒▒▒▒▒▒",
+    "       ▄▄▄▀▀███▀▀█▄▄                                  ▄▄▀▄▄          ▄▄█▀▀▀██         ▄▄▀▄▄           ▄▄▀▄▄    ▄▄▀▄▄",
+    "    ▄█▀▀▒▒▒▄██▀▒▒▒▀███                            ▄▄█▀█▄█▀▒▒       ▄█▀▀▒▒▒▄█▀▒    ▄▄█▀█▄█▀▒▒      ▄▄█▀█▄█▀▒▄▄█▀█▄█▀▒▒",
+    "    ▀▀▒▒▒ ▄██▀▒▒   ███▒                        ▄██▀█▄▀▀▒▒▒▒      ██▄▄▒▒▒▒▒▒▒   ▄██▀█▄▀▀▒▒▒▒    ▄██▀█▄▀▀▒▄██▀█▄▀▀▒▒▒▒",
+    "     ▒▒  ▄██▀▒▒   ███▒▒▄▄▀▀▀██▀    ▄▄█▀▀██   ▄██▀▀▀▄▄▄▄▒           ▀▀▀██▄▄   ▄███▀▀▒▒▄▄▄▀██  ▄██▀▀▀▒▒ ▄██▀▀▀▒▒",
+    "    ▄▄  ▄██▀▒▒ ▄▄██▀▒▄█▀▒▒▒██▒▒▒   ▀▀██▄▄▒▒ ███▀▒▒▀▀▒███        ▄▄     ▀██ ▄██▀▒██▒▄██▄▄█▀▄▄██▀▒▒▒ ▄▄██▀▒▒▄▄▄",
+    "  ▀█▄▄█▀███▄▄██▀▀▒▒▒▒▀█▄▄▄▀▀█▄▄▄▀▄▄▄▄▄█▀▀▒▄██▀▒▒▒  ▒███▄▄█       ▀█▄▄▄▄█▀▀█▀▀▒▒██▄▄█▀▀▄▄▄▀▀▒▀█▄▄▀▀▀▒▀█▄▄▀▀▀▒",
+    "   ▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒    ▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒ ▒▒▒▒      ▒▒▒▒▒▒        ▒▀▀▀▀▒▒▒▒  ▒▒▒▒▒▒ ▒▒▒▒▒ ▒▒▒▒▒▒  ▒▒▒▒▒▒▒▒",
 ];
 
 const ROSE: &[&str] = &[
@@ -312,7 +308,7 @@ pub fn rose() -> (&'static [(u16, u16)], (u16, u16)) {
     (&ART.rose, ART.rose_size)
 }
 
-/// Gentle Shell's pixel rose, `height` px tall, in `color`.
+/// The banner's pixel rose, `height` px tall, in `color`.
 pub fn pixel_rose(height: f32, color: Hsla) -> impl IntoElement {
     let (dots, (width, rows)) = rose();
     let dot = height / rows.max(1) as f32;
@@ -396,7 +392,7 @@ pub fn banner(config: BannerConfig, scale: f32, reveal: f32) -> impl IntoElement
     );
     // Laid out like the combo asset: a terminal cell is one wordmark pixel
     // wide and two tall, and holds 2×4 braille dots, so a dot is half a
-    // pixel; the rose then stands 17 cells to the wordmark's 11, centered.
+    // pixel; the rose then stands 19 cells to the wordmark's 7, centered.
     let dot = scale / 2.0;
     let rose_size = size(
         px(art.rose_size.0 as f32 * dot),
@@ -531,12 +527,12 @@ mod tests {
         // Crossing the blank takes longer than writing a pixel.
         assert!(at[3] - at[2] > 3.0 * (at[2] - at[1]), "{at:?}");
 
-        // The real wordmark: "Gentle" is done before "Shell" starts.
-        let gentle = ART.logo.iter().filter(|p| !p.shadow && p.x < 50);
-        let shell = ART.logo.iter().filter(|p| !p.shadow && p.x > 70);
-        let gentle_end = gentle.map(|p| p.at).fold(0f32, f32::max);
+        // The real wordmark: "Dash" is done before "Shell" starts.
+        let dash = ART.logo.iter().filter(|p| !p.shadow && p.x < 59);
+        let shell = ART.logo.iter().filter(|p| !p.shadow && p.x >= 64);
+        let dash_end = dash.map(|p| p.at).fold(0f32, f32::max);
         let shell_start = shell.map(|p| p.at).fold(1f32, f32::min);
-        assert!(gentle_end < shell_start, "{gentle_end} vs {shell_start}");
+        assert!(dash_end < shell_start, "{dash_end} vs {shell_start}");
     }
 
     #[test]
@@ -549,8 +545,14 @@ mod tests {
     #[test]
     fn art_decodes_to_pixels() {
         let art = &*ART;
-        assert_eq!(art.logo_size.1, 22);
+        // "Dash Shell" has no descender, and a word space before "Shell".
+        assert_eq!(art.logo_size.1, 14);
         assert!(art.logo_size.0 > 100);
+        assert!(
+            !art.logo
+                .iter()
+                .any(|p| !p.shadow && (59..64).contains(&p.x))
+        );
         assert!(art.logo.iter().any(|p| p.shadow) && art.logo.iter().any(|p| !p.shadow));
         // `⣿` sets all eight dots.
         assert!(art.rose.len() > 500);

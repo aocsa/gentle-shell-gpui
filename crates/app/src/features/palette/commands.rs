@@ -1,6 +1,7 @@
 //! The command rows: the app's screens and pane commands, and the rows of
 //! the backend's slash commands.
 
+use crate::platform::APP_NAME;
 use gpui_kit::assets::IconName;
 use gpui_kit::{Action, App};
 
@@ -24,7 +25,7 @@ pub(super) fn screen_rows(tab_layout: TabLayout, cx: &App) -> Vec<Row> {
         meta: String::new(),
         detail,
         // The app's own name, the same in every language.
-        group: "Gentle Shell".into(),
+        group: APP_NAME.into(),
         action,
         pending: false,
         workspace: None,

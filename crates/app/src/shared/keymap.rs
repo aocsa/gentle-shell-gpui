@@ -125,6 +125,32 @@ mod tests {
         std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
     }
 
+    /// A file created before the app was renamed keeps its header: it is read
+    /// and edited as before, never written again from the template.
+    #[test]
+    fn a_keymap_with_the_old_header_is_edited_in_place() {
+        let file = scratch("old-header");
+        let old = "// Gentle Shell GPUI keymap. Comments and trailing commas are allowed.\n\
+                   {\n  \"leader\": \"ctrl-b\",\n  \"bindings\": []\n}\n";
+        std::fs::write(&file, old).unwrap();
+        let change = |text: &str| {
+            keymap::edit(
+                text,
+                "gentle::FocusFiles",
+                &keymap::Edit::Change("cmd-e".into()),
+                &[],
+            )
+        };
+        edit_at(&file, || unreachable!("the file exists"), change).unwrap();
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(text.starts_with("// Gentle Shell GPUI keymap."), "{text}");
+        let parsed = keymap::parse(&text);
+        assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+        assert_eq!(parsed.leader.as_deref(), Some("ctrl-b"));
+        assert_eq!(parsed.bindings.len(), 1);
+        std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+    }
+
     /// An edit creates a missing file from the template first, rewrites a
     /// file it can parse, and leaves one it can't byte for byte, returning
     /// the reason.
@@ -141,7 +167,7 @@ mod tests {
         };
         edit_at(&file, || keymap::template(Some("ctrl-a"), &[], &[]), change).unwrap();
         let text = std::fs::read_to_string(&file).unwrap();
-        assert!(text.starts_with("// Gentle Shell GPUI keymap."), "{text}");
+        assert!(text.starts_with("// Dash Shell keymap."), "{text}");
         let parsed = keymap::parse(&text);
         assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
         assert_eq!(parsed.leader.as_deref(), Some("ctrl-a"));

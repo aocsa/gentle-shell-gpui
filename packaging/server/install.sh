@@ -1,5 +1,5 @@
 #!/bin/sh
-# Installs gentle-shell-server, the headless Gentle Shell server, on Linux
+# Installs gentle-shell-server, the headless Dash Shell server, on Linux
 # (any distribution: the binary is static) or macOS, from the project's
 # GitHub releases, checking its SHA-256 against the release's SHA256SUMS.
 #
@@ -132,7 +132,7 @@ installed="$prefix/gentle-shell-server"
 
 case ":${PATH:-}:" in
   *":$prefix:"*) ;;
-  *) say "note: $prefix is not on your PATH; Gentle Shell Desktop finds it in ~/.local/bin over SSH anyway" ;;
+  *) say "note: $prefix is not on your PATH; Dash Shell finds it in ~/.local/bin over SSH anyway" ;;
 esac
 if ! command -v gentle-shell >/dev/null 2>&1 && [ ! -x "${HOME:-}/.gentle-shell/bin/gentle-shell" ]; then
   say "note: Gentle Shell itself (gentle-shell) was not found here; the server starts it for each session."
@@ -142,6 +142,6 @@ fi
 if [ "$service" -eq 1 ]; then
   run "$installed" install "$@"
 elif [ "$dry_run" -eq 0 ]; then
-  say "Next: '$installed install' starts it with this machine; or connect from Gentle Shell Desktop"
+  say "Next: '$installed install' starts it with this machine; or connect from Dash Shell"
   say "with ssh://$(id -un 2>/dev/null || echo user)@$(hostname 2>/dev/null || echo this-host), which starts it on demand."
 fi

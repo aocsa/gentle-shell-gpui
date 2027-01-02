@@ -1,4 +1,4 @@
-//! `gsd`: the user's command for opening Gentle Shell Desktop from a
+//! `gsd`: the user's command for opening Dash Shell from a
 //! terminal, like `gs` opens Gentle Shell. `gsd` opens the current folder as
 //! a workspace and `gsd <folder>` that folder; with the app already running,
 //! the single-instance server switches its window to that workspace.
@@ -10,6 +10,7 @@
 //! the user's own PATH, but only when they ask (palette → Install `gsd`
 //! command) or through the Windows installer, which ships its own copy.
 
+use crate::platform::APP_NAME;
 use std::path::{Path, PathBuf};
 
 /// The line that marks a `gsd` file as ours, so it is never overwritten or
@@ -128,7 +129,7 @@ pub fn install() -> Result<String, String> {
     let path = shim_path().ok_or("This system has no home or app data folder.")?;
     if path.exists() && !is_ours(&path) {
         return Err(format!(
-            "{} already exists and isn't Gentle Shell Desktop's; remove it first.",
+            "{} already exists and isn't {APP_NAME}'s; remove it first.",
             path.display()
         ));
     }

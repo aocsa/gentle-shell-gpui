@@ -42,7 +42,7 @@ fn windows_resources() {
         .replace('\\', "\\\\");
     embed_version_info(
         "gentle-shell-gpui",
-        "Gentle Shell",
+        "Dash Shell",
         &format!("1 ICON \"{icon}\"\n"),
     );
 }

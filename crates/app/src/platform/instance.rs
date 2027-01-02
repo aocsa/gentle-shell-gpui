@@ -11,6 +11,7 @@
 //! environment implies: an agent home may have its own (Windows'
 //! `%APPDATA%`).
 
+use crate::platform::APP_NAME;
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader, ErrorKind, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
@@ -153,13 +154,13 @@ pub fn send(request: &OpenRequest) -> bool {
 fn read_record(path: &Path) -> Result<InstanceRecord, String> {
     let unreadable = |error: &dyn std::fmt::Display| {
         format!(
-            "can't read the Gentle Shell app's record {}: {error}",
+            "can't read the {APP_NAME} app's record {}: {error}",
             path.display()
         )
     };
     let raw = std::fs::read_to_string(path).map_err(|error| match error.kind() {
         ErrorKind::NotFound => format!(
-            "no Gentle Shell app is recorded at {}: it isn't running, or it keeps its data \
+            "no {APP_NAME} app is recorded at {}: it isn't running, or it keeps its data \
              in another folder (set GENTLE_SHELL_GPUI_DATA_DIR to that folder)",
             path.display()
         ),
@@ -204,9 +205,10 @@ fn forward(path: &Path, request: &OpenRequest) -> bool {
 /// `timeout` for its answer.
 pub fn browser(op: &serde_json::Value, timeout: Duration) -> Result<serde_json::Value, String> {
     let path = running_record().ok_or_else(|| {
-        "this system has no data folder to find the Gentle Shell app in; \
-         set GENTLE_SHELL_GPUI_DATA_DIR to the app's data folder"
-            .to_string()
+        format!(
+            "this system has no data folder to find the {APP_NAME} app in; \
+             set GENTLE_SHELL_GPUI_DATA_DIR to the app's data folder"
+        )
     })?;
     browser_at(&path, op, timeout)
 }
@@ -219,7 +221,7 @@ fn browser_at(
     let record = read_record(path)?;
     let addr = SocketAddr::from(([127, 0, 0, 1], record.port));
     let mut stream = TcpStream::connect_timeout(&addr, Duration::from_millis(400))
-        .map_err(|_| "the Gentle Shell app isn't running".to_string())?;
+        .map_err(|_| format!("the {APP_NAME} app isn't running"))?;
     let _ = stream.set_read_timeout(Some(timeout));
     let message = Message {
         token: record.token,
@@ -649,7 +651,7 @@ mod tests {
 
         let missing = super::browser_at(&path, &op, wait).unwrap_err();
         assert!(
-            missing.contains("no Gentle Shell app is recorded at"),
+            missing.contains("no Dash Shell app is recorded at"),
             "{missing}"
         );
         assert!(missing.contains("GENTLE_SHELL_GPUI_DATA_DIR"), "{missing}");
@@ -657,13 +659,13 @@ mod tests {
         std::fs::write(&path, "not json").unwrap();
         let unreadable = super::browser_at(&path, &op, wait).unwrap_err();
         assert!(
-            unreadable.starts_with("can't read the Gentle Shell app's record"),
+            unreadable.starts_with("can't read the Dash Shell app's record"),
             "{unreadable}"
         );
 
         std::fs::write(&path, r#"{"port":1,"token":"x","pid":1}"#).unwrap();
         let silent = super::browser_at(&path, &op, wait).unwrap_err();
-        assert_eq!(silent, "the Gentle Shell app isn't running");
+        assert_eq!(silent, "the Dash Shell app isn't running");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

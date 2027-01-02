@@ -1,12 +1,12 @@
 <a id="top"></a>
 
 <div align="center">
-  <img src="packaging/icons/icon-512.png" width="160" alt="Gentle Shell's icon: a prompt that splits into three threads">
+  <img src="packaging/icons/icon-512.png" width="160" alt="Dash Shell's icon: four ribbons woven into a diamond on a black tile, glowing from dark red to orange">
 </div>
 
-<h1 align="center">gentle-shell-gpui</h1>
+<h1 align="center">Dash Shell</h1>
 
-<p align="center"><strong>The Gentle Shell desktop app: a native workspace for AI coding agents, with your terminals, files, Git and previews in one window.</strong></p>
+<p align="center"><strong>The desktop app for Gentle Shell: a native workspace for AI coding agents, with your terminals, files, Git and previews in one window.</strong></p>
 
 <p align="center">
   <a href="https://github.com/Gentleman-Programming/gentle-shell-gpui/releases/latest"><img src="https://img.shields.io/github/v/release/Gentleman-Programming/gentle-shell-gpui?style=for-the-badge&labelColor=1A1218&color=F095C8" alt="Latest release"></a>
@@ -37,7 +37,7 @@
 
 <br>
 
-<p align="center">Your agents shouldn't live in a scrollback.<br><strong>gentle-shell-gpui gives <a href="https://github.com/Gentleman-Programming/gentle-shell">Gentle Shell</a> a native desktop home, built in Rust with <a href="https://gpui.rs">GPUI</a>.</strong></p>
+<p align="center">Your agents shouldn't live in a scrollback.<br><strong>Dash Shell gives <a href="https://github.com/Gentleman-Programming/gentle-shell">Gentle Shell</a> a native desktop home, built in Rust with <a href="https://gpui.rs">GPUI</a>.</strong></p>
 
 <div align="center">
   <h3>See it in action</h3>
@@ -52,7 +52,7 @@ https://github.com/user-attachments/assets/d13d60f2-48e3-414a-8bb4-4af1ef76e45e
 
 <br>
 
-<a href="https://github.com/Gentleman-Programming/gentle-shell-gpui/releases/latest"><img width="100%" src="docs/images/gentle-shell-app.jpg" alt="The Gentle Shell desktop app on a new agent tab"></a>
+<a href="https://github.com/Gentleman-Programming/gentle-shell-gpui/releases/latest"><img width="100%" src="docs/images/gentle-shell-app.jpg" alt="Dash Shell on a new agent tab"></a>
 
 <p align="center"><sub>A new agent tab, ready for your first message.</sub></p>
 
@@ -191,7 +191,7 @@ Commands, workspaces, tabs, files and branches in one search, including every Ge
 
 ### Chat and composer — Streaming answers and live tool cards
 
-<img width="100%" src="docs/images/gentle-shell-app-session.jpg" alt="The Gentle Shell desktop app running a real session: the chat in the centre with tool calls as collapsed cards, the agent's summary and a code block, the composer below with the model, effort and cost, and the project's files with its changes and branch on the right">
+<img width="100%" src="docs/images/gentle-shell-app-session.jpg" alt="Dash Shell running a real session: the chat in the centre with tool calls as collapsed cards, the agent's summary and a code block, the composer below with the model, effort and cost, and the project's files with its changes and branch on the right">
 
 <p align="center"><sub>A real session: the agent fixes <code>src/timer.js</code>, runs the tests and reports, while the sidebar tracks the files and changes.</sub></p>
 
@@ -354,11 +354,11 @@ Your existing Gentle Shell setup (home, models, profiles, sign-ins, permission m
 
 | Your computer | Download | Then |
 | --- | --- | --- |
-| **macOS** | `gentle-shell-gpui-<version>-macos-aarch64.dmg` (Apple silicon) or `…-macos-x86_64.dmg` (Intel) | Open it and drag **Gentle Shell** onto **Applications**. The app is not notarized, so the first launch is blocked: right-click the app → **Open** → **Open**. |
+| **macOS** | `gentle-shell-gpui-<version>-macos-aarch64.dmg` (Apple silicon) or `…-macos-x86_64.dmg` (Intel) | Open it and drag **Dash Shell** onto **Applications**. The app is not notarized, so the first launch is blocked: right-click the app → **Open** → **Open**. |
 | **Windows** | `gentle-shell-gpui-<version>-windows-x86_64-setup.exe` | Run it; it installs for your user only, without admin rights. If SmartScreen warns: **More info** → **Run anyway**. |
 | **Linux** | `gentle-shell-gpui-<version>-linux-x86_64.tar.gz` | Extract it and run `gentle-shell-gpui-<version>/gentle-shell-gpui`. It needs WebKitGTK 4.1 (`libwebkit2gtk-4.1-0` on Debian or Ubuntu). |
 
-To check a download, compare its SHA-256 with `SHA256SUMS` in the same release. Later versions install from inside the app. Windows files are not signed yet: see the [code signing policy](docs/code-signing-policy.md), [privacy](docs/privacy.md) and [how to uninstall](docs/install.md#uninstall).
+To check a download, compare its SHA-256 with `SHA256SUMS` in the same release. Later versions install from inside the app. The app is Dash Shell; its repository and programs keep the `gentle-shell-gpui` name. On macOS it is an app apart from Gentle Shell, with its own permissions and its own settings in `~/Library/Application Support/dash-shell`; on Windows and Linux it upgrades an existing install and keeps its settings. Windows files are not signed yet: see the [code signing policy](docs/code-signing-policy.md), [privacy](docs/privacy.md) and [how to uninstall](docs/install.md#uninstall).
 
 ---
 
@@ -448,7 +448,7 @@ Everyone who has committed to this repository is credited in [CREDITS.md](CREDIT
 
 ## About the author
 
-`gentle-shell-gpui` is part of [Gentleman Programming](https://github.com/Gentleman-Programming), the ecosystem built by [Alan Buscaglia](https://github.com/Gentleman-Programming) around one practical belief: capable agents are more useful when the human's intent, review load and delivery judgment stay visible all the way through the work.
+Dash Shell (`gentle-shell-gpui`) is part of [Gentleman Programming](https://github.com/Gentleman-Programming), the ecosystem built by [Alan Buscaglia](https://github.com/Gentleman-Programming) around one practical belief: capable agents are more useful when the human's intent, review load and delivery judgment stay visible all the way through the work.
 
 <p align="center">
   <a href="https://gentlemanprogramming.com/"><img src="https://img.shields.io/badge/Website-Gentleman%20Programming-F095C8?style=for-the-badge&labelColor=1A1218" alt="Gentleman Programming website"></a>
