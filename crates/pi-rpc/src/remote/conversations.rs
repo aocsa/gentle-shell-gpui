@@ -371,6 +371,15 @@ pub fn attach(conn: &Connection, session: &str, timeout: Duration) -> Result<Val
 
 /// Send a command after attachment. A reply on another session is never an acknowledgement.
 pub fn command(conn: &Connection, session: &str, command: Value) -> Result<()> {
+    send_command(conn, session, command, None).map(drop)
+}
+
+fn send_command(
+    conn: &Connection,
+    session: &str,
+    command: Value,
+    observe: Option<&mut dyn FnMut(&Value)>,
+) -> Result<Value> {
     let id = request_id();
     let packet = relay::request(session, &id, command);
     ensure!(
@@ -380,6 +389,20 @@ pub fn command(conn: &Connection, session: &str, command: Value) -> Result<()> {
     conn.send(&packet)?;
     let response = if packet["command"]["type"] == "compact" {
         compact_reply(conn, session, &id)?
+    } else if let Some(observe) = observe {
+        let reply = wait_for(conn, TIMEOUT, |msg| {
+            if msg["id"] == id {
+                return true;
+            }
+            if msg["session"] == session {
+                observe(msg);
+            }
+            false
+        })?
+        .context(
+            "Gentle Shell did not acknowledge the command. Check the session before retrying.",
+        )?;
+        check(reply)?
     } else {
         check(receive(conn, &id, false, TIMEOUT)?)?
     };
@@ -390,7 +413,110 @@ pub fn command(conn: &Connection, session: &str, command: Value) -> Result<()> {
             .as_str()
             .unwrap_or("Command refused.")
     );
-    Ok(())
+    Ok(response)
+}
+
+/// The acknowledged prompt owns its attachment. Dropping this reader leaves
+/// the agent running. The saved conversation remains the source of truth.
+pub struct PromptPreview {
+    conn: Connection,
+    session: String,
+    text: PreviewText,
+    done: bool,
+}
+
+/// Send a prompt on a dedicated, already checked and attached connection.
+/// Do not publish speculative text until the server accepts the request.
+pub fn prompt_preview(conn: Connection, session: &str, command: Value) -> Result<PromptPreview> {
+    ensure!(command["type"] == "prompt", "Expected a prompt command.");
+    let mut text = PreviewText::default();
+    let mut done = false;
+    let response = send_command(
+        &conn,
+        session,
+        command,
+        Some(&mut |msg| {
+            if !done {
+                done = text.record(msg);
+            }
+        }),
+    )?;
+    // Extension commands may succeed without starting an assistant turn.
+    if response["record"]["data"]["disposition"] == "handled" {
+        text.body.clear();
+        done = true;
+    }
+    Ok(PromptPreview {
+        conn,
+        session: session.to_owned(),
+        text,
+        done,
+    })
+}
+
+impl PromptPreview {
+    /// Emit only new text from the first assistant message. A timeout, disconnect or
+    /// tool boundary ends the preview without changing the accepted command.
+    pub fn follow(mut self, mut show: impl FnMut(&str)) {
+        if !self.text.body.is_empty() {
+            show(&self.text.body);
+        }
+        if self.done {
+            return;
+        }
+        let _ = wait_for(&self.conn, Duration::from_secs(120), |msg| {
+            if msg["session"] != self.session {
+                return false;
+            }
+            let before = self.text.body.len();
+            let done = self.text.record(msg);
+            if self.text.body.len() > before {
+                show(&self.text.body[before..]);
+            }
+            done
+        });
+    }
+}
+
+#[derive(Default)]
+struct PreviewText {
+    body: String,
+    block: Option<u64>,
+}
+
+impl PreviewText {
+    // Return true at the first boundary where saved history should take over.
+    fn record(&mut self, msg: &Value) -> bool {
+        match msg["type"].as_str() {
+            Some("detached" | "agent_replaced" | "error" | "snapshot") => return true,
+            Some("event") => {}
+            _ => return false,
+        }
+        let record = &msg["record"];
+        match record["type"].as_str() {
+            Some("agent_settled" | "agent_end" | "tool_execution_start") => true,
+            Some("message_end") => record["message"]["role"] == "assistant",
+            Some("message_update") => {
+                let update = &record["assistantMessageEvent"];
+                if update["type"] == "text_delta"
+                    && let Some(delta) = update["delta"].as_str()
+                {
+                    let index = update["contentIndex"].as_u64().unwrap_or(0);
+                    let separate = self.block.is_some_and(|previous| previous != index);
+                    if self.body.len() + usize::from(separate) + delta.len() > 256 * 1024 {
+                        return true;
+                    }
+                    if separate {
+                        self.body.push('\n');
+                    }
+                    self.block = Some(index);
+                    self.body.push_str(delta);
+                }
+                false
+            }
+            _ => false,
+        }
+    }
 }
 
 // A summary may take longer than a regular acknowledgement. A failing
