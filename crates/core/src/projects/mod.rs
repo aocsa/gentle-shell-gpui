@@ -28,6 +28,7 @@
 //!   project once the person chose so.
 
 pub mod changes;
+pub mod chat;
 pub mod model;
 pub mod prompt;
 pub mod pulls;

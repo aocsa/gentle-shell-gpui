@@ -635,8 +635,7 @@ fn connect(paths: &Paths) -> Result<Connection> {
 
 /// A client connection over `socket`, the server's endpoint, past `hello`.
 pub fn join(socket: local::LocalStream) -> Result<Connection> {
-    let connection = Connection::plain(local::relay_stream(socket), "local".into())?;
-    plain::greet(&connection, ANSWER_DEADLINE)?
+    let (connection, _) = plain::join(local::relay_stream(socket), "local", ANSWER_DEADLINE)?
         .ok_or_else(|| anyhow!("the server did not answer"))?;
     Ok(connection)
 }

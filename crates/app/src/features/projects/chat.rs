@@ -10,6 +10,8 @@
 
 use std::rc::Rc;
 
+pub(crate) use gentle_core::projects::chat::{DELIVERY, handed, hides};
+use gentle_core::projects::chat::{ENGINE, request_data};
 use gentle_core::projects::steps::{StepStand, says_line, standing};
 use gentle_core::projects::threads::{Group, Thread, thread_in};
 use gentle_core::transcript::Item;
@@ -20,22 +22,6 @@ use gpui_kit::*;
 
 use super::{Role as ProjectRole, now_ms, threads};
 use crate::shared::{language, ui};
-
-/// The custom message a delivery is.
-pub(crate) const DELIVERY: &str = "gentle-projects";
-/// The engine's news to an agent: never shown.
-pub(crate) const NEWS: &str = "gentle-projects.news";
-/// The engine's marker of a written section: never shown.
-pub(crate) const BEGUN: &str = "gentle-projects.begun";
-/// The command that carries a delivery: never shown as the person's.
-pub(crate) const DELIVER: &str = "/gentle-projects:deliver";
-
-/// The tools that hand work to a thread, and the field naming it.
-const START: &str = "project_start_thread";
-const MESSAGE: &str = "project_message_thread";
-/// The orchestrator's own name in the tools: a message to it is no work for
-/// a thread.
-const MAIN: &str = "main";
 
 /// Open a project's thread as a tab, attached to its session.
 #[derive(Clone, Debug, PartialEq, Action)]
@@ -49,49 +35,6 @@ pub struct OpenThread {
 #[derive(Clone, Debug, PartialEq, Action)]
 #[action(namespace = projects, no_json)]
 pub struct ShowPanel;
-
-/// Whether `item` is the engine's and never shows.
-pub(crate) fn hides(item: &Item) -> bool {
-    match item {
-        Item::User { text, .. } => text.trim_start().starts_with(DELIVER),
-        Item::Custom { kind, details, .. } if kind == DELIVERY => engine_note(details),
-        Item::Custom { kind, .. } => kind == NEWS || kind == BEGUN,
-        _ => false,
-    }
-}
-
-/// Who signs what the engine itself tells an agent.
-const ENGINE: &str = "Projects";
-
-/// Whether a delivery is a note of the engine's for the agent alone, which
-/// the original never draws: what came in while a thread ran without the
-/// orchestrator asking (`heard`), and the word to go on after a restart (a
-/// `task`). News of a pull request is shown, as the original shows it.
-fn engine_note(details: &serde_json::Value) -> bool {
-    details["from"] == ENGINE && matches!(details["kind"].as_str(), Some("heard" | "task"))
-}
-
-/// The thread a call hands work to; none for other calls and for the
-/// orchestrator itself.
-pub(crate) fn handed(item: &Item) -> Option<String> {
-    let Item::Tool {
-        name, args, status, ..
-    } = item
-    else {
-        return None;
-    };
-    // A call the engine refused (a start with `wait`) handed nothing.
-    if *status == gentle_core::transcript::ToolStatus::Failed {
-        return None;
-    }
-    let field = match name.as_str() {
-        START => "name",
-        MESSAGE => "to",
-        _ => return None,
-    };
-    let named = args[field].as_str()?.trim();
-    (!named.is_empty() && named != MAIN).then(|| named.to_string())
-}
 
 /// The threads calls among `items` handed work to, each once, in the order
 /// they first did.
@@ -815,11 +758,7 @@ pub(crate) fn asked(item: &Item) -> Option<Asked> {
 /// answer's (`Your question is settled: {"request":…}`). News the engine puts
 /// ahead of a call's answer is passed over.
 fn request_in(text: &str) -> Option<String> {
-    let at = text.rfind("{\"request\"")?;
-    let data = serde_json::Deserializer::from_str(&text[at..])
-        .into_iter::<serde_json::Value>()
-        .next()?
-        .ok()?;
+    let data = request_data(text)?;
     data["request"]
         .as_str()
         .filter(|id| !id.is_empty())
@@ -1476,10 +1415,11 @@ fn capitalized(name: &str) -> String {
 mod tests {
     // Not a glob: GPUI exports a `test` attribute that would shadow `#[test]`.
     use super::{
-        ASK, DELIVER, DELIVERY, Item, MESSAGE, NEWS, START, Shape, Stand, answered,
-        answered_in_card, asked, capitalized, delivered_by, handed, handed_in, heard_before_report,
-        hides, only_drawn, scripts, shape, stand, without_drawn,
+        ASK, DELIVERY, Item, Shape, Stand, answered, answered_in_card, asked, capitalized,
+        delivered_by, handed, handed_in, heard_before_report, hides, only_drawn, scripts, shape,
+        stand, without_drawn,
     };
+    use gentle_core::projects::chat::{DELIVER, MESSAGE, NEWS, START};
     use serde_json::json;
 
     fn tool(name: &str, args: serde_json::Value) -> Item {
