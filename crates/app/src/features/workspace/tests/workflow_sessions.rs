@@ -366,7 +366,11 @@ fn serve_moving(root: &std::path::Path) -> Rc<RefCell<(Value, bool)>> {
     fake::set(move |method, _| {
         let (run, up) = &*served.borrow();
         if !up {
+            // What not reaching a service is on each system.
+            #[cfg(unix)]
             return Err(Error::Offline);
+            #[cfg(not(unix))]
+            return Err(Error::Unsupported);
         }
         Ok(match method {
             "templates.catalog" => json!([{"slug":"draft","version":1,"builtin":false}]),

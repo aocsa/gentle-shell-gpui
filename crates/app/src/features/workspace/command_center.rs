@@ -166,7 +166,7 @@ impl Workspace {
                 workspace: ix,
                 tab,
                 leaf,
-                pane: pane.into_iter().nth(leaf)?,
+                pane: Box::new(pane.into_iter().nth(leaf)?),
             })
         })
     }
@@ -217,7 +217,7 @@ impl Workspace {
             } => self.spaces.get(*workspace).and_then(|space| {
                 let tab = space.tabs.get(*tab)?;
                 let panes = tab.state.unbuilt()?.layout.leaves();
-                (panes.get(*leaf)? == pane).then_some(SessionKey::Saved {
+                (panes.get(*leaf)? == &**pane).then_some(SessionKey::Saved {
                     tab: tab.id,
                     leaf: *leaf,
                 })

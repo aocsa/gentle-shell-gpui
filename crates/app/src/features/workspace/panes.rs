@@ -2370,7 +2370,7 @@ impl Workspace {
         self.spaces[space].tabs.remove(index);
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(super) fn close_tab_now(
         &mut self,
         index: usize,

@@ -185,7 +185,7 @@ impl ProjectPanel {
     }
 
     /// Searches the threads for `text`, as typing in its field does.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn search_for(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.search.update(cx, |input, cx| {
             input.set_value(text.to_string(), window, cx)
@@ -194,7 +194,7 @@ impl ProjectPanel {
     }
 
     /// The thread whose row has the keyboard.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn focused_thread(&self, window: &Window, cx: &App) -> Option<String> {
         let _ = cx;
         (self.focus.borrow().iter())
@@ -308,13 +308,13 @@ impl ProjectPanel {
         cx.notify();
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn menu_has_keyboard(&self, window: &Window) -> bool {
         self.menu_focus.is_focused(window)
     }
 
     /// Whether Submit of thread `session`'s first question can be pressed.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn can_submit(&self, session: &str, cx: &App) -> bool {
         let Some(view) = self.asks.get(session) else {
             return false;
@@ -324,7 +324,7 @@ impl ProjectPanel {
     }
 
     /// Scrolls the threads to their end.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn scroll_to_end(&self) {
         let end = self.scroll.max_offset();
         self.scroll.set_offset(point(px(0.), -end.y));

@@ -20,7 +20,7 @@ thread_local! {
 }
 
 /// The tooltips built since last asked.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) fn tips_built_take() -> Vec<String> {
     BUILT.with(|built| std::mem::take(&mut *built.borrow_mut()))
 }

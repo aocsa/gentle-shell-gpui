@@ -11,6 +11,7 @@ struct Service {
     broken: bool,
     /// Answers coverage over all batches.
     batches: bool,
+    #[cfg(unix)]
     /// Takes `userExclude`.
     named: bool,
     /// A folder took the name of a proposed file.
@@ -59,6 +60,7 @@ fn serve(runs: Vec<Value>) -> Rc<RefCell<Service>> {
         rows: json!([row(1, "draft", "Subtracts"), row(2, "withdrawn", "Gone")]),
         broken: false,
         batches: false,
+        #[cfg(unix)]
         named: false,
         folder: false,
         binaries: 0,
@@ -532,6 +534,7 @@ fn an_older_service_keeps_the_coverage_it_had(cx: &mut TestAppContext) {
     hidden(cx, &["coverage-excluded", "coverage-unaccounted", "tab-excluded", "tab-batch-1"]);
 }
 
+#[cfg(unix)]
 fn choose(cx: &mut VisualTestContext, button: &'static str) {
     click(cx, button);
     cx.executor().advance_clock(Duration::from_millis(300));

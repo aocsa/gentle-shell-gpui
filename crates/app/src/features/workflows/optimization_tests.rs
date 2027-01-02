@@ -237,6 +237,7 @@ fn hidden(cx: &mut VisualTestContext, ids: &[&'static str]) {
     }
 }
 
+#[cfg(unix)]
 fn sent(service: &Rc<RefCell<Service>>) -> Vec<(String, Value)> {
     let mut sent = std::mem::take(&mut service.borrow_mut().sent);
     for (_, params) in &mut sent {
@@ -245,6 +246,7 @@ fn sent(service: &Rc<RefCell<Service>>) -> Vec<(String, Value)> {
     sent
 }
 
+#[cfg(unix)]
 fn type_into(view: &Entity<WorkflowsView>, cx: &mut VisualTestContext, field: &str, value: &str) {
     cx.update(|w, cx| {
         view.update(cx, |v, cx| {
@@ -338,6 +340,7 @@ fn starting_says_what_runs_where_and_sends_what_was_filled_in(cx: &mut TestAppCo
     assert_eq!(sent(&service), [("optimization.create".to_string(), remote)]);
 }
 
+#[cfg(unix)]
 /// A new form of `folder` on `host`, at the benchmark.
 fn benchmark_form<'a>(
     cx: &'a mut TestAppContext,
@@ -361,6 +364,7 @@ fn benchmark_form<'a>(
     (view, cx)
 }
 
+#[cfg(unix)]
 /// What the form holds: benchmark, same output, protected files, unit, runs,
 /// noise, and whether more is better.
 fn measured(view: &Entity<WorkflowsView>, cx: &mut VisualTestContext) -> ([String; 6], bool) {
@@ -439,6 +443,7 @@ fn a_benchmarks_fields_are_remembered_for_its_folder_once_accepted(cx: &mut Test
     assert_eq!(fields[..3], ["make bench", "", ""].map(String::from));
 }
 
+#[cfg(unix)]
 /// The check and setup commands the form holds.
 fn commands_held(view: &Entity<WorkflowsView>, cx: &mut VisualTestContext) -> [String; 2] {
     view.read_with(cx, |v, cx| {
@@ -447,6 +452,7 @@ fn commands_held(view: &Entity<WorkflowsView>, cx: &mut VisualTestContext) -> [S
     })
 }
 
+#[cfg(unix)]
 /// Erases the folder field and types `path` in it, one letter at a time.
 fn type_path(view: &Entity<WorkflowsView>, cx: &mut VisualTestContext, path: &str) {
     if cx.debug_bounds("workflow-repository").is_none() {
@@ -1243,6 +1249,7 @@ fn unreviewed() -> Value {
     s
 }
 
+#[cfg(unix)]
 const PLAIN: &str = "The frugality reviewer gave no usable answer in 3 tries: \
                      Return valid JSON without duplicate keys";
 

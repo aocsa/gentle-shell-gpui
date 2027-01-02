@@ -100,11 +100,15 @@ fn start_creates_the_run_and_continues_it_once(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn a_refused_or_lost_create_is_not_continued_also_on_retry(cx: &mut TestAppContext) {
-    for failure in [
+    let failures = [
+        // Only where this computer has a service are these its errors.
+        #[cfg(unix)]
         Error::Service("no".into()),
         Error::Remote(Failure::Lost),
+        #[cfg(unix)]
         Error::Offline,
-    ] {
+    ];
+    for failure in failures {
         let asked = serve_new(template(), Err(failure));
         let (_, cx) = filled(cx);
         click(cx, "start-ready");

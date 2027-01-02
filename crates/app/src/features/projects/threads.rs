@@ -66,7 +66,7 @@ pub(crate) fn source(view: &ProjectView, projects: &Projects, now: i64) -> Threa
 
 /// Nothing was heard of `thread` of `project` since `at`, as if it was first
 /// listed then.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) fn unheard_since(project: &str, thread: &str, at: i64, cx: &mut App) {
     let projects = cx.global_mut::<Projects>();
     let seen = projects.unheard.entry(project.to_string()).or_default();

@@ -238,7 +238,7 @@ pub(crate) fn look(
 }
 
 /// The size of the newest picture read of `path`.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) fn preview_size(path: &str, cx: &mut App) -> Option<(i32, i32)> {
     cx.default_global::<Previews>()
         .looks
@@ -251,7 +251,7 @@ pub(crate) fn preview_size(path: &str, cx: &mut App) -> Option<(i32, i32)> {
 }
 
 /// The texts read of `path`, of any machine.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) fn preview_texts(path: &str, cx: &mut App) -> Vec<String> {
     cx.default_global::<Previews>()
         .looks

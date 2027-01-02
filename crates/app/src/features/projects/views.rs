@@ -61,13 +61,13 @@ impl ViewState {
 
 impl ProjectPanel {
     /// What the page last run in view `id` was made of.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn page_html(&self, id: &str) -> Option<String> {
         self.views.get(id).map(|state| state.html.clone())
     }
 
     /// The page running in view `id`.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn running_page(&self, id: &str) -> Option<Entity<WebSurface>> {
         self.views
             .get(id)?

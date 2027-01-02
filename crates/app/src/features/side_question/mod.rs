@@ -246,12 +246,15 @@ impl EmptyDir {
             since.as_nanos(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
-        let mut builder = std::fs::DirBuilder::new();
+        let builder = std::fs::DirBuilder::new();
+        // Where there are modes, only this user may look into it.
         #[cfg(unix)]
-        {
+        let builder = {
             use std::os::unix::fs::DirBuilderExt as _;
+            let mut builder = builder;
             builder.mode(0o700);
-        }
+            builder
+        };
         builder.create(&path)?;
         Ok(Self(path))
     }
@@ -328,6 +331,7 @@ mod tests {
             Self(dir)
         }
 
+        #[cfg(unix)]
         fn read(&self, file: &str) -> String {
             std::fs::read_to_string(self.0.join(file)).unwrap()
         }
@@ -381,6 +385,7 @@ mod tests {
         host.ask("the context", "why?", model, &AtomicBool::new(false))
     }
 
+    #[cfg(unix)]
     const ARGV: &str = "--print\n--offline\n--no-session\n--no-tools\n--no-extensions\n--no-mcp\n\
 --no-skills\n--no-prompt-templates\n--no-context-files\n--no-themes\n--no-approve\n\
 --thinking\noff\n";
