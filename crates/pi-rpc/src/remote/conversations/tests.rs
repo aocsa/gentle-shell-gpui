@@ -186,3 +186,107 @@ fn only_a_legacy_greeting_can_skip_project_membership() -> Result<()> {
     peer.join().unwrap()?;
     Ok(())
 }
+
+#[test]
+fn preview_keeps_early_text_and_ends_at_the_first_assistant_boundary() -> Result<()> {
+    let (client, server) = pair()?;
+    let peer = std::thread::spawn(move || -> Result<()> {
+        let request = server.incoming().recv_blocking()?;
+        let send = |session, kind, delta| {
+            let record = json!({"type":"message_update",
+                "assistantMessageEvent":{"type":kind,"delta":delta}});
+            server.send(&relay::event(session, record))
+        };
+        send("other", "text_delta", "unrelated")?;
+        send("main", "thinking_delta", "hidden")?;
+        send("main", "text_delta", "Hello")?;
+        server.send(&relay::response(
+            "main",
+            request["id"].as_str().unwrap(),
+            json!({"success":true}),
+        ))?;
+        send("main", "text_delta", " world")?;
+        server.send(&relay::event(
+            "main",
+            json!({"type":"message_end","message":{"role":"assistant"}}),
+        ))?;
+        send("main", "text_delta", "another turn")?;
+        server.finish();
+        Ok(())
+    });
+    let preview = prompt_preview(client, "main", json!({"type":"prompt","message":"test"}))?;
+    let mut updates = vec![];
+    preview.follow(|s| updates.push(s.to_string()));
+    peer.join().unwrap()?;
+    assert_eq!(updates, ["Hello", " world"]);
+    Ok(())
+}
+
+#[test]
+fn refused_prompts_do_not_expose_previews() -> Result<()> {
+    let (client, server) = pair()?;
+    let peer = std::thread::spawn(move || -> Result<()> {
+        let request = server.incoming().recv_blocking()?;
+        server.send(&relay::event(
+            "main",
+            json!({"type":"message_update",
+            "assistantMessageEvent":{"type":"text_delta","delta":"wrong"}}),
+        ))?;
+        server.send(&relay::response(
+            "main",
+            request["id"].as_str().unwrap(),
+            json!({"success":false,"error":"busy"}),
+        ))?;
+        server.finish();
+        Ok(())
+    });
+    let result = prompt_preview(client, "main", json!({"type":"prompt","message":"hello"}));
+    peer.join().unwrap()?;
+    assert!(result.err().unwrap().to_string().contains("busy"));
+    Ok(())
+}
+
+#[test]
+fn handled_commands_do_not_preview_another_turn() -> Result<()> {
+    let (client, server) = pair()?;
+    let peer = std::thread::spawn(move || -> Result<()> {
+        let request = server.incoming().recv_blocking()?;
+        let record = json!({"type":"message_update",
+            "assistantMessageEvent":{"type":"text_delta","delta":"another turn"}});
+        server.send(&relay::event("main", record.clone()))?;
+        server.send(&relay::response(
+            "main",
+            request["id"].as_str().unwrap(),
+            json!({"success":true, "data":{"disposition":"handled"}}),
+        ))?;
+        server.send(&relay::event("main", record))?;
+        server.finish();
+        Ok(())
+    });
+    let preview = prompt_preview(client, "main", json!({"type":"prompt","message":"/help"}))?;
+    preview.follow(|_| panic!("command did not start a turn"));
+    peer.join().unwrap()?;
+    Ok(())
+}
+
+#[test]
+fn preview_stops_at_worker_changes_and_before_exceeding_the_byte_budget() {
+    let mut text = PreviewText::default();
+    assert!(text.record(&json!({"type":"agent_replaced"})));
+    text.body.push_str(&"a".repeat(256 * 1024 - 1));
+    let record = json!({"type":"message_update",
+        "assistantMessageEvent":{"type":"text_delta","delta":"é"}});
+    assert!(text.record(&relay::event("main", record)));
+    assert_eq!(text.body.len(), 256 * 1024 - 1);
+}
+
+#[test]
+fn preview_separates_text_blocks_like_saved_history() {
+    let mut text = PreviewText::default();
+    for (index, delta) in [(0, "ret"), (0, "urn"), (2, "42")] {
+        let record = json!({"type":"message_update",
+            "assistantMessageEvent":{"type":"text_delta","contentIndex":index,"delta":delta}});
+        assert!(!text.record(&relay::event("main", record)));
+    }
+    assert_eq!(text.body, "return\n42");
+}
