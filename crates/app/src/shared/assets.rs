@@ -2,6 +2,7 @@
 
 use std::borrow::Cow;
 
+use gentle_core::agent_face::AgentFace;
 use gentle_core::provider_brand::Brand;
 
 use gpui_kit::{AssetSource, Result, SharedString};
@@ -369,6 +370,32 @@ provider_icons! {
     Ling => "ling-color", true;
 }
 
+/// The agent faces of a flush theme's navigator (`assets/paper-light`):
+/// full color, so they are drawn as images, never as an icon's mask.
+macro_rules! agent_faces {
+    ($($face:ident => $file:literal;)*) => {
+        const FACE_FILES: &[(&str, &[u8])] = &[$((
+            concat!("paper-light/", $file, ".svg"),
+            include_bytes!(concat!("../../assets/paper-light/", $file, ".svg")),
+        ),)*];
+
+        /// The asset path of `face`.
+        pub fn face_asset(face: AgentFace) -> &'static str {
+            match face {
+                $(AgentFace::$face => concat!("paper-light/", $file, ".svg"),)*
+            }
+        }
+    };
+}
+
+agent_faces! {
+    Blue => "blue";
+    Orange => "orange";
+    Teal => "teal";
+    Coral => "coral";
+    Green => "green";
+}
+
 pub struct AppAssets;
 
 impl AssetSource for AppAssets {
@@ -379,7 +406,8 @@ impl AssetSource for AppAssets {
         if let Some(bytes) = DiagramIcons.load(path)? {
             return Ok(Some(bytes));
         }
-        if let Some((_, bytes)) = PROVIDER_FILES.iter().find(|(file, _)| *file == path) {
+        let mut own = PROVIDER_FILES.iter().chain(FACE_FILES);
+        if let Some((_, bytes)) = own.find(|(file, _)| *file == path) {
             return Ok(Some(Cow::Borrowed(bytes)));
         }
         gpui_kit::assets::Assets.load(path)
@@ -392,6 +420,7 @@ impl AssetSource for AppAssets {
         paths.extend(
             PROVIDER_FILES
                 .iter()
+                .chain(FACE_FILES)
                 .filter(|(file, _)| file.starts_with(path))
                 .map(|(file, _)| SharedString::from(*file)),
         );
@@ -460,6 +489,20 @@ mod tests {
             .unwrap()
             .expect("Accept all icon is bundled");
         assert!(std::str::from_utf8(&svg).unwrap().contains("<svg"));
+    }
+
+    /// The agent faces are the app's own files, listed and loadable, each
+    /// with its white eyes.
+    #[test]
+    fn agent_faces_are_bundled() {
+        let listed = AppAssets.list("paper-light/").unwrap();
+        for face in gentle_core::agent_face::AgentFace::ALL {
+            let path = face_asset(face);
+            assert!(listed.iter().any(|found| found.as_ref() == path), "{path}");
+            let svg = AppAssets.load(path).unwrap().expect(path);
+            let svg = std::str::from_utf8(&svg).unwrap();
+            assert!(svg.contains("<svg") && svg.contains("#FFFFFF"), "{path}");
+        }
     }
 
     #[test]

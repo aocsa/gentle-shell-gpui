@@ -378,6 +378,30 @@ pub(super) fn initials(name: &str, words: usize) -> String {
 /// navigators.
 pub(super) fn workspace_avatar(mark: &Mark) -> Div {
     let color = mark.hue();
+    badge_square(color.opacity(0.18)).child(mark.glyph(10.5, 1, color))
+}
+
+/// [`workspace_avatar`] as the expanded sidebar draws it: a flush theme
+/// names a workspace with two letters on a softer tint. A chosen icon or a
+/// logo stays as everywhere else.
+pub(super) fn sidebar_avatar(mark: &Mark) -> Div {
+    if !ui::flush_panels() || mark.badge.icon.is_some() || mark.logo.is_some() {
+        return workspace_avatar(mark);
+    }
+    let color = mark.hue();
+    // On a dark navigator the letters lean to the text color, to read.
+    let ink = if crate::shared::themes::palette(|p| p.light) {
+        color
+    } else {
+        ui::fg().blend(color.opacity(0.8))
+    };
+    let selector = format!("sidebar-mark-{}", initials(&mark.name, 2));
+    badge_square(color.opacity(0.1))
+        .debug_selector(move || selector)
+        .child(mark.glyph(10., 2, ink))
+}
+
+fn badge_square(fill: Hsla) -> Div {
     div()
         .size(rems(18. / 16.))
         .flex_none()
@@ -385,8 +409,7 @@ pub(super) fn workspace_avatar(mark: &Mark) -> Div {
         .items_center()
         .justify_center()
         .rounded(rems(5. / 16.))
-        .bg(color.opacity(0.18))
-        .child(mark.glyph(10.5, 1, color))
+        .bg(fill)
 }
 
 impl Workspace {

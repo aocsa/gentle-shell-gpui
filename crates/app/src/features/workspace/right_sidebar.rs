@@ -837,15 +837,24 @@ impl Workspace {
         };
         let mut rail = v_flex()
             .id(id)
+            .debug_selector(move || id.into())
             .w(rems(ACTIVITY_BAR_WIDTH / 16.))
             .h_full()
             .flex_none()
             .items_center()
             .gap_1()
             .py_2()
-            .rounded_xl()
-            .bg(ui::panel())
-            .border_1()
+            .bg(if placement == ToolPlacement::Left {
+                ui::sidebar_panel()
+            } else {
+                ui::tools_panel()
+            })
+            // Flush: square, its one edge toward the panes.
+            .map(|d| match (ui::flush_panels(), placement) {
+                (false, _) => d.rounded_xl().border_1(),
+                (true, ToolPlacement::Left) => d.border_r_1(),
+                (true, _) => d.border_l_1(),
+            })
             .border_color(crate::shared::panel_borders::edge(cx))
             .drag_over::<ShortcutDrag>(|style, _, _, _| style.bg(ui::petal().opacity(0.18)))
             .on_drop(cx.listener(move |this, drag: &ShortcutDrag, _, cx| {

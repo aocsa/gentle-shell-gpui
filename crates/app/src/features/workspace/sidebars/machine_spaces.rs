@@ -14,7 +14,7 @@
 //! session or shell runs.
 
 use super::super::badge::BadgeTarget;
-use super::super::badge::{Mark, workspace_avatar};
+use super::super::badge::{Mark, sidebar_avatar};
 use super::super::{AddMenu, AddMenuAction, SpaceMenuItem, deferred_item};
 use super::machines::ListedSession;
 use super::parts::{INDENT, ROW};
@@ -1041,7 +1041,7 @@ impl Workspace {
             .gap_1p5()
             .rounded_md()
             .cursor_pointer()
-            .hover(|d| d.bg(ui::surface_hover()))
+            .hover(|d| d.bg(ui::sidebar_hover()))
             .when(!self.popups_open(), |d| {
                 d.tooltip(move |window, cx| ui::title_tooltip(tip.clone()).build(window, cx))
             })
@@ -1075,7 +1075,7 @@ impl Workspace {
             // A local workspace's badge: the one chosen, else initials and
             // a color from its name.
             .child(
-                workspace_avatar(&Mark::machine(&space))
+                sidebar_avatar(&Mark::machine(&space))
                     .debug_selector(move || format!("machine-workspace-badge-{ix}-{w}")),
             )
             .map(|d| {
@@ -1221,7 +1221,7 @@ impl Workspace {
             .justify_center()
             .rounded_md()
             .cursor_pointer()
-            .hover(|d| d.bg(ui::surface_hover()))
+            .hover(|d| d.bg(ui::sidebar_hover()))
             .when(!self.popups_open(), |d| {
                 d.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
             })

@@ -955,6 +955,13 @@ impl Workspace {
             } => {
                 let axis = *axis;
                 let horizontal = axis == SplitAxis::Horizontal;
+                // Flush panes have no frames, so the divider draws the line
+                // between them, unless the focus ring beside it already does.
+                let ringed = self.ringed_pane(tab, cx);
+                let line = ui::flush_panels()
+                    && ![first, second].iter().any(
+                        |side| matches!(side.as_ref(), PaneTree::Leaf(id) if Some(*id) == ringed),
+                    );
                 path.push(false);
                 let first = self.render_tree(tab, first, path, window, cx);
                 path.pop();
@@ -1045,6 +1052,21 @@ impl Workspace {
                                 d.h(px(DIVIDER)).w_full().cursor_row_resize()
                             })
                             .on_drag(drag, |_, _, _, cx| cx.new(|_| Invisible))
+                            .when(line, |d| {
+                                let middle = px((DIVIDER - 1.) / 2.);
+                                d.relative().child(
+                                    div()
+                                        .debug_selector(|| "pane-divider-edge".into())
+                                        .absolute()
+                                        .when(horizontal, |d| {
+                                            d.top_0().bottom_0().left(middle).w(px(1.))
+                                        })
+                                        .when(!horizontal, |d| {
+                                            d.left_0().right_0().top(middle).h(px(1.))
+                                        })
+                                        .bg(crate::shared::panel_borders::edge(cx)),
+                                )
+                            })
                             .child(crate::shared::floating::divider_handle(
                                 "divider", horizontal,
                             )),
@@ -1053,6 +1075,13 @@ impl Workspace {
                     .into_any_element()
             }
         }
+    }
+
+    /// The pane of a split that wears the focus ring.
+    fn ringed_pane(&self, tab: &Tab, cx: &App) -> Option<PaneId> {
+        // Pane mode's selection on a card takes the highlight.
+        tab.focused()
+            .filter(|_| tab.state.len() > 1 && self.pane_mode_card(cx).is_none())
     }
 
     pub(super) fn render_pane(
@@ -1066,8 +1095,8 @@ impl Workspace {
             return div().into_any_element();
         };
         let tiled = tab.state.len() > 1;
-        // Pane mode's selection on a card takes the highlight.
-        let focused = tiled && tab.focused() == Some(id) && self.pane_mode_card(cx).is_none();
+        let focused = self.ringed_pane(tab, cx) == Some(id);
+        let flush = ui::flush_panels();
         let title = pane.title.clone();
         let body = div()
             .id(("pane", id))
@@ -1085,14 +1114,17 @@ impl Workspace {
             .size_full()
             .min_w_0()
             .min_h_0()
-            .rounded_xl()
+            .when(!flush, |d| d.rounded_xl())
             .bg(ui::panel())
             // The edge Panel borders chose (neutral by default, clear when
             // Off); a split's focused pane shows the petal instead. The width
-            // stays so focus and setting changes don't shift content.
+            // stays so focus and setting changes don't shift content. A flush
+            // pane has no frame of its own: its neighbors draw the edges.
             .border_1()
             .border_color(if focused {
                 ui::petal().opacity(0.45)
+            } else if flush {
+                gpui_kit::transparent_black()
             } else {
                 crate::shared::panel_borders::edge(cx)
             })
@@ -1599,6 +1631,77 @@ pub(super) mod tests {
             workspace,
             gpui_kit::VisualTestContext::from_window(window_handle, cx),
         )
+    }
+
+    /// S7, S8: flush panes are square and unframed; a split keeps its focus
+    /// ring and one line between the panes, on the divider, never beside the
+    /// ring. Other themes keep their framed cards.
+    #[gpui::test]
+    fn flush_panes_keep_focus_and_one_line_between_them(cx: &mut TestAppContext) {
+        use crate::shared::ui::painted;
+        use crate::shared::{pane::SplitAxis, ui};
+        for flush in [true, false] {
+            let _flush = ui::flush_for_test(flush);
+            let (workspace, mut cx) = crate::features::workspace::render::tests::drawn_workspace(
+                cx,
+                Space::new("A".into(), std::env::temp_dir()),
+                // Wide enough for three panes side by side.
+                1920.,
+                1.,
+            );
+            // A new pane fades in; painted as it ends.
+            cx.update(|_, cx| cx.set_reduce_motion(true));
+            let act = |cx: &mut gpui_kit::VisualTestContext,
+                       f: &dyn Fn(
+                &mut Workspace,
+                &mut gpui_kit::Window,
+                &mut gpui_kit::Context<Workspace>,
+            )| {
+                cx.update(|window, cx| workspace.update(cx, |ws, cx| f(ws, window, cx)));
+                cx.run_until_parked();
+                cx.update(|window, cx| {
+                    let _ = window.draw(cx);
+                });
+            };
+            act(&mut cx, &|ws, window, cx| {
+                ws.open_workspace_tab(0, PaneKind::Terminal, window, cx)
+            });
+            // One pane alone is not focus-ringed.
+            let alone = painted("workspace-sibling-pane", &mut cx);
+            assert_eq!(alone.radius > 0., !flush, "{flush}: {alone:?}");
+            assert_eq!(alone.widths, if flush { [0.; 4] } else { [1.; 4] });
+
+            let split = |ws: &mut Workspace,
+                         window: &mut gpui_kit::Window,
+                         cx: &mut gpui_kit::Context<Workspace>| {
+                let terminal = Some((PaneKind::Terminal, std::env::temp_dir()));
+                ws.split(SplitAxis::Horizontal, terminal, false, window, cx);
+            };
+            act(&mut cx, &split);
+            let focused = painted("workspace-focused-pane", &mut cx);
+            assert_eq!(focused.widths, [1.; 4], "{flush}");
+            assert_eq!(focused.line, Some(ui::petal().opacity(0.45)), "{flush}");
+            assert_eq!(focused.radius > 0., !flush, "{flush}: {focused:?}");
+            let sibling = painted("workspace-sibling-pane", &mut cx);
+            assert_eq!(sibling.widths, if flush { [0.; 4] } else { [1.; 4] });
+            // The ring is the line between the two: no second one beside it.
+            assert!(cx.debug_bounds("pane-divider-edge").is_none(), "{flush}");
+
+            // A third pane: the divider that doesn't touch the ring has it.
+            act(&mut cx, &split);
+            workspace.read_with(&cx, |ws, _| {
+                assert_eq!(ws.tab().unwrap().leaves().len(), 3, "{flush}");
+            });
+            assert_eq!(
+                cx.debug_bounds("pane-divider-edge").is_some(),
+                flush,
+                "{flush}"
+            );
+            if flush {
+                let line = cx.debug_bounds("pane-divider-edge").unwrap();
+                assert_eq!(line.size.width, gpui_kit::px(1.));
+            }
+        }
     }
 
     fn started() -> pi_rpc::Incoming {

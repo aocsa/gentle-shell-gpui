@@ -1813,12 +1813,16 @@ impl Render for BrowserPanel {
                 .on_action(cx.listener(Self::on_restore))
                 .on_action(zoom)
                 .size_full()
-                .rounded_xl()
+                .when(!ui::flush_panels(), |panel| panel.rounded_xl())
                 .bg(ui::panel())
                 .when(self.pane.is_none(), |panel| {
-                    panel
-                        .border_1()
-                        .border_color(crate::shared::panel_borders::edge(cx))
+                    // Flush: one edge, toward the panes.
+                    if ui::flush_panels() {
+                        panel.border_l_1()
+                    } else {
+                        panel.border_1()
+                    }
+                    .border_color(crate::shared::panel_borders::edge(cx))
                 })
                 .map(|panel| self.marked(panel))
                 .overflow_hidden()

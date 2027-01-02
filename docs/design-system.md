@@ -37,7 +37,7 @@ themes/*.json (Pi theme format)
   → ui::apply_theme(cx)       → gpui-component colors (buttons, inputs, lists, menus)
 ```
 
-- **Catalog** (`themes::load_catalog`): first the Gentle Shell themes embedded with `include_str!` from `crates/core/themes/` (`Gentleman-Cute`, `Gentleman-Sexy`, `Gentle`, `Studio`, `Studio Light`, `Clay`, `Clay Light`) — the pure theme model (parsing, color math, schemes, catalog merge, selection precedence) lives in `gentle_core::theme`, with the app's backdrop attached through the parse hook; themes installed in `<gentle-pi>/themes/` replace them by name. Then the user's themes in `<agent dir>/themes/` (`Source::Pi`) and the app's own in `dirs::data_dir()/gentle-shell-gpui/themes/` (`Source::App`), then the example app themes in `crates/core/themes/examples/`, and finally the popular schemes in `SCHEMES`. Names are unique; the first one wins.
+- **Catalog** (`themes::load_catalog`): first the Gentle Shell themes embedded with `include_str!` from `crates/core/themes/` (`Gentleman-Cute`, `Gentleman-Sexy`, `Gentle`, `Studio`, `Studio Light`, `Clay`, `Clay Light`, `Paper Light`, `Paper Dark`) — the pure theme model (parsing, color math, schemes, catalog merge, selection precedence) lives in `gentle_core::theme`, with the app's backdrop attached through the parse hook; themes installed in `<gentle-pi>/themes/` replace them by name. Then the user's themes in `<agent dir>/themes/` (`Source::Pi`) and the app's own in `dirs::data_dir()/gentle-shell-gpui/themes/` (`Source::App`), then the example app themes in `crates/core/themes/examples/`, and finally the popular schemes in `SCHEMES`. Names are unique; the first one wins.
 - **Initial theme** (`themes::pick_default`): the one saved in `dirs::data_dir()/gentle-shell-gpui/settings.json` (key `theme`), otherwise the `theme` from Pi's `settings.json`, otherwise `DEFAULT_THEME` (`"Gentleman-Cute"`). Who opens the app for the first time gets `"Rosefall Pink"`, saved as their choice before the themes load (`setup::choose_first_theme`, `themes::write_first`); who left workspaces there without finishing the setup screen, and who already uses the app keeps what they see.
 - **Live changes**: `themes::select(index, cx)`, `themes::set_glass(glass, persist, cx)` and `themes::set_interface_size(percent, cx)` reinstall the palette or the size, call `ui::apply_theme` and refresh all windows. Because tokens are read on every render, no view stores colors.
 - **Hot reload** (`themes::watch_user_themes`): every 2 s a background task compares the file names, sizes and modification times of Pi's and the app's theme folders (files only: the app's `previews/` and `examples/` folders don't count); on a change it re-reads them and `replace_user_themes` swaps them in, keeping the active theme by name (re-applying it if its file changed).
@@ -64,6 +64,10 @@ JSON fields used by `parse_pi_theme` (the rest of Pi's format is ignored, except
 | `info` | `vars.blue`, otherwise `colors.syntaxFunction` | ANSI blue |
 | `success`, `danger`, `warning` | `colors.success`, `colors.error`, `colors.warning` | fixed values |
 | `selection` | `colors.selectedBg` | `mix(bg, accent, 0.25)` |
+| `panel_bg`, `sidebar_bg`, `tools_bg` (optional desktop panel roles) | `vars.desktopPanelBg`, `vars.desktopSidebarBg`, `vars.desktopToolsBg` | `panel()` keeps its tint; both sides follow `panel()` |
+| `sidebar_selected_bg`, `sidebar_hover_bg` (optional selected and hovered rows of the left side) | `vars.desktopSidebarSelectedBg`, `vars.desktopSidebarHoverBg` | `raised()` and `surface_hover()` |
+| `surface_bg` (cards, fields, menus), `hover_bg` (hovered rows) | `vars.desktopSurfaceBg`, `vars.desktopHoverBg` | the tinted values below |
+| `tint` (what the other surfaces and thin lines lean toward) | `vars.desktopTint` | `mix(fg, accent, 0.6)` |
 
 `light` is decided by the luminance of `bg` (> 0.5), or that of `text` if there is no background.
 
@@ -85,19 +89,25 @@ All are argument-less functions in `crate::shared::ui` that return `Hsla`.
 | `champagne()` | `heading` | Tool card titles, highlighted code. |
 | `info()` | `info` | Models, tool chips, "running" state. |
 | `success()` / `danger()` / `warning()` | same names | States; also on card borders with `.opacity(0.35)`. |
-| `panel()` | background tinted 4.5 % | Panels, sidebar. |
-| `surface()` | background tinted 9 % | Cards (`card`), keys (`kbd`), secondary buttons. |
-| `surface_hover()` | background tinted 15 % | Hover on rows and collapsible headers; active row in menus. |
-| `raised()` | `raised` | User messages, selected row, active option of `segmented`. |
+| `panel()` | `panel_bg`, otherwise background tinted 4.5 % | Panes, the conversation, screens' inner panels. |
+| `sidebar_panel()` | `sidebar_bg`, otherwise `panel()` | Left side: tab sidebar and left rail. |
+| `tools_panel()` | `tools_bg`, otherwise `panel()` | Right side: tool panel (docked or floating) and right rail. |
+| `surface()` | `surface_bg`, otherwise background tinted 9 % | Cards (`card`), composer, keys (`kbd`), secondary buttons. |
+| `surface_hover()` | `hover_bg`, otherwise background tinted 15 % | Hover on rows and collapsible headers; active row in menus. |
+| `message_bg()` | `raised` | User messages. |
+| `raised()` | `raised`; `surface_hover()` where `raised` is the card's or menu's own color (*Paper Dark*) | Selected row, active option of `segmented`, the kit's selected list, tab and button fills. |
+| `sidebar_selected()` / `sidebar_hover()` | `sidebar_selected_bg` / `sidebar_hover_bg`, otherwise `raised()` / `surface_hover()` | Rows and tiles of the left side (expanded sidebar and compact rail). |
+| `sidebar_muted(selected)` / `sidebar_faint(selected)` / `sidebar_warning(selected)` | `muted()` / `faint()` / `warning()`; on a selected row of a flush theme or of one with `sidebar_selected_bg`, adjusted to 4.5:1 on that fill | Secondary text and quiet controls of a left-side row that may be selected. |
+| `sidebar_edge()` | `border()`; where the theme's sidebar fill is as far from the background as that line (*Paper Dark*), the same tint step taken from the sidebar | Lines a flush theme draws on the sidebar: search field, new-tab tiles. |
 | `well()` | barely tinted background | Sunken: code, outputs, text fields, `segmented` frame. |
 | `border()` | background tinted 20 %, alpha 0.69 (dark) / 0.8 (light) | Card borders and thin lines in screens. |
 | `border_strong()` | `border`, opaque | Keys, frame of screens and islands, vertical separators. |
 | `input()` | `border`, nudged to 3:1 | Text fields (`ui::field`, the Kit's `Input` border). |
 | `screen_bg()` | background tinted 5.5 %, opaque | Full screens and palette. |
-| `popover_bg()` | background tinted 6.5 %, opaque | Islands, menus, floating cards. |
+| `popover_bg()` | `surface_bg`, otherwise background tinted 6.5 %, opaque | Islands, menus, floating cards. |
 | `backdrop()` | black, alpha 0.44 (dark) / 0.25 (light) | Veil behind screens (`scrim`) and shadow color of `island`. |
 
-"Tinted" is `mix(bg, mix(fg, accent, 0.6), amount)`: the background leaned toward the text with a touch of the accent. `Palette` also has fields without a public function (`window_bg`, `accent_deep`, `on_accent`, `danger_hover`, `danger_active`, `selection`, `scrollbar_hover`) that only `apply_theme` uses.
+"Tinted" is `mix(bg, tint, amount)`, where the tint is `mix(fg, accent, 0.6)` (the background leaned toward the text with a touch of the accent) unless the theme names its own. `Palette` also has fields without a public function (`window_bg`, `accent_deep`, `on_accent`, `danger_hover`, `danger_active`, `selection`, `scrollbar_hover`) that only `apply_theme` uses.
 
 ### Transparency, Blur and Opacity
 
@@ -120,13 +130,17 @@ Every theme — built-in, installed, the user's own — reads at **WCAG AA** on 
 | `on_accent` on `accent` | 4.5:1 | Labels of accent buttons. |
 | `border`, `border_strong`, `selection`, dividers, scrollbars | — | Decorative: separation comes from space and surface changes. |
 
-**Ink**: in `Palette::new`, each color above is nudged toward white or black, whichever gets there with less, by the least amount, until it meets its target on every backing text sits on (`popover`, `screen`, and `panel`, `surface`, `surface_hover`, `raised`, `well` at `INK_COVERAGE = 0.92` over a pure black and a pure white backdrop). `accent_icon_tinted` and `accent_icon_card` are also held over their washes on those backings. Colors that already read are untouched, so most themes keep their own `fg`; dim `muted`/`faint` picks are what usually move. 0.92 is a balance: lower recolors more (at 0.85 Solarized's blue and Gruvbox's orange turned pale), 1 only fixes colors that fail on the theme's own background.
+**Ink**: in `Palette::new`, each color above is nudged toward white or black, whichever gets there with less, by the least amount, until it meets its target on every backing text sits on (`popover`, `screen`, and `panel`, `sidebar_panel`, `tools_panel`, `surface`, `surface_hover`, `raised`, `well` at `INK_COVERAGE = 0.92` over a pure black and a pure white backdrop). `accent_icon_tinted` and `accent_icon_card` are also held over their washes on those backings. Colors that already read are untouched, so most themes keep their own `fg`; dim `muted`/`faint` picks are what usually move. 0.92 is a balance: lower recolors more (at 0.85 Solarized's blue and Gruvbox's orange turned pale), 1 only fixes colors that fail on the theme's own background.
 
 The panes' alpha is not raised to hold AA over any desktop: the glass is the window's look, and holding every pane readable over a pure black *and* a pure white desktop behind a blurred window halved how much of the desktop showed through at the default (that floor was on `main` after 0.1.28 and never shipped). The guarantee over any backdrop holds with Opacity at 100 %; the chrome (title bar, gaps) follows Transparency, so the title bar's own text is outside it. `ui::tests::every_builtin_theme_meets_aa_with_opaque_text_areas` checks every built-in theme there, at both ends of Transparency and the default.
 
 **OLED themes** (`Theme::oled`, today only *OLED Black*) ignore transparency and opacity: `window_bg`, `panel`, `well` and `screen` are opaque `#000000` so an OLED panel turns those pixels off, and cards, menus and user messages are opaque layers just above black. Don't add tints or glows that would light large areas in that theme.
 
-**Solid themes** (`Theme::solid`, set with `"solid": true` in the theme file — today *Studio*, *Studio Light*, *Clay* and *Clay Light*) ignore Transparency and Opacity the same way, but in the theme's own colors: every glass role (`window_bg`, `panel`, `well`, `screen`, cards, user messages, borders) renders opaque, so the whole palette is the same whatever the sliders say. The floating layers (`popover_bg`, `screen_bg`) are unchanged; text colors still get the AA nudge, against the opaque backings.
+**Solid themes** (`Theme::solid`, set with `"solid": true` in the theme file — today *Studio*, *Studio Light*, *Clay*, *Clay Light*, *Paper Light* and *Paper Dark*) ignore Transparency and Opacity the same way, but in the theme's own colors: every glass role (`window_bg`, `panel`, `well`, `screen`, cards, user messages, borders) renders opaque, so the whole palette is the same whatever the sliders say. The floating layers (`popover_bg`, `screen_bg`) are opaque as always; text colors still get the AA nudge, against the opaque backings.
+
+**Flush themes** (`Theme::flush`, set with `"flush": true` in the theme file — today *Paper Light* and *Paper Dark*; off by default) lay the workspace flat: no inset around the window, square side panels, rails and panes with one thin line between zones (the 6 px resize handles and split math stay), selected rows marked by their fill with no idle outline, thin-outline search fields ringed while they have the keyboard, neutral inline code, and in the Soft composer a 20 px box and a send circle that stays muted until there is something to send. Panel borders and the composer style still apply. Views ask `ui::flush_panels()`, never a theme's name.
+
+**Flush navigator marks.** In a flush theme an agent session wears one of five faces (`assets/paper-light`, 16 px at 100 %) in place of its kind icon: expanded rows, panes of a split tab, rail tiles and another machine's session rows. Draw them with `img`, never `Icon` or `svg()`, which paint one color and lose the eyes. `gentle_core::agent_face` picks the face from the tab's opening stamp plus the pane's place in a split (a tab saved before stamps, or a session with no tab, by its session file or id), so renaming, reordering and restarting keep it. Terminals, files and every other kind keep their icons, and horizontal tabs are unchanged. State stays on its own marks; where only the kind icon's color said it (the rail), a failed session has a `danger` outline and a sleeping one a small `Moon`. The expanded sidebar names a workspace or group that has no chosen icon or logo with two initials on a soft tint, and its search, compact toggle and Command center icons are one 16 px size in `muted`.
 
 ### gpui-component
 
@@ -457,7 +471,7 @@ Guidelines:
 
 ## Brand
 
-`crates/app/src/shared/banner.rs` draws the Gentle Shell banner (the braille rose and the "Gentle Shell" pixel art logotype) as real pixels. The art comes from the brand assets `gentle_rose.txt` and `gentle_shell_combo.txt`: the rose keeps the per-cell shading of `gentle_rose_color.txt` as a lightness map (`ROSE_SHADE`, applied to whichever palette is active), and the layout follows the combo (a braille dot is half a logotype pixel, 5 columns between rose and logotype, both centered). The palettes and the `banner.json` format come from gentle-pi's `extensions/startup-banner.ts`; `Pink` uses the assets' ink (255, 118, 195) and shadow (120, 45, 80). In a **solid theme** the start banner follows the theme instead: the rose blooms in the theme's `petal`, the wordmark is written in its `fg`, and the shadow dims from the ink; every other theme keeps the `banner.json` palette (the file stays read-only).
+`crates/app/src/shared/banner.rs` draws the startup banner (the braille rose and the "Dash Shell" pixel art logotype) as real pixels. The art comes from the brand assets `gentle_rose.txt` and `gentle_shell_combo.txt`: the rose keeps the per-cell shading of `gentle_rose_color.txt` as a lightness map (`ROSE_SHADE`, applied to whichever palette is active), and the layout follows the combo (a braille dot is half a logotype pixel, 5 columns between rose and logotype, both centered). The palettes and the `banner.json` format come from gentle-pi's `extensions/startup-banner.ts`; `Pink` uses the assets' ink (255, 118, 195) and shadow (120, 45, 80). In a **solid theme** the start banner follows the theme instead: the rose blooms in the theme's `petal`, the wordmark is written in its `fg`, and the shadow dims from the ink; every other theme keeps the `banner.json` palette (the file stays read-only).
 
 | API | What it does |
 | --- | --- |
@@ -487,7 +501,7 @@ A custom SVG, outside Lucide, would need one more branch in `AppAssets::load`; n
 
 Icon color: `muted` in screen headers and neutral cards, `faint` inside fields and in empty states, the tone color in states and extension cards, `accent` on a soft `accent` tile in Settings section headers.
 
-Status marks beside a tab, a session row or the activity line say one thing each and stay calm: `accent` while an agent works (the `tab_work_orbit` or a spinner), `warning` when it waits for you, `danger` when it stopped failing, and `faint` — a `Moon` — while its session sleeps, never a warning and never an error. The compact rail keeps that state by dimming the tile's icon and number to `faint` instead of adding a badge.
+Status marks beside a tab, a session row or the activity line say one thing each and stay calm: `accent` while an agent works (the `tab_work_orbit` or a spinner), `warning` when it waits for you, `danger` when it stopped failing, and `faint` — a `Moon` — while its session sleeps, never a warning and never an error. The compact rail keeps that state by dimming the tile's icon and number to `faint` instead of adding a badge; a flush theme's face can't dim, so its tile adds the small `Moon`.
 
 ## Patterns
 

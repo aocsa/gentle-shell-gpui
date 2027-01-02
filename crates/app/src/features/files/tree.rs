@@ -1781,7 +1781,8 @@ impl FileTreeView {
 
     // ── Rendering ─────────────────────────────────────────────────────────
 
-    fn render_row(&self, row: &Row, cx: &mut Context<Self>) -> Stateful<Div> {
+    /// `focused`: the tree, or a field in it, has the keyboard.
+    fn render_row(&self, row: &Row, focused: bool, cx: &mut Context<Self>) -> Stateful<Div> {
         let entry = match &row.item {
             Item::Entry(entry) => entry,
             Item::Draft { is_dir } => {
@@ -1790,7 +1791,7 @@ impl FileTreeView {
                 } else {
                     (IconName::File, ui::muted())
                 };
-                return row_shell("file-tree-draft".into(), row.depth, true)
+                return row_shell("file-tree-draft".into(), row.depth, true, focused)
                     .child(div().w(rems(14. / 16.)))
                     .child(Icon::new(icon.0).small().text_color(icon.1))
                     .children(self.render_name_field(cx));
@@ -1824,7 +1825,7 @@ impl FileTreeView {
             _ => ui::fg(),
         };
         let id = SharedString::from(entry.path.to_string_lossy().into_owned());
-        let shell = row_shell(id, row.depth, selected || renaming)
+        let shell = row_shell(id, row.depth, selected || renaming, focused)
             .debug_selector({
                 let name = entry.name.clone();
                 move || format!("file-tree-row-{name}")
@@ -1969,11 +1970,12 @@ impl FileTreeView {
             uniform_list(
                 "file-tree-rows",
                 self.rows.len(),
-                cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
+                cx.processor(|this, range: std::ops::Range<usize>, window, cx| {
                     let rows = this.rows.clone();
+                    let focused = this.focus.contains_focused(window, cx);
                     rows[range]
                         .iter()
-                        .map(|row| this.render_row(row, cx).test_support())
+                        .map(|row| this.render_row(row, focused, cx).test_support())
                         .collect::<Vec<_>>()
                 }),
             )
@@ -2506,15 +2508,21 @@ impl Render for FileTreeView {
         // computer's: the finder searches here).
         let search = (local_files && self.there.is_none()).then(|| {
             h_flex().flex_none().px_2().pb_1p5().child(
-                ui::field()
+                ui::search_field()
                     .id("file-tree-search")
+                    .debug_selector(|| "file-tree-search".into())
                     .role(Role::Button)
                     .aria_label(language::text(cx, "files.tree.search"))
                     .flex_1()
                     .min_w_0()
-                    .h(rems(30. / 16.))
                     .cursor_pointer()
-                    .hover(|s| s.border_color(ui::petal().opacity(0.45)))
+                    .hover(|s| {
+                        s.border_color(if ui::flush_panels() {
+                            ui::border_strong()
+                        } else {
+                            ui::petal().opacity(0.45)
+                        })
+                    })
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(FileTreeEvent::SearchFiles)))
                     .child(Icon::new(IconName::Search).small().text_color(ui::faint()))
                     .child(
@@ -2548,13 +2556,23 @@ impl Render for FileTreeView {
                 let changed = change_count;
                 h_flex()
                     .flex_none()
-                    .h(rems(34. / 16.))
-                    .mx_2()
-                    .mb_2()
-                    .px_2()
                     .gap_2()
-                    .rounded_lg()
-                    .bg(ui::surface())
+                    .map(|d| {
+                        // A flush theme's is a plain bar under a thin line.
+                        if ui::flush_panels() {
+                            d.h(rems(38. / 16.))
+                                .px_4()
+                                .border_t_1()
+                                .border_color(ui::border())
+                        } else {
+                            d.h(rems(34. / 16.))
+                                .mx_2()
+                                .mb_2()
+                                .px_2()
+                                .rounded_lg()
+                                .bg(ui::surface())
+                        }
+                    })
                     .child(
                         h_flex()
                             .id("file-tree-branch")
@@ -2646,8 +2664,11 @@ impl Render for FileTreeView {
     }
 }
 
-/// The frame every tree row shares: height, indent, hover and selection.
-fn row_shell(id: SharedString, depth: usize, highlighted: bool) -> Stateful<Div> {
+/// The frame every tree row shares: height, indent, hover and selection. A
+/// flush theme fills the selected row and outlines it only while the tree is
+/// `focused`.
+fn row_shell(id: SharedString, depth: usize, highlighted: bool, focused: bool) -> Stateful<Div> {
+    let flush = ui::flush_panels();
     h_flex()
         .id(id)
         .h(rems(ROW_HEIGHT / 16.))
@@ -2656,13 +2677,21 @@ fn row_shell(id: SharedString, depth: usize, highlighted: bool) -> Stateful<Div>
         .pr_2()
         .gap_1p5()
         .rounded_md()
+        .when(flush, |d| d.rounded(rems(ui::FLUSH_RADIUS / 16.)))
         // The keyboard cursor, as the palette marks its choice: a tint and a
         // hairline that stay readable on any theme (the border is always there
         // so the row never shifts).
         .border_1()
-        .when(highlighted, |d| {
+        .when(highlighted && !flush, |d| {
             d.bg(ui::accent().opacity(0.14))
                 .border_color(ui::accent().opacity(0.45))
+        })
+        .when(highlighted && flush, |d| {
+            d.bg(ui::raised()).border_color(if focused {
+                ui::accent()
+            } else {
+                gpui_kit::transparent_black()
+            })
         })
         .when(!highlighted, |d| {
             d.border_color(gpui_kit::transparent_black())
@@ -2765,6 +2794,68 @@ mod show_ignored_tests {
     impl Drop for Scratch {
         fn drop(&mut self) {
             std::fs::remove_dir_all(&self.0).unwrap();
+        }
+    }
+
+    /// S7, S8: flush selection is a neutral fill; the outline says the tree
+    /// has the keyboard. The search is a thin outline without a fill.
+    #[gpui::test]
+    fn flush_tree_outlines_only_the_focused_row_and_thins_its_search(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use crate::shared::ui;
+        use crate::shared::ui::painted;
+        use gpui_kit::Focusable as _;
+
+        let dir = Scratch::new();
+        std::fs::write(dir.0.join("a.txt"), "a").unwrap();
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_global(super::ShowIgnored {
+                value: false,
+                path: Some(dir.0.join("settings.json")),
+            });
+        });
+        let root = dir.0.clone();
+        for flush in [true, false] {
+            let _flush = ui::flush_for_test(flush);
+            let (tree, cx) =
+                cx.add_window_view(|window, cx| super::FileTreeView::new(root.clone(), window, cx));
+            cx.run_until_parked();
+            cx.update(|_, cx| {
+                tree.update(cx, |tree, cx| {
+                    tree.selected = Some(root.join("a.txt"));
+                    cx.notify();
+                })
+            });
+            cx.run_until_parked();
+            let idle = painted("file-tree-row-a.txt", cx);
+            if flush {
+                assert_eq!((idle.widths, idle.fill), ([0.; 4], vec![ui::raised()]));
+            } else {
+                assert_eq!(idle.line, Some(ui::accent().opacity(0.45)));
+            }
+            cx.update(|window, cx| {
+                let focus = tree.read(cx).focus_handle(cx);
+                focus.focus(window, cx);
+            });
+            cx.run_until_parked();
+            let focused = painted("file-tree-row-a.txt", cx);
+            let line = if flush {
+                ui::accent()
+            } else {
+                ui::accent().opacity(0.45)
+            };
+            assert_eq!(focused.line, Some(line), "{flush}");
+
+            let search = painted("file-tree-search", cx);
+            if flush {
+                assert_eq!(search.line, Some(ui::border()));
+                assert_eq!((search.radius, search.fill), (8., Vec::new()));
+            } else {
+                assert_eq!(search.line, Some(ui::input()));
+                assert_eq!(search.fill, vec![ui::well()]);
+            }
         }
     }
 
