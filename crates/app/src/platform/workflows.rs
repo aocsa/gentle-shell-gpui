@@ -279,165 +279,6 @@ fn home() -> Result<std::path::PathBuf, Error> {
         .ok_or(Error::Offline)
 }
 
-#[cfg(test)]
-pub mod fake {
-    use super::{Error, Target, Value};
-    use std::cell::RefCell;
-    use std::collections::HashMap;
-
-    type Service = Box<dyn FnMut(&str, &Value) -> Result<Value, Error>>;
-    thread_local!(static SERVICE: RefCell<Option<Service>> = const { RefCell::new(None) });
-    thread_local!(static MACHINES: RefCell<HashMap<String, Service>> = Default::default());
-
-    /// The service of the machine reached as `destination`.
-    pub fn set_at(
-        destination: &str,
-        service: impl FnMut(&str, &Value) -> Result<Value, Error> + 'static,
-    ) {
-        MACHINES.with_borrow_mut(|all| all.insert(destination.into(), Box::new(service)));
-        OFFERS.take();
-        WATCHED.with_borrow_mut(|all| all.remove(destination));
-    }
-
-    /// What a scripted machine is set as: an ssh destination, or the key of
-    /// one only a server reaches.
-    fn named(target: &Target) -> String {
-        match target {
-            Target::Ssh(login) => login.destination().into(),
-            Target::Server(key) => key.clone(),
-            Target::Local => String::new(),
-        }
-    }
-
-    pub fn stands_for(target: &Target) -> bool {
-        MACHINES.with_borrow(|all| all.contains_key(&named(target)))
-    }
-
-    pub(super) fn answer_at(
-        target: &Target,
-        method: &str,
-        params: &Value,
-    ) -> Option<Result<Value, Error>> {
-        MACHINES.with_borrow_mut(|all| {
-            let service = all.get_mut(&named(target))?;
-            Some(service(method, params))
-        })
-    }
-
-    pub fn set(service: impl FnMut(&str, &Value) -> Result<Value, Error> + 'static) {
-        SERVICE.set(Some(Box::new(service)));
-        OFFERS.take();
-    }
-
-    #[cfg(unix)]
-    thread_local!(static ENGINE: RefCell<super::Engine> = const { RefCell::new(super::Engine::Away) });
-    /// What [`super::engine`] says from now on; until then, nothing.
-    #[cfg(unix)]
-    pub fn set_engine(engine: super::Engine) {
-        ENGINE.set(engine);
-    }
-    #[cfg(unix)]
-    thread_local!(static ASLEEP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
-    /// The next [`super::asleep`] says that it sleeps.
-    #[cfg(unix)]
-    pub fn sleep() {
-        ASLEEP.set(true);
-    }
-    #[cfg(unix)]
-    pub fn asleep() -> bool {
-        ASLEEP.take()
-    }
-    #[cfg(unix)]
-    pub fn engine() -> super::Engine {
-        ENGINE.with_borrow(Clone::clone)
-    }
-    thread_local!(static OFFERS: RefCell<super::Offered> = Default::default());
-    thread_local!(static REPLACED: std::cell::Cell<u64> = Default::default());
-
-    pub(super) fn offers<R>(with: impl FnOnce(&mut super::Offered) -> R) -> R {
-        OFFERS.with_borrow_mut(with)
-    }
-
-    pub(super) fn replacements() -> u64 {
-        REPLACED.get()
-    }
-
-    #[cfg(unix)]
-    thread_local!(static REAL: RefCell<Option<std::sync::Arc<super::bridge::Bridges>>> =
-        Default::default());
-
-    #[cfg(unix)]
-    pub(super) fn real() -> Option<std::sync::Arc<super::bridge::Bridges>> {
-        REAL.with_borrow(Clone::clone)
-    }
-
-    /// New connections over the system's ssh, for this thread's calls to
-    /// machines no script stands for: only a measurement run by hand does this.
-    #[cfg(unix)]
-    pub fn reach_for_real() {
-        let bridges = super::bridge::Bridges::new(None);
-        REAL.set(Some(std::sync::Arc::new(bridges)));
-        OFFERS.take();
-    }
-
-    thread_local!(static WAVES: RefCell<Vec<Vec<String>>> = Default::default());
-
-    /// The requests made since the last look, those sent together in one list.
-    #[cfg(unix)]
-    pub fn waves() -> Vec<Vec<String>> {
-        WAVES.take()
-    }
-
-    pub(super) fn sent(methods: Vec<String>) {
-        WAVES.with_borrow_mut(|all| all.push(methods));
-    }
-
-    /// Whether each scripted machine watches, and who it tells.
-    type Watched = (bool, Vec<async_channel::Sender<super::Note>>);
-    thread_local!(static WATCHED: RefCell<HashMap<String, Watched>> = Default::default());
-
-    pub(super) fn subscribe(target: &Target) -> async_channel::Receiver<super::Note> {
-        let (view, notes) = async_channel::unbounded();
-        WATCHED.with_borrow_mut(|all| {
-            let watched = all.entry(named(target)).or_default();
-            watched.1.push(view);
-        });
-        notes
-    }
-
-    pub(super) fn watching(target: &Target) -> bool {
-        WATCHED.with_borrow(|all| all.get(&named(target)).is_some_and(|w| w.0))
-    }
-
-    /// The machine reached as `destination` says this by itself:
-    /// [`super::Note::Watching`] starts its watch and `Ended` ends it.
-    #[cfg(unix)]
-    pub fn note(destination: &str, note: super::Note) {
-        WATCHED.with_borrow_mut(|all| {
-            let watched = all.entry(destination.into()).or_default();
-            match note {
-                super::Note::Watching => watched.0 = true,
-                super::Note::Ended => watched.0 = false,
-                super::Note::Changed { .. } => {}
-            }
-            watched.1.retain(|view| view.try_send(note.clone()).is_ok());
-        });
-    }
-
-    /// Every connection was lost and made again, as when a service is replaced.
-    #[cfg(unix)]
-    pub fn replaced() {
-        REPLACED.set(REPLACED.get() + 1);
-    }
-
-    pub(super) fn answer(method: &str, params: &Value) -> Result<Value, Error> {
-        SERVICE.with_borrow_mut(|service| match service {
-            Some(service) => service(method, params),
-            None => Err(Error::Invalid),
-        })
-    }
-}
-
 /// What a service supports beyond drafting text.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Offers {
@@ -1094,4 +935,163 @@ pub fn save(path: &std::path::Path, files: Files) -> std::io::Result<()> {
         .write_all(body.as_bytes())?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+pub mod fake {
+    use super::{Error, Target, Value};
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+
+    type Service = Box<dyn FnMut(&str, &Value) -> Result<Value, Error>>;
+    thread_local!(static SERVICE: RefCell<Option<Service>> = const { RefCell::new(None) });
+    thread_local!(static MACHINES: RefCell<HashMap<String, Service>> = Default::default());
+
+    /// The service of the machine reached as `destination`.
+    pub fn set_at(
+        destination: &str,
+        service: impl FnMut(&str, &Value) -> Result<Value, Error> + 'static,
+    ) {
+        MACHINES.with_borrow_mut(|all| all.insert(destination.into(), Box::new(service)));
+        OFFERS.take();
+        WATCHED.with_borrow_mut(|all| all.remove(destination));
+    }
+
+    /// What a scripted machine is set as: an ssh destination, or the key of
+    /// one only a server reaches.
+    fn named(target: &Target) -> String {
+        match target {
+            Target::Ssh(login) => login.destination().into(),
+            Target::Server(key) => key.clone(),
+            Target::Local => String::new(),
+        }
+    }
+
+    pub fn stands_for(target: &Target) -> bool {
+        MACHINES.with_borrow(|all| all.contains_key(&named(target)))
+    }
+
+    pub(super) fn answer_at(
+        target: &Target,
+        method: &str,
+        params: &Value,
+    ) -> Option<Result<Value, Error>> {
+        MACHINES.with_borrow_mut(|all| {
+            let service = all.get_mut(&named(target))?;
+            Some(service(method, params))
+        })
+    }
+
+    pub fn set(service: impl FnMut(&str, &Value) -> Result<Value, Error> + 'static) {
+        SERVICE.set(Some(Box::new(service)));
+        OFFERS.take();
+    }
+
+    #[cfg(unix)]
+    thread_local!(static ENGINE: RefCell<super::Engine> = const { RefCell::new(super::Engine::Away) });
+    /// What [`super::engine`] says from now on; until then, nothing.
+    #[cfg(unix)]
+    pub fn set_engine(engine: super::Engine) {
+        ENGINE.set(engine);
+    }
+    #[cfg(unix)]
+    thread_local!(static ASLEEP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
+    /// The next [`super::asleep`] says that it sleeps.
+    #[cfg(unix)]
+    pub fn sleep() {
+        ASLEEP.set(true);
+    }
+    #[cfg(unix)]
+    pub fn asleep() -> bool {
+        ASLEEP.take()
+    }
+    #[cfg(unix)]
+    pub fn engine() -> super::Engine {
+        ENGINE.with_borrow(Clone::clone)
+    }
+    thread_local!(static OFFERS: RefCell<super::Offered> = Default::default());
+    thread_local!(static REPLACED: std::cell::Cell<u64> = Default::default());
+
+    pub(super) fn offers<R>(with: impl FnOnce(&mut super::Offered) -> R) -> R {
+        OFFERS.with_borrow_mut(with)
+    }
+
+    pub(super) fn replacements() -> u64 {
+        REPLACED.get()
+    }
+
+    #[cfg(unix)]
+    thread_local!(static REAL: RefCell<Option<std::sync::Arc<super::bridge::Bridges>>> =
+        Default::default());
+
+    #[cfg(unix)]
+    pub(super) fn real() -> Option<std::sync::Arc<super::bridge::Bridges>> {
+        REAL.with_borrow(Clone::clone)
+    }
+
+    /// New connections over the system's ssh, for this thread's calls to
+    /// machines no script stands for: only a measurement run by hand does this.
+    #[cfg(unix)]
+    pub fn reach_for_real() {
+        let bridges = super::bridge::Bridges::new(None);
+        REAL.set(Some(std::sync::Arc::new(bridges)));
+        OFFERS.take();
+    }
+
+    thread_local!(static WAVES: RefCell<Vec<Vec<String>>> = Default::default());
+
+    /// The requests made since the last look, those sent together in one list.
+    #[cfg(unix)]
+    pub fn waves() -> Vec<Vec<String>> {
+        WAVES.take()
+    }
+
+    pub(super) fn sent(methods: Vec<String>) {
+        WAVES.with_borrow_mut(|all| all.push(methods));
+    }
+
+    /// Whether each scripted machine watches, and who it tells.
+    type Watched = (bool, Vec<async_channel::Sender<super::Note>>);
+    thread_local!(static WATCHED: RefCell<HashMap<String, Watched>> = Default::default());
+
+    pub(super) fn subscribe(target: &Target) -> async_channel::Receiver<super::Note> {
+        let (view, notes) = async_channel::unbounded();
+        WATCHED.with_borrow_mut(|all| {
+            let watched = all.entry(named(target)).or_default();
+            watched.1.push(view);
+        });
+        notes
+    }
+
+    pub(super) fn watching(target: &Target) -> bool {
+        WATCHED.with_borrow(|all| all.get(&named(target)).is_some_and(|w| w.0))
+    }
+
+    /// The machine reached as `destination` says this by itself:
+    /// [`super::Note::Watching`] starts its watch and `Ended` ends it.
+    #[cfg(unix)]
+    pub fn note(destination: &str, note: super::Note) {
+        WATCHED.with_borrow_mut(|all| {
+            let watched = all.entry(destination.into()).or_default();
+            match note {
+                super::Note::Watching => watched.0 = true,
+                super::Note::Ended => watched.0 = false,
+                super::Note::Changed { .. } => {}
+            }
+            watched.1.retain(|view| view.try_send(note.clone()).is_ok());
+        });
+    }
+
+    /// Every connection was lost and made again, as when a service is replaced.
+    #[cfg(unix)]
+    pub fn replaced() {
+        REPLACED.set(REPLACED.get() + 1);
+    }
+
+    pub(super) fn answer(method: &str, params: &Value) -> Result<Value, Error> {
+        SERVICE.with_borrow_mut(|service| match service {
+            Some(service) => service(method, params),
+            None => Err(Error::Invalid),
+        })
+    }
 }
