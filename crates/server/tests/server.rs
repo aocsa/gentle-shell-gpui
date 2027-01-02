@@ -22,6 +22,8 @@ mod machines;
 mod models;
 #[path = "server/profiles.rs"]
 mod profiles;
+#[path = "server/project_homes.rs"]
+mod project_homes;
 #[path = "server/projects.rs"]
 mod projects;
 #[path = "server/questions.rs"]

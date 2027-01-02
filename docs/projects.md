@@ -15,6 +15,18 @@ The rules and the wording agents get are ported from [pi-roam-projects](https://
 
 Only the engine changes a project. Everyone else asks it. It runs in `gentle-shell-server`, so projects go on with the app closed.
 
+## Where a project lives
+
+A project lives on one machine, chosen under **Runs on** when it is made: this computer, or a machine of the app's list whose server runs projects (its `hello` says `"projects": 1`). That machine's server makes it, in a folder of that machine picked with that machine's folder browser (`~` is the home there), and runs its orchestrator and all its threads. The app reaches that server as it reaches the machine for anything else, over SSH or the tailnet; to the server the app is one more client of its owner, so servers need nothing of their own for it.
+
+- **The list.** The sidebar's Projects lists the projects of all machines together, the newest activity first; when there is more than one machine, each names its machine. The app asks each machine for its own list and keeps them apart, so one machine never changes what another one's project shows.
+- **Everything else.** The panel, its questions and edits, the chat of the orchestrator and of each thread, and the project's files, documents, pictures and pages talk to the project's machine. Adding a file picks it on that machine. The panel's title names the machine.
+- **Offline.** The projects of a machine that can't be reached stay in the list, grey, as last seen. They go on there meanwhile.
+- **Too old.** A machine whose server doesn't run projects shows in **Runs on** but can't be chosen, and says it needs an update.
+- **Who may.** Only a machine's owner uses its projects: its own programs, a login over SSH, and its owner over the tailnet. A paired device is not told that the server runs projects. A caller the tailnet only identifies is told, but each request is answered `{"type":"error","id":…,"message":"only this machine's owner may use its projects"}`.
+- **Closing the app.** Closing the app, or this computer, changes nothing for a project on another machine: its threads go on and report to its orchestrator there. Opened again, the app shows where things are.
+- A project doesn't move to another machine.
+
 ## Sessions
 
 A thread starts with the model its orchestrator's conversation last ran with and the thinking effort the orchestrator has at that moment, as the original copies them, or with the model it is given. Once it has answered, its conversation keeps both, and what a person chooses there. It starts in the permission mode its orchestrator's session has then.
@@ -92,13 +104,15 @@ A thread names its pull requests with `project_note`, and the engine also finds 
 
 ## Artifacts
 
-The original has documents, widgets and boards. Here an artifact is a **file** of one of the kinds the app can show: a Markdown file (`document`), an HTML page (`widget`) or a canvas (`board`: `.canvas`, `.canvas.json`). Agents make them as files and name them to `project_add_files` or `project_show_artifact`; the full path, with its machine, is the id. `project_show_artifact` refuses one that doesn't exist or is of another kind, and adds it to the project's files. The view lists them with name, kind, machine, who added it, when, and a `version` that changes with the file (its time and size), so that a changed page waits for a press again. A file that went away stays in the list as missing. Only a file of this computer is shown; one of another machine, or one that can't be read, says so instead. A page runs in the app's sandbox for agent-written HTML, and only once it was opened.
+The original has documents, widgets and boards. Here an artifact is a **file** of one of the kinds the app can show: a Markdown file (`document`), an HTML page (`widget`) or a canvas (`board`: `.canvas`, `.canvas.json`). Agents make them as files and name them to `project_add_files` or `project_show_artifact`; the full path, with its machine, is the id. `project_show_artifact` refuses one that doesn't exist or is of another kind, and adds it to the project's files. The view lists them with name, kind, machine, who added it, when, and a `version` that changes with the file (its time and size), so that a changed page waits for a press again. A file that went away stays in the list as missing. A file of the project's machine is shown, read from that machine; one of another machine, or one that can't be read, says so instead. A page runs in the app's sandbox for agent-written HTML, and only once it was opened.
 
 ## Other machines
 
-A project lives on one computer, its **home**. A thread on another machine is a session of that machine's own `gentle-shell-server`, started with the Projects extension that server carries. So both need a version with this feature; an older one is refused with that reason. `CHOOSES_START` stays as it is: the home never sends extensions, a prompt or an environment. An orchestrator always runs at home.
+A project that already has threads or places on other machines keeps them, and this part is for such projects. A new project can't be given another machine (see [Where a project lives](#where-a-project-lives)).
 
-**Places.** A new project may use only its home. The Machines tab ticks others: `place` edits with the machine's name, a folder there, and whether builds run in Boxery VMs. Starting or moving a thread anywhere else is refused with the original's words. The last place threads can start on can't be unticked, and the first tick of another machine ticks the home as well, as in the original.
+Such a project lives on one computer, its **home**. A thread on another machine is a session of that machine's own `gentle-shell-server`, started with the Projects extension that server carries. So both need a version with this feature; an older one is refused with that reason. `CHOOSES_START` stays as it is: the home never sends extensions, a prompt or an environment. An orchestrator always runs at home.
+
+**Places.** Only a project that already has threads or places on other machines has a Machines tab, and it goes on working: it ticks machines with `place` edits with the machine's name, a folder there, and whether builds run in Boxery VMs. A project that uses only its home has no Machines tab, so it can't be given another machine. Starting or moving a thread anywhere else is refused with the original's words. The last place threads can start on can't be unticked, and the first tick of another machine ticks the home as well, as in the original.
 
 **Model.** A thread there runs with the model its home names (its own, else the orchestrator's) when that machine has it, else with that machine's default. With no model there at all it fails at its start and says why.
 
@@ -122,7 +136,8 @@ Differences on purpose:
 
 | Original | Ours | Why |
 | --- | --- | --- |
-| A thread's agent stays at home; only its commands run on the other machine | The whole thread runs on the other machine | That is how Gentle Shell's remote sessions work |
+| A project's threads run on the machines a person ticks in its Machines tab | A project lives on one machine, chosen when it is made, and its orchestrator and all its threads run there. Only a project that already uses other machines keeps that tab | The machines don't share files, so a thread on another machine can't see the project's folder, and agents had to ask the person to tick machines. One machine per project is simpler to follow |
+| A thread's agent stays at home; only its commands run on the other machine | In a project that uses other machines, the whole thread runs on the other machine | That is how Gentle Shell's remote sessions work |
 | Worktrees in `~/.pi-projects` | In `~/.gentle-shell-projects`, with the same layout inside | Neither app can remove the other's work |
 | Documents, widgets and boards | Markdown files, HTML pages and canvases | The closest things Gentle Shell already shows |
 | Viewers, participants and editors share a project | One person, the server's owner | Gentle Shell has no shared accounts |
@@ -200,7 +215,7 @@ All are registered by the extension; `hello` says which a role gets.
 
 ## Client messages
 
-Behind the capability `"projects": 1` in `hello`, for the machine's owner. Every request has an `id` and gets one answer with it, or `{"type":"error","id","message"}`.
+Behind the capability `"projects": 1` in `hello`, for the machine's owner. The app sends each request to the server of the project's machine. Every request has an `id` and gets one answer with it, or `{"type":"error","id","message"}`.
 
 | Request | Answer |
 | --- | --- |
