@@ -28,7 +28,7 @@ impl Machine {
     }
 
     pub(super) fn folder(&self) -> String {
-        self.dir().join("project").display().to_string()
+        real(&self.dir().join("project"))
     }
 
     pub(super) fn command(&self, arg: &str) -> Command {
@@ -698,7 +698,7 @@ fn git(cwd: &Path, args: &[&str]) -> String {
 fn a_worktree_is_made_where_the_thread_runs_and_its_calls_move_into_it() {
     let world = World::new("mg4", 1);
     let (home, there) = (&world.home, &world.boxes[0]);
-    let repo = there.dir().join("project/shop");
+    let repo = PathBuf::from(there.folder()).join("shop");
     std::fs::create_dir_all(&repo).unwrap();
     git(&repo, &["init", "-q", "-b", "main"]);
     std::fs::write(repo.join("a.txt"), "one\n").unwrap();

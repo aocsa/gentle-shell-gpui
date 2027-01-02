@@ -1606,7 +1606,7 @@ fn client_at_home(scratch: &Scratch, home: &Path) -> Connection {
 fn a_thread_makes_a_worktree_works_there_and_removes_it() {
     let scratch = scratch("proj-worktree");
     let home = scratch.0.join("home");
-    let repo = scratch.0.join("project/mis películas 'uno'");
+    let repo = PathBuf::from(real(&scratch.0.join("project"))).join("mis películas 'uno'");
     std::fs::create_dir_all(&repo).unwrap();
     git(&repo, &["init", "-q", "-b", "main"]);
     std::fs::write(repo.join("a.txt"), "one\n").unwrap();
@@ -1786,7 +1786,7 @@ const OWN_COPY: &str = "projects: this file is in a git repository outside a wor
 /// A repository `shop` in the scratch's project folder, with a commit and
 /// the person's own uncommitted change: as git shows it.
 fn persons_repository(scratch: &Scratch) -> (PathBuf, String) {
-    let repo = scratch.0.join("project/shop");
+    let repo = PathBuf::from(real(&scratch.0.join("project"))).join("shop");
     std::fs::create_dir_all(&repo).unwrap();
     git(&repo, &["init", "-q", "-b", "main"]);
     std::fs::write(repo.join("a.txt"), "one\n").unwrap();

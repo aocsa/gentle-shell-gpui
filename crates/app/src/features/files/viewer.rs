@@ -320,7 +320,7 @@ impl FileView {
     }
 
     /// The text it shows; `None` while it shows none (tests).
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn shown_text(&self, cx: &App) -> Option<String> {
         match &self.body {
             Body::Code(editor) => Some(editor.read(cx).text().to_string()),

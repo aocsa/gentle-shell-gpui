@@ -36,7 +36,8 @@ enum Found<'a> {
     Saved {
         tab: usize,
         leaf: usize,
-        pane: SavedPane,
+        /// Boxed: it dwarfs the other variants where paths are wider.
+        pane: Box<SavedPane>,
         space: &'a Space,
     },
     Detached {
@@ -179,7 +180,7 @@ impl Workspace {
                             let saved = Found::Saved {
                                 tab,
                                 leaf,
-                                pane,
+                                pane: Box::new(pane),
                                 space,
                             };
                             add(at, saved);

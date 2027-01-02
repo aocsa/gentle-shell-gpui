@@ -211,7 +211,8 @@ pub enum SavedRecipient {
         workspace: usize,
         tab: usize,
         leaf: usize,
-        pane: SavedPane,
+        /// Boxed: it dwarfs the other variants where paths are wider.
+        pane: Box<SavedPane>,
     },
     /// A session its machine keeps.
     Session { machine: String, session: String },

@@ -47,9 +47,10 @@ mod views;
 #[cfg(test)]
 mod tests;
 
-#[cfg(test)]
+// For tests that drive a server over a unix socket, so built only there.
+#[cfg(all(test, unix))]
 pub(crate) use previews::{preview_size, preview_texts};
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) use tips::tips_built_take;
 
 use std::collections::HashMap;
@@ -63,7 +64,7 @@ pub(crate) use chat::{OpenThread, ShowPanel};
 pub(crate) use client::{adopt, connected, delete, edit, heard, lost, removed, rename};
 pub(crate) use machines::HOME;
 pub(crate) use new_project::{NewProjectEvent, NewProjectSheet};
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) use own::Own;
 pub(crate) use panel::{PanelEvent, ProjectPanel};
 
@@ -223,7 +224,7 @@ impl Projects {
     }
 
     /// Whether it was said that the server runs no projects.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn said_once(&self) -> bool {
         self.said
     }

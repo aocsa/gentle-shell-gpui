@@ -1,6 +1,8 @@
 use super::{Error, Request, WorkflowsView, json};
 use crate::platform::workflows::fake;
-use gpui_kit::{Bounds, Entity, Modifiers, Pixels, Task, TestAppContext, VisualTestContext, px, size};
+#[cfg(unix)]
+use gpui_kit::Modifiers;
+use gpui_kit::{Bounds, Entity, Pixels, Task, TestAppContext, VisualTestContext, px, size};
 use serde_json::Value;
 use std::{cell::RefCell, rc::Rc};
 
@@ -52,6 +54,7 @@ fn fix_run(status: &str) -> Value {
             "review":{"run":"r","comments":[1],"leftOut":[{"id":2,"reason":"withheld from agents: LFS pointer"}]}}})
 }
 
+#[cfg(unix)]
 fn round(status: &str, comments: Value) -> Value {
     json!({"run":"f","branch":"gw/f","base":"b".repeat(40),"status":status,"comments":comments,
         "commit":(status == "completed").then(|| "c".repeat(40)),
@@ -188,6 +191,7 @@ fn bounds(cx: &mut VisualTestContext, id: &'static str) -> Bounds<Pixels> {
     cx.debug_bounds(id).unwrap_or_else(|| panic!("missing {id}"))
 }
 
+#[cfg(unix)]
 /// Scrolls to the top first: opening or creating a run may have scrolled away.
 fn click(view: &Entity<WorkflowsView>, cx: &mut VisualTestContext, id: &'static str) {
     view.update(cx, |v, cx| {
@@ -212,6 +216,7 @@ fn hidden(cx: &mut VisualTestContext, ids: &[&'static str]) {
     }
 }
 
+#[cfg(unix)]
 fn sent(service: &Rc<RefCell<Service>>) -> Vec<(String, Value)> {
     let mut sent = std::mem::take(&mut service.borrow_mut().sent);
     for (_, params) in &mut sent {
@@ -220,10 +225,12 @@ fn sent(service: &Rc<RefCell<Service>>) -> Vec<(String, Value)> {
     sent
 }
 
+#[cfg(unix)]
 fn selected(view: &Entity<WorkflowsView>, cx: &mut VisualTestContext) -> String {
     view.read_with(cx, |v, _| v.selected.clone().unwrap())
 }
 
+#[cfg(unix)]
 fn set_commands(view: &Entity<WorkflowsView>, cx: &mut VisualTestContext, checks: &str, setup: &str) {
     cx.update(|w, cx| {
         view.update(cx, |v, cx| {

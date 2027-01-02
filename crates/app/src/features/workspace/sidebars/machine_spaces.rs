@@ -4617,6 +4617,10 @@ mod tests {
         let heard = play_workflows("/srv/app");
         let (workspace, mut cx, saved, _scratch, _received) = served(cx, "placed", Vec::new());
         let machine = saved.fingerprint.as_str();
+        // Closing the only tab brings the welcome, which takes the sidebar
+        // away; the next tab slides it back by the wall clock, and a click
+        // during the slide can miss its row.
+        cx.update(|_, cx| cx.set_reduce_motion(true));
         cx.update(|_, cx| {
             workspace.update(cx, |ws, cx| ws.add_machine_space(machine, "/srv/saved", cx))
         });
@@ -4646,12 +4650,15 @@ mod tests {
         }));
 
         let pane = saved_workflow(machine, "", None, Some("Loose goal"));
-        restored_tab(&workspace, vec![pane], &mut cx);
+        let loose = restored_tab(&workspace, vec![pane], &mut cx);
         draw(&mut cx);
         assert!(cx.debug_bounds(SAVED_ROW).is_some());
         assert!(cx.debug_bounds("sidebar-remote-folder-0-0").is_none());
         assert_eq!(count(&mut cx), 0);
         close_saved_row(&mut cx);
+        assert!(!workspace.read_with(&cx, |ws, _| {
+            ws.spaces[0].tabs.iter().any(|t| t.id == loose)
+        }));
 
         // Split: its own row stays here, its workflow also under the machine.
         let here = SavedPane {

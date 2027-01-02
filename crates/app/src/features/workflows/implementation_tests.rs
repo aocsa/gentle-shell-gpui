@@ -16,6 +16,7 @@ struct Service {
     diff: Result<String, ()>,
     records: Vec<Value>,
     sent: Vec<(String, Value)>,
+    #[cfg(unix)]
     /// Takes a check host.
     hosts: bool,
 }
@@ -75,6 +76,7 @@ fn serve(runs: Vec<Value>) -> Rc<RefCell<Service>> {
         diff: Ok("diff --git a/src/a b/src/a\n+good\n-bad\n".into()),
         records: vec![],
         sent: vec![],
+        #[cfg(unix)]
         hosts: false,
     }));
     let shared = service.clone();
@@ -803,6 +805,7 @@ fn creating_an_implementation_run_says_it_is_being_prepared(cx: &mut TestAppCont
     }
 }
 
+#[cfg(unix)]
 fn set_host(view: &gpui_kit::Entity<WorkflowsView>, cx: &mut VisualTestContext, host: &str) {
     cx.update(|w, cx| {
         view.update(cx, |v, cx| {

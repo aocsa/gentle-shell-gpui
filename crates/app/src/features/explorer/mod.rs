@@ -196,7 +196,7 @@ impl ExplorerView {
     }
 
     /// Whether the folder shown lists `name`.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn lists(&self, name: &str) -> bool {
         self.shown.iter().any(|entry| entry.name == name)
     }
