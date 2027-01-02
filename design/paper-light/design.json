@@ -1,0 +1,14 @@
+{
+  "title": "Paper Light desktop",
+  "brief": "The Gentle Shell desktop with the Paper Light theme in a Claude desktop appearance: vertical navigator, conversation and composer, and the Files tool panel",
+  "feature": "odd/tasks/paper-light.md",
+  "artboards": [
+    {
+      "file": "01-workspace.html",
+      "title": "Workspace",
+      "tradeoff": "Reads like the Claude desktop app (white seamless canvas, hairline separators, neutral grays) while keeping Gentle Shell's navigator, Files panel and controls; flush panels, neutral composer and faint field borders go beyond what the native theme file can paint today, and faint boundaries trade some control contrast for calm",
+      "width": 1440,
+      "height": 900
+    }
+  ]
+}

@@ -1,0 +1,323 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Gentle Shell — Paper Light workspace</title>
+<style>
+/* Paper Light, S7 proposed palette (design/system.md): neutral Claude-desktop surfaces, no blue wash. */
+:root{
+  --bg:#FFFFFF;--desktopPanelBg:#FFFFFF;--desktopSidebarBg:#FBFBFA;--desktopToolsBg:#FFFFFF;--userMessageBg:#E9E9E7;
+  --border:#DEDEDC;--borderSubtle:#EAEAE8;--text:#1B1B19;--muted:#60605D;--dim:#73736E;--accent:#1459B8;--accentActive:#104A99;
+  --heading:#181816;--violet:#8A3FB8;--teal:#0F766E;--success:#1A7F45;--warning:#8F5B00;--error:#C0362C;--selection:#D6E4F7;
+  --hover:color-mix(in srgb,var(--userMessageBg) 55%,transparent);
+  --ui:system-ui,sans-serif;--mono:ui-monospace,monospace;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{height:100%}
+body{display:flex;flex-direction:column;overflow:hidden;background:var(--bg);color:var(--text);font:14px/1.55 var(--ui);color-scheme:light;-webkit-font-smoothing:antialiased}
+::selection{background:var(--selection)}
+button,input,textarea{font:inherit;color:inherit;background:none;border:0}
+button,summary{cursor:pointer}
+a{color:var(--accent);text-decoration:none}a:hover{color:var(--accentActive);text-decoration:underline}
+:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+svg{width:14px;height:14px;flex:none;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+.grow{flex:1;min-width:0}.cut{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.ib{display:inline-grid;place-items:center;width:26px;height:26px;flex:none;border-radius:8px;color:var(--muted);position:relative}
+button.ib:hover,button.ib[aria-pressed=true]{background:var(--hover);color:var(--text)}
+
+.titlebar{flex:none;height:36px;display:flex;align-items:center;gap:2px;padding:0 10px 0 14px;border-bottom:1px solid var(--borderSubtle)}
+.lights{display:flex;gap:8px;margin-right:16px}.lights i{width:12px;height:12px;border-radius:50%;background:var(--error);opacity:.75}.lights i:nth-child(2){background:var(--warning)}.lights i:nth-child(3){background:var(--success)}
+.chip{display:flex;align-items:center;gap:8px;height:28px;padding:0 8px 0 5px;border-radius:8px;font-size:13px;font-weight:550}
+.mark{display:grid;place-items:center;width:18px;height:18px;flex:none;border-radius:5px;font-size:10px;font-weight:650;color:var(--muted);background:var(--userMessageBg)}
+.badge{position:absolute;top:1px;right:0;min-width:12px;height:12px;border-radius:6px;background:var(--accent);color:var(--bg);font:700 8.5px/12px var(--ui);text-align:center}
+
+.shell{flex:1;min-height:0;display:flex;position:relative}
+.panel{display:flex;flex-direction:column;min-height:0;overflow:hidden}
+.side{width:260px;flex:none;background:var(--desktopSidebarBg);border-right:1px solid var(--borderSubtle);padding-top:10px}
+.tools{width:260px;flex:none;background:var(--desktopToolsBg);border-left:1px solid var(--borderSubtle)}
+main{flex:1;min-width:0;background:var(--desktopPanelBg)}
+
+.field{display:flex;align-items:center;gap:8px;height:30px;padding:0 10px;border-radius:8px;border:1px solid var(--borderSubtle)}
+.field svg{color:var(--muted)}
+.field input{width:100%;min-width:0;outline:0;font-size:12.5px}.field input::placeholder{color:var(--muted)}
+.field:focus-within{outline:2px solid var(--accent);outline-offset:1px}
+.top{display:flex;gap:4px;padding:0 8px 8px;align-items:center}
+.row{display:flex;align-items:center;gap:7px;height:28px;padding:0 8px;border-radius:8px;font-size:12.5px;position:relative;border:1px solid transparent;list-style:none}
+.row svg{color:var(--muted)}
+summary::-webkit-details-marker{display:none}
+summary.row:hover,button.row:hover{background:var(--hover)}
+details>summary .tw{transition:transform .15s ease-out}details[open]>summary .tw{transform:rotate(90deg)}
+.nav-list{flex:1;min-height:0;overflow:auto;padding:0 8px 8px}
+.label{display:flex;align-items:center;justify-content:space-between;margin:14px 0 4px;padding-left:8px;font-size:10px;font-weight:600;letter-spacing:.04em;color:var(--muted)}
+.guide{margin:2px 0 6px 14px;padding-left:6px;border-left:1px solid var(--borderSubtle);list-style:none;display:grid;gap:1px}
+.guide .row{color:var(--muted)}
+.guide .row[aria-current]{background:var(--userMessageBg);color:var(--text)}
+.ws{font-weight:600}
+/* Agent marks carry their own fills; line icons stay muted outlines. */
+.side svg:not(.tw){width:16px;height:16px;stroke-width:1.4}
+.side .mark{color:var(--hue);background:color-mix(in srgb,var(--hue) 10%,var(--desktopSidebarBg))}
+.dot{width:6px;height:6px;flex:none;border-radius:50%;background:var(--success)}.dot.w{background:var(--warning)}
+.tiles{display:flex;gap:6px;padding:8px}
+.tile{flex:1;display:flex;align-items:center;justify-content:center;gap:7px;height:34px;border-radius:8px;border:1px solid var(--borderSubtle);font-size:12px;color:var(--muted)}
+
+.log{flex:1;min-height:0;overflow:auto;padding:30px 32px 10px;font-size:14.5px;line-height:1.65}
+.col{max-width:720px;margin:0 auto;width:100%}
+.user{margin:0 0 18px auto;max-width:78%;width:fit-content;padding:8px 14px;border-radius:14px;background:var(--userMessageBg)}
+.log .user:not(:first-of-type){margin-top:26px}
+.meta{display:flex;align-items:center;gap:7px;color:var(--muted);font-size:12.5px}
+.meta svg{color:var(--dim);width:13px;height:13px}
+.log p:not(.meta,.user){margin:12px 0}
+code{font:12.5px var(--mono);color:var(--heading);background:var(--borderSubtle);border-radius:4px;padding:1px 5px}
+.checks{margin:10px 0;padding-left:20px}.checks li{margin:2px 0}.checks li::marker{color:var(--dim)}
+.files{list-style:none;display:flex;flex-wrap:wrap;gap:10px;margin:14px 0}
+.files li{display:flex;align-items:center;gap:10px;width:226px;padding:8px 12px;border:1px solid var(--borderSubtle);border-radius:10px;line-height:1.4}
+.files svg{color:var(--muted);width:18px;height:18px}
+.files b{display:block;font-size:13px;font-weight:550;color:var(--heading)}
+.files small{display:block;font-size:12px;color:var(--muted)}
+.actions{display:flex;align-items:center;gap:2px;margin-top:6px;font-size:12px;color:var(--dim)}
+.actions .ib{color:var(--dim)}
+
+.dockwrap{flex:none;padding:0 32px 16px}
+.status{display:flex;justify-content:flex-end;align-items:center;margin-bottom:4px}
+.status .delta{font:12px var(--mono);color:var(--muted);margin-right:4px}
+.composer{padding:10px 10px 8px;border:1px solid var(--border);border-radius:20px;background:var(--desktopPanelBg)}
+.composer textarea{display:block;width:100%;height:44px;resize:none;outline:0;padding:2px 8px;font-size:14px}
+.composer textarea::placeholder{color:var(--muted)}
+.composer:focus-within{border-color:var(--dim)}
+.controls{display:flex;align-items:center;flex-wrap:wrap;gap:4px 8px;font-size:12.5px;color:var(--muted)}
+.ctl{display:inline-flex;align-items:center;gap:7px;height:28px;padding:0 6px}
+.ctl .dot{width:7px;height:7px}
+.ring{width:18px;height:18px;border-radius:50%;background:conic-gradient(var(--dim) 22%,var(--borderSubtle) 0);-webkit-mask:radial-gradient(circle,transparent 6px,black 7px);mask:radial-gradient(circle,transparent 6px,black 7px)}
+.send{display:grid;place-items:center;width:30px;height:30px;border-radius:50%;background:var(--userMessageBg);color:var(--muted)}
+.send.ready{background:var(--accent);color:var(--bg)}
+
+.tools header{display:flex;align-items:center;gap:8px;padding:8px 8px 6px 14px;font-size:13.5px;font-weight:600;color:var(--heading)}
+.tabs{display:flex;gap:4px;padding:0 10px 8px}
+.tabs button{display:flex;align-items:center;gap:6px;height:28px;padding:0 10px;border-radius:8px;font-size:12.5px;color:var(--muted)}
+.tabs button[aria-selected=true]{background:var(--userMessageBg);color:var(--text);font-weight:550}
+.tabs em{font-style:normal}
+.tools .field{margin:0 10px 8px}
+.view{flex:1;min-height:0;overflow:auto;padding:0 8px}
+.view ul{list-style:none}.view .row{height:26px}.view ul ul{padding-left:14px}
+.file{padding-left:28px}
+.mod{color:var(--muted);font:11px var(--mono)}
+.branch{display:flex;align-items:center;gap:8px;padding:0 16px;height:38px;border-top:1px solid var(--borderSubtle);font:12px var(--mono);color:var(--muted)}
+.empty{padding:6px 8px;color:var(--muted);font-size:12.5px}
+
+body.rail .side{width:46px}
+body.rail .side :is(.field,.label,.tw,.dot){display:none}
+body.rail .side :is(.txt,.cut){position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+body.rail .side :is(.top,.tiles){justify-content:center;flex-direction:column;padding-inline:5px}
+body.rail .side .nav-list{padding:0 5px}body.rail .side .guide{margin:0 0 8px;padding:0;border:0}body.rail .side .row{justify-content:center;padding:0;height:32px;margin-bottom:2px}body.rail .side .tile{flex:none;height:32px}
+body.no-tools .tools{display:none}
+@media(max-width:760px){
+  body .side{width:46px}
+  body .side :is(.field,.label,.tw,.dot){display:none}
+  body .side :is(.txt,.cut){position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+  body .side :is(.top,.tiles){justify-content:center;flex-direction:column;padding-inline:5px}
+  body .side .nav-list{padding:0 5px}  body .side .guide{margin:0 0 8px;padding:0;border:0}  body .side .row{justify-content:center;padding:0;height:32px;margin-bottom:2px}  body .side .tile{flex:none;height:32px}
+  #compact{display:none}
+  .log{padding:16px 14px 8px}.dockwrap{padding:0 10px 10px}.user{max-width:92%}
+}
+@media(max-width:1100px){
+  .tools{display:none}
+  body.tools-open .tools{display:flex;position:absolute;z-index:2;top:0;right:0;bottom:0;box-shadow:0 10px 30px 2px rgb(0 0 0 / .085)}
+}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<svg class="sr" aria-hidden="true">
+  <symbol id="search" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.5"/><path d="m10.5 10.5 3 3"/></symbol>
+  <symbol id="chev" viewBox="0 0 16 16"><path d="m6 4 4 4-4 4"/></symbol>
+  <symbol id="down" viewBox="0 0 16 16"><path d="m4 6 4 4 4-4"/></symbol>
+  <symbol id="panel-l" viewBox="0 0 16 16"><rect x="2" y="2.5" width="12" height="11" rx="2"/><path d="M6 2.5v11"/></symbol>
+  <symbol id="panel-r" viewBox="0 0 16 16"><rect x="2" y="2.5" width="12" height="11" rx="2"/><path d="M10 2.5v11"/></symbol>
+  <symbol id="grid" viewBox="0 0 16 16"><path d="M2.5 2.5h4.5v4.5H2.5zM9 2.5h4.5v4.5H9zM2.5 9h4.5v4.5H2.5zM9 9h4.5v4.5H9z"/></symbol>
+  <symbol id="bell" viewBox="0 0 16 16"><path d="M4 11V7a4 4 0 0 1 8 0v4l1 1.5H3zM6.5 14h3"/></symbol>
+  <symbol id="cmd" viewBox="0 0 16 16"><path d="M6 6h4v4H6zM6 6H4.5A1.75 1.75 0 1 1 6 4.5zm4 0V4.5A1.75 1.75 0 1 1 11.500 6zm0 4h1.5a1.75 1.75 0 1 1-1.500 1.500zm-4 0v1.500A1.750 1.750 0 1 1 4.500 10z"/></symbol>
+  <symbol id="gear" viewBox="0 0 16 16"><circle cx="8" cy="8" r="2"/><path d="M8 1.5v2M8 12.5v2M1.500 8h2M12.500 8h2M3.400 3.400l1.400 1.400M11.200 11.200l1.400 1.400M12.600 3.400l-1.400 1.400M4.800 11.200l-1.400 1.400"/></symbol>
+  <symbol id="target" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6"/><circle cx="8" cy="8" r="2.500"/></symbol>
+  <symbol id="bot" viewBox="0 0 16 16"><rect x="2.500" y="5" width="11" height="8.500" rx="2"/><path d="M8 5V2.500M6 8.500v1M10 8.500v1"/></symbol>
+  <symbol id="term" viewBox="0 0 16 16"><rect x="2" y="2.500" width="12" height="11" rx="2"/><path d="m5 6 2 2-2 2M8.500 10.500h3"/></symbol>
+  <symbol id="folder" viewBox="0 0 16 16"><path d="M2 4a1 1 0 0 1 1-1h3.500L8 4.500h5a1 1 0 0 1 1 1V12a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1z"/></symbol>
+  <symbol id="folder-plus" viewBox="0 0 16 16"><path d="M2 4a1 1 0 0 1 1-1h3.500L8 4.500h5a1 1 0 0 1 1 1V12a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1zM8 7v4M6 9h4"/></symbol>
+  <symbol id="file" viewBox="0 0 16 16"><path d="M4 2h5l3 3v9H4zM9 2v3h3"/></symbol>
+  <symbol id="file-plus" viewBox="0 0 16 16"><path d="M4 2h5l3 3v9H4zM8 7v4M6 9h4"/></symbol>
+  <symbol id="code" viewBox="0 0 16 16"><path d="M5 4 1.500 8 5 12M11 4l3.500 4-3.500 4M9.200 3 6.800 13"/></symbol>
+  <symbol id="box" viewBox="0 0 16 16"><path d="M8 1.800 13.500 5v6L8 14.200 2.500 11V5zM2.500 5 8 8l5.500-3M8 8v6"/></symbol>
+  <symbol id="info" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6"/><path d="M8 7.500V11M8 5v.100"/></symbol>
+  <symbol id="more" viewBox="0 0 16 16"><path d="M3.500 8h.100M8 8h.100M12.500 8h.100" stroke-width="2.400"/></symbol>
+  <symbol id="files" viewBox="0 0 16 16"><path d="M6 2h5l3 3v7H6zM6 5H3v9h7v-2"/></symbol>
+  <symbol id="diff" viewBox="0 0 16 16"><path d="M8 2.500v7M4.500 6h7M4.500 13h7"/></symbol>
+  <symbol id="git" viewBox="0 0 16 16"><circle cx="4.500" cy="3.500" r="1.500"/><circle cx="4.500" cy="12.500" r="1.500"/><circle cx="11.500" cy="4.500" r="1.500"/><path d="M4.500 5v6M11.500 6c0 3-4 3-7 4"/></symbol>
+  <symbol id="think" viewBox="0 0 16 16"><path d="M8 2v12M2.800 5l10.400 6M13.200 5 2.800 11"/></symbol>
+  <symbol id="check" viewBox="0 0 16 16"><path d="m3 8.500 3.200 3L13 4.500"/></symbol>
+  <symbol id="copy" viewBox="0 0 16 16"><rect x="5.500" y="5.500" width="8" height="8" rx="1.500"/><path d="M10.500 5.500V3a.500.500 0 0 0-.500-.500H3a.500.500 0 0 0-.500.500v7a.500.500 0 0 0 .500.500h2.500"/></symbol>
+  <symbol id="clip" viewBox="0 0 16 16"><path d="m13 7.500-5.200 5.200a3 3 0 0 1-4.300-4.300L9 3a2 2 0 0 1 2.900 2.800L6.500 11.300a1 1 0 0 1-1.400-1.400L10 5"/></symbol>
+  <symbol id="bulb" viewBox="0 0 16 16"><path d="M5.800 10.500A4.500 4.500 0 1 1 10.200 10.500V12H5.800zM6.500 14.200h3"/></symbol>
+  <symbol id="brain" viewBox="0 0 16 16"><path d="M8 3.500a2.200 2.200 0 0 0-4 1.200 2.300 2.300 0 0 0-1.200 3.500 2.300 2.300 0 0 0 1.400 3.500A2.100 2.100 0 0 0 8 12.500zm0 0a2.200 2.200 0 0 1 4 1.200 2.300 2.300 0 0 1 1.200 3.500 2.300 2.300 0 0 1-1.400 3.500A2.100 2.100 0 0 1 8 12.500z"/></symbol>
+  <symbol id="eye" viewBox="0 0 16 16"><path d="M1.500 8S4 3.500 8 3.500 14.500 8 14.500 8 12 12.500 8 12.500 1.500 8 1.500 8z"/><circle cx="8" cy="8" r="1.800"/></symbol>
+  <symbol id="flame" viewBox="0 0 16 16"><path d="M8 14c-2.500 0-4.300-1.700-4.300-4 0-2.800 3-4 3.300-8 3 2 5.300 5 5.300 8 0 2.300-1.800 4-4.300 4z"/></symbol>
+  <symbol id="up" viewBox="0 0 16 16"><path d="M8 13V3M4 7l4-4 4 4"/></symbol>
+  <symbol id="m-blue" viewBox="0 0 16 16"><path stroke="none" fill="#087AE4" d="M7.8 1.2C12.7 1 14.9 3 14.8 7.9C14.9 12.8 12.9 14.9 8.1 14.8C3.2 15 1.1 13 1.2 8.1C1 3.2 3 1.3 7.8 1.2Z"/><rect stroke="none" x="5.25" y="5.4" width="1.8" height="3.8" rx="0.9" fill="#FFFFFF"/><rect stroke="none" x="8.95" y="5.4" width="1.8" height="3.8" rx="0.9" fill="#FFFFFF"/></symbol>
+  <symbol id="m-orange" viewBox="0 0 16 16"><circle stroke="none" fill="#D65E00" cx="8" cy="8" r="7"/><rect stroke="none" x="5.25" y="5.4" width="1.8" height="3.8" rx="0.9" fill="#FFFFFF"/><rect stroke="none" x="8.95" y="5.4" width="1.8" height="3.8" rx="0.9" fill="#FFFFFF"/></symbol>
+  <symbol id="m-teal" viewBox="0 0 16 16"><path stroke="none" fill="#008F9A" d="M8 1.2C9.2 1.2 10.1 2 11 3.5L14.2 9.4C15.9 12.4 14.2 14.8 11 14.8H5C1.8 14.8 0.1 12.4 1.8 9.4L5 3.5C5.9 2 6.8 1.2 8 1.2Z"/><rect stroke="none" x="5.25" y="7.4" width="1.8" height="3.8" rx="0.9" fill="#FFFFFF"/><rect stroke="none" x="8.95" y="7.4" width="1.8" height="3.8" rx="0.9" fill="#FFFFFF"/></symbol>
+  <symbol id="m-coral" viewBox="0 0 16 16"><path stroke="none" fill="#E45041" d="M8.37 1.79Q9.37 0.67 9.93 2.07L10.9 4.49Q11.24 5.32 12.06 5.69L14.45 6.74Q15.82 7.35 14.67 8.31L12.67 9.98Q11.97 10.56 11.88 11.46L11.62 14.05Q11.46 15.55 10.19 14.75L7.98 13.36Q7.22 12.88 6.34 13.07L3.79 13.62Q2.32 13.94 2.69 12.48L3.32 9.95Q3.54 9.08 3.09 8.3L1.78 6.04Q1.02 4.74 2.53 4.64L5.13 4.47Q6.03 4.41 6.63 3.73Z"/><rect stroke="none" x="5.25" y="6.3" width="1.8" height="3.8" rx="0.9" fill="#FFFFFF"/><rect stroke="none" x="8.95" y="6.3" width="1.8" height="3.8" rx="0.9" fill="#FFFFFF"/></symbol>
+  <symbol id="m-green" viewBox="0 0 16 16"><path stroke="none" fill="#009365" d="M5.24 4.5A2.8 2.8 0 1 1 10.76 4.5A2.8 2.8 0 1 1 12.47 9.75A2.8 2.8 0 1 1 8 13A2.8 2.8 0 1 1 3.53 9.75A2.8 2.8 0 1 1 5.24 4.5Z"/><rect stroke="none" x="5.25" y="6.2" width="1.8" height="3.8" rx="0.9" fill="#FFFFFF"/><rect stroke="none" x="8.95" y="6.2" width="1.8" height="3.8" rx="0.9" fill="#FFFFFF"/></symbol>
+</svg>
+
+<header class="titlebar">
+  <span class="lights" aria-hidden="true"><i></i><i></i><i></i></span>
+  <span class="chip"><span class="mark">P</span>pomodoro<svg><use href="#down"/></svg></span>
+  <span class="grow"></span>
+  <span class="ib" role="img" aria-label="Layout"><svg><use href="#grid"/></svg></span>
+  <span class="ib" role="img" aria-label="Notifications, 2"><svg><use href="#bell"/></svg><span class="badge" aria-hidden="true">2</span></span>
+  <span class="ib" role="img" aria-label="Command palette"><svg><use href="#cmd"/></svg></span>
+  <span class="ib" role="img" aria-label="Configuration"><svg><use href="#gear"/></svg></span>
+  <button class="ib" id="toggle-tools" aria-label="Show or hide Files sidebar" aria-pressed="false"><svg><use href="#panel-r"/></svg></button>
+</header>
+
+<div class="shell">
+  <nav class="panel side" aria-label="Workspaces">
+    <div class="top">
+      <button class="ib" id="compact" aria-label="Compact workspace sidebar" aria-pressed="false"><svg><use href="#panel-l"/></svg></button>
+      <label class="field grow"><svg><use href="#search"/></svg><span class="sr">Search tabs</span><input type="search" placeholder="Search tabs" data-filter=".guide li"></label>
+    </div>
+    <div class="nav-list">
+      <div class="row"><svg><use href="#target"/></svg><span class="txt">Command center</span></div>
+      <h2 class="label">WORKSPACES<span class="ib" role="img" aria-label="New workspace"><svg><use href="#folder-plus"/></svg></span></h2>
+      <details open>
+        <summary class="row ws" title="pomodoro"><svg class="tw"><use href="#chev"/></svg><span class="mark" style="--hue:var(--accent)" aria-hidden="true">Po</span><span class="grow cut">pomodoro</span></summary>
+        <ul class="guide">
+          <li class="row" aria-current="page"><svg aria-hidden="true"><use href="#m-blue"/></svg><span class="grow cut">Fix minute formatting test</span></li>
+          <li class="row"><svg aria-hidden="true"><use href="#m-orange"/></svg><span class="grow cut">Add long-break settings</span><span class="dot" role="img" aria-label="Finished"></span></li>
+          <li class="row"><svg aria-hidden="true"><use href="#m-teal"/></svg><span class="grow cut">Tidy up the README</span></li>
+          <li class="row"><svg><use href="#term"/></svg><span class="grow cut">npm run dev</span></li>
+        </ul>
+      </details>
+      <details open>
+        <summary class="row ws" title="desktop-client"><svg class="tw"><use href="#chev"/></svg><span class="mark" style="--hue:var(--violet)" aria-hidden="true">DC</span><span class="grow cut">desktop-client</span></summary>
+        <ul class="guide">
+          <li class="row"><svg aria-hidden="true"><use href="#m-coral"/></svg><span class="grow cut">Fix the reconnect loop</span><span class="dot w" role="img" aria-label="Needs you"></span></li>
+          <li class="row"><svg aria-hidden="true"><use href="#m-green"/></svg><span class="grow cut">Remote access docs</span></li>
+        </ul>
+      </details>
+      <details>
+        <summary class="row ws" title="docs-site"><svg class="tw"><use href="#chev"/></svg><span class="mark" style="--hue:var(--teal)" aria-hidden="true">DS</span><span class="grow cut">docs-site</span></summary>
+        <ul class="guide"><li class="row"><svg aria-hidden="true"><use href="#m-blue"/></svg><span class="grow cut">Release notes</span></li></ul>
+      </details>
+    </div>
+    <div class="tiles">
+      <span class="tile" title="New agent tab"><svg><use href="#bot"/></svg><span class="txt">Agent</span></span>
+      <span class="tile" title="New terminal tab"><svg><use href="#term"/></svg><span class="txt">Terminal</span></span>
+    </div>
+  </nav>
+
+  <main class="panel" aria-label="Conversation: Fix minute formatting test">
+    <div class="log" tabindex="0">
+      <div class="col">
+        <h1 class="sr">Fix minute formatting test</h1>
+        <p class="user">The timer shows <code>25:0</code> instead of <code>25:00</code>. Can you fix it?</p>
+        <p class="meta">Thought<svg><use href="#down"/></svg></p>
+        <p class="meta">Ran 3 commands <span aria-hidden="true">·</span> Edited 1 file<svg><use href="#down"/></svg></p>
+        <p>The timer now shows <code>25:00</code>. <code>formatRemaining</code> added the seconds without padding, so any value under 10 lost its leading zero.</p>
+        <p>I changed one line in <a href="#timer-file">src/timer.js</a> and left the rest of the timing logic alone. <code>npm test</code> passes 2 of 2:</p>
+        <ul class="checks">
+          <li>formats whole minutes</li>
+          <li>long break after four sessions</li>
+        </ul>
+        <ul class="files" aria-label="Files in this answer">
+          <li><svg><use href="#code"/></svg><span><b>timer.js</b><small>Edited · +1 −1</small></span></li>
+          <li><svg><use href="#file"/></svg><span><b>timer.test.js</b><small>2 tests passed</small></span></li>
+        </ul>
+        <p>Nothing is committed yet; the change is in your working tree.</p>
+        <p class="user">Does the long break still start after four sessions?</p>
+        <p>Yes. The fix only changes how the remaining time is written, and the second test covers the long break after the fourth session.</p>
+        <div class="actions"><span class="ib" role="img" aria-label="Copy"><svg><use href="#copy"/></svg></span><span>Just now</span></div>
+      </div>
+    </div>
+    <div class="dockwrap">
+      <div class="col">
+        <div class="status">
+          <span class="delta">±1</span>
+          <span class="ib" aria-hidden="true"><svg><use href="#brain"/></svg></span>
+          <span class="ib" aria-hidden="true"><svg><use href="#eye"/></svg></span>
+          <span class="ib" aria-hidden="true"><svg><use href="#flame"/></svg></span>
+        </div>
+        <form class="composer" onsubmit="return false">
+          <label class="sr" for="prompt">Message the agent</label>
+          <textarea id="prompt" placeholder="What are we cooking?"></textarea>
+          <div class="controls">
+            <span class="ib" role="img" aria-label="Attach a file"><svg><use href="#clip"/></svg></span>
+            <span class="ctl"><span class="dot w"></span>Claude Fable 5.2 1M<svg><use href="#down"/></svg></span>
+            <span class="ctl"><svg><use href="#bulb"/></svg>medium</span>
+            <span class="grow"></span>
+            <span class="ring" role="img" aria-label="Context used: 22 percent"></span>
+            <span class="ctl">$ 0.55</span>
+            <span class="send" id="send" role="img" aria-label="Send"><svg><use href="#up"/></svg></span>
+          </div>
+        </form>
+      </div>
+    </div>
+  </main>
+
+  <aside class="panel tools" aria-label="Files">
+    <header><svg><use href="#folder"/></svg><span class="grow cut">pomodoro</span>
+      <span class="ib" role="img" aria-label="New file"><svg><use href="#file-plus"/></svg></span>
+      <span class="ib" role="img" aria-label="New folder"><svg><use href="#folder-plus"/></svg></span>
+      <span class="ib" role="img" aria-label="More"><svg><use href="#more"/></svg></span>
+    </header>
+    <div class="tabs" role="tablist" aria-label="Project views">
+      <button role="tab" aria-selected="true" aria-controls="v-files"><svg><use href="#files"/></svg>Files</button>
+      <button role="tab" aria-selected="false" aria-controls="v-changes" aria-label="Changes, 1"><svg><use href="#diff"/></svg><em>1</em></button>
+      <button role="tab" aria-selected="false" aria-controls="v-git" aria-label="Git"><svg><use href="#git"/></svg></button>
+    </div>
+    <label class="field"><svg><use href="#search"/></svg><span class="sr">Search files</span><input type="search" placeholder="Search files" data-filter="#v-files li.f-row"></label>
+    <div class="view" id="v-files" role="tabpanel">
+      <ul>
+        <li><details open><summary class="row"><svg class="tw"><use href="#chev"/></svg><svg><use href="#folder"/></svg><span class="grow">src</span><span class="dot w" role="img" aria-label="Has changes"></span></summary>
+          <ul>
+            <li class="f-row row file" id="timer-file"><svg><use href="#code"/></svg><span class="grow">timer.js</span><span class="mod">M</span></li>
+            <li class="f-row row file"><svg><use href="#code"/></svg>sessions.js</li>
+            <li class="f-row row file"><svg><use href="#code"/></svg>settings.js</li>
+            <li class="f-row row file"><svg><use href="#code"/></svg>index.html</li>
+            <li class="f-row row file"><svg><use href="#file"/></svg>styles.css</li>
+          </ul></details></li>
+        <li><details open><summary class="row"><svg class="tw"><use href="#chev"/></svg><svg><use href="#folder"/></svg>test</summary>
+          <ul>
+            <li class="f-row row file"><svg><use href="#check"/></svg>timer.test.js</li>
+            <li class="f-row row file"><svg><use href="#check"/></svg>sessions.test.js</li>
+          </ul></details></li>
+        <li><details><summary class="row"><svg class="tw"><use href="#chev"/></svg><svg><use href="#folder"/></svg>docs</summary><ul><li class="f-row row file"><svg><use href="#info"/></svg>timer.md</li></ul></details></li>
+        <li class="f-row row file"><svg><use href="#file"/></svg>.gitignore</li>
+        <li class="f-row row file"><svg><use href="#box"/></svg>package.json</li>
+        <li class="f-row row file"><svg><use href="#info"/></svg>README.md</li>
+      </ul>
+    </div>
+    <div class="view" id="v-changes" role="tabpanel" hidden><div class="row"><svg><use href="#code"/></svg><span class="grow">src/timer.js</span><span class="mod">+1 −1</span></div></div>
+    <div class="view" id="v-git" role="tabpanel" hidden><p class="empty">On <b>main</b>, with 1 file not committed.</p></div>
+    <div class="branch"><svg><use href="#git"/></svg><span class="grow">main</span><span>±1</span></div>
+  </aside>
+</div>
+
+<script>
+const body=document.body,narrow=matchMedia('(max-width:1100px)'),toggle=document.getElementById('toggle-tools');
+const sync=()=>toggle.setAttribute('aria-pressed',String(narrow.matches?body.classList.contains('tools-open'):!body.classList.contains('no-tools')));
+toggle.onclick=()=>{body.classList.toggle(narrow.matches?'tools-open':'no-tools');sync()};
+narrow.addEventListener('change',sync);sync();
+document.getElementById('compact').onclick=e=>e.currentTarget.setAttribute('aria-pressed',String(body.classList.toggle('rail')));
+const tabs=[...document.querySelectorAll('[role=tab]')];
+const pick=tab=>tabs.forEach(t=>{const on=t===tab;t.setAttribute('aria-selected',String(on));t.tabIndex=on?0:-1;document.getElementById(t.getAttribute('aria-controls')).hidden=!on});
+tabs.forEach((t,i)=>{t.tabIndex=i?-1:0;t.onclick=()=>pick(t);t.onkeydown=e=>{const step={ArrowRight:1,ArrowLeft:-1}[e.key];if(step){const next=tabs[(i+step+tabs.length)%tabs.length];pick(next);next.focus()}}});
+document.querySelectorAll('[data-filter]').forEach(input=>input.oninput=()=>{
+  const q=input.value.trim().toLowerCase();
+  document.querySelectorAll(input.dataset.filter).forEach(row=>{row.style.display=row.textContent.toLowerCase().includes(q)?'':'none'});
+});
+const prompt=document.getElementById('prompt');
+prompt.oninput=()=>document.getElementById('send').classList.toggle('ready',!!prompt.value.trim());
+</script>
+</body>
+</html>
