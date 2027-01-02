@@ -107,6 +107,11 @@ pub fn runs_workflows(hello: &Value) -> bool {
     hello["workflows"] == true
 }
 
+/// Whether this local connection accepts hints to prepare a default agent.
+pub fn supports_prepare_agent(hello: &Value) -> bool {
+    hello["prepareAgent"] == true
+}
+
 /// Whether the server whose `hello` this is opens terminals for the
 /// machine's owner (`"terminalSessions": true`: a Linux or macOS server);
 /// one that doesn't say so, older or on Windows, has none.
