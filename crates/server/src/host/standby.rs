@@ -24,6 +24,7 @@ pub(super) struct Standby {
 pub(super) struct Prepared {
     spec: LaunchSpec,
     inputs: Vec<(PathBuf, Option<Stamp>)>,
+    initial_settings: Option<[u8; 32]>,
     started: Instant,
     probe: Option<mpsc::Receiver<anyhow::Result<pi_rpc::Response>>>,
     pub(super) process: Arc<PiProcess>,
@@ -62,7 +63,58 @@ fn inputs(spec: &LaunchSpec) -> Vec<(PathBuf, Option<Stamp>)> {
         .collect()
 }
 
+// A fresh bundled launch adds its own npm shim before Pi reads settings.
+// Compare all other keys for this one migration. Never ignore a changed or
+// removed command, or keep the settings contents in the standby.
+fn bootstrap_settings(path: &Path, after: bool) -> Option<[u8; 32]> {
+    let meta = path.metadata().ok()?;
+    if !meta.is_file() || meta.len() > 1024 * 1024 {
+        return None;
+    }
+    let mut value: serde_json::Value = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+    let command = value.as_object_mut()?.remove("npmCommand");
+    if after {
+        let command = command?;
+        let [node, shim, user, global, cache, notifier] = command.as_array()?.as_slice() else {
+            return None;
+        };
+        if !Path::new(node.as_str()?).ends_with("bin/node")
+            || !Path::new(shim.as_str()?).ends_with("gentle-shell/npm")
+            || !user.as_str()?.starts_with("--userconfig=")
+            || !global.as_str()?.starts_with("--globalconfig=")
+            || !cache.as_str()?.starts_with("--cache=")
+            || notifier != "--update-notifier=false"
+        {
+            return None;
+        }
+    } else if command.is_some() {
+        return None;
+    }
+    ring::digest::digest(&ring::digest::SHA256, value.to_string().as_bytes())
+        .as_ref()
+        .try_into()
+        .ok()
+}
+
 impl Prepared {
+    fn matches(&self, spec: &LaunchSpec) -> bool {
+        if spec.program != self.spec.program
+            || spec.args != self.spec.args
+            || spec.env != self.spec.env
+        {
+            return false;
+        }
+        let current = inputs(spec);
+        current.len() == self.inputs.len()
+            && current.iter().zip(&self.inputs).all(|(now, old)| {
+                now == old
+                    || (now.0 == old.0
+                        && now.0 == pi_rpc::resolve_homes().agent.join("settings.json")
+                        && self.initial_settings.is_some()
+                        && self.initial_settings == bootstrap_settings(&now.0, true))
+            })
+    }
+
     fn usable(&mut self) -> bool {
         // A noisy extension should not grow the unread startup queues
         // for the whole lifetime of the standby.
@@ -130,21 +182,25 @@ impl Server {
     }
 
     pub(super) fn take_prepared(&self, cwd: &Path) -> Option<Prepared> {
+        {
+            let slot = self.standby.lock().unwrap();
+            if slot.wanted.as_deref() != Some(cwd) || slot.agent.as_ref()?.spec.cwd != cwd {
+                return None;
+            }
+        }
+        let spec = self.agent_spec(cwd, None, None).ok()?;
         let mut slot = self.standby.lock().unwrap();
         if slot.wanted.as_deref() != Some(cwd) || slot.agent.as_ref()?.spec.cwd != cwd {
             return None;
         }
-        let mut agent = slot.agent.take()?;
-        // The same worker refills the vacancy. No client can claim it twice.
+        let agent = slot.agent.as_mut()?;
+        let use_agent = agent.matches(&spec) && agent.usable();
+        if !use_agent {
+            // Retire stale state without starting a second cold process alongside the real open.
+            slot.wanted = None;
+        }
         slot.worker.as_ref()?.thread().unpark();
-        drop(slot);
-        let spec = self.agent_spec(cwd, None, None).ok()?;
-        (spec.program == agent.spec.program
-            && spec.args == agent.spec.args
-            && spec.env == agent.spec.env
-            && inputs(&spec) == agent.inputs
-            && agent.usable())
-        .then_some(agent)
+        if use_agent { slot.agent.take() } else { None }
     }
 
     fn run_standby(&self) {
@@ -196,6 +252,8 @@ impl Server {
         retry_failed_login_path();
         let spec = self.agent_spec(cwd, None, None).ok()?;
         let inputs = inputs(&spec);
+        let initial_settings =
+            bootstrap_settings(&pi_rpc::resolve_homes().agent.join("settings.json"), false);
         let started = Instant::now();
         let (process, incoming) = PiProcess::spawn(&spec).ok()?;
         let work = Work::track(&process);
@@ -203,6 +261,7 @@ impl Server {
         Some(Prepared {
             spec,
             inputs,
+            initial_settings,
             started,
             probe,
             process,

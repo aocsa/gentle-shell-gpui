@@ -69,9 +69,15 @@ def exercise(peer, stream, work, other):
 
     send('hello', version=1)
     assert receive('hello')['prepareAgent'] is True
+    settings = work.parent / "gentle/settings.json"
+    settings.parent.mkdir(exist_ok=True)
+    settings.write_text('{"defaultProvider":"example"}')
     send('prepare', cwd=str(work))
     wait_for(ready, 'No standby reached get_state')
     first, = ready()
+    settings.write_text(json.dumps(dict(defaultProvider="example", npmCommand=[
+        "/bin/node", "/test/gentle-shell/npm", "--userconfig=x", "--globalconfig=y", "--cache=z", "--update-notifier=false"
+    ])))
     for _ in range(4):
         send('prepare', cwd=str(work))
     send('list')
@@ -88,7 +94,9 @@ def exercise(peer, stream, work, other):
     fresh = open_agent(work)
     assert fresh not in (first, spare)
     wait_for(lambda: exited(spare), 'Stale standby survived the settings change')
-    wait_for(lambda: len(ready()) >= 4, 'No replacement after settings change')
+    assert ready() == {first, spare, fresh}
+    send('prepare', cwd=str(work))
+    wait_for(lambda: len(ready()) >= 4, 'No replacement after another hint')
     replacement, = ready() - {first, spare, fresh}
     assert not exited(replacement)
     return replacement
