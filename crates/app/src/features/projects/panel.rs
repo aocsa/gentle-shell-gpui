@@ -410,8 +410,27 @@ impl ProjectPanel {
         let name = self
             .project
             .as_deref()
-            .and_then(|project| super::panel_title(project, cx))
+            .and_then(|project| Some(super::get(cx)?.view(project)?.name.clone()))
             .unwrap_or_else(|| language::text(cx, "projects.panel"));
+        // Its machine, when it isn't this computer: a long name is cut
+        // before it.
+        let machine = (self.project.as_deref())
+            .and_then(|project| super::elsewhere(project, cx))
+            .map(|(machine, offline)| {
+                let said = match offline {
+                    true => format!("{machine} · {}", language::text(cx, "projects.new.offline")),
+                    false => machine,
+                };
+                h_flex()
+                    .debug_selector(|| "project-panel-machine".into())
+                    .flex_none()
+                    .max_w(relative(0.6))
+                    .gap_1()
+                    .text_xs()
+                    .text_color(ui::muted())
+                    .child(Icon::new(IconName::Server).xsmall())
+                    .child(div().min_w_0().truncate().child(said))
+            });
         ui::screen_header()
             .px_3()
             .py_2()
@@ -431,6 +450,7 @@ impl ProjectPanel {
                     .text_color(ui::fg())
                     .child(name),
             )
+            .children(machine)
             .child(
                 ActionButton::new("project-panel-close")
                     .ghost()

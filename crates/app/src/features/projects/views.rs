@@ -42,6 +42,9 @@ pub(super) struct ViewState {
     document: Option<(String, String, String)>,
     /// A page running, for its version.
     page: Option<(String, Entity<WebSurface>)>,
+    /// What the page last run was made of.
+    #[cfg(test)]
+    html: String,
 }
 
 impl ViewState {
@@ -57,6 +60,12 @@ impl ViewState {
 }
 
 impl ProjectPanel {
+    /// What the page last run in view `id` was made of.
+    #[cfg(test)]
+    pub(crate) fn page_html(&self, id: &str) -> Option<String> {
+        self.views.get(id).map(|state| state.html.clone())
+    }
+
     /// The page running in view `id`.
     #[cfg(test)]
     pub(crate) fn running_page(&self, id: &str) -> Option<Entity<WebSurface>> {
@@ -962,8 +971,10 @@ impl ProjectPanel {
                         else {
                             return loading(id, cx);
                         };
-                        match look.text.clone() {
+                        // Only the version the person opened runs.
+                        match look.text_of(version) {
                             Some(html) => html,
+                            None if look.said.is_none() => return loading(id, cx),
                             None => {
                                 let said = files::said(from, Some(&look), cx);
                                 return cannot(id, said.unwrap_or_else(|| failed(from, cx)));
@@ -977,6 +988,8 @@ impl ProjectPanel {
                         }
                     },
                 };
+                #[cfg(test)]
+                let text = html.clone();
                 let (ipc, _) = async_channel::unbounded();
                 let sandbox = Sandbox {
                     serve: Arc::new(move |path| {
@@ -991,6 +1004,10 @@ impl ProjectPanel {
                     frames: Rc::new(|_| false),
                 };
                 let page = cx.new(|_| WebSurface::sandboxed(sandbox_url("page"), sandbox));
+                #[cfg(test)]
+                {
+                    self.view_state(id).html = text;
+                }
                 self.view_state(id).page = Some((version.to_string(), page.clone()));
                 page
             }

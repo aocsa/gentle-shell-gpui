@@ -446,7 +446,7 @@ pub(crate) fn is_here(project: &str, machine: &str, cx: &App) -> bool {
     machine == HOME
         && get(cx)
             .and_then(|p| p.machine_of(project))
-            .is_none_or(|m| m == THIS_MACHINE)
+            .is_some_and(|m| m == THIS_MACHINE)
 }
 
 /// What a tab of `session` is called: its project's name for an
@@ -460,17 +460,23 @@ pub(crate) fn tab_title(session: &str, cx: &App) -> Option<String> {
     }
 }
 
-/// What the panel of `project` is called: its name, and its machine's when
-/// it isn't this computer's ("sample · zeno-01").
-pub(crate) fn panel_title(project: &str, cx: &App) -> Option<String> {
+/// The machine `project` is on, when it isn't this computer: its name, short
+/// as the sidebar's, and whether it is offline.
+pub(crate) fn elsewhere(project: &str, cx: &App) -> Option<(String, bool)> {
     let projects = get(cx)?;
-    let name = projects.view(project)?.name.clone();
-    match projects.machine_of(project) {
-        Some(machine) if machine != THIS_MACHINE => Some(format!(
-            "{name} · {}",
-            crate::features::remote::machine_name(machine, cx)
-        )),
-        _ => Some(name),
+    let machine = projects
+        .machine_of(project)
+        .filter(|m| *m != THIS_MACHINE)?;
+    let name = crate::features::remote::machine_name(machine, cx);
+    Some((short_name(&name), !projects.connected(machine)))
+}
+
+/// A machine's name without its network's: an address stays whole, as its
+/// first number names no machine.
+pub(crate) fn short_name(name: &str) -> String {
+    match name.parse::<std::net::IpAddr>() {
+        Ok(_) => name.to_string(),
+        Err(_) => name.split('.').next().unwrap_or(name).to_string(),
     }
 }
 

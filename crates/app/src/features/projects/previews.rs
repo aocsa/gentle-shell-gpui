@@ -10,7 +10,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use gentle_core::canvas::{Color, Doc, Kind, Rect, Shape, Style};
 use gpui_kit::*;
@@ -28,6 +28,9 @@ const PICTURES: [&str; 6] = ["png", "jpg", "jpeg", "gif", "webp", "bmp"];
 
 /// How many entries the cache keeps before it starts again.
 const KEPT: usize = 512;
+
+/// How long a read that didn't work is left before it is tried again.
+const AGAIN: Duration = Duration::from_secs(30);
 
 /// How many tokens one entry's look answers: rows that show one file with
 /// tokens of their own share it instead of asking again in turn.
@@ -72,8 +75,17 @@ pub(crate) struct Look {
     /// Why it isn't the file as it is now on its machine: what was read
     /// before stays. None while it is.
     pub(crate) said: Option<Said>,
+    /// The token it was last found as it is for.
+    of: String,
     /// The file's time and size when it was read.
     stamp: Option<(SystemTime, u64)>,
+}
+
+impl Look {
+    /// Its text, when it was read for `token`: never an earlier version's.
+    pub(crate) fn text_of(&self, token: &str) -> Option<String> {
+        self.text.clone().filter(|_| self.of == token)
+    }
 }
 
 /// Why another machine's file shows as it was, or not at all.
@@ -104,6 +116,8 @@ struct Entry {
     /// Its machine was seen offline since the last read: a read that didn't
     /// work is tried again once it is back.
     down: bool,
+    /// When a read last didn't work.
+    failed: Option<Instant>,
 }
 
 #[derive(Default)]
@@ -158,6 +172,7 @@ pub(crate) fn look(
         reading: false,
         asked: 0,
         down: false,
+        failed: None,
     });
     let shown = entry.look.clone();
     if !online {
@@ -174,12 +189,14 @@ pub(crate) fn look(
         entry.look = Some(look.clone());
         return Some(look);
     }
-    let back = entry.down && shown.as_ref().is_some_and(|look| look.said.is_some());
+    let back = (entry.down && shown.as_ref().is_some_and(|look| look.said.is_some()))
+        || entry.failed.is_some_and(|at| at.elapsed() >= AGAIN);
     let known = entry.tokens.iter().any(|t| t == token);
     if entry.reading || (!back && known && shown.is_some()) {
         return shown;
     }
     entry.down = false;
+    entry.failed = None;
     // One asked while reading isn't kept: the next draw looks once more.
     if !known {
         entry.tokens.push(token.to_string());
@@ -192,6 +209,7 @@ pub(crate) fn look(
     entry.reading = true;
     entry.asked = asked;
     let file = path.to_string();
+    let token = token.to_string();
     let old = shown.clone();
     let read = cx.background_executor().spawn(async move {
         match there {
@@ -200,11 +218,15 @@ pub(crate) fn look(
         }
     });
     cx.spawn(async move |cx| {
-        let look = read.await;
+        let mut look = read.await;
+        if look.said.is_none() && look.of != token {
+            Arc::make_mut(&mut look).of = token;
+        }
         cx.update(|cx| {
             let looks = &mut cx.default_global::<Previews>().looks;
             // A stale answer never replaces a newer one.
             if let Some(entry) = looks.get_mut(&key).filter(|entry| entry.asked == asked) {
+                entry.failed = (look.said == Some(Said::Failed)).then(Instant::now);
                 entry.look = Some(look);
                 entry.reading = false;
             }
@@ -320,9 +342,12 @@ fn read_there(
         if old.said.is_none_or(|said| said == Said::TooLarge) {
             return old.clone();
         }
-        let mut look = (**old).clone();
-        look.said = None;
-        return Arc::new(look);
+        // One that had nothing to show yet is read after all.
+        if old.picture.is_some() || old.text.is_some() {
+            let mut look = (**old).clone();
+            look.said = None;
+            return Arc::new(look);
+        }
     }
     let mut look = Look {
         bytes: Some(file.len),
@@ -334,6 +359,7 @@ fn read_there(
         Want::Board { .. } | Want::Text | Want::Whole => true,
     };
     if !content || file.len == 0 {
+        look.text = matches!(want, Want::Text | Want::Whole).then(String::new);
         return Arc::new(look);
     }
     if file.len > FS_READ_LIMIT {

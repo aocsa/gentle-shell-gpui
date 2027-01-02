@@ -493,7 +493,7 @@ impl NewProjectSheet {
                 .debug_selector(move || format!("new-project-machine-{i}"))
                 .on_click(cx.listener(move |this, _, _, cx| this.choose(i, cx)));
                 if why.is_some() {
-                    row = row.cursor_default().aria_description(note);
+                    row = row.cursor_default().opacity(0.6).aria_description(note);
                 }
                 if i == highlighted {
                     row = row.aria_active_descendant();
@@ -581,7 +581,7 @@ impl Render for NewProjectSheet {
                 language::text(cx, "bots.new.browse"),
             ),
             (true, false) => (
-                language::text(cx, "projects.new.folder_on").replace("{}", &place),
+                language::text(cx, "projects.new.folder_here"),
                 language::text(cx, "bots.new.browse"),
             ),
             (true, true) => (

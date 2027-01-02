@@ -220,10 +220,10 @@ fn a_project_of_the_other_machine_opens_its_session_there(cx: &mut TestAppContex
     let there = (far().fingerprint, "o2".to_string());
     redraw_until(&mut cx, |cx| remote_tabs(&workspace, cx).contains(&there));
     redraw_until(&mut cx, |cx| drawn(cx, "project-panel"));
-    let title = cx.update(|_, cx| projects::panel_title("p2", cx));
-    assert_eq!(title.as_deref(), Some("p2 · zeno-01.lan"));
-    let mine = cx.update(|_, cx| projects::panel_title("p1", cx));
-    assert_eq!(mine.as_deref(), Some("p1"));
+    let machine = cx.update(|_, cx| projects::elsewhere("p2", cx));
+    assert_eq!(machine, Some(("zeno-01".into(), false)));
+    assert!(cx.update(|_, cx| projects::elsewhere("p1", cx).is_none()));
+    assert!(drawn(&mut cx, "project-panel-machine"));
     // Its chat is a project's session there, and its row shows as chosen.
     let sessions: Vec<Option<String>> = workspace.read_with(&cx, |ws, cx| {
         (ws.panes.values())
@@ -363,7 +363,7 @@ fn an_offline_machine_keeps_its_projects_and_comes_back(cx: &mut TestAppContext)
 #[gpui_kit::test]
 fn a_removed_machine_s_projects_go(cx: &mut TestAppContext) {
     let scratch = Scratch::new("machines-removed");
-    let (_workspace, mut cx, _here, _there) = two_kept(cx, &scratch, true);
+    let (_workspace, mut cx, here, _there) = two_kept(cx, &scratch, true);
     redraw_until(&mut cx, |cx| drawn(cx, "project-row-p2"));
     cx.update(|_, cx| remote::remove_machine(&far().fingerprint, cx));
     redraw_until(&mut cx, |cx| !drawn(cx, "project-row-p2"));
@@ -371,6 +371,13 @@ fn a_removed_machine_s_projects_go(cx: &mut TestAppContext) {
     assert!(drawn(&mut cx, "project-row-p1"));
     assert_eq!(machine_of(&mut cx, "p2"), None);
     assert!(cx.update(|_, cx| projects::of_session("o2", cx).is_none()));
+    // A file it named is not taken for this computer's, and nothing said of
+    // it goes to this computer's server.
+    cx.update(|_, cx| {
+        assert!(!projects::is_here("p2", "local", cx) && projects::is_here("p1", "local", cx));
+        projects::delete("p2", cx);
+    });
+    assert!(project_requests(&mut cx, &here).is_empty());
 }
 
 /// An answer with a request's id from another machine than the one it went
@@ -421,7 +428,7 @@ fn a_server_that_refuses_the_list_runs_none(cx: &mut TestAppContext) {
     let there = attach_far(&mut cx, far(), &projects_hello());
     let asked = next_of(&mut cx, &there, "project_list");
     there
-        .send(&json!({"type": "error", "id": id(&asked), "message": "Projects are for the server's owner."}))
+        .send(&json!({"type": "error", "id": id(&asked), "message": "only this machine's owner may use its projects"}))
         .unwrap();
     let key = far().fingerprint;
     redraw_until(&mut cx, |cx| {
@@ -466,4 +473,116 @@ fn this_computer_by_another_address_lists_its_projects_once(cx: &mut TestAppCont
     let listed = cx.update(|_, cx| projects::get(cx).unwrap().listed().unwrap().len());
     assert_eq!(listed, 1);
     assert!(!drawn(&mut cx, "project-row-p1-machine"));
+}
+
+/// A list that fails for another reason keeps what was listed, and the next
+/// change asks again.
+#[gpui_kit::test]
+fn a_list_that_fails_once_keeps_what_was_listed(cx: &mut TestAppContext) {
+    let scratch = Scratch::new("machines-failed");
+    let (_workspace, mut cx, _here, there) = two(cx, &scratch);
+    let changed = json!({"type": "projects_changed", "project": "", "revision": 0});
+    there.send(&changed).unwrap();
+    let asked = next_of(&mut cx, &there, "project_list");
+    there
+        .send(&json!({"type": "error", "id": id(&asked), "message": "the disk is busy"}))
+        .unwrap();
+    there.send(&changed).unwrap();
+    next_of(&mut cx, &there, "project_list");
+    assert!(drawn(&mut cx, "project-row-p2"));
+}
+
+/// This computer's own project stays its own, also when another machine
+/// named its id first.
+#[gpui_kit::test]
+fn this_computer_s_project_is_never_another_machine_s(cx: &mut TestAppContext) {
+    let scratch = Scratch::new("machines-claimed");
+    let (_workspace, mut cx) = window(cx, &scratch, 1280., 1.);
+    let there = attach_far(&mut cx, far(), &projects_hello());
+    let mut claimed = view("p1", "o9", vec![]);
+    claimed.name = "Claimed".into();
+    answer(
+        &mut cx,
+        &there,
+        &[summary("p1", "Claimed", "o9", 20, 0)],
+        &[claimed],
+    );
+    assert_eq!(machine_of(&mut cx, "p1"), Some(far().fingerprint));
+    let here = attach(&mut cx, &projects_hello());
+    answer(
+        &mut cx,
+        &here,
+        &[summary("p1", "Shop", "o1", 10, 0)],
+        &[view("p1", "o1", vec![])],
+    );
+    redraw_until(&mut cx, |cx| {
+        cx.update(|_, cx| projects::get(cx).unwrap().view("p1").unwrap().session == "o1")
+    });
+    assert_eq!(machine_of(&mut cx, "p1").as_deref(), Some(THIS_MACHINE));
+}
+
+/// In a narrow panel a long project name is cut before its machine, which
+/// stays whole; a machine named by its address keeps it.
+#[gpui_kit::test]
+fn a_long_name_is_cut_before_its_machine(cx: &mut TestAppContext) {
+    let scratch = Scratch::new("machines-long");
+    let (_workspace, mut cx) = window(cx, &scratch, 820., 1.);
+    let here = attach(&mut cx, &projects_hello());
+    answer(&mut cx, &here, &[], &[]);
+    let there = attach_far(&mut cx, far(), &projects_hello());
+    let name = "A very long project name for the narrow window on zeno";
+    let mut shown = view("p2", "o2", vec![]);
+    shown.name = name.into();
+    answer(
+        &mut cx,
+        &there,
+        &[summary("p2", name, "o2", 20, 0)],
+        &[shown],
+    );
+    click(&mut cx, "project-row-p2");
+    redraw_until(&mut cx, |cx| drawn(cx, "project-panel-machine"));
+    let panel = cx.debug_bounds("project-panel").unwrap();
+    let machine = cx.debug_bounds("project-panel-machine").unwrap();
+    assert!(machine.right() <= panel.right() && machine.size.width > gpui_kit::px(50.));
+    assert_eq!(projects::short_name("192.168.1.5"), "192.168.1.5");
+    assert_eq!(projects::short_name("zeno-01.lan"), "zeno-01");
+}
+
+/// Quitting asks nothing of a project's thread at work on the other
+/// machine: it goes on there. This computer's is said, as before.
+#[gpui_kit::test]
+fn quitting_says_only_this_computer_s_threads_go_on(cx: &mut TestAppContext) {
+    let scratch = Scratch::new("machines-quit");
+    let (workspace, mut cx) = window(cx, &scratch, 1280., 1.);
+    let now = projects::now_ms();
+    let here = attach(&mut cx, &projects_hello());
+    answer(
+        &mut cx,
+        &here,
+        &[summary("p1", "Shop", "o1", 10, 0)],
+        &[view("p1", "o1", vec![])],
+    );
+    let there = attach_far(&mut cx, far(), &projects_hello());
+    let busy = thread("t2", RunView::Busy, now);
+    answer(
+        &mut cx,
+        &there,
+        &[summary("p2", "Far", "o2", 20, 0)],
+        &[view("p2", "o2", vec![busy])],
+    );
+    let running = workspace.read_with(&cx, |ws, cx| ws.running_work(cx));
+    assert_eq!(running.warning(), None, "{running:?}");
+
+    let changed = json!({"type": "projects_changed", "project": "p1", "revision": 2});
+    here.send(&changed).unwrap();
+    let mut list = summary("p1", "Shop", "o1", 30, 0);
+    list.revision = 2;
+    let mut mine = view("p1", "o1", vec![thread("t1", RunView::Busy, now)]);
+    mine.revision = 2;
+    answer(&mut cx, &here, &[list], &[mine]);
+    redraw_until(&mut cx, |cx| {
+        cx.update(|_, cx| projects::get(cx).unwrap().thread("t1").is_some())
+    });
+    let running = workspace.read_with(&cx, |ws, cx| ws.running_work(cx));
+    assert_eq!(running.continuing, 1, "{running:?}");
 }

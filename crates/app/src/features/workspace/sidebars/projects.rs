@@ -314,7 +314,10 @@ impl Workspace {
                 .text_color(ui::faint())
                 .group_hover("sidebar-project", |s| s.invisible())
                 .children(machine_name)
-                .child(age),
+                .child(match offline {
+                    true => language::text(cx, "projects.new.offline"),
+                    false => age,
+                }),
         )
         .child(
             div()
@@ -707,9 +710,8 @@ fn project_machine(project: &str, cx: &App) -> Option<Machine> {
     } else {
         crate::features::remote::machine_name(machine, cx)
     };
-    let short = name.split('.').next().unwrap_or(&name).to_string();
     Some(Machine {
-        name: Some(short),
+        name: Some(projects::short_name(&name)),
         offline: !state.connected(machine),
     })
 }

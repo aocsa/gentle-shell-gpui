@@ -212,6 +212,9 @@ fn a_project_made_on_the_other_machine_goes_there_only(cx: &mut TestAppContext) 
     redraw_until(&mut cx, |cx| remote_tabs(&workspace, cx).contains(&opened));
     assert!(!drawn(&mut cx, "new-project-sheet"));
     assert!(creates(&mut cx, &here).is_empty());
+    // Its machine is known before that machine's list names it.
+    cx.update(|_, cx| projects::rename("p9", "Farther", cx));
+    assert_eq!(next_of(&mut cx, &there, "project_edit")["project"], "p9");
 }
 
 /// One too old and one offline are listed, say why, and can't be chosen,
@@ -228,7 +231,7 @@ fn too_old_and_offline_machines_cant_be_chosen(cx: &mut TestAppContext) {
     let shy_end = attach_far(&mut cx, shy, &projects_hello());
     let asked = next_of(&mut cx, &shy_end, "project_list");
     shy_end
-        .send(&json!({"type": "error", "id": id(&asked), "message": "Projects are for the owner."}))
+        .send(&json!({"type": "error", "id": id(&asked), "message": "a paired device may not use its projects"}))
         .unwrap();
     open_sheet(&mut cx);
     click(&mut cx, "new-project-runs");

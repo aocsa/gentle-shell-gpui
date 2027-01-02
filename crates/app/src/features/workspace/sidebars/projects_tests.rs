@@ -845,9 +845,10 @@ fn a_thread_never_heard_of_can_be_stopped(cx: &mut TestAppContext) {
     );
 }
 
-/// An open thread of another machine at work counts once when quitting.
+/// An open thread of another machine at work goes on there: quitting asks
+/// nothing of it.
 #[gpui_kit::test]
-fn quitting_counts_an_open_thread_elsewhere_once(cx: &mut TestAppContext) {
+fn quitting_says_nothing_of_an_open_thread_elsewhere(cx: &mut TestAppContext) {
     let scratch = Scratch::new("quit-away");
     let mut away = thread("t9", RunView::Busy, projects::now_ms());
     away.machine = "ssh://box".into();
@@ -869,11 +870,7 @@ fn quitting_counts_an_open_thread_elsewhere_once(cx: &mut TestAppContext) {
     });
     redraw_until(&mut cx, |_| true);
     let running = workspace.read_with(&cx, |ws, cx| ws.running_work(cx));
-    assert_eq!(
-        running.agents_working + running.continuing,
-        1,
-        "{running:?}"
-    );
+    assert!(running.is_empty(), "{running:?}");
 }
 
 /// The compact rail's + opens the new project's sheet there.

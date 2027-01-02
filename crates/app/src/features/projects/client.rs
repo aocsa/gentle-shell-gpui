@@ -125,13 +125,18 @@ fn forget_list(machine: &str, cx: &mut App) {
     }
 }
 
-/// The machine a request about `project` goes to: the project's, else this
-/// computer.
-fn machine_for(project: &str, cx: &App) -> String {
+/// What a server says of projects to one that isn't its machine's owner: a
+/// paired device, or a client the tailnet only identifies.
+const NOT_THE_OWNER: &str = "may not use its projects";
+const ONLY_THE_OWNER: &str = "only this machine's owner may use its projects";
+
+/// The machine a request about `project` goes to; why not when the project
+/// is no machine's any more.
+fn machine_for(project: &str, cx: &App) -> Result<String, String> {
     super::get(cx)
         .and_then(|p| p.machine_of(project))
-        .unwrap_or(THIS_MACHINE)
-        .to_string()
+        .map(str::to_string)
+        .ok_or_else(|| language::text(cx, "projects.not_connected"))
 }
 
 /// Sends `request` to `machine`, to be answered as `pending`; why not when
@@ -190,7 +195,8 @@ fn refresh_on(machine: &str, cx: &mut App) {
 /// Asks `machine` for `project`'s view, unless that is on its way.
 fn ask_view(machine: &str, project: &str, cx: &mut App) {
     let asking = cx.try_global::<Projects>().is_some_and(|p| {
-        (p.pending.values()).any(|(_, p)| matches!(p, Pending::Get(id) if id == project))
+        (p.pending.values())
+            .any(|(on, p)| on == machine && matches!(p, Pending::Get(id) if id == project))
     });
     if !asking {
         let request = ProjectRequest::Get {
@@ -253,7 +259,7 @@ pub(crate) fn answer_thread(
         answer,
     };
     let (said, hears) = async_channel::bounded(1);
-    let machine = machine_for(project, cx);
+    let machine = machine_for(project, cx)?;
     tell(
         &machine,
         |id| message.to_json(id),
@@ -314,14 +320,15 @@ pub(crate) fn edit_told(
         edit,
     };
     let (said, hears) = async_channel::bounded(1);
-    let machine = machine_for(project, cx);
+    let machine = machine_for(project, cx)?;
     send(&machine, request, Pending::Answer(said), cx)?;
     Ok(hears)
 }
 
 fn act(project: &str, request: ProjectRequest, cx: &mut App) {
-    let machine = machine_for(project, cx);
-    let refused = send(&machine, request, Pending::Act(project.to_string()), cx).err();
+    let refused = machine_for(project, cx)
+        .and_then(|machine| send(&machine, request, Pending::Act(project.to_string()), cx))
+        .err();
     if cx.has_global::<Projects>() {
         let refused_map = &mut cx.global_mut::<Projects>().refused;
         match refused {
@@ -373,6 +380,12 @@ pub(crate) fn heard(machine: &str, message: &Value, cx: &mut App) -> bool {
                     _ => Err(language::text(cx, "projects.unconfirmed")),
                 },
             };
+            // Its machine is known at once, before the list names it.
+            if let Ok((project, _)) = &outcome {
+                let owners = &mut cx.global_mut::<Projects>().owners;
+                let on = machine.to_string();
+                owners.entry(String::clone(project)).or_insert(on);
+            }
             let _ = answer.try_send(outcome);
             refresh_on(machine, cx);
         }
@@ -415,9 +428,13 @@ fn changed(machine: &str, message: &Value, cx: &mut App) {
 
 fn listed(machine: &str, message: &Value, error: Option<String>, cx: &mut App) {
     if let Some(why) = error {
-        // A server that refuses its list runs none for this app: it isn't
-        // asked again on this connection.
         eprintln!("projects: {machine} refused the list: {why}");
+        // Any other reason keeps what was listed: it is asked again.
+        if !why.contains(NOT_THE_OWNER) && !why.contains(ONLY_THE_OWNER) {
+            return;
+        }
+        // A server that runs none for this app isn't asked again on this
+        // connection.
         if let Some(state) = cx.global_mut::<Projects>().machines.get_mut(machine) {
             state.support = Support::Refused;
         }
@@ -435,12 +452,20 @@ fn listed(machine: &str, message: &Value, error: Option<String>, cx: &mut App) {
         serde_json::from_value(message["unreadable"].clone()).unwrap_or_default();
     let projects = cx.global_mut::<Projects>();
     // Another machine's project keeps what it shows, also when this list
-    // names the same id.
-    let theirs = |id: &str| (projects.owners.get(id)).is_some_and(|on| on != machine);
+    // names the same id. This computer's own list goes first.
+    let theirs = |id: &str| {
+        machine != THIS_MACHINE && (projects.owners.get(id)).is_some_and(|on| on != machine)
+    };
     let mine: Vec<String> = (list.iter())
         .filter(|summary| !theirs(&summary.id))
         .map(|summary| summary.id.clone())
         .collect();
+    for id in &mine {
+        // Shown of another machine until now: that view goes.
+        if projects.owners.get(id).is_some_and(|on| on != machine) {
+            projects.views.remove(id);
+        }
+    }
     let behind: Vec<String> = list
         .iter()
         .filter(|summary| mine.contains(&summary.id))
