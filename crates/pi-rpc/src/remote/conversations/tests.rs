@@ -169,15 +169,20 @@ fn only_a_legacy_greeting_can_skip_project_membership() -> Result<()> {
     }
     assert!(server.incoming().try_recv().is_err());
     let peer = std::thread::spawn(move || -> Result<()> {
-        for _ in 0..2 {
+        for _ in 0..3 {
             assert_eq!(server.incoming().recv_blocking()?["type"], "list");
-            server.send(&json!({"type":"sessions","sessions":[{"id":"aaaaaaaaaaaaaaaa","title":"old","state":"waiting"}]}))?;
+            server.send(
+                &json!({"type":"sessions","sessions":[{"id":"aaaaaaaaaaaaaaaa",
+                "title":"old","state":"waiting","cwd":"/work"}]}),
+            )?;
         }
         server.finish();
         Ok(())
     });
     let hello = json!({"version":1});
     assert_eq!(list(&client, &hello)?[0].id, "aaaaaaaaaaaaaaaa");
+    let info = session_for_action(&client, &hello, "aaaaaaaaaaaaaaaa", Action::History)?;
+    assert_eq!(info.cwd.as_deref(), Some("/work"));
     let err = check_session(&client, &hello, "aaaaaaaaaaaaaaaa", Action::Answer).unwrap_err();
     assert!(
         err.to_string()

@@ -197,6 +197,17 @@ pub fn check_session(
     session: &str,
     action: Action,
 ) -> Result<()> {
+    session_for_action(conn, hello, session, action).map(|_| ())
+}
+
+/// Return the verified session so clients can resolve file paths without
+/// another list request. Some agents omit the directory from their snapshot.
+pub fn session_for_action(
+    conn: &Connection,
+    hello: &Value,
+    session: &str,
+    action: Action,
+) -> Result<SessionInfo> {
     let current = list(conn, hello)?
         .into_iter()
         .find(|s| s.id == session)
@@ -227,7 +238,7 @@ pub fn check_session(
         ),
         Action::History => {}
     }
-    Ok(())
+    Ok(current)
 }
 
 /// Answer an unattached session. The server matches the dialog against the
