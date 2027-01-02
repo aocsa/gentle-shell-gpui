@@ -5,6 +5,11 @@
 //! terminal's shell is idle, the system's trash, video decoding for backdrops
 //! and starting again without Windows' RedirectionGuard.
 
+/// The app's name where the user or a model reads it. The binary, the data
+/// folder and the system identifiers keep `gentle-shell-gpui`; "Gentle Shell"
+/// alone is the CLI this app drives.
+pub const APP_NAME: &str = "Dash Shell";
+
 pub mod browsers;
 #[cfg(any(target_os = "linux", test))]
 pub mod desktop_entry;

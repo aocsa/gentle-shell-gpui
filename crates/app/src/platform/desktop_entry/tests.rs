@@ -110,9 +110,9 @@ fn edited_launcher_refuses_install_and_remove_without_touching_icon() {
     let icon = root.0.join(ICON);
     change(&root.0, Some(&exe), true).unwrap();
     let original_icon = fs::read(&icon).unwrap();
-    let edited = launcher(TEMPLATE, &exe)
-        .unwrap()
-        .replace("Name=Gentle Shell", "Name=Custom Shell");
+    let installed = launcher(TEMPLATE, &exe).unwrap();
+    let edited = installed.replace("Name=Dash Shell", "Name=Custom Shell");
+    assert_ne!(edited, installed);
     fs::write(&entry, &edited).unwrap();
     for install in [true, false] {
         assert!(change(&root.0, Some(&exe), install).is_err());
@@ -264,6 +264,35 @@ fn a_new_bundle_does_not_take_ownership_of_unmarked_or_customized_icons() {
             );
         } else {
             assert!(!entry.exists());
+        }
+    }
+}
+
+/// What was installed before the app was renamed: the launcher named Gentle
+/// Shell (the text of launcher-v1.desktop) with the three threads icon, frozen
+/// as icon-v2.png. Both are still ours to update and to remove.
+#[test]
+fn an_install_from_before_the_rename_is_still_updated_and_removed() {
+    let before = include_str!("launcher-v1.desktop");
+    let before_icon: &[u8] = include_bytes!("icon-v2.png");
+    for install in [true, false] {
+        let root = DataHome::new();
+        let exe = root.exe("Gentle Shell");
+        let entry = root.0.join(ENTRY);
+        let icon = root.0.join(ICON);
+        change_with_assets(&root.0, Some(&exe), true, before, before_icon).unwrap();
+        let installed = fs::read_to_string(&entry).unwrap();
+        assert!(installed.lines().any(|line| line == "Name=Gentle Shell"));
+        assert!(matches!(
+            change(&root.0, Some(&exe), install).unwrap(),
+            Change::Applied
+        ));
+        if install {
+            let updated = fs::read_to_string(&entry).unwrap();
+            assert!(updated.lines().any(|line| line == "Name=Dash Shell"));
+            assert_eq!(fs::read(&icon).unwrap(), marked_icon(ICON_BYTES));
+        } else {
+            assert!(!entry.exists() && !icon.exists());
         }
     }
 }
