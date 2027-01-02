@@ -557,21 +557,28 @@ mod tests {
 
     #[test]
     fn a_relative_path_means_one_in_the_worktree_and_any_other_stays() {
-        let member = member(Some("/w/it's an ñandú"));
+        let (folder, absolute) = if cfg!(windows) {
+            (
+                r"C:\w\it's an ñandú",
+                r"C:\Windows\System32\drivers\etc\hosts",
+            )
+        } else {
+            ("/w/it's an ñandú", "/etc/hosts")
+        };
+        let member = member(Some(folder));
+        let sep = std::path::MAIN_SEPARATOR;
         let path = |tool: &str, input: Value| {
             moved_input(&member, tool, &input).map(|moved| moved["path"].clone())
         };
         assert_eq!(
             path("read", json!({"path": "src/a \"b\" é.rs"})),
-            Some(json!("/w/it's an ñandú/src/a \"b\" é.rs"))
+            Some(json!(format!("{folder}{sep}src/a \"b\" é.rs")))
         );
-        assert_eq!(
-            path("grep", json!({"pattern": "x"})),
-            Some(json!("/w/it's an ñandú/."))
-        );
-        assert_eq!(path("ls", json!({})), Some(json!("/w/it's an ñandú/.")));
+        let current = Some(json!(format!("{folder}{sep}.")));
+        assert_eq!(path("grep", json!({"pattern": "x"})), current);
+        assert_eq!(path("ls", json!({})), current);
         // An absolute path it names, and one in its home, are its own.
-        assert_eq!(path("read", json!({"path": "/etc/hosts"})), None);
+        assert_eq!(path("read", json!({"path": absolute})), None);
         assert_eq!(path("edit", json!({"path": "~/notes.md"})), None);
         assert_eq!(path("write", json!({"path": "~"})), None);
         assert_eq!(
