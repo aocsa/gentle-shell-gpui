@@ -81,7 +81,7 @@ fn message_at(error: &Error, machine: Option<String>, cx: &App) -> String {
         Error::Unsafe => text(cx, "workflows.unsafe"),
         #[cfg(unix)]
         Error::Version => text(cx, "workflows.version"),
-        #[cfg(unix)]
+        #[cfg(any(unix, test))]
         Error::Service(message) => literal(message),
         #[cfg(not(unix))]
         Error::Unsupported => text(cx, "workflows.unsupported"),

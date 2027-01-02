@@ -128,10 +128,7 @@ fn serve(run: Value) -> Rc<RefCell<Service>> {
             // The probes of a service that takes fix rounds.
             "implementation.diff" if s.fixes && params["id"].is_null() => json!({}),
             "implementation.create" if s.fixes && params["review"] == "" => {
-                #[cfg(unix)]
                 return Err(Error::Service("Expected a request key".into()));
-                #[cfg(not(unix))]
-                return Err(Error::Invalid);
             }
             "review.payload" if s.payload.is_some() => s.payload.clone().unwrap(),
             "review.payload" => json!({"target":{"repo":"a/b","number":1},"viewer":"me",

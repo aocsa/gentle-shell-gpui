@@ -232,7 +232,8 @@ pub enum Error {
     Version,
     #[cfg(unix)]
     Unsafe,
-    #[cfg(unix)]
+    // Scripted services can refuse a request on every test platform.
+    #[cfg(any(unix, test))]
     Service(String),
     /// Another machine's service has no result.
     Remote(Failure),
@@ -386,7 +387,7 @@ pub fn field_probes(answers: &[Result<Value, Error>]) -> Vec<(&'static str, Valu
 fn has_method(answer: Option<&Result<Value, Error>>) -> bool {
     match answer {
         Some(Ok(_)) => true,
-        #[cfg(unix)]
+        #[cfg(any(unix, test))]
         Some(Err(Error::Service(message))) => message != "unknown method",
         _ => false,
     }
@@ -394,7 +395,7 @@ fn has_method(answer: Option<&Result<Value, Error>>) -> bool {
 
 fn has_field(answer: Option<&Result<Value, Error>>) -> bool {
     match answer {
-        #[cfg(unix)]
+        #[cfg(any(unix, test))]
         Some(Err(Error::Service(message))) => {
             message != "unknown method" && !message.starts_with("Unexpected field")
         }
@@ -418,7 +419,7 @@ pub fn learn(target: &Target, now: Instant, answers: &[Result<Value, Error>]) ->
     };
     let answered = |answer: &Result<Value, Error>| match answer {
         Ok(_) => true,
-        #[cfg(unix)]
+        #[cfg(any(unix, test))]
         Err(Error::Service(_)) => true,
         Err(_) => false,
     };
@@ -443,13 +444,13 @@ pub fn user_exclude_probe(run: &str) -> (&'static str, Value) {
 /// services ignore the field, so only its own complaint tells.
 pub fn takes_user_exclude(answer: &Result<Value, Error>) -> bool {
     match answer {
-        #[cfg(unix)]
+        #[cfg(any(unix, test))]
         Err(Error::Service(message)) => message.starts_with("Expected userExclude"),
         _ => false,
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 #[test]
 fn user_exclusions_are_offered_only_by_services_that_check_them() {
     for (reply, offered) in [
@@ -473,7 +474,7 @@ fn user_exclusions_are_offered_only_by_services_that_check_them() {
 }
 
 /// What a service answering as `service` is learned to offer.
-#[cfg(all(test, unix))]
+#[cfg(test)]
 fn learned(service: impl FnMut(&str, &Value) -> Result<Value, Error> + 'static) -> Offers {
     fake::set(service);
     let mut answers = call_all(&Target::Local, &probes());
@@ -481,7 +482,7 @@ fn learned(service: impl FnMut(&str, &Value) -> Result<Value, Error> + 'static) 
     learn(&Target::Local, Instant::now(), &answers)
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 #[test]
 fn a_check_host_is_offered_only_by_services_that_take_it() {
     for (reply, offered) in [
@@ -505,7 +506,7 @@ fn a_check_host_is_offered_only_by_services_that_take_it() {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 #[test]
 fn fix_rounds_are_offered_only_by_services_that_know_them() {
     for (reply, offered) in [
@@ -527,10 +528,9 @@ fn fix_rounds_are_offered_only_by_services_that_know_them() {
         });
         assert_eq!(offers.fixes, offered, "{reply}");
     }
-    assert!(!learned(|_, _| Err(Error::Offline)).fixes);
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 #[test]
 fn benchmark_optimization_is_offered_only_by_services_that_answer_for_it() {
     for (reply, offered) in [("Expected run ID", true), ("unknown method", false)] {
@@ -542,10 +542,21 @@ fn benchmark_optimization_is_offered_only_by_services_that_answer_for_it() {
         });
         assert_eq!(offers.optimization, offered, "{reply}");
     }
-    assert!(!learned(|_, _| Err(Error::Offline)).optimization);
 }
 
-#[cfg(all(test, unix))]
+#[test]
+fn an_unavailable_service_offers_neither_fixes_nor_optimization() {
+    let offers = learned(|_, _| {
+        #[cfg(unix)]
+        return Err(Error::Offline);
+        #[cfg(not(unix))]
+        return Err(Error::Unsupported);
+    });
+    assert!(!offers.fixes);
+    assert!(!offers.optimization);
+}
+
+#[cfg(test)]
 #[test]
 fn newer_benchmark_fields_are_offered_only_by_services_that_take_them() {
     for (reply, offered) in [
