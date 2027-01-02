@@ -283,6 +283,12 @@ while IFS= read -r line; do
 done
 "#;
 
+/// `path` as the system spells it, with no symlink: on macOS the temporary
+/// folder is one (`/var` to `/private/var`), and git says the real path.
+fn real(path: &Path) -> String {
+    std::fs::canonicalize(path).unwrap().display().to_string()
+}
+
 /// A temporary home for the server's state, the stand-in and a project;
 /// the server is stopped and the folder removed when dropped.
 struct Scratch(PathBuf);
